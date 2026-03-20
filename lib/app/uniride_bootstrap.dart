@@ -1,0 +1,207 @@
+import 'package:flutter/material.dart';
+import 'package:provider/provider.dart';
+import 'package:firebase_auth/firebase_auth.dart';
+import 'package:firebase_core/firebase_core.dart';
+import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:hive_ce_flutter/hive_ce_flutter.dart';
+
+import '../services/connectivity_service.dart';
+import '../features/auth/auth_service.dart';
+import '../services/driver_location_service.dart';
+import '../services/driver_request_service.dart';
+import '../services/fcm_registration_service.dart';
+import '../services/fcm_service.dart';
+import '../services/firebase_services.dart';
+import '../services/local_storage.dart';
+import '../services/pickup_service.dart';
+import '../services/ride_service.dart';
+import '../services/ride_action_service.dart';
+import '../services/sync_service.dart';
+import '../services/upload_service.dart';
+import '../state/app_controller.dart';
+import 'uniride_theme.dart';
+import 'uniride_root.dart';
+import 'splash/uniride_splash_screen.dart';
+
+class UnirideBootstrap extends StatefulWidget {
+  const UnirideBootstrap({super.key});
+
+  @override
+  State<UnirideBootstrap> createState() => _UnirideBootstrapState();
+}
+
+class _UnirideBootstrapState extends State<UnirideBootstrap> {
+  late final Future<_Bootstrapped> _bootstrapped;
+  final ValueNotifier<double> _progress = ValueNotifier<double>(0.0);
+  final GlobalKey<NavigatorState> _navigatorKey = GlobalKey<NavigatorState>();
+
+  @override
+  void initState() {
+    super.initState();
+    _bootstrapped = _bootstrap();
+  }
+
+  Future<_Bootstrapped> _bootstrap() async {
+    _setProgress(0.08);
+    final storage = await LocalStorage.create();
+    _setProgress(0.18);
+    final connectivity = ConnectivityService();
+    await connectivity.start();
+    _setProgress(0.28);
+
+    await Hive.initFlutter();
+
+    final firebase = await _initFirebase();
+    _setProgress(0.38);
+    final authService = firebase == null ? null : AuthService(auth: firebase.auth, firestore: firebase.firestore);
+
+    final apiBase = const String.fromEnvironment('UNIRIDE_API_BASE_URL');
+    final apiBaseUri = apiBase.trim().isEmpty ? null : Uri.tryParse(apiBase.trim());
+    final uploadService = UploadService(apiBaseUri: apiBaseUri, auth: firebase?.auth);
+    final rideService = RideService(apiBaseUri: apiBaseUri, auth: firebase?.auth);
+    final driverLocationService = DriverLocationService(apiBaseUri: apiBaseUri, auth: firebase?.auth);
+    final driverRequestService = DriverRequestService(apiBaseUri: apiBaseUri, auth: firebase?.auth);
+    final rideActionService = RideActionService(apiBaseUri: apiBaseUri, auth: firebase?.auth);
+    final fcmRegistrationService = FcmRegistrationService(apiBaseUri: apiBaseUri, auth: firebase?.auth);
+    final pickupService = PickupService(
+      connectivity: connectivity,
+      uploadService: uploadService,
+    );
+    final syncService = SyncService(
+      connectivity: connectivity,
+      rideService: rideService,
+    );
+
+    _setProgress(0.56);
+    await Future.wait([
+      pickupService.init(),
+      syncService.init(),
+    ]);
+    _setProgress(0.72);
+
+    final controller = AppController(
+      storage: storage,
+      connectivity: connectivity,
+    );
+    await controller.init();
+    _setProgress(0.92);
+
+    return _Bootstrapped(
+      storage: storage,
+      connectivity: connectivity,
+      firebase: firebase,
+      authService: authService,
+      fcmService: firebase == null ? null : FcmService(),
+      fcmRegistrationService: fcmRegistrationService,
+      controller: controller,
+      pickupService: pickupService,
+      rideService: rideService,
+      driverLocationService: driverLocationService,
+      driverRequestService: driverRequestService,
+      rideActionService: rideActionService,
+      syncService: syncService,
+    );
+  }
+
+  Future<FirebaseServices?> _initFirebase() async {
+    try {
+      await Firebase.initializeApp();
+      return FirebaseServices(
+        auth: FirebaseAuth.instance,
+        firestore: FirebaseFirestore.instance,
+      );
+    } catch (_) {
+      return null;
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return FutureBuilder<_Bootstrapped>(
+      future: _bootstrapped,
+      builder: (context, snapshot) {
+        if (!snapshot.hasData) {
+          return MaterialApp(
+            title: 'Uniride',
+            theme: UnirideTheme.light(),
+            home: UnirideSplashScreen(
+              progressListenable: _progress,
+              versionText: '',
+            ),
+          );
+        }
+
+        final boot = snapshot.data!;
+        _setProgress(1.0);
+
+        return MultiProvider(
+          providers: [
+            Provider.value(value: boot.storage),
+            ChangeNotifierProvider<ConnectivityService>.value(value: boot.connectivity),
+            ChangeNotifierProvider<AppController>.value(value: boot.controller),
+            ChangeNotifierProvider<PickupService>.value(value: boot.pickupService),
+            Provider<RideService>.value(value: boot.rideService),
+            ChangeNotifierProvider<DriverLocationService>.value(value: boot.driverLocationService),
+            Provider<DriverRequestService>.value(value: boot.driverRequestService),
+            Provider<RideActionService>.value(value: boot.rideActionService),
+            ChangeNotifierProvider<SyncService>.value(value: boot.syncService),
+            Provider<FirebaseServices?>.value(value: boot.firebase),
+            Provider<AuthService?>.value(value: boot.authService),
+            Provider<FcmService?>.value(value: boot.fcmService),
+            Provider<FcmRegistrationService>.value(value: boot.fcmRegistrationService),
+          ],
+          child: MaterialApp(
+            title: 'Uniride',
+            theme: UnirideTheme.light(),
+            navigatorKey: _navigatorKey,
+            home: UnirideRoot(navigatorKey: _navigatorKey),
+          ),
+        );
+      },
+    );
+  }
+
+  void _setProgress(double next) {
+    final clamped = next.clamp(0.0, 1.0);
+    if (_progress.value == clamped) return;
+    _progress.value = clamped;
+  }
+
+  @override
+  void dispose() {
+    _progress.dispose();
+    super.dispose();
+  }
+}
+
+class _Bootstrapped {
+  _Bootstrapped({
+    required this.storage,
+    required this.connectivity,
+    required this.firebase,
+    required this.authService,
+    required this.fcmService,
+    required this.fcmRegistrationService,
+    required this.controller,
+    required this.pickupService,
+    required this.rideService,
+    required this.driverLocationService,
+    required this.driverRequestService,
+    required this.rideActionService,
+    required this.syncService,
+  });
+
+  final LocalStorage storage;
+  final ConnectivityService connectivity;
+  final FirebaseServices? firebase;
+  final AuthService? authService;
+  final FcmService? fcmService;
+  final FcmRegistrationService fcmRegistrationService;
+  final AppController controller;
+  final PickupService pickupService;
+  final RideService rideService;
+  final DriverLocationService driverLocationService;
+  final DriverRequestService driverRequestService;
+  final RideActionService rideActionService;
+  final SyncService syncService;
+}

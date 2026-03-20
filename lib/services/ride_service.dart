@@ -1,0 +1,208 @@
+import 'dart:convert';
+import 'dart:io';
+import 'dart:async';
+
+import 'package:firebase_auth/firebase_auth.dart';
+
+import '../models/ride_request.dart';
+
+class RideStatusSnapshot {
+  const RideStatusSnapshot({
+    required this.status,
+    this.studentName,
+    this.studentPhone,
+    this.driverId,
+    this.driverName,
+    this.driverPhone,
+    this.vehicleInfo,
+  });
+
+  final String status;
+  final String? studentName;
+  final String? studentPhone;
+  final String? driverId;
+  final String? driverName;
+  final String? driverPhone;
+  final String? vehicleInfo;
+}
+
+class RideService {
+  RideService({
+    required Uri? apiBaseUri,
+    FirebaseAuth? auth,
+  })  : _apiBaseUri = apiBaseUri,
+        _auth = auth;
+
+  final Uri? _apiBaseUri;
+  final FirebaseAuth? _auth;
+
+  Future<void> _attachAuth(HttpClientRequest request) async {
+    final auth = _auth;
+    if (auth == null) return;
+    final user = auth.currentUser;
+    if (user == null) return;
+    try {
+      final token = await user.getIdToken();
+      request.headers.set(HttpHeaders.authorizationHeader, 'Bearer $token');
+    } catch (_) {
+      // If token fetch fails, let the request proceed (server may reject it).
+    }
+  }
+
+  Future<void> createRideRequest(RideRequest request) async {
+    final base = _apiBaseUri;
+    if (base == null) {
+      throw StateError('RideService is not configured.');
+    }
+
+    final endpoint = _rideRequestsEndpoint(base);
+    final client = HttpClient();
+    try {
+      final httpRequest = await client.postUrl(endpoint).timeout(const Duration(seconds: 8));
+      httpRequest.headers.contentType = ContentType.json;
+      await _attachAuth(httpRequest);
+      httpRequest.add(utf8.encode(jsonEncode({
+        'id': request.id,
+        'pickupLat': request.pickupLat,
+        'pickupLng': request.pickupLng,
+        'pickupName': request.pickupName,
+        'destLat': request.destLat,
+        'destLng': request.destLng,
+        'destinationName': request.destinationName,
+        if (request.studentName != null) 'studentName': request.studentName,
+        if (request.studentPhone != null) 'studentPhone': request.studentPhone,
+      })));
+
+      final response = await httpRequest.close().timeout(const Duration(seconds: 12));
+      await response.drain<void>();
+      if (response.statusCode < 200 || response.statusCode >= 300) {
+        throw HttpException('Backend returned ${response.statusCode}.');
+      }
+    } on TimeoutException {
+      rethrow;
+    } on SocketException {
+      rethrow;
+    } on HttpException {
+      rethrow;
+    } catch (e) {
+      throw Exception('Failed to create ride request: $e');
+    } finally {
+      client.close(force: true);
+    }
+  }
+
+  Future<RideStatusSnapshot> fetchRideStatus({
+    required String rideId,
+  }) async {
+    final base = _apiBaseUri;
+    if (base == null) {
+      throw StateError('RideService is not configured.');
+    }
+
+    final endpoint = _rideStatusEndpoint(base, rideId);
+    final client = HttpClient();
+    try {
+      final httpRequest = await client.getUrl(endpoint).timeout(const Duration(seconds: 8));
+      await _attachAuth(httpRequest);
+      final response = await httpRequest.close().timeout(const Duration(seconds: 12));
+      final bodyBytes = await response.fold<List<int>>(<int>[], (acc, e) => acc..addAll(e));
+      final body = utf8.decode(bodyBytes, allowMalformed: true).trim();
+
+      if (response.statusCode < 200 || response.statusCode >= 300) {
+        throw HttpException('Backend returned ${response.statusCode}.');
+      }
+      if (body.isEmpty) {
+        throw const FormatException('Empty response body.');
+      }
+
+      try {
+        final decoded = jsonDecode(body);
+        if (decoded is Map) {
+          final status = (decoded['status'] ?? '').toString().trim();
+          if (status.isEmpty) {
+            throw const FormatException('Missing ride status.');
+          }
+          return RideStatusSnapshot(
+            status: status,
+            studentName: (decoded['studentName'] as String?)?.trim(),
+            studentPhone: (decoded['studentPhone'] as String?)?.trim(),
+            driverId: (decoded['driverId'] as String?)?.trim(),
+            driverName: (decoded['driverName'] as String?)?.trim(),
+            driverPhone: (decoded['driverPhone'] as String?)?.trim(),
+            vehicleInfo: (decoded['vehicleInfo'] as String?)?.trim(),
+          );
+        }
+      } catch (_) {
+        // Allow plain-text status bodies (back-compat).
+      }
+
+      return RideStatusSnapshot(status: body);
+    } on TimeoutException {
+      rethrow;
+    } on SocketException {
+      rethrow;
+    } on HttpException {
+      rethrow;
+    } on FormatException {
+      rethrow;
+    } catch (e) {
+      throw Exception('Failed to fetch ride status: $e');
+    } finally {
+      client.close(force: true);
+    }
+  }
+
+  Future<void> updateRideStatus({
+    required String rideId,
+    required String status,
+  }) async {
+    final base = _apiBaseUri;
+    if (base == null) {
+      throw StateError('RideService is not configured.');
+    }
+
+    final endpoint = _rideStatusUpdateEndpoint(base);
+    final client = HttpClient();
+    try {
+      final request = await client.postUrl(endpoint).timeout(const Duration(seconds: 8));
+      request.headers.contentType = ContentType.json;
+      await _attachAuth(request);
+      request.add(utf8.encode(jsonEncode({
+        'rideId': rideId,
+        'status': status,
+      })));
+
+      final response = await request.close().timeout(const Duration(seconds: 12));
+      await response.drain<void>();
+      if (response.statusCode < 200 || response.statusCode >= 300) {
+        throw HttpException('Backend returned ${response.statusCode}.');
+      }
+    } on TimeoutException {
+      rethrow;
+    } on SocketException {
+      rethrow;
+    } on HttpException {
+      rethrow;
+    } catch (e) {
+      throw Exception('Failed to update ride status: $e');
+    } finally {
+      client.close(force: true);
+    }
+  }
+
+  Uri _rideRequestsEndpoint(Uri base) {
+    final path = base.path.endsWith('/') ? '${base.path}ride-requests' : '${base.path}/ride-requests';
+    return base.replace(path: path);
+  }
+
+  Uri _rideStatusEndpoint(Uri base, String rideId) {
+    final encoded = Uri.encodeComponent(rideId);
+    final path = base.path.endsWith('/') ? '${base.path}ride-status/$encoded' : '${base.path}/ride-status/$encoded';
+    return base.replace(path: path);
+  }
+
+  Uri _rideStatusUpdateEndpoint(Uri base) {
+    final path = base.path.endsWith('/') ? '${base.path}ride-status-update' : '${base.path}/ride-status-update';
+    return base.replace(path: path);
+  }
+}

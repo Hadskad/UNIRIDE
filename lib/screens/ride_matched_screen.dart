@@ -1,0 +1,479 @@
+import 'dart:async';
+
+import 'package:flutter/material.dart';
+import 'package:provider/provider.dart';
+import 'package:url_launcher/url_launcher.dart';
+
+import '../app/uniride_theme.dart';
+import '../models/ride_request.dart';
+import '../services/sync_service.dart';
+import 'waiting_for_driver_screen.dart';
+
+class RideMatchedScreen extends StatefulWidget {
+  const RideMatchedScreen({
+    super.key,
+    this.versionText = 'Uniride',
+    required this.requestId,
+  });
+
+  final String versionText;
+  final String requestId;
+
+  @override
+  State<RideMatchedScreen> createState() => _RideMatchedScreenState();
+}
+
+class _RideMatchedScreenState extends State<RideMatchedScreen> {
+  Timer? _timer;
+  bool _calling = false;
+  bool _pushedBackToWaiting = false;
+
+  @override
+  void initState() {
+    super.initState();
+    final sync = context.read<SyncService>();
+    unawaited(sync.load(widget.requestId));
+    unawaited(sync.syncPending());
+
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      unawaited(_refreshNow());
+    });
+
+    _timer = Timer.periodic(const Duration(seconds: 10), (_) async {
+      await _refreshNow();
+    });
+  }
+
+  @override
+  void dispose() {
+    _timer?.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final sync = context.watch<SyncService>();
+    final request = sync.cached(widget.requestId);
+
+    if (request == null) {
+      return const Scaffold(
+        backgroundColor: Colors.transparent,
+        body: _RideMatchedLoading(),
+      );
+    }
+
+    final riderName = (request.driverName?.trim().isNotEmpty ?? false) ? request.driverName!.trim() : 'Not available';
+    final riderPhone = (request.driverPhone?.trim().isNotEmpty ?? false) ? request.driverPhone!.trim() : '';
+    final vehicleInfo = request.vehicleInfo?.trim();
+
+    final canCancel =
+        request.status != RideRequest.statusCompleted && request.status != RideRequest.statusCancelled;
+
+    if (!_pushedBackToWaiting && request.status == RideRequest.statusWaiting) {
+      _pushedBackToWaiting = true;
+      WidgetsBinding.instance.addPostFrameCallback((_) async {
+        if (!mounted) return;
+        await Navigator.of(context).pushReplacement(
+          MaterialPageRoute(
+            builder: (_) => WaitingForDriverScreen(requestId: request.id),
+          ),
+        );
+      });
+    }
+
+    return _RideMatchedView(
+      riderName: riderName,
+      riderPhone: riderPhone,
+      pickupName: request.pickupName,
+      rideStatusText: 'Rider is on the way',
+      vehicleInfo: vehicleInfo,
+      calling: _calling,
+      versionText: widget.versionText,
+      canCancel: canCancel,
+      onCallRider: riderPhone.isEmpty ? null : () => _callRider(riderPhone),
+      onCancelRide: canCancel ? () => _confirmCancelRide(sync, request.id) : null,
+    );
+  }
+
+  Future<void> _refreshNow() async {
+    final sync = context.read<SyncService>();
+    await sync.syncPending();
+    await sync.pollStatus(widget.requestId);
+  }
+
+  Future<void> _confirmCancelRide(SyncService sync, String requestId) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) {
+        return AlertDialog(
+          title: const Text('Cancel ride?'),
+          content: const Text('This will cancel the ride request. You can request again anytime.'),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(context).pop(false),
+              child: const Text('Keep ride'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.of(context).pop(true),
+              child: const Text('Cancel ride'),
+            ),
+          ],
+        );
+      },
+    );
+
+    if (confirmed != true) return;
+
+    await sync.setStatus(
+      requestId: requestId,
+      status: RideRequest.statusCancelled,
+    );
+
+    if (!mounted) return;
+    Navigator.of(context).pop();
+  }
+
+  Future<void> _callRider(String phone) async {
+    if (_calling) return;
+    final normalized = _normalizePhone(phone);
+    if (normalized.isEmpty) return;
+
+    setState(() => _calling = true);
+    try {
+      final uri = Uri(scheme: 'tel', path: normalized);
+      final ok = await launchUrl(uri, mode: LaunchMode.externalApplication);
+      if (!ok && mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Could not open the phone dialer.')),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _calling = false);
+    }
+  }
+
+  static String _normalizePhone(String input) {
+    final trimmed = input.trim();
+    if (trimmed.isEmpty) return '';
+    return trimmed.replaceAll(RegExp(r'[^0-9\\+]'), '');
+  }
+}
+
+class _RideMatchedLoading extends StatelessWidget {
+  const _RideMatchedLoading();
+
+  @override
+  Widget build(BuildContext context) {
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        const DecoratedBox(
+          decoration: BoxDecoration(
+            gradient: LinearGradient(
+              begin: Alignment.topCenter,
+              end: Alignment.bottomCenter,
+              colors: [
+                UnirideTheme.splashBlueTop,
+                UnirideTheme.splashBlueBottom,
+              ],
+            ),
+          ),
+        ),
+        SafeArea(
+          child: Center(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: const [
+                SizedBox(
+                  width: 32,
+                  height: 32,
+                  child: CircularProgressIndicator(strokeWidth: 2.2, color: UnirideTheme.splashGold),
+                ),
+                SizedBox(height: 12),
+                Text(
+                  'Loading ride details…',
+                  style: TextStyle(color: Colors.white, fontWeight: FontWeight.w800),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class _RideMatchedView extends StatelessWidget {
+  const _RideMatchedView({
+    required this.riderName,
+    required this.riderPhone,
+    required this.pickupName,
+    required this.rideStatusText,
+    required this.versionText,
+    required this.calling,
+    required this.canCancel,
+    this.vehicleInfo,
+    this.onCallRider,
+    this.onCancelRide,
+  });
+
+  final String riderName;
+  final String riderPhone;
+  final String pickupName;
+  final String rideStatusText;
+  final String versionText;
+  final bool calling;
+  final bool canCancel;
+  final String? vehicleInfo;
+  final VoidCallback? onCallRider;
+  final VoidCallback? onCancelRide;
+
+  @override
+  Widget build(BuildContext context) {
+    final base = Theme.of(context);
+
+    return Scaffold(
+      backgroundColor: Colors.transparent,
+      body: Stack(
+        fit: StackFit.expand,
+        children: [
+          const DecoratedBox(
+            decoration: BoxDecoration(
+              gradient: LinearGradient(
+                begin: Alignment.topCenter,
+                end: Alignment.bottomCenter,
+                colors: [
+                  UnirideTheme.splashBlueTop,
+                  UnirideTheme.splashBlueBottom,
+                ],
+              ),
+            ),
+          ),
+          SafeArea(
+            child: Center(
+              child: SingleChildScrollView(
+                padding: const EdgeInsets.fromLTRB(20, 28, 20, 18),
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 520),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Text(
+                        'RIDE MATCHED!',
+                        textAlign: TextAlign.center,
+                        style: base.textTheme.displaySmall?.copyWith(
+                          color: Colors.white,
+                          fontWeight: FontWeight.w300,
+                          letterSpacing: 1.2,
+                        ),
+                      ),
+                      const SizedBox(height: 14),
+                      Center(
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 10),
+                          decoration: BoxDecoration(
+                            color: UnirideTheme.splashGold,
+                            borderRadius: BorderRadius.circular(999),
+                            boxShadow: [
+                              BoxShadow(
+                                color: Colors.black.withValues(alpha: 0.18),
+                                blurRadius: 18,
+                                offset: const Offset(0, 10),
+                              ),
+                            ],
+                          ),
+                          child: Text(
+                            rideStatusText,
+                            style: base.textTheme.titleMedium?.copyWith(
+                              color: Colors.black,
+                              fontWeight: FontWeight.w500,
+                            ),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(height: 26),
+                      _PickupCard(pickupName: pickupName),
+                      const SizedBox(height: 22),
+                      _RiderCard(
+                        riderName: riderName,
+                        riderPhone: riderPhone,
+                        vehicleInfo: vehicleInfo,
+                        calling: calling,
+                        onCallRider: onCallRider,
+                        canCancel: canCancel,
+                        onCancelRide: onCancelRide,
+                        versionText: versionText,
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _PickupCard extends StatelessWidget {
+  const _PickupCard({required this.pickupName});
+
+  final String pickupName;
+
+  @override
+  Widget build(BuildContext context) {
+    final base = Theme.of(context);
+
+    return Container(
+      height: 280,
+      decoration: BoxDecoration(
+        color: Colors.white.withValues(alpha: 0.08),
+        borderRadius: BorderRadius.circular(26),
+        border: Border.all(color: Colors.white.withValues(alpha: 0.14)),
+      ),
+      child: Center(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Container(
+              width: 72,
+              height: 72,
+              decoration: const BoxDecoration(
+                color: UnirideTheme.splashGold,
+                shape: BoxShape.circle,
+              ),
+            ),
+            const SizedBox(height: 14),
+            Text(
+              'Pickup: $pickupName',
+              textAlign: TextAlign.center,
+              style: base.textTheme.titleLarge?.copyWith(
+                color: Colors.white,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _RiderCard extends StatelessWidget {
+  const _RiderCard({
+    required this.riderName,
+    required this.riderPhone,
+    required this.vehicleInfo,
+    required this.calling,
+    required this.onCallRider,
+    required this.canCancel,
+    required this.onCancelRide,
+    required this.versionText,
+  });
+
+  final String riderName;
+  final String riderPhone;
+  final String? vehicleInfo;
+  final bool calling;
+  final VoidCallback? onCallRider;
+  final bool canCancel;
+  final VoidCallback? onCancelRide;
+  final String versionText;
+
+  @override
+  Widget build(BuildContext context) {
+    final base = Theme.of(context);
+    final initials = _initials(riderName);
+    final vehicleLine = vehicleInfo?.trim();
+
+    return Card(
+      elevation: 16,
+      shadowColor: Colors.black.withValues(alpha: 0.22),
+      color: Colors.white,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(34)),
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(22, 22, 22, 18),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Center(
+              child: CircleAvatar(
+                radius: 44,
+                backgroundColor: Colors.black.withValues(alpha: 0.18),
+                foregroundColor: Colors.black.withValues(alpha: 0.55),
+                child: Text(
+                  initials,
+                  style: base.textTheme.headlineLarge?.copyWith(fontWeight: FontWeight.w300),
+                ),
+              ),
+            ),
+            const SizedBox(height: 14),
+            Text(
+              riderName,
+              textAlign: TextAlign.center,
+              style: base.textTheme.headlineSmall?.copyWith(
+                fontWeight: FontWeight.w500,
+              ),
+            ),
+            const SizedBox(height: 4),
+            Text(
+              vehicleLine == null || vehicleLine.isEmpty ? riderPhone : 'Plate: $vehicleLine • $riderPhone',
+              textAlign: TextAlign.center,
+              style: base.textTheme.titleMedium?.copyWith(
+                color: Colors.black.withValues(alpha: 0.55),
+              ),
+            ),
+            const SizedBox(height: 18),
+            SizedBox(
+              height: 56,
+              child: FilledButton(
+                style: FilledButton.styleFrom(
+                  backgroundColor: const Color(0xFF2E7D32),
+                  foregroundColor: Colors.white,
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+                  textStyle: const TextStyle(fontWeight: FontWeight.w800, letterSpacing: 1.0),
+                ),
+                onPressed: calling ? null : onCallRider,
+                child: calling
+                    ? const SizedBox(
+                        width: 18,
+                        height: 18,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : const Text('CALL RIDER'),
+              ),
+            ),
+            const SizedBox(height: 12),
+            if (canCancel)
+              TextButton(
+                onPressed: onCancelRide,
+                style: TextButton.styleFrom(
+                  foregroundColor: const Color(0xFFD32F2F),
+                  textStyle: const TextStyle(fontWeight: FontWeight.w700),
+                ),
+                child: const Text('Cancel Ride'),
+              ),
+            const SizedBox(height: 6),
+            Text(
+              versionText,
+              textAlign: TextAlign.center,
+              style: base.textTheme.labelSmall?.copyWith(
+                color: Colors.black.withValues(alpha: 0.45),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  static String _initials(String name) {
+    final parts = name.trim().split(RegExp(r'\\s+')).where((p) => p.isNotEmpty).toList();
+    if (parts.isEmpty) return '';
+    if (parts.length == 1) return parts.first.characters.take(2).toString().toUpperCase();
+    final first = parts.first.characters.first.toString();
+    final last = parts.last.characters.first.toString();
+    return (first + last).toUpperCase();
+  }
+}

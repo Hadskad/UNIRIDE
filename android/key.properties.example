@@ -1,0 +1,7 @@
+# Copy to `android/key.properties` (do NOT commit the real file).
+#
+# `storeFile` is resolved relative to `android/app/` (where `build.gradle.kts` lives).
+storeFile=upload-keystore.jks
+storePassword=CHANGE_ME
+keyPassword=CHANGE_ME
+keyAlias=upload

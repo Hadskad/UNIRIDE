@@ -1,0 +1,426 @@
+import 'dart:async';
+
+import 'package:flutter/foundation.dart';
+import 'package:path/path.dart' as p;
+import 'package:sqflite/sqflite.dart';
+
+import '../models/map_location.dart';
+import '../models/ride_request.dart';
+import '../ui/user_facing_messages.dart';
+import 'connectivity_service.dart';
+import 'ride_service.dart';
+
+class SyncService extends ChangeNotifier {
+  SyncService({
+    required ConnectivityService connectivity,
+    required RideService rideService,
+  })  : _connectivity = connectivity,
+        _rideService = rideService {
+    _connectivity.addListener(_onConnectivityChanged);
+  }
+
+  final ConnectivityService _connectivity;
+  final RideService _rideService;
+  final _RideRequestsDb _db = _RideRequestsDb();
+  final Map<String, RideRequest> _cache = {};
+
+  bool _initialized = false;
+  bool _syncing = false;
+  int _pendingNewRequests = 0;
+  int _pendingStatusUpdates = 0;
+  String? _lastSyncMessage;
+  DateTime? _lastSyncMessageAt;
+
+  int get pendingNewRequests => _pendingNewRequests;
+  int get pendingStatusUpdates => _pendingStatusUpdates;
+  String? get lastSyncMessage => _lastSyncMessage;
+  DateTime? get lastSyncMessageAt => _lastSyncMessageAt;
+
+  Future<void> init() async {
+    if (_initialized) return;
+    _initialized = true;
+    await _db.open();
+    await _refreshPendingCounts();
+  }
+
+  RideRequest? cached(String requestId) => _cache[requestId];
+
+  Future<RideRequest?> load(String requestId) async {
+    final item = await _db.getById(requestId);
+    if (item == null) return null;
+    _cache[requestId] = item;
+    await _refreshPendingCounts();
+    notifyListeners();
+    return item;
+  }
+
+  Future<RideRequest> createRideRequest({
+    required MapLocation pickup,
+    required MapLocation destination,
+    String? studentName,
+    String? studentPhone,
+  }) async {
+    final now = DateTime.now();
+    final trimmedName = studentName?.trim();
+    final trimmedPhone = studentPhone?.trim();
+    final request = RideRequest(
+      id: now.microsecondsSinceEpoch.toString(),
+      pickupLat: pickup.latitude,
+      pickupLng: pickup.longitude,
+      destLat: destination.latitude,
+      destLng: destination.longitude,
+      pickupName: pickup.name,
+      destinationName: destination.name,
+      createdAt: now,
+      status: RideRequest.statusWaiting,
+      synced: false,
+      statusSynced: true,
+      studentName: trimmedName == null || trimmedName.isEmpty ? null : trimmedName,
+      studentPhone: trimmedPhone == null || trimmedPhone.isEmpty ? null : trimmedPhone,
+    );
+
+    await _db.upsert(request);
+    _cache[request.id] = request;
+    await _refreshPendingCounts();
+    notifyListeners();
+
+    if (_connectivity.isOnline) {
+      // Fire-and-forget; failure keeps it unsynced.
+      unawaited(syncPending());
+    }
+
+    return request;
+  }
+
+  Future<void> setStatus({
+    required String requestId,
+    required String status,
+  }) async {
+    final current = await _db.getById(requestId);
+    if (current == null) return;
+    final next = current.copyWith(
+      status: status,
+      statusSynced: false,
+    );
+    await _db.upsert(next);
+    _cache[requestId] = next;
+    await _refreshPendingCounts();
+    notifyListeners();
+
+    if (_connectivity.isOnline) {
+      unawaited(syncPending());
+    }
+  }
+
+  Future<void> syncPending() async {
+    if (_syncing) return;
+    if (!_connectivity.isOnline) return;
+
+    _syncing = true;
+    try {
+      final pending = await _db.unsynced();
+      var changed = false;
+      for (final r in pending) {
+        if (r.status == RideRequest.statusCancelled) continue;
+        try {
+          await _rideService.createRideRequest(r);
+        } catch (e) {
+          _setSyncMessage(UserFacingMessages.forNetworkException(e));
+          continue;
+        }
+        final updated = r.copyWith(synced: true);
+        await _db.upsert(updated);
+        _cache[r.id] = updated;
+        changed = true;
+      }
+
+      final pendingStatus = await _db.pendingStatusUpdates();
+      for (final r in pendingStatus) {
+        if (!r.synced) continue;
+        try {
+          await _rideService.updateRideStatus(
+            rideId: r.id,
+            status: r.status,
+          );
+        } catch (e) {
+          _setSyncMessage(UserFacingMessages.forNetworkException(e));
+          continue;
+        }
+        final updated = r.copyWith(statusSynced: true);
+        await _db.upsert(updated);
+        _cache[r.id] = updated;
+        changed = true;
+      }
+
+      await _refreshPendingCounts();
+      if (changed) notifyListeners();
+    } finally {
+      _syncing = false;
+    }
+  }
+
+  Future<RideRequest?> pollStatus(String requestId) async {
+    if (!_connectivity.isOnline) return _cache[requestId] ?? await load(requestId);
+
+    RideStatusSnapshot snapshot;
+    try {
+      snapshot = await _rideService.fetchRideStatus(rideId: requestId);
+    } catch (e) {
+      _setSyncMessage(UserFacingMessages.forNetworkException(e));
+      return _cache[requestId] ?? await load(requestId);
+    }
+
+    final current = await _db.getById(requestId);
+    if (current == null) return null;
+
+    final next = _mergeSnapshot(current, snapshot);
+    if (identical(next, current)) return current;
+    await _db.upsert(next);
+    _cache[requestId] = next;
+    await _refreshPendingCounts();
+    notifyListeners();
+    return next;
+  }
+
+  RideRequest _mergeSnapshot(RideRequest current, RideStatusSnapshot snapshot) {
+    final studentName = snapshot.studentName?.trim();
+    final studentPhone = snapshot.studentPhone?.trim();
+    final driverId = snapshot.driverId?.trim();
+    final driverName = snapshot.driverName?.trim();
+    final driverPhone = snapshot.driverPhone?.trim();
+    final vehicleInfo = snapshot.vehicleInfo?.trim();
+
+    final shouldUpdateStatus = current.statusSynced || current.status == snapshot.status;
+
+    final nextStatus = shouldUpdateStatus ? snapshot.status : current.status;
+    final nextStatusSynced = shouldUpdateStatus ? true : current.statusSynced;
+
+    final revertedToWaiting = shouldUpdateStatus && snapshot.status == RideRequest.statusWaiting;
+
+    final nextDriverId = revertedToWaiting ? null : ((driverId == null || driverId.isEmpty) ? current.driverId : driverId);
+    final nextDriverName =
+        revertedToWaiting ? null : ((driverName == null || driverName.isEmpty) ? current.driverName : driverName);
+    final nextDriverPhone =
+        revertedToWaiting ? null : ((driverPhone == null || driverPhone.isEmpty) ? current.driverPhone : driverPhone);
+    final nextVehicleInfo =
+        revertedToWaiting ? null : ((vehicleInfo == null || vehicleInfo.isEmpty) ? current.vehicleInfo : vehicleInfo);
+
+    final nextStudentName = (studentName == null || studentName.isEmpty) ? current.studentName : studentName;
+    final nextStudentPhone = (studentPhone == null || studentPhone.isEmpty) ? current.studentPhone : studentPhone;
+
+    final unchanged = current.status == nextStatus &&
+        current.statusSynced == nextStatusSynced &&
+        current.studentName == nextStudentName &&
+        current.studentPhone == nextStudentPhone &&
+        current.driverId == nextDriverId &&
+        current.driverName == nextDriverName &&
+        current.driverPhone == nextDriverPhone &&
+        current.vehicleInfo == nextVehicleInfo;
+
+    if (unchanged) return current;
+
+    return current.copyWith(
+      status: shouldUpdateStatus ? snapshot.status : current.status,
+      statusSynced: shouldUpdateStatus ? true : current.statusSynced,
+      studentName: nextStudentName,
+      studentPhone: nextStudentPhone,
+      driverId: nextDriverId,
+      driverName: nextDriverName,
+      driverPhone: nextDriverPhone,
+      vehicleInfo: nextVehicleInfo,
+    );
+  }
+
+  void _onConnectivityChanged() {
+    if (_connectivity.isOnline) {
+      unawaited(syncPending());
+    } else {
+      if (_pendingNewRequests > 0 || _pendingStatusUpdates > 0) {
+        _setSyncMessage(UserFacingMessages.syncPending);
+      }
+    }
+  }
+
+  Future<void> _refreshPendingCounts() async {
+    final nextNew = await _db.countUnsynced();
+    final nextStatus = await _db.countPendingStatusUpdates();
+    final changed = nextNew != _pendingNewRequests || nextStatus != _pendingStatusUpdates;
+    _pendingNewRequests = nextNew;
+    _pendingStatusUpdates = nextStatus;
+    if (changed) notifyListeners();
+  }
+
+  void _setSyncMessage(String message) {
+    _lastSyncMessage = message;
+    _lastSyncMessageAt = DateTime.now();
+    notifyListeners();
+  }
+
+  @override
+  void dispose() {
+    _connectivity.removeListener(_onConnectivityChanged);
+    unawaited(_db.close());
+    super.dispose();
+  }
+}
+
+class _RideRequestsDb {
+  Database? _db;
+
+  Future<void> open() async {
+    if (_db != null) return;
+    final dbRoot = await getDatabasesPath();
+    final dbPath = p.join(dbRoot, 'uniride.db');
+    _db = await openDatabase(
+      dbPath,
+      version: 3,
+      onCreate: (db, _) async {
+        await db.execute('''
+          CREATE TABLE ride_requests (
+            id TEXT PRIMARY KEY,
+            pickupLat REAL NOT NULL,
+            pickupLng REAL NOT NULL,
+            destLat REAL NOT NULL,
+            destLng REAL NOT NULL,
+            pickupName TEXT NOT NULL,
+            destinationName TEXT NOT NULL,
+            createdAtMs INTEGER NOT NULL,
+            status TEXT NOT NULL,
+            synced INTEGER NOT NULL,
+            statusSynced INTEGER NOT NULL,
+            studentName TEXT,
+            studentPhone TEXT,
+            driverId TEXT,
+            driverName TEXT,
+            driverPhone TEXT,
+            vehicleInfo TEXT
+          )
+        ''');
+      },
+      onUpgrade: (db, oldVersion, newVersion) async {
+        if (oldVersion < 2) {
+          await db.execute('ALTER TABLE ride_requests ADD COLUMN statusSynced INTEGER NOT NULL DEFAULT 1');
+          await db.execute('ALTER TABLE ride_requests ADD COLUMN driverId TEXT');
+          await db.execute('ALTER TABLE ride_requests ADD COLUMN driverName TEXT');
+          await db.execute('ALTER TABLE ride_requests ADD COLUMN driverPhone TEXT');
+          await db.execute('ALTER TABLE ride_requests ADD COLUMN vehicleInfo TEXT');
+        }
+        if (oldVersion < 3) {
+          await db.execute('ALTER TABLE ride_requests ADD COLUMN studentName TEXT');
+          await db.execute('ALTER TABLE ride_requests ADD COLUMN studentPhone TEXT');
+        }
+      },
+    );
+  }
+
+  Future<void> close() async {
+    final db = _db;
+    _db = null;
+    await db?.close();
+  }
+
+  Future<void> upsert(RideRequest request) async {
+    final db = _requireDb();
+    await db.insert(
+      'ride_requests',
+      _toRow(request),
+      conflictAlgorithm: ConflictAlgorithm.replace,
+    );
+  }
+
+  Future<RideRequest?> getById(String id) async {
+    final db = _requireDb();
+    final rows = await db.query(
+      'ride_requests',
+      where: 'id = ?',
+      whereArgs: [id],
+      limit: 1,
+    );
+    if (rows.isEmpty) return null;
+    return _fromRow(rows.first);
+  }
+
+  Future<List<RideRequest>> unsynced() async {
+    final db = _requireDb();
+    final rows = await db.query(
+      'ride_requests',
+      where: 'synced = ?',
+      whereArgs: [0],
+      orderBy: 'createdAtMs DESC',
+    );
+    return rows.map(_fromRow).toList();
+  }
+
+  Future<List<RideRequest>> pendingStatusUpdates() async {
+    final db = _requireDb();
+    final rows = await db.query(
+      'ride_requests',
+      where: 'synced = ? AND statusSynced = ?',
+      whereArgs: [1, 0],
+      orderBy: 'createdAtMs DESC',
+    );
+    return rows.map(_fromRow).toList();
+  }
+
+  Future<int> countUnsynced() async {
+    final db = _requireDb();
+    final rows = await db.rawQuery('SELECT COUNT(*) AS c FROM ride_requests WHERE synced = 0');
+    return Sqflite.firstIntValue(rows) ?? 0;
+  }
+
+  Future<int> countPendingStatusUpdates() async {
+    final db = _requireDb();
+    final rows = await db.rawQuery('SELECT COUNT(*) AS c FROM ride_requests WHERE synced = 1 AND statusSynced = 0');
+    return Sqflite.firstIntValue(rows) ?? 0;
+  }
+
+  Database _requireDb() {
+    final db = _db;
+    if (db == null) {
+      throw StateError('Ride requests database not initialized. Call SyncService.init() first.');
+    }
+    return db;
+  }
+
+  Map<String, Object?> _toRow(RideRequest r) => {
+        'id': r.id,
+        'pickupLat': r.pickupLat,
+        'pickupLng': r.pickupLng,
+        'destLat': r.destLat,
+        'destLng': r.destLng,
+        'pickupName': r.pickupName,
+        'destinationName': r.destinationName,
+        'createdAtMs': r.createdAt.millisecondsSinceEpoch,
+        'status': r.status,
+        'synced': r.synced ? 1 : 0,
+        'statusSynced': r.statusSynced ? 1 : 0,
+        'studentName': r.studentName,
+        'studentPhone': r.studentPhone,
+        'driverId': r.driverId,
+        'driverName': r.driverName,
+        'driverPhone': r.driverPhone,
+        'vehicleInfo': r.vehicleInfo,
+      };
+
+  RideRequest _fromRow(Map<String, Object?> row) {
+    return RideRequest(
+      id: (row['id'] ?? '').toString(),
+      pickupLat: (row['pickupLat'] as num?)?.toDouble() ?? 0,
+      pickupLng: (row['pickupLng'] as num?)?.toDouble() ?? 0,
+      destLat: (row['destLat'] as num?)?.toDouble() ?? 0,
+      destLng: (row['destLng'] as num?)?.toDouble() ?? 0,
+      pickupName: (row['pickupName'] ?? '').toString(),
+      destinationName: (row['destinationName'] ?? '').toString(),
+      createdAt: DateTime.fromMillisecondsSinceEpoch((row['createdAtMs'] as num?)?.toInt() ?? 0),
+      status: (row['status'] ?? '').toString(),
+      synced: (row['synced'] as num?)?.toInt() == 1,
+      statusSynced: (row['statusSynced'] as num?)?.toInt() == 1,
+      studentName: (row['studentName'] as String?)?.trim(),
+      studentPhone: (row['studentPhone'] as String?)?.trim(),
+      driverId: (row['driverId'] as String?)?.trim(),
+      driverName: (row['driverName'] as String?)?.trim(),
+      driverPhone: (row['driverPhone'] as String?)?.trim(),
+      vehicleInfo: (row['vehicleInfo'] as String?)?.trim(),
+    );
+  }
+}
