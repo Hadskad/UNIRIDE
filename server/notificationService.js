@@ -13,24 +13,19 @@ function buildRadiiMeters() {
   return [500, 1000];
 }
 
-function tokenRepo({ db }) {
-  const selectTokensByUid = db.prepare(
-    "SELECT token FROM user_fcm_tokens WHERE uid = ? ORDER BY updatedAt DESC LIMIT 50"
-  );
-  const deleteToken = db.prepare("DELETE FROM user_fcm_tokens WHERE token = ?");
-
-  return {
-    tokensForUid(uid) {
-      const rows = selectTokensByUid.all(uid);
-      return rows.map((r) => (r.token ?? "").toString()).filter((t) => t.trim().length > 0);
-    },
-    deleteToken(token) {
-      deleteToken.run(token);
-    },
-  };
+function degreesLatForMeters(meters) {
+  // ~111.32 km per degree latitude.
+  return meters / 111320;
 }
 
-async function sendToTokens({ tokens, notification, data, logger, db }) {
+function degreesLngForMeters(meters, atLatDegrees) {
+  const latRad = (atLatDegrees * Math.PI) / 180;
+  const denom = 111320 * Math.cos(latRad);
+  if (!Number.isFinite(denom) || denom <= 0) return meters / 111320;
+  return meters / denom;
+}
+
+async function sendToTokens({ tokens, notification, data, logger, fcmTokens }) {
   const cleanTokens = (tokens ?? []).map((t) => t.toString().trim()).filter(Boolean);
   if (cleanTokens.length === 0) return { ok: true, sent: 0 };
 
@@ -45,7 +40,6 @@ async function sendToTokens({ tokens, notification, data, logger, db }) {
     });
 
     if (resp.failureCount > 0) {
-      const repo = tokenRepo({ db });
       resp.responses.forEach((r, idx) => {
         if (r.success) return;
         const token = cleanTokens[idx];
@@ -55,7 +49,7 @@ async function sendToTokens({ tokens, notification, data, logger, db }) {
           code.includes("invalid-registration-token")
         ) {
           try {
-            repo.deleteToken(token);
+            fcmTokens?.deleteToken?.(token);
           } catch (_) {}
         }
       });
@@ -74,43 +68,51 @@ async function sendToTokens({ tokens, notification, data, logger, db }) {
   }
 }
 
-async function sendToUser({ uid, notification, data, logger, db }) {
+async function sendToUser({ uid, notification, data, logger, fcmTokens }) {
   if (!uid) return { ok: false, sent: 0 };
-  const repo = tokenRepo({ db });
-  const tokens = repo.tokensForUid(uid);
-  return sendToTokens({ tokens, notification, data, logger, db });
+  const tokens = await fcmTokens?.tokensForUid?.(uid);
+  return sendToTokens({ tokens, notification, data, logger, fcmTokens });
 }
 
-function nearbyDriverIdsExpanding({
-  driversById,
+async function nearbyDriverIdsExpanding({
+  driverLocations,
   pickupLat,
   pickupLng,
   nowMs,
   staleDriverMs,
 }) {
-  const now = Number.isFinite(nowMs) ? nowMs : Date.now();
-  const staleMs = Number.isFinite(staleDriverMs) && staleDriverMs > 0 ? staleDriverMs : STALE_DRIVER_MS_DEFAULT;
+  if (!driverLocations) return [];
 
-  const candidates = [];
-  for (const [driverId, item] of driversById.entries()) {
-    if (!item) continue;
-    const lastUpdate = asNumber(item.lastUpdate);
-    if (lastUpdate == null) continue;
-    if (now - lastUpdate > staleMs) continue;
-    const lat = asNumber(item.lat);
-    const lng = asNumber(item.lng);
-    if (lat == null || lng == null) continue;
-    candidates.push({ driverId, lat, lng });
-  }
+  const now = Number.isFinite(nowMs) ? nowMs : Date.now();
+  const staleMs =
+    Number.isFinite(staleDriverMs) && staleDriverMs > 0
+      ? staleDriverMs
+      : STALE_DRIVER_MS_DEFAULT;
 
   const radii = buildRadiiMeters();
+  const maxRadius = Math.max(...radii);
+
+  const dLat = degreesLatForMeters(maxRadius);
+  const dLng = degreesLngForMeters(maxRadius, pickupLat);
+
+  const candidates = await driverLocations.listAvailableSinceInBounds({
+    sinceMs: now - staleMs,
+    minLat: pickupLat - dLat,
+    maxLat: pickupLat + dLat,
+    minLng: pickupLng - dLng,
+    maxLng: pickupLng + dLng,
+    limit: 5000,
+  });
+
   for (const radiusMeters of radii) {
     const found = [];
     for (const d of candidates) {
-      const distance = haversineMeters(pickupLat, pickupLng, d.lat, d.lng);
-      if (distance <= radiusMeters) {
-        found.push(d.driverId);
-      }
+      const lat = asNumber(d.lat);
+      const lng = asNumber(d.lng);
+      const driverId = (d.driverId ?? "").toString().trim();
+      if (!driverId || lat == null || lng == null) continue;
+      const distance = haversineMeters(pickupLat, pickupLng, lat, lng);
+      if (distance <= radiusMeters) found.push(driverId);
     }
     if (found.length > 0) return found;
   }
@@ -119,19 +121,17 @@ function nearbyDriverIdsExpanding({
 }
 
 async function notifyNearbyRidersNewRequest({
-  db,
   logger,
-  driversById,
+  driverLocations,
+  fcmTokens,
   pickupLat,
   pickupLng,
   pickupName,
   destinationName,
   rideId,
 }) {
-  if (!driversById) return;
-
-  const driverIds = nearbyDriverIdsExpanding({
-    driversById,
+  const driverIds = await nearbyDriverIdsExpanding({
+    driverLocations,
     pickupLat,
     pickupLng,
     nowMs: Date.now(),
@@ -139,8 +139,8 @@ async function notifyNearbyRidersNewRequest({
   });
   if (driverIds.length === 0) return;
 
-  const repo = tokenRepo({ db });
-  const tokens = driverIds.flatMap((uid) => repo.tokensForUid(uid));
+  const tokenLists = await Promise.all(driverIds.map((uid) => fcmTokens.tokensForUid(uid)));
+  const tokens = tokenLists.flatMap((t) => t ?? []);
   if (tokens.length === 0) return;
 
   const pickup = (pickupName ?? "").toString().trim() || "Pickup";
@@ -157,11 +157,11 @@ async function notifyNearbyRidersNewRequest({
       type: "new_ride_request",
     },
     logger,
-    db,
+    fcmTokens,
   });
 }
 
-async function notifyStudentRideAccepted({ db, logger, studentId, rideId }) {
+async function notifyStudentRideAccepted({ logger, studentId, rideId, fcmTokens }) {
   if (!studentId) return;
   await sendToUser({
     uid: studentId,
@@ -175,11 +175,11 @@ async function notifyStudentRideAccepted({ db, logger, studentId, rideId }) {
       status: "accepted",
     },
     logger,
-    db,
+    fcmTokens,
   });
 }
 
-async function notifyStudentRideStatus({ db, logger, studentId, rideId, status }) {
+async function notifyStudentRideStatus({ logger, studentId, rideId, status, fcmTokens }) {
   if (!studentId) return;
   const normalized = (status ?? "").toString().trim().toLowerCase();
   if (normalized !== "completed" && normalized !== "cancelled") return;
@@ -199,7 +199,7 @@ async function notifyStudentRideStatus({ db, logger, studentId, rideId, status }
       status: normalized,
     },
     logger,
-    db,
+    fcmTokens,
   });
 }
 

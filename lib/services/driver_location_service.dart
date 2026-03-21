@@ -23,6 +23,8 @@ class DriverLocationService extends ChangeNotifier {
   bool _running = false;
   String? _error;
   bool _postingEnabled = true;
+  bool _available = true;
+  String? _driverId;
 
   DriverLocation? get location => _location;
   bool get isRunning => _running;
@@ -33,6 +35,20 @@ class DriverLocationService extends ChangeNotifier {
   void setPostingEnabled(bool enabled) {
     if (_postingEnabled == enabled) return;
     _postingEnabled = enabled;
+    _available = enabled;
+
+    final location = _location;
+    final driverId = _driverId;
+    if (location != null && driverId != null) {
+      final snapshot = DriverLocation(
+        driverId: driverId,
+        lat: location.lat,
+        lng: location.lng,
+        available: _available,
+      );
+      unawaited(_postLocation(snapshot, force: true));
+    }
+
     notifyListeners();
   }
 
@@ -42,6 +58,7 @@ class DriverLocationService extends ChangeNotifier {
     if (_running) return;
     _running = true;
     _error = null;
+    _driverId = driverId;
     notifyListeners();
 
     final allowed = await _ensureLocationPermission();
@@ -68,6 +85,7 @@ class DriverLocationService extends ChangeNotifier {
         driverId: driverId,
         lat: position.latitude,
         lng: position.longitude,
+        available: _available,
       );
       _location = next;
       _error = null;
@@ -104,8 +122,8 @@ class DriverLocationService extends ChangeNotifier {
     return true;
   }
 
-  Future<void> _postLocation(DriverLocation location) async {
-    if (!_postingEnabled) return;
+  Future<void> _postLocation(DriverLocation location, {bool force = false}) async {
+    if (!force && !_postingEnabled) return;
     final base = _apiBaseUri;
     if (base == null) return;
 
@@ -145,6 +163,7 @@ class DriverLocationService extends ChangeNotifier {
     _timer?.cancel();
     _timer = null;
     _running = false;
+    _driverId = null;
     notifyListeners();
   }
 

@@ -12,12 +12,18 @@ function asNonEmptyString(value) {
   return trimmed.length === 0 ? null : trimmed;
 }
 
-function postDriverLocation({ driversById, logger }) {
-  return (req, res) => {
+function postDriverLocation({ driverLocations, logger }) {
+  return async (req, res) => {
     const body = req.body ?? {};
     const driverId = asNonEmptyString(body.driverId);
     const lat = asNumber(body.lat);
     const lng = asNumber(body.lng);
+    const available =
+      typeof body.available === "boolean"
+        ? body.available
+        : (typeof body.available === "string"
+            ? body.available.trim().toLowerCase() === "true"
+            : true);
 
     if (driverId == null || lat == null || lng == null) {
       return res
@@ -30,27 +36,27 @@ function postDriverLocation({ driversById, logger }) {
       return res.status(403).json({ error: "driverId must match your auth user." });
     }
 
-    const item = {
-      driverId,
-      lat,
-      lng,
-      lastUpdate: Date.now(),
-    };
-    driversById.set(driverId, item);
+    const updatedAt = Date.now();
+    try {
+      await driverLocations.upsertLocation({
+        driverId,
+        lat,
+        lng,
+        updatedAt,
+        available,
+      });
+    } catch (e) {
+      logger?.error?.({ event: "driver_location_upsert_failed", driverId, err: String(e) });
+      return res.status(500).json({ error: "Failed to update driver location." });
+    }
 
     logger?.info?.({ event: "driver_location_updated", driverId });
     return res.status(200).json({ ok: true });
   };
 }
 
-function getAvailableRides({ db }) {
-  const selectWaiting = db.prepare(`
-    SELECT id, pickupName, pickupLat, pickupLng, destLat, destLng, destinationName, status, createdAt
-    FROM rides
-    WHERE status = 'waiting'
-  `);
-
-  return (req, res) => {
+function getAvailableRides({ rides }) {
+  return async (req, res) => {
     const lat = asNumber(req.query.lat);
     const lng = asNumber(req.query.lng);
 
@@ -67,8 +73,14 @@ function getAvailableRides({ db }) {
     const stepIntervalMs =
       asNumber(process.env.MATCH_STEP_INTERVAL_MS) ?? 30000;
 
-    const waiting = selectWaiting.all();
-    const rides = findNearbyRidesExpanding({
+    let waiting;
+    try {
+      waiting = await rides.listWaitingRides();
+    } catch (_) {
+      return res.status(500).json({ error: "Failed to load available rides." });
+    }
+
+    const nearby = findNearbyRidesExpanding({
       driverLat: lat,
       driverLng: lng,
       rides: waiting,
@@ -78,7 +90,7 @@ function getAvailableRides({ db }) {
       stepIntervalMs,
     });
 
-    const offers = rides.map((ride) => ({
+    const offers = nearby.map((ride) => ({
       id: ride.id,
       pickupName: ride.pickupName,
       pickupLat: ride.pickupLat,

@@ -20,13 +20,8 @@ function isValidLongitude(lng) {
   return Number.isFinite(lng) && lng >= -180 && lng <= 180;
 }
 
-function postPickupPoint({ db, logger }) {
-  const insertPickup = db.prepare(`
-    INSERT INTO pickup_points (id, name, lat, lng, createdAt, createdBy)
-    VALUES (?, ?, ?, ?, ?, ?)
-  `);
-
-  return (req, res) => {
+function postPickupPoint({ pickupPoints, logger }) {
+  return async (req, res) => {
     const body = req.body ?? {};
     const name = asNonEmptyString(body.name);
     const lat = asNumber(body.lat);
@@ -44,7 +39,14 @@ function postPickupPoint({ db, logger }) {
     const createdBy = req.user?.uid ?? null;
 
     try {
-      insertPickup.run(id, name, lat, lng, createdAt, createdBy);
+      await pickupPoints.insertPickupPoint({
+        id,
+        name,
+        lat,
+        lng,
+        createdAt,
+        createdBy,
+      });
     } catch (e) {
       logger?.error?.({ event: "pickup_point_create_failed", err: String(e) });
       return res.status(500).json({ error: "Failed to create pickup point." });
@@ -55,28 +57,17 @@ function postPickupPoint({ db, logger }) {
   };
 }
 
-function getPickupPoints({ db }) {
-  const selectAll = db.prepare(`
-    SELECT id, name, lat, lng, createdAt
-    FROM pickup_points
-    ORDER BY createdAt DESC
-    LIMIT 2000
-  `);
-
-  const selectSince = db.prepare(`
-    SELECT id, name, lat, lng, createdAt
-    FROM pickup_points
-    WHERE createdAt > ?
-    ORDER BY createdAt DESC
-    LIMIT 2000
-  `);
-
-  return (req, res) => {
+function getPickupPoints({ pickupPoints }) {
+  return async (req, res) => {
     const sinceMsRaw = req.query.sinceMs;
     const sinceMs = asNumber(sinceMsRaw);
 
-    const items = sinceMs == null ? selectAll.all() : selectSince.all(sinceMs);
-    return res.status(200).json(items);
+    try {
+      const items = await pickupPoints.listPickupPoints({ sinceMs });
+      return res.status(200).json(items);
+    } catch (_) {
+      return res.status(500).json({ error: "Failed to load pickup points." });
+    }
   };
 }
 

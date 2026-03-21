@@ -21,27 +21,7 @@ function asNonEmptyString(value) {
   return trimmed.length === 0 ? null : trimmed;
 }
 
-function createRideRequest({ db, logger, driversById, notificationService }) {
-  const insertRide = db.prepare(`
-    INSERT INTO rides (
-      id,
-      pickupName,
-      pickupLat,
-      pickupLng,
-      destLat,
-      destLng,
-      destinationName,
-      status,
-      studentId,
-      studentName,
-      studentPhone,
-      createdAt,
-      updatedAt
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-  `);
-
-  const selectById = db.prepare("SELECT * FROM rides WHERE id = ?");
-
+function createRideRequest({ rides, logger, notificationService, driverLocations, fcmTokens }) {
   return async (req, res) => {
     const body = req.body ?? {};
 
@@ -58,12 +38,7 @@ function createRideRequest({ db, logger, driversById, notificationService }) {
     const studentPhone = asNonEmptyString(body.studentPhone);
     const studentId = req.user?.uid ?? null;
 
-    if (
-      pickupLat == null ||
-      pickupLng == null ||
-      pickupName == null ||
-      destinationName == null
-    ) {
+    if (pickupLat == null || pickupLng == null || pickupName == null || destinationName == null) {
       return res.status(400).json({
         error:
           "Invalid ride request payload. Expected pickupLat, pickupLng, pickupName, destinationName.",
@@ -71,9 +46,8 @@ function createRideRequest({ db, logger, driversById, notificationService }) {
     }
 
     const now = Date.now();
-
     try {
-      insertRide.run(
+      await rides.insertRide({
         id,
         pickupName,
         pickupLat,
@@ -81,18 +55,22 @@ function createRideRequest({ db, logger, driversById, notificationService }) {
         destLat,
         destLng,
         destinationName,
-        "waiting",
+        status: "waiting",
         studentId,
-        studentName ?? null,
-        studentPhone ?? null,
-        now,
-        now
-      );
+        studentName: studentName ?? null,
+        studentPhone: studentPhone ?? null,
+        driverId: null,
+        driverName: null,
+        driverPhone: null,
+        vehicleInfo: null,
+        createdAt: now,
+        updatedAt: now,
+      });
     } catch (e) {
-      const existing = selectById.get(id);
-      if (existing) {
-        return res.status(409).json({ error: "Ride already exists." });
-      }
+      try {
+        const existing = await rides.getRideById(id);
+        if (existing) return res.status(409).json({ error: "Ride already exists." });
+      } catch (_) {}
 
       logger?.error?.({ event: "ride_create_failed", err: String(e) });
       return res.status(500).json({ error: "Failed to create ride." });
@@ -100,13 +78,16 @@ function createRideRequest({ db, logger, driversById, notificationService }) {
 
     logger?.info?.({ event: "ride_created", rideId: id, studentId });
 
-    const created = selectById.get(id);
+    let created = null;
+    try {
+      created = await rides.getRideById(id);
+    } catch (_) {}
 
     try {
       await notificationService?.notifyNearbyRidersNewRequest?.({
-        db,
         logger,
-        driversById,
+        driverLocations,
+        fcmTokens,
         pickupLat,
         pickupLng,
         pickupName,
@@ -116,16 +97,21 @@ function createRideRequest({ db, logger, driversById, notificationService }) {
     } catch (_) {
       // Notification delivery should not block request creation.
     }
+
     return res.status(201).json(created);
   };
 }
 
-function getRideStatus({ db }) {
-  const selectById = db.prepare("SELECT * FROM rides WHERE id = ?");
-
-  return (req, res) => {
+function getRideStatus({ rides }) {
+  return async (req, res) => {
     const rideId = (req.params.rideId ?? "").toString().trim();
-    const ride = selectById.get(rideId);
+
+    let ride;
+    try {
+      ride = await rides.getRideById(rideId);
+    } catch (_) {
+      return res.status(500).json({ error: "Failed to load ride." });
+    }
     if (!ride) return res.status(404).json({ error: "Ride not found." });
 
     const revealStudent = ride.status !== "waiting";
@@ -143,19 +129,7 @@ function getRideStatus({ db }) {
   };
 }
 
-function acceptRide({ db, logger, notificationService }) {
-  const selectById = db.prepare("SELECT * FROM rides WHERE id = ?");
-  const acceptById = db.prepare(`
-    UPDATE rides
-    SET status = 'accepted',
-        driverId = ?,
-        driverName = ?,
-        driverPhone = ?,
-        vehicleInfo = ?,
-        updatedAt = ?
-    WHERE id = ? AND status = 'waiting'
-  `);
-
+function acceptRide({ rides, logger, notificationService, fcmTokens }) {
   return async (req, res) => {
     const body = req.body ?? {};
     const rideId = asNonEmptyString(body.rideId);
@@ -170,15 +144,33 @@ function acceptRide({ db, logger, notificationService }) {
         .json({ error: "Expected rideId, driverId, driverName, driverPhone." });
     }
 
-    const tokenUid = req.user?.uid;
+    const tokenUid = req.user?.uid ?? null;
     if (tokenUid && tokenUid !== driverId) {
       return res.status(403).json({ error: "driverId must match your auth user." });
     }
 
     const now = Date.now();
-    const result = acceptById.run(driverId, driverName, driverPhone, vehicleInfo, now, rideId);
-    if (result.changes === 0) {
-      const ride = selectById.get(rideId);
+
+    let accepted = null;
+    try {
+      accepted = await rides.acceptRide({
+        rideId,
+        driverId,
+        driverName,
+        driverPhone,
+        vehicleInfo,
+        updatedAt: now,
+      });
+    } catch (e) {
+      logger?.error?.({ event: "ride_accept_failed", rideId, driverId, err: String(e) });
+      return res.status(500).json({ error: "Failed to accept ride." });
+    }
+
+    if (!accepted) {
+      let ride = null;
+      try {
+        ride = await rides.getRideById(rideId);
+      } catch (_) {}
       if (!ride) return res.status(404).json({ error: "Ride not found." });
       return res.status(409).json({
         error: "Ride already accepted or no longer available.",
@@ -186,45 +178,31 @@ function acceptRide({ db, logger, notificationService }) {
       });
     }
 
-    const ride = selectById.get(rideId);
     logger?.info?.({ event: "ride_accepted", rideId, driverId });
 
     try {
       await notificationService?.notifyStudentRideAccepted?.({
-        db,
         logger,
-        studentId: ride?.studentId ?? null,
+        fcmTokens,
+        studentId: accepted?.studentId ?? null,
         rideId,
       });
     } catch (_) {}
 
     return res.status(200).json({
       status: "accepted",
-      rideId: ride.id,
-      studentName: ride.studentName ?? null,
-      studentPhone: ride.studentPhone ?? null,
-      driverId: ride.driverId,
-      driverName: ride.driverName,
-      driverPhone: ride.driverPhone,
-      vehicleInfo: ride.vehicleInfo ?? null,
+      rideId: accepted.id,
+      studentName: accepted.studentName ?? null,
+      studentPhone: accepted.studentPhone ?? null,
+      driverId: accepted.driverId,
+      driverName: accepted.driverName,
+      driverPhone: accepted.driverPhone,
+      vehicleInfo: accepted.vehicleInfo ?? null,
     });
   };
 }
 
-function updateRideStatus({ db, logger, notificationService }) {
-  const selectById = db.prepare("SELECT * FROM rides WHERE id = ?");
-  const updateStatusById = db.prepare("UPDATE rides SET status = ?, updatedAt = ? WHERE id = ?");
-  const revertToWaitingById = db.prepare(`
-    UPDATE rides
-    SET status = 'waiting',
-        driverId = NULL,
-        driverName = NULL,
-        driverPhone = NULL,
-        vehicleInfo = NULL,
-        updatedAt = ?
-    WHERE id = ? AND status = 'accepted' AND driverId = ?
-  `);
-
+function updateRideStatus({ rides, logger, notificationService, fcmTokens }) {
   return async (req, res) => {
     const body = req.body ?? {};
     const rideId = asNonEmptyString(body.rideId);
@@ -232,9 +210,7 @@ function updateRideStatus({ db, logger, notificationService }) {
     const driverId = asNonEmptyString(body.driverId);
 
     if (rideId == null || status.length === 0) {
-      return res
-        .status(400)
-        .json({ error: "Expected rideId and status." });
+      return res.status(400).json({ error: "Expected rideId and status." });
     }
 
     if (!ALLOWED_STATUSES.has(status)) {
@@ -244,7 +220,12 @@ function updateRideStatus({ db, logger, notificationService }) {
       });
     }
 
-    const ride = selectById.get(rideId);
+    let ride;
+    try {
+      ride = await rides.getRideById(rideId);
+    } catch (_) {
+      return res.status(500).json({ error: "Failed to load ride." });
+    }
     if (!ride) return res.status(404).json({ error: "Ride not found." });
 
     const currentStatus = (ride.status ?? "").toString();
@@ -256,7 +237,10 @@ function updateRideStatus({ db, logger, notificationService }) {
     // - No cancellations allowed once picked up/in progress/completed.
     if (status === "cancelled") {
       if (currentStatus !== "waiting" && currentStatus !== "accepted") {
-        return res.status(409).json({ error: "Ride cannot be cancelled at this stage.", status: currentStatus });
+        return res.status(409).json({
+          error: "Ride cannot be cancelled at this stage.",
+          status: currentStatus,
+        });
       }
 
       if (ride.studentId && tokenUid && tokenUid !== ride.studentId) {
@@ -264,14 +248,21 @@ function updateRideStatus({ db, logger, notificationService }) {
       }
 
       const now = Date.now();
-      updateStatusById.run("cancelled", now, rideId);
+      try {
+        await rides.updateRideStatus({ rideId, status: "cancelled", updatedAt: now });
+      } catch (_) {
+        return res.status(500).json({ error: "Failed to cancel ride." });
+      }
       logger?.info?.({ event: "ride_cancelled", rideId, by: tokenUid });
       return res.status(200).json({ ok: true });
     }
 
     if (status === "waiting") {
       if (currentStatus !== "accepted") {
-        return res.status(409).json({ error: "Ride cannot be reverted to waiting from this status.", status: currentStatus });
+        return res.status(409).json({
+          error: "Ride cannot be reverted to waiting from this status.",
+          status: currentStatus,
+        });
       }
       if (!driverId) {
         return res.status(400).json({ error: "Expected driverId when reverting ride to waiting." });
@@ -284,31 +275,45 @@ function updateRideStatus({ db, logger, notificationService }) {
       }
 
       const now = Date.now();
-      const result = revertToWaitingById.run(now, rideId, driverId);
-      if (result.changes === 0) {
-        return res.status(409).json({ error: "Ride is no longer accepted by this driver." });
-      }
+      let ok = false;
+      try {
+        ok = await rides.revertAcceptedToWaiting({ rideId, driverId, updatedAt: now });
+      } catch (_) {}
+      if (!ok) return res.status(409).json({ error: "Ride is no longer accepted by this driver." });
 
       logger?.info?.({ event: "ride_reverted_to_waiting", rideId, driverId });
       return res.status(200).json({ ok: true, status: "waiting" });
     }
 
     const now = Date.now();
-    updateStatusById.run(status, now, rideId);
+    try {
+      await rides.updateRideStatus({ rideId, status, updatedAt: now });
+    } catch (_) {
+      return res.status(500).json({ error: "Failed to update ride." });
+    }
 
-    const updatedRide = selectById.get(rideId);
+    let updatedRide = null;
+    try {
+      updatedRide = await rides.getRideById(rideId);
+    } catch (_) {}
 
-    logger?.info?.({ event: "ride_status_updated", rideId, status, driverId: updatedRide?.driverId ?? null });
+    logger?.info?.({
+      event: "ride_status_updated",
+      rideId,
+      status,
+      driverId: updatedRide?.driverId ?? null,
+    });
 
     try {
       await notificationService?.notifyStudentRideStatus?.({
-        db,
         logger,
+        fcmTokens,
         studentId: updatedRide?.studentId ?? null,
         rideId,
         status,
       });
     } catch (_) {}
+
     return res.status(200).json({ ok: true });
   };
 }
@@ -319,3 +324,4 @@ module.exports = {
   acceptRide,
   updateRideStatus,
 };
+

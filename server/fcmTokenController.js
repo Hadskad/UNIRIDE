@@ -4,17 +4,8 @@ function asNonEmptyString(value) {
   return trimmed.length === 0 ? null : trimmed;
 }
 
-function registerFcmToken({ db, logger }) {
-  const upsert = db.prepare(`
-    INSERT INTO user_fcm_tokens (uid, token, platform, updatedAt)
-    VALUES (?, ?, ?, ?)
-    ON CONFLICT(token) DO UPDATE SET
-      uid = excluded.uid,
-      platform = excluded.platform,
-      updatedAt = excluded.updatedAt
-  `);
-
-  return (req, res) => {
+function registerFcmToken({ fcmTokens, logger }) {
+  return async (req, res) => {
     const body = req.body ?? {};
     const token = asNonEmptyString(body.token);
     const platform = asNonEmptyString(body.platform);
@@ -30,7 +21,7 @@ function registerFcmToken({ db, logger }) {
 
     const now = Date.now();
     try {
-      upsert.run(uid, token, platform, now);
+      await fcmTokens.upsertToken({ uid, token, platform, updatedAt: now });
       logger?.info?.({ event: "fcm_token_registered", uid, platform: platform ?? null });
       return res.status(200).json({ ok: true });
     } catch (e) {
@@ -43,4 +34,3 @@ function registerFcmToken({ db, logger }) {
 module.exports = {
   registerFcmToken,
 };
-

@@ -2,9 +2,10 @@
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
     <application
-        android:label="Uniride"
+        android:label="UniRide"
         android:name="${applicationName}"
-        android:icon="@mipmap/ic_launcher">
+        android:icon="@mipmap/playstore"
+        android:roundIcon="@mipmap/playstore">
         <activity
             android:name="com.neurax.uniride.MainActivity"
             android:exported="true"
