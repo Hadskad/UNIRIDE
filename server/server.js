@@ -77,6 +77,7 @@ async function main() {
     "/accept-ride",
     rideController.acceptRide({
       rides: stores.rides,
+      driverLocations: stores.driverLocations,
       logger,
       notificationService,
       fcmTokens: stores.fcmTokens,
@@ -132,4 +133,3 @@ main().catch((e) => {
   logger.error({ event: "server_bootstrap_failed", err: String(e) });
   process.exit(1);
 });
-

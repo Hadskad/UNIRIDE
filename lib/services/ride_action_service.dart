@@ -21,6 +21,8 @@ class RideActionService {
     required String driverName,
     required String driverPhone,
     String? vehicleInfo,
+    double? driverLat,
+    double? driverLng,
   }) async {
     final base = _apiBaseUri;
     if (base == null) return const AcceptRideResult(accepted: false);
@@ -37,6 +39,8 @@ class RideActionService {
         'driverName': driverName,
         'driverPhone': driverPhone,
         if (vehicleInfo != null) 'vehicleInfo': vehicleInfo,
+        if (driverLat != null) 'driverLat': driverLat,
+        if (driverLng != null) 'driverLng': driverLng,
       })));
 
       final response = await request.close().timeout(const Duration(seconds: 12));
@@ -52,10 +56,27 @@ class RideActionService {
           final accepted = status == 'accepted';
           final studentName = (decoded['studentName'] as String?)?.trim();
           final studentPhone = (decoded['studentPhone'] as String?)?.trim();
+
+          double? asDouble(Object? value) {
+            if (value is num) return value.toDouble();
+            return double.tryParse((value ?? '').toString());
+          }
+
+          int? asInt(Object? value) {
+            if (value is int) return value;
+            if (value is num) return value.toInt();
+            return int.tryParse((value ?? '').toString());
+          }
+
           return AcceptRideResult(
             accepted: accepted,
             studentName: studentName == null || studentName.isEmpty ? null : studentName,
             studentPhone: studentPhone == null || studentPhone.isEmpty ? null : studentPhone,
+            driverToPickupMeters: asDouble(decoded['driverToPickupMeters']),
+            pickupToDestinationMeters: asDouble(decoded['pickupToDestinationMeters']),
+            totalMeters: asDouble(decoded['totalMeters']),
+            fareNaira: asInt(decoded['fareNaira']),
+            fareCalculatedAt: asInt(decoded['fareCalculatedAt']),
           );
         }
       } catch (_) {
@@ -126,9 +147,19 @@ class AcceptRideResult {
     required this.accepted,
     this.studentName,
     this.studentPhone,
+    this.driverToPickupMeters,
+    this.pickupToDestinationMeters,
+    this.totalMeters,
+    this.fareNaira,
+    this.fareCalculatedAt,
   });
 
   final bool accepted;
   final String? studentName;
   final String? studentPhone;
+  final double? driverToPickupMeters;
+  final double? pickupToDestinationMeters;
+  final double? totalMeters;
+  final int? fareNaira;
+  final int? fareCalculatedAt;
 }

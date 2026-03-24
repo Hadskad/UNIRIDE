@@ -15,6 +15,11 @@ class RideStatusSnapshot {
     this.driverName,
     this.driverPhone,
     this.vehicleInfo,
+    this.driverToPickupMeters,
+    this.pickupToDestinationMeters,
+    this.totalMeters,
+    this.fareNaira,
+    this.fareCalculatedAt,
   });
 
   final String status;
@@ -24,6 +29,12 @@ class RideStatusSnapshot {
   final String? driverName;
   final String? driverPhone;
   final String? vehicleInfo;
+
+  final double? driverToPickupMeters;
+  final double? pickupToDestinationMeters;
+  final double? totalMeters;
+  final int? fareNaira;
+  final int? fareCalculatedAt;
 }
 
 class RideService {
@@ -122,6 +133,18 @@ class RideService {
           if (status.isEmpty) {
             throw const FormatException('Missing ride status.');
           }
+
+          double? asDouble(Object? value) {
+            if (value is num) return value.toDouble();
+            return double.tryParse((value ?? '').toString());
+          }
+
+          int? asInt(Object? value) {
+            if (value is int) return value;
+            if (value is num) return value.toInt();
+            return int.tryParse((value ?? '').toString());
+          }
+
           return RideStatusSnapshot(
             status: status,
             studentName: (decoded['studentName'] as String?)?.trim(),
@@ -130,6 +153,11 @@ class RideService {
             driverName: (decoded['driverName'] as String?)?.trim(),
             driverPhone: (decoded['driverPhone'] as String?)?.trim(),
             vehicleInfo: (decoded['vehicleInfo'] as String?)?.trim(),
+            driverToPickupMeters: asDouble(decoded['driverToPickupMeters']),
+            pickupToDestinationMeters: asDouble(decoded['pickupToDestinationMeters']),
+            totalMeters: asDouble(decoded['totalMeters']),
+            fareNaira: asInt(decoded['fareNaira']),
+            fareCalculatedAt: asInt(decoded['fareCalculatedAt']),
           );
         }
       } catch (_) {

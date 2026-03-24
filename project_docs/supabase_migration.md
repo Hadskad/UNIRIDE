@@ -61,7 +61,6 @@ Use your existing mobile flows to validate:
 - New ride request notification is sent to nearby *online* drivers (FCM)
 - Driver fetches offers (`GET /available-rides?lat=...&lng=...`) -> sees ride
 - Driver accepts (`POST /accept-ride`) -> student receives acceptance (FCM)
-- Student status refresh (`GET /ride-status/:rideId`) -> shows driver info
+- Student status refresh (`GET /ride-status/:rideId`) -> shows driver info + fare (after acceptance)
 - Pickup points create + list (`POST/GET /pickup-points`)
 - Driver toggles OFFLINE -> `available=false` is sent once and driver stops receiving new request notifications
-

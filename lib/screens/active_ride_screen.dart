@@ -14,6 +14,7 @@ import '../services/driver_location_service.dart';
 import '../services/ride_service.dart';
 import '../services/ride_action_service.dart';
 import '../state/app_controller.dart';
+import '../ui/formatters.dart';
 import '../ui/user_facing_messages.dart';
 
 class ActiveRideScreen extends StatefulWidget {
@@ -23,6 +24,10 @@ class ActiveRideScreen extends StatefulWidget {
     this.studentName,
     this.studentPhone,
     this.pickupDetail,
+    this.fareNaira,
+    this.totalMeters,
+    this.driverToPickupMeters,
+    this.pickupToDestinationMeters,
     this.versionText = 'Uniride',
   });
 
@@ -30,6 +35,10 @@ class ActiveRideScreen extends StatefulWidget {
   final String? studentName;
   final String? studentPhone;
   final String? pickupDetail;
+  final int? fareNaira;
+  final double? totalMeters;
+  final double? driverToPickupMeters;
+  final double? pickupToDestinationMeters;
   final String versionText;
 
   @override
@@ -55,12 +64,20 @@ class _ActiveRideScreenState extends State<ActiveRideScreen> {
 
   String? _studentName;
   String? _studentPhone;
+  int? _fareNaira;
+  double? _totalMeters;
+  double? _driverToPickupMeters;
+  double? _pickupToDestinationMeters;
 
   @override
   void initState() {
     super.initState();
     _studentName = widget.studentName;
     _studentPhone = widget.studentPhone;
+    _fareNaira = widget.fareNaira;
+    _totalMeters = widget.totalMeters;
+    _driverToPickupMeters = widget.driverToPickupMeters;
+    _pickupToDestinationMeters = widget.pickupToDestinationMeters;
 
     WidgetsBinding.instance.addPostFrameCallback((_) {
       unawaited(_refreshStudentDetailsIfNeeded());
@@ -141,6 +158,13 @@ class _ActiveRideScreenState extends State<ActiveRideScreen> {
                         onRefresh: controller.isOnline && !_refreshingDetails
                             ? () => unawaited(_refreshStudentDetails(showError: true))
                             : null,
+                      ),
+                      const SizedBox(height: 10),
+                      _FareCard(
+                        fareNaira: _fareNaira,
+                        totalMeters: _totalMeters,
+                        driverToPickupMeters: _driverToPickupMeters,
+                        pickupToDestinationMeters: _pickupToDestinationMeters,
                       ),
                       const SizedBox(height: 10),
                       _PassengerCard(
@@ -298,6 +322,19 @@ class _ActiveRideScreenState extends State<ActiveRideScreen> {
     }
     if (!mounted) return;
 
+    final nextFare = snapshot.fareNaira;
+    final nextTotal = snapshot.totalMeters;
+    final nextDriverToPickup = snapshot.driverToPickupMeters;
+    final nextPickupToDest = snapshot.pickupToDestinationMeters;
+    if (nextFare != null || nextTotal != null || nextDriverToPickup != null || nextPickupToDest != null) {
+      setState(() {
+        if (nextFare != null) _fareNaira = nextFare;
+        if (nextTotal != null) _totalMeters = nextTotal;
+        if (nextDriverToPickup != null) _driverToPickupMeters = nextDriverToPickup;
+        if (nextPickupToDest != null) _pickupToDestinationMeters = nextPickupToDest;
+      });
+    }
+
     final status = snapshot.status.trim().toLowerCase();
     if (status == _statusCancelled) {
       ScaffoldMessenger.of(context).showSnackBar(
@@ -357,10 +394,18 @@ class _ActiveRideScreenState extends State<ActiveRideScreen> {
 
       final nextName = snapshot.studentName?.trim();
       final nextPhone = snapshot.studentPhone?.trim();
+      final nextFare = snapshot.fareNaira;
+      final nextTotal = snapshot.totalMeters;
+      final nextDriverToPickup = snapshot.driverToPickupMeters;
+      final nextPickupToDest = snapshot.pickupToDestinationMeters;
 
       setState(() {
         if (nextName != null && nextName.isNotEmpty) _studentName = nextName;
         if (nextPhone != null && nextPhone.isNotEmpty) _studentPhone = nextPhone;
+        if (nextFare != null) _fareNaira = nextFare;
+        if (nextTotal != null) _totalMeters = nextTotal;
+        if (nextDriverToPickup != null) _driverToPickupMeters = nextDriverToPickup;
+        if (nextPickupToDest != null) _pickupToDestinationMeters = nextPickupToDest;
       });
     } catch (e) {
       if (!mounted) return;
@@ -606,6 +651,69 @@ class _PassengerCard extends StatelessWidget {
     final first = parts.first.characters.first.toString();
     final last = parts.last.characters.first.toString();
     return (first + last).toUpperCase();
+  }
+}
+
+class _FareCard extends StatelessWidget {
+  const _FareCard({
+    required this.fareNaira,
+    required this.totalMeters,
+    required this.driverToPickupMeters,
+    required this.pickupToDestinationMeters,
+  });
+
+  final int? fareNaira;
+  final double? totalMeters;
+  final double? driverToPickupMeters;
+  final double? pickupToDestinationMeters;
+
+  @override
+  Widget build(BuildContext context) {
+    final base = Theme.of(context);
+
+    final fareText = fareNaira == null ? 'Calculatingâ€¦' : formatNaira(fareNaira!);
+
+    String? breakdown;
+    if (driverToPickupMeters != null && pickupToDestinationMeters != null) {
+      breakdown =
+          'To pickup: ${formatKmFromMeters(driverToPickupMeters!)}  â€¢  Trip: ${formatKmFromMeters(pickupToDestinationMeters!)}';
+    } else if (totalMeters != null) {
+      breakdown = 'Distance: ${formatKmFromMeters(totalMeters!)}';
+    }
+
+    return Card(
+      elevation: 14,
+      shadowColor: Colors.black.withValues(alpha: 0.18),
+      color: Colors.white,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Text(
+              'Fare',
+              style: base.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w900),
+            ),
+            const SizedBox(height: 6),
+            Text(
+              fareText,
+              style: base.textTheme.headlineSmall?.copyWith(fontWeight: FontWeight.w900),
+            ),
+            if (breakdown != null) ...[
+              const SizedBox(height: 6),
+              Text(
+                breakdown,
+                style: base.textTheme.bodyMedium?.copyWith(
+                  color: Colors.black.withValues(alpha: 0.65),
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
   }
 }
 

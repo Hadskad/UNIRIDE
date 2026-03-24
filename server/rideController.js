@@ -115,6 +115,7 @@ function getRideStatus({ rides }) {
     if (!ride) return res.status(404).json({ error: "Ride not found." });
 
     const revealStudent = ride.status !== "waiting";
+    const revealFare = ride.status !== "waiting";
 
     return res.status(200).json({
       rideId: ride.id,
@@ -125,11 +126,16 @@ function getRideStatus({ rides }) {
       driverName: ride.driverName ?? null,
       driverPhone: ride.driverPhone ?? null,
       vehicleInfo: ride.vehicleInfo ?? null,
+      driverToPickupMeters: revealFare ? (ride.driverToPickupMeters ?? null) : null,
+      pickupToDestinationMeters: revealFare ? (ride.pickupToDestinationMeters ?? null) : null,
+      totalMeters: revealFare ? (ride.totalMeters ?? null) : null,
+      fareNaira: revealFare ? (ride.fareNaira ?? null) : null,
+      fareCalculatedAt: revealFare ? (ride.fareCalculatedAt ?? null) : null,
     });
   };
 }
 
-function acceptRide({ rides, logger, notificationService, fcmTokens }) {
+function acceptRide({ rides, driverLocations, logger, notificationService, fcmTokens }) {
   return async (req, res) => {
     const body = req.body ?? {};
     const rideId = asNonEmptyString(body.rideId);
@@ -137,6 +143,8 @@ function acceptRide({ rides, logger, notificationService, fcmTokens }) {
     const driverName = asNonEmptyString(body.driverName);
     const driverPhone = asNonEmptyString(body.driverPhone);
     const vehicleInfo = typeof body.vehicleInfo === "string" ? body.vehicleInfo.trim() : null;
+    const driverLatFromClient = asNumber(body.driverLat);
+    const driverLngFromClient = asNumber(body.driverLng);
 
     if (rideId == null || driverId == null || driverName == null || driverPhone == null) {
       return res
@@ -180,6 +188,50 @@ function acceptRide({ rides, logger, notificationService, fcmTokens }) {
 
     logger?.info?.({ event: "ride_accepted", rideId, driverId });
 
+    // Fare is calculated and locked at acceptance time.
+    let fareDetails = null;
+    try {
+      const driverLoc = await driverLocations?.getByDriverId?.(driverId);
+      const driverLat = asNumber(driverLoc?.lat) ?? driverLatFromClient;
+      const driverLng = asNumber(driverLoc?.lng) ?? driverLngFromClient;
+
+      const pickupToDestinationMeters = haversineMeters(
+        accepted.pickupLat,
+        accepted.pickupLng,
+        accepted.destLat,
+        accepted.destLng
+      );
+      const driverToPickupMeters = haversineMeters(
+        driverLat,
+        driverLng,
+        accepted.pickupLat,
+        accepted.pickupLng
+      );
+
+      const totalMeters = driverToPickupMeters + pickupToDestinationMeters;
+      const fareNaira = calculateFareNaira({ totalMeters });
+
+      fareDetails = {
+        driverToPickupMeters,
+        pickupToDestinationMeters,
+        totalMeters,
+        fareNaira,
+        fareCalculatedAt: now,
+      };
+
+      await rides?.setFareDetails?.({
+        rideId,
+        ...fareDetails,
+      });
+
+      accepted = {
+        ...accepted,
+        ...fareDetails,
+      };
+    } catch (e) {
+      logger?.error?.({ event: "fare_calculation_failed", rideId, driverId, err: String(e) });
+    }
+
     try {
       await notificationService?.notifyStudentRideAccepted?.({
         logger,
@@ -198,8 +250,69 @@ function acceptRide({ rides, logger, notificationService, fcmTokens }) {
       driverName: accepted.driverName,
       driverPhone: accepted.driverPhone,
       vehicleInfo: accepted.vehicleInfo ?? null,
+      driverToPickupMeters: accepted.driverToPickupMeters ?? null,
+      pickupToDestinationMeters: accepted.pickupToDestinationMeters ?? null,
+      totalMeters: accepted.totalMeters ?? null,
+      fareNaira: accepted.fareNaira ?? null,
+      fareCalculatedAt: accepted.fareCalculatedAt ?? null,
     });
   };
+}
+
+function toRadians(deg) {
+  return (deg * Math.PI) / 180.0;
+}
+
+function haversineMeters(lat1, lng1, lat2, lng2) {
+  const aLat1 = asNumber(lat1);
+  const aLng1 = asNumber(lng1);
+  const aLat2 = asNumber(lat2);
+  const aLng2 = asNumber(lng2);
+
+  if (aLat1 == null || aLng1 == null || aLat2 == null || aLng2 == null) {
+    throw new Error("Invalid coordinates for distance calculation.");
+  }
+
+  const R = 6371000; // meters
+  const dLat = toRadians(aLat2 - aLat1);
+  const dLng = toRadians(aLng2 - aLng1);
+  const rLat1 = toRadians(aLat1);
+  const rLat2 = toRadians(aLat2);
+
+  const s1 = Math.sin(dLat / 2);
+  const s2 = Math.sin(dLng / 2);
+
+  const a = s1 * s1 + Math.cos(rLat1) * Math.cos(rLat2) * s2 * s2;
+  const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+  const meters = R * c;
+
+  if (!Number.isFinite(meters) || meters < 0) {
+    throw new Error("Distance calculation failed.");
+  }
+
+  return meters;
+}
+
+function calculateFareNaira({ totalMeters }) {
+  const meters = asNumber(totalMeters);
+  if (meters == null || meters < 0) {
+    throw new Error("Invalid totalMeters for fare calculation.");
+  }
+
+  // Fare formula (given):
+  // base = 600 * (totalKm / 2.5)
+  // adjusted = base * 1.5
+  // rounded to nearest ₦10.
+  const km = meters / 1000.0;
+  const baseFare = 600 * (km / 2.5);
+  const adjustedFare = baseFare * 1.5;
+
+  if (!Number.isFinite(adjustedFare) || adjustedFare < 0) {
+    throw new Error("Fare calculation failed.");
+  }
+
+  const rounded = Math.round(adjustedFare / 10) * 10;
+  return Math.max(0, rounded);
 }
 
 function updateRideStatus({ rides, logger, notificationService, fcmTokens }) {
@@ -324,4 +437,3 @@ module.exports = {
   acceptRide,
   updateRideStatus,
 };
-

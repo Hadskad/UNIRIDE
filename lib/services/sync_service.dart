@@ -208,6 +208,15 @@ class SyncService extends ChangeNotifier {
     final nextStudentName = (studentName == null || studentName.isEmpty) ? current.studentName : studentName;
     final nextStudentPhone = (studentPhone == null || studentPhone.isEmpty) ? current.studentPhone : studentPhone;
 
+    final nextDriverToPickupMeters =
+        revertedToWaiting ? null : (snapshot.driverToPickupMeters ?? current.driverToPickupMeters);
+    final nextPickupToDestinationMeters =
+        revertedToWaiting ? null : (snapshot.pickupToDestinationMeters ?? current.pickupToDestinationMeters);
+    final nextTotalMeters = revertedToWaiting ? null : (snapshot.totalMeters ?? current.totalMeters);
+    final nextFareNaira = revertedToWaiting ? null : (snapshot.fareNaira ?? current.fareNaira);
+    final nextFareCalculatedAtMs =
+        revertedToWaiting ? null : (snapshot.fareCalculatedAt ?? current.fareCalculatedAtMs);
+
     final unchanged = current.status == nextStatus &&
         current.statusSynced == nextStatusSynced &&
         current.studentName == nextStudentName &&
@@ -215,7 +224,12 @@ class SyncService extends ChangeNotifier {
         current.driverId == nextDriverId &&
         current.driverName == nextDriverName &&
         current.driverPhone == nextDriverPhone &&
-        current.vehicleInfo == nextVehicleInfo;
+        current.vehicleInfo == nextVehicleInfo &&
+        current.driverToPickupMeters == nextDriverToPickupMeters &&
+        current.pickupToDestinationMeters == nextPickupToDestinationMeters &&
+        current.totalMeters == nextTotalMeters &&
+        current.fareNaira == nextFareNaira &&
+        current.fareCalculatedAtMs == nextFareCalculatedAtMs;
 
     if (unchanged) return current;
 
@@ -228,6 +242,11 @@ class SyncService extends ChangeNotifier {
       driverName: nextDriverName,
       driverPhone: nextDriverPhone,
       vehicleInfo: nextVehicleInfo,
+      driverToPickupMeters: nextDriverToPickupMeters,
+      pickupToDestinationMeters: nextPickupToDestinationMeters,
+      totalMeters: nextTotalMeters,
+      fareNaira: nextFareNaira,
+      fareCalculatedAtMs: nextFareCalculatedAtMs,
     );
   }
 
@@ -273,7 +292,7 @@ class _RideRequestsDb {
     final dbPath = p.join(dbRoot, 'uniride.db');
     _db = await openDatabase(
       dbPath,
-      version: 3,
+      version: 4,
       onCreate: (db, _) async {
         await db.execute('''
           CREATE TABLE ride_requests (
@@ -293,7 +312,12 @@ class _RideRequestsDb {
             driverId TEXT,
             driverName TEXT,
             driverPhone TEXT,
-            vehicleInfo TEXT
+            vehicleInfo TEXT,
+            driverToPickupMeters REAL,
+            pickupToDestinationMeters REAL,
+            totalMeters REAL,
+            fareNaira INTEGER,
+            fareCalculatedAtMs INTEGER
           )
         ''');
       },
@@ -308,6 +332,13 @@ class _RideRequestsDb {
         if (oldVersion < 3) {
           await db.execute('ALTER TABLE ride_requests ADD COLUMN studentName TEXT');
           await db.execute('ALTER TABLE ride_requests ADD COLUMN studentPhone TEXT');
+        }
+        if (oldVersion < 4) {
+          await db.execute('ALTER TABLE ride_requests ADD COLUMN driverToPickupMeters REAL');
+          await db.execute('ALTER TABLE ride_requests ADD COLUMN pickupToDestinationMeters REAL');
+          await db.execute('ALTER TABLE ride_requests ADD COLUMN totalMeters REAL');
+          await db.execute('ALTER TABLE ride_requests ADD COLUMN fareNaira INTEGER');
+          await db.execute('ALTER TABLE ride_requests ADD COLUMN fareCalculatedAtMs INTEGER');
         }
       },
     );
@@ -400,6 +431,11 @@ class _RideRequestsDb {
         'driverName': r.driverName,
         'driverPhone': r.driverPhone,
         'vehicleInfo': r.vehicleInfo,
+        'driverToPickupMeters': r.driverToPickupMeters,
+        'pickupToDestinationMeters': r.pickupToDestinationMeters,
+        'totalMeters': r.totalMeters,
+        'fareNaira': r.fareNaira,
+        'fareCalculatedAtMs': r.fareCalculatedAtMs,
       };
 
   RideRequest _fromRow(Map<String, Object?> row) {
@@ -421,6 +457,11 @@ class _RideRequestsDb {
       driverName: (row['driverName'] as String?)?.trim(),
       driverPhone: (row['driverPhone'] as String?)?.trim(),
       vehicleInfo: (row['vehicleInfo'] as String?)?.trim(),
+      driverToPickupMeters: (row['driverToPickupMeters'] as num?)?.toDouble(),
+      pickupToDestinationMeters: (row['pickupToDestinationMeters'] as num?)?.toDouble(),
+      totalMeters: (row['totalMeters'] as num?)?.toDouble(),
+      fareNaira: (row['fareNaira'] as num?)?.toInt(),
+      fareCalculatedAtMs: (row['fareCalculatedAtMs'] as num?)?.toInt(),
     );
   }
 }

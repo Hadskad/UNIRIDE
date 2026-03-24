@@ -25,6 +25,11 @@ function createDb() {
       driverName TEXT,
       driverPhone TEXT,
       vehicleInfo TEXT,
+      driverToPickupMeters REAL,
+      pickupToDestinationMeters REAL,
+      totalMeters REAL,
+      fareNaira INTEGER,
+      fareCalculatedAt INTEGER,
       createdAt INTEGER NOT NULL,
       updatedAt INTEGER NOT NULL
     );
@@ -64,6 +69,21 @@ function createDb() {
     CREATE INDEX IF NOT EXISTS driver_locations_updatedAt_idx ON driver_locations(updatedAt);
     CREATE INDEX IF NOT EXISTS driver_locations_available_idx ON driver_locations(available);
   `);
+
+  // Forward-only migrations for existing SQLite databases.
+  const alterIfMissing = (sql) => {
+    try {
+      db.exec(sql);
+    } catch (_) {
+      // Ignore if the column already exists.
+    }
+  };
+
+  alterIfMissing("ALTER TABLE rides ADD COLUMN driverToPickupMeters REAL;");
+  alterIfMissing("ALTER TABLE rides ADD COLUMN pickupToDestinationMeters REAL;");
+  alterIfMissing("ALTER TABLE rides ADD COLUMN totalMeters REAL;");
+  alterIfMissing("ALTER TABLE rides ADD COLUMN fareNaira INTEGER;");
+  alterIfMissing("ALTER TABLE rides ADD COLUMN fareCalculatedAt INTEGER;");
 
   return db;
 }
@@ -105,6 +125,16 @@ function createSqliteStores({ logger } = {}) {
     WHERE id = ? AND status = 'waiting'
   `);
   const ridesUpdateStatus = db.prepare("UPDATE rides SET status = ?, updatedAt = ? WHERE id = ?");
+  const ridesSetFareDetails = db.prepare(`
+    UPDATE rides
+    SET driverToPickupMeters = ?,
+        pickupToDestinationMeters = ?,
+        totalMeters = ?,
+        fareNaira = ?,
+        fareCalculatedAt = ?,
+        updatedAt = ?
+    WHERE id = ?
+  `);
   const ridesRevertToWaiting = db.prepare(`
     UPDATE rides
     SET status = 'waiting',
@@ -112,6 +142,11 @@ function createSqliteStores({ logger } = {}) {
         driverName = NULL,
         driverPhone = NULL,
         vehicleInfo = NULL,
+        driverToPickupMeters = NULL,
+        pickupToDestinationMeters = NULL,
+        totalMeters = NULL,
+        fareNaira = NULL,
+        fareCalculatedAt = NULL,
         updatedAt = ?
     WHERE id = ? AND status = 'accepted' AND driverId = ?
   `);
@@ -165,6 +200,12 @@ function createSqliteStores({ logger } = {}) {
       AND lng BETWEEN ? AND ?
     LIMIT ?
   `);
+  const driverById = db.prepare(`
+    SELECT driverId, lat, lng, updatedAt
+    FROM driver_locations
+    WHERE driverId = ?
+    LIMIT 1
+  `);
 
   const rides = {
     async insertRide(ride) {
@@ -198,6 +239,26 @@ function createSqliteStores({ logger } = {}) {
     },
     async updateRideStatus({ rideId, status, updatedAt }) {
       ridesUpdateStatus.run(status, updatedAt, rideId);
+      return true;
+    },
+    async setFareDetails({
+      rideId,
+      driverToPickupMeters,
+      pickupToDestinationMeters,
+      totalMeters,
+      fareNaira,
+      fareCalculatedAt,
+    }) {
+      const now = Date.now();
+      ridesSetFareDetails.run(
+        driverToPickupMeters,
+        pickupToDestinationMeters,
+        totalMeters,
+        fareNaira,
+        fareCalculatedAt,
+        now,
+        rideId
+      );
       return true;
     },
     async revertAcceptedToWaiting({ rideId, driverId, updatedAt }) {
@@ -236,6 +297,10 @@ function createSqliteStores({ logger } = {}) {
       driverUpsert.run(driverId, lat, lng, updatedAt, available ? 1 : 0);
       return true;
     },
+    async getByDriverId(driverId) {
+      if (!driverId) return null;
+      return driverById.get(driverId) ?? null;
+    },
     async listAvailableSinceInBounds({ sinceMs, minLat, maxLat, minLng, maxLng, limit }) {
       return driversSinceInBounds.all(
         sinceMs,
@@ -266,4 +331,3 @@ function createSqliteStores({ logger } = {}) {
 module.exports = {
   createSqliteStores,
 };
-

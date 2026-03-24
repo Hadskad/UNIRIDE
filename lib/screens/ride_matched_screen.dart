@@ -7,6 +7,7 @@ import 'package:url_launcher/url_launcher.dart';
 import '../app/uniride_theme.dart';
 import '../models/ride_request.dart';
 import '../services/sync_service.dart';
+import '../ui/formatters.dart';
 import 'waiting_for_driver_screen.dart';
 
 class RideMatchedScreen extends StatefulWidget {
@@ -65,6 +66,10 @@ class _RideMatchedScreenState extends State<RideMatchedScreen> {
     final riderName = (request.driverName?.trim().isNotEmpty ?? false) ? request.driverName!.trim() : 'Not available';
     final riderPhone = (request.driverPhone?.trim().isNotEmpty ?? false) ? request.driverPhone!.trim() : '';
     final vehicleInfo = request.vehicleInfo?.trim();
+    final fareNaira = request.fareNaira;
+    final totalMeters = request.totalMeters;
+    final driverToPickupMeters = request.driverToPickupMeters;
+    final pickupToDestinationMeters = request.pickupToDestinationMeters;
 
     final canCancel =
         request.status != RideRequest.statusCompleted && request.status != RideRequest.statusCancelled;
@@ -87,6 +92,10 @@ class _RideMatchedScreenState extends State<RideMatchedScreen> {
       pickupName: request.pickupName,
       rideStatusText: 'Rider is on the way',
       vehicleInfo: vehicleInfo,
+      fareNaira: fareNaira,
+      totalMeters: totalMeters,
+      driverToPickupMeters: driverToPickupMeters,
+      pickupToDestinationMeters: pickupToDestinationMeters,
       calling: _calling,
       versionText: widget.versionText,
       canCancel: canCancel,
@@ -212,6 +221,10 @@ class _RideMatchedView extends StatelessWidget {
     required this.versionText,
     required this.calling,
     required this.canCancel,
+    required this.fareNaira,
+    required this.totalMeters,
+    required this.driverToPickupMeters,
+    required this.pickupToDestinationMeters,
     this.vehicleInfo,
     this.onCallRider,
     this.onCancelRide,
@@ -224,6 +237,10 @@ class _RideMatchedView extends StatelessWidget {
   final String versionText;
   final bool calling;
   final bool canCancel;
+  final int? fareNaira;
+  final double? totalMeters;
+  final double? driverToPickupMeters;
+  final double? pickupToDestinationMeters;
   final String? vehicleInfo;
   final VoidCallback? onCallRider;
   final VoidCallback? onCancelRide;
@@ -293,7 +310,14 @@ class _RideMatchedView extends StatelessWidget {
                       ),
                       const SizedBox(height: 26),
                       _PickupCard(pickupName: pickupName),
-                      const SizedBox(height: 22),
+                      const SizedBox(height: 16),
+                      _FareCard(
+                        fareNaira: fareNaira,
+                        totalMeters: totalMeters,
+                        driverToPickupMeters: driverToPickupMeters,
+                        pickupToDestinationMeters: pickupToDestinationMeters,
+                      ),
+                      const SizedBox(height: 18),
                       _RiderCard(
                         riderName: riderName,
                         riderPhone: riderPhone,
@@ -311,6 +335,68 @@ class _RideMatchedView extends StatelessWidget {
             ),
           ),
         ],
+      ),
+    );
+  }
+}
+
+class _FareCard extends StatelessWidget {
+  const _FareCard({
+    required this.fareNaira,
+    required this.totalMeters,
+    required this.driverToPickupMeters,
+    required this.pickupToDestinationMeters,
+  });
+
+  final int? fareNaira;
+  final double? totalMeters;
+  final double? driverToPickupMeters;
+  final double? pickupToDestinationMeters;
+
+  @override
+  Widget build(BuildContext context) {
+    final base = Theme.of(context);
+    final fareText = fareNaira == null ? 'Calculatingâ€¦' : formatNaira(fareNaira!);
+
+    String? breakdown;
+    if (driverToPickupMeters != null && pickupToDestinationMeters != null) {
+      breakdown =
+          'To pickup: ${formatKmFromMeters(driverToPickupMeters!)}  â€¢  Trip: ${formatKmFromMeters(pickupToDestinationMeters!)}';
+    } else if (totalMeters != null) {
+      breakdown = 'Distance: ${formatKmFromMeters(totalMeters!)}';
+    }
+
+    return Card(
+      elevation: 14,
+      shadowColor: Colors.black.withValues(alpha: 0.18),
+      color: Colors.white,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(16, 14, 16, 14),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Text(
+              'Fare',
+              style: base.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w900),
+            ),
+            const SizedBox(height: 6),
+            Text(
+              fareText,
+              style: base.textTheme.headlineSmall?.copyWith(fontWeight: FontWeight.w900),
+            ),
+            if (breakdown != null) ...[
+              const SizedBox(height: 6),
+              Text(
+                breakdown,
+                style: base.textTheme.bodyMedium?.copyWith(
+                  color: Colors.black.withValues(alpha: 0.65),
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+            ],
+          ],
+        ),
       ),
     );
   }

@@ -303,12 +303,15 @@ class _DriverRequestsListState extends State<DriverRequestsList> {
     }
 
     setState(() => _acceptingRideId = rideId);
+    final driverLoc = context.read<DriverLocationService>().location;
     final result = await context.read<RideActionService>().acceptRide(
           rideId: rideId,
           driverId: driverId,
           driverName: profile.name,
           driverPhone: profile.phone,
           vehicleInfo: plateNumber,
+          driverLat: driverLoc?.lat,
+          driverLng: driverLoc?.lng,
         );
     if (!mounted) return;
     setState(() => _acceptingRideId = null);
@@ -331,6 +334,10 @@ class _DriverRequestsListState extends State<DriverRequestsList> {
           offer: offer,
           studentName: result.studentName,
           studentPhone: result.studentPhone,
+          fareNaira: result.fareNaira,
+          totalMeters: result.totalMeters,
+          driverToPickupMeters: result.driverToPickupMeters,
+          pickupToDestinationMeters: result.pickupToDestinationMeters,
         ),
       ),
     );

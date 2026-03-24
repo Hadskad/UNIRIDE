@@ -123,6 +123,7 @@ class _UnirideBootstrapState extends State<UnirideBootstrap> {
         if (!snapshot.hasData) {
           return MaterialApp(
             title: 'Uniride',
+            debugShowCheckedModeBanner: false,
             theme: UnirideTheme.light(),
             home: UnirideSplashScreen(
               progressListenable: _progress,
@@ -152,6 +153,7 @@ class _UnirideBootstrapState extends State<UnirideBootstrap> {
           ],
           child: MaterialApp(
             title: 'Uniride',
+            debugShowCheckedModeBanner: false,
             theme: UnirideTheme.light(),
             navigatorKey: _navigatorKey,
             home: UnirideRoot(navigatorKey: _navigatorKey),

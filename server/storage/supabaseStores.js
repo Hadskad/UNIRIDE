@@ -58,6 +58,11 @@ function rideToDb(ride) {
     driver_name: ride.driverName ?? null,
     driver_phone: ride.driverPhone ?? null,
     vehicle_info: ride.vehicleInfo ?? null,
+    driver_to_pickup_meters: ride.driverToPickupMeters ?? null,
+    pickup_to_destination_meters: ride.pickupToDestinationMeters ?? null,
+    total_meters: ride.totalMeters ?? null,
+    fare_naira: ride.fareNaira ?? null,
+    fare_calculated_at: ride.fareCalculatedAt ?? null,
     created_at: ride.createdAt,
     updated_at: ride.updatedAt,
   };
@@ -81,6 +86,11 @@ function rideFromDb(row) {
     driverName: row.driver_name ?? null,
     driverPhone: row.driver_phone ?? null,
     vehicleInfo: row.vehicle_info ?? null,
+    driverToPickupMeters: row.driver_to_pickup_meters ?? null,
+    pickupToDestinationMeters: row.pickup_to_destination_meters ?? null,
+    totalMeters: row.total_meters ?? null,
+    fareNaira: row.fare_naira ?? null,
+    fareCalculatedAt: row.fare_calculated_at ?? null,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
@@ -189,6 +199,29 @@ async function createSupabaseStores({ supabaseUrl, serviceKey, logger } = {}) {
       if (error) throw error;
       return true;
     },
+    async setFareDetails({
+      rideId,
+      driverToPickupMeters,
+      pickupToDestinationMeters,
+      totalMeters,
+      fareNaira,
+      fareCalculatedAt,
+    }) {
+      const now = Date.now();
+      const { error } = await supabase
+        .from("rides")
+        .update({
+          driver_to_pickup_meters: driverToPickupMeters ?? null,
+          pickup_to_destination_meters: pickupToDestinationMeters ?? null,
+          total_meters: totalMeters ?? null,
+          fare_naira: fareNaira ?? null,
+          fare_calculated_at: fareCalculatedAt ?? null,
+          updated_at: now,
+        })
+        .eq("id", rideId);
+      if (error) throw error;
+      return true;
+    },
     async revertAcceptedToWaiting({ rideId, driverId, updatedAt }) {
       const { data, error } = await supabase
         .from("rides")
@@ -198,6 +231,11 @@ async function createSupabaseStores({ supabaseUrl, serviceKey, logger } = {}) {
           driver_name: null,
           driver_phone: null,
           vehicle_info: null,
+          driver_to_pickup_meters: null,
+          pickup_to_destination_meters: null,
+          total_meters: null,
+          fare_naira: null,
+          fare_calculated_at: null,
           updated_at: updatedAt,
         })
         .eq("id", rideId)
@@ -273,6 +311,18 @@ async function createSupabaseStores({ supabaseUrl, serviceKey, logger } = {}) {
         );
       if (error) throw error;
       return true;
+    },
+    async getByDriverId(driverId) {
+      const id = (driverId ?? "").toString().trim();
+      if (!id) return null;
+
+      const { data, error } = await supabase
+        .from("driver_locations")
+        .select("driver_id,lat,lng,updated_at")
+        .eq("driver_id", id)
+        .maybeSingle();
+      if (error) throw error;
+      return driverLocationFromDb(data);
     },
     async listAvailableSinceInBounds({ sinceMs, minLat, maxLat, minLng, maxLng, limit }) {
       const safeSince = typeof sinceMs === "number" && Number.isFinite(sinceMs) ? sinceMs : 0;

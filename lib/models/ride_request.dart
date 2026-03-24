@@ -19,6 +19,11 @@ class RideRequest {
     this.driverName,
     this.driverPhone,
     this.vehicleInfo,
+    this.driverToPickupMeters,
+    this.pickupToDestinationMeters,
+    this.totalMeters,
+    this.fareNaira,
+    this.fareCalculatedAtMs,
   });
 
   static const String statusWaiting = 'waiting';
@@ -49,6 +54,12 @@ class RideRequest {
   final String? driverPhone;
   final String? vehicleInfo;
 
+  final double? driverToPickupMeters;
+  final double? pickupToDestinationMeters;
+  final double? totalMeters;
+  final int? fareNaira;
+  final int? fareCalculatedAtMs;
+
   RideRequest copyWith({
     String? id,
     double? pickupLat,
@@ -67,6 +78,11 @@ class RideRequest {
     String? driverName,
     String? driverPhone,
     String? vehicleInfo,
+    double? driverToPickupMeters,
+    double? pickupToDestinationMeters,
+    double? totalMeters,
+    int? fareNaira,
+    int? fareCalculatedAtMs,
   }) {
     return RideRequest(
       id: id ?? this.id,
@@ -86,6 +102,11 @@ class RideRequest {
       driverName: driverName ?? this.driverName,
       driverPhone: driverPhone ?? this.driverPhone,
       vehicleInfo: vehicleInfo ?? this.vehicleInfo,
+      driverToPickupMeters: driverToPickupMeters ?? this.driverToPickupMeters,
+      pickupToDestinationMeters: pickupToDestinationMeters ?? this.pickupToDestinationMeters,
+      totalMeters: totalMeters ?? this.totalMeters,
+      fareNaira: fareNaira ?? this.fareNaira,
+      fareCalculatedAtMs: fareCalculatedAtMs ?? this.fareCalculatedAtMs,
     );
   }
 
@@ -107,6 +128,11 @@ class RideRequest {
         'driverName': driverName,
         'driverPhone': driverPhone,
         'vehicleInfo': vehicleInfo,
+        'driverToPickupMeters': driverToPickupMeters,
+        'pickupToDestinationMeters': pickupToDestinationMeters,
+        'totalMeters': totalMeters,
+        'fareNaira': fareNaira,
+        'fareCalculatedAtMs': fareCalculatedAtMs,
       };
 
   factory RideRequest.fromJson(Map<String, dynamic> json) {
@@ -154,6 +180,12 @@ class RideRequest {
     final driverPhone = (json['driverPhone'] as String?)?.trim();
     final vehicleInfo = (json['vehicleInfo'] as String?)?.trim();
 
+    final driverToPickupMeters = (json['driverToPickupMeters'] as num?)?.toDouble();
+    final pickupToDestinationMeters = (json['pickupToDestinationMeters'] as num?)?.toDouble();
+    final totalMeters = (json['totalMeters'] as num?)?.toDouble();
+    final fareNaira = (json['fareNaira'] as num?)?.toInt();
+    final fareCalculatedAtMs = (json['fareCalculatedAtMs'] as num?)?.toInt();
+
     return RideRequest(
       id: (json['id'] ?? '').toString(),
       pickupLat: pickupLat,
@@ -172,6 +204,11 @@ class RideRequest {
       driverName: driverName == null || driverName.isEmpty ? null : driverName,
       driverPhone: driverPhone == null || driverPhone.isEmpty ? null : driverPhone,
       vehicleInfo: vehicleInfo == null || vehicleInfo.isEmpty ? null : vehicleInfo,
+      driverToPickupMeters: driverToPickupMeters,
+      pickupToDestinationMeters: pickupToDestinationMeters,
+      totalMeters: totalMeters,
+      fareNaira: fareNaira,
+      fareCalculatedAtMs: fareCalculatedAtMs,
     );
   }
 }

@@ -1,10 +1,8 @@
 import 'package:flutter/material.dart';
-import 'package:provider/provider.dart';
 
-import '../auth/auth_service.dart';
 import '../../app/uniride_theme.dart';
-import '../../state/app_controller.dart';
 import '../../screens/request_ride_screen.dart';
+import '../settings/settings_screen.dart';
 
 class StudentHome extends StatelessWidget {
   const StudentHome({super.key});
@@ -21,14 +19,11 @@ class StudentHome extends StatelessWidget {
         ),
         actions: [
           IconButton(
-            tooltip: 'Sign out',
-            onPressed: () async {
-              final controller = context.read<AppController>();
-              final auth = context.read<AuthService?>();
-              await controller.reset();
-              await auth?.signOut();
-            },
-            icon: const Icon(Icons.logout),
+            tooltip: 'Settings',
+            onPressed: () => Navigator.of(context).push(
+              MaterialPageRoute(builder: (_) => const SettingsScreen()),
+            ),
+            icon: const Icon(Icons.settings),
           ),
         ],
       ),

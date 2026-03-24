@@ -25,6 +25,11 @@ create table if not exists public.rides (
   driver_name text,
   driver_phone text,
   vehicle_info text,
+  driver_to_pickup_meters double precision,
+  pickup_to_destination_meters double precision,
+  total_meters double precision,
+  fare_naira bigint,
+  fare_calculated_at bigint,
   created_at bigint not null,
   updated_at bigint not null
 );
