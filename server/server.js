@@ -2,6 +2,7 @@ const express = require("express");
 const { rateLimit } = require("express-rate-limit");
 
 const rideController = require("./rideController");
+const billingController = require("./billingController");
 const driverController = require("./driverController");
 const pickupController = require("./pickupController");
 const fcmTokenController = require("./fcmTokenController");
@@ -9,13 +10,29 @@ const verifyToken = require("./authMiddleware");
 const logger = require("./logger");
 const notificationService = require("./notificationService");
 const { createStores } = require("./storage");
+const { createFlutterwaveClient } = require("./flutterwaveClient");
 
 async function main() {
   const { mode, stores } = await createStores({ logger });
+  const flutterwave =
+    (process.env.FLW_SECRET_KEY ?? "").toString().trim().length > 0
+      ? createFlutterwaveClient({
+          secretKey: process.env.FLW_SECRET_KEY,
+          logger,
+        })
+      : null;
 
   const app = express();
+  app.set("trust proxy", true);
 
-  app.use(express.json({ limit: "256kb" }));
+  app.use(
+    express.json({
+      limit: "256kb",
+      verify: (req, _res, buf) => {
+        req.rawBody = buf.toString("utf8");
+      },
+    })
+  );
 
   const limiter = rateLimit({
     windowMs: 60 * 1000,
@@ -52,8 +69,31 @@ async function main() {
     res.status(200).json({ status: "ok", storage: mode });
   });
 
+  app.post(
+    "/billing/flutterwave-webhook",
+    billingController.handleFlutterwaveWebhook({
+      subscriptions: stores.subscriptions,
+      billingEvents: stores.billingEvents,
+      entitlements: stores.entitlements,
+      flutterwave,
+      logger,
+    })
+  );
+  app.get(
+    "/billing/flutterwave-return",
+    billingController.handleFlutterwaveReturn({
+      entitlements: stores.entitlements,
+    })
+  );
+
   app.use((req, res, next) => {
-    if (req.path === "/health") return next();
+    if (
+      req.path === "/health" ||
+      req.path === "/billing/flutterwave-webhook" ||
+      req.path === "/billing/flutterwave-return"
+    ) {
+      return next();
+    }
     return verifyToken(req, res, next);
   });
 
@@ -66,10 +106,36 @@ async function main() {
     "/ride-requests",
     rideController.createRideRequest({
       rides: stores.rides,
+      entitlements: stores.entitlements,
+      subscriptions: stores.subscriptions,
       logger,
       notificationService,
       driverLocations: stores.driverLocations,
       fcmTokens: stores.fcmTokens,
+    })
+  );
+  app.get(
+    "/ride-entitlement",
+    rideController.getRideEntitlement({
+      rides: stores.rides,
+      entitlements: stores.entitlements,
+      subscriptions: stores.subscriptions,
+    })
+  );
+  app.post(
+    "/billing/subscribe-session",
+    billingController.createSubscribeSession({
+      subscriptions: stores.subscriptions,
+      entitlements: stores.entitlements,
+      flutterwave,
+      logger,
+    })
+  );
+  app.get(
+    "/billing/status",
+    billingController.getBillingStatus({
+      subscriptions: stores.subscriptions,
+      entitlements: stores.entitlements,
     })
   );
   app.get("/ride-status/:rideId", rideController.getRideStatus({ rides: stores.rides }));

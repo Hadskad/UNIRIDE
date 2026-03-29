@@ -59,6 +59,7 @@ class SyncService extends ChangeNotifier {
     required MapLocation destination,
     String? studentName,
     String? studentPhone,
+    String? scheduledTimeLabel,
   }) async {
     final now = DateTime.now();
     final trimmedName = studentName?.trim();
@@ -77,6 +78,7 @@ class SyncService extends ChangeNotifier {
       statusSynced: true,
       studentName: trimmedName == null || trimmedName.isEmpty ? null : trimmedName,
       studentPhone: trimmedPhone == null || trimmedPhone.isEmpty ? null : trimmedPhone,
+      scheduledTimeLabel: scheduledTimeLabel?.trim().isEmpty ?? true ? null : scheduledTimeLabel?.trim(),
     );
 
     await _db.upsert(request);
@@ -124,6 +126,16 @@ class SyncService extends ChangeNotifier {
         if (r.status == RideRequest.statusCancelled) continue;
         try {
           await _rideService.createRideRequest(r);
+        } on RideServiceException catch (e) {
+          if (e.isFreeRideLimitReached) {
+            await _db.deleteById(r.id);
+            _cache.remove(r.id);
+            _setSyncMessage(e.message);
+            changed = true;
+            continue;
+          }
+          _setSyncMessage(e.message);
+          continue;
         } catch (e) {
           _setSyncMessage(UserFacingMessages.forNetworkException(e));
           continue;
@@ -189,6 +201,7 @@ class SyncService extends ChangeNotifier {
     final driverName = snapshot.driverName?.trim();
     final driverPhone = snapshot.driverPhone?.trim();
     final vehicleInfo = snapshot.vehicleInfo?.trim();
+    final scheduledTimeLabel = snapshot.scheduledTimeLabel?.trim();
 
     final shouldUpdateStatus = current.statusSynced || current.status == snapshot.status;
 
@@ -207,6 +220,8 @@ class SyncService extends ChangeNotifier {
 
     final nextStudentName = (studentName == null || studentName.isEmpty) ? current.studentName : studentName;
     final nextStudentPhone = (studentPhone == null || studentPhone.isEmpty) ? current.studentPhone : studentPhone;
+    final nextScheduledTimeLabel =
+        (scheduledTimeLabel == null || scheduledTimeLabel.isEmpty) ? current.scheduledTimeLabel : scheduledTimeLabel;
 
     final nextDriverToPickupMeters =
         revertedToWaiting ? null : (snapshot.driverToPickupMeters ?? current.driverToPickupMeters);
@@ -221,6 +236,7 @@ class SyncService extends ChangeNotifier {
         current.statusSynced == nextStatusSynced &&
         current.studentName == nextStudentName &&
         current.studentPhone == nextStudentPhone &&
+        current.scheduledTimeLabel == nextScheduledTimeLabel &&
         current.driverId == nextDriverId &&
         current.driverName == nextDriverName &&
         current.driverPhone == nextDriverPhone &&
@@ -238,6 +254,7 @@ class SyncService extends ChangeNotifier {
       statusSynced: shouldUpdateStatus ? true : current.statusSynced,
       studentName: nextStudentName,
       studentPhone: nextStudentPhone,
+      scheduledTimeLabel: nextScheduledTimeLabel,
       driverId: nextDriverId,
       driverName: nextDriverName,
       driverPhone: nextDriverPhone,
@@ -292,7 +309,7 @@ class _RideRequestsDb {
     final dbPath = p.join(dbRoot, 'uniride.db');
     _db = await openDatabase(
       dbPath,
-      version: 4,
+      version: 5,
       onCreate: (db, _) async {
         await db.execute('''
           CREATE TABLE ride_requests (
@@ -313,6 +330,7 @@ class _RideRequestsDb {
             driverName TEXT,
             driverPhone TEXT,
             vehicleInfo TEXT,
+            scheduledTimeLabel TEXT,
             driverToPickupMeters REAL,
             pickupToDestinationMeters REAL,
             totalMeters REAL,
@@ -339,6 +357,9 @@ class _RideRequestsDb {
           await db.execute('ALTER TABLE ride_requests ADD COLUMN totalMeters REAL');
           await db.execute('ALTER TABLE ride_requests ADD COLUMN fareNaira INTEGER');
           await db.execute('ALTER TABLE ride_requests ADD COLUMN fareCalculatedAtMs INTEGER');
+        }
+        if (oldVersion < 5) {
+          await db.execute('ALTER TABLE ride_requests ADD COLUMN scheduledTimeLabel TEXT');
         }
       },
     );
@@ -369,6 +390,15 @@ class _RideRequestsDb {
     );
     if (rows.isEmpty) return null;
     return _fromRow(rows.first);
+  }
+
+  Future<void> deleteById(String id) async {
+    final db = _requireDb();
+    await db.delete(
+      'ride_requests',
+      where: 'id = ?',
+      whereArgs: [id],
+    );
   }
 
   Future<List<RideRequest>> unsynced() async {
@@ -431,6 +461,7 @@ class _RideRequestsDb {
         'driverName': r.driverName,
         'driverPhone': r.driverPhone,
         'vehicleInfo': r.vehicleInfo,
+        'scheduledTimeLabel': r.scheduledTimeLabel,
         'driverToPickupMeters': r.driverToPickupMeters,
         'pickupToDestinationMeters': r.pickupToDestinationMeters,
         'totalMeters': r.totalMeters,
@@ -457,6 +488,7 @@ class _RideRequestsDb {
       driverName: (row['driverName'] as String?)?.trim(),
       driverPhone: (row['driverPhone'] as String?)?.trim(),
       vehicleInfo: (row['vehicleInfo'] as String?)?.trim(),
+      scheduledTimeLabel: (row['scheduledTimeLabel'] as String?)?.trim(),
       driverToPickupMeters: (row['driverToPickupMeters'] as num?)?.toDouble(),
       pickupToDestinationMeters: (row['pickupToDestinationMeters'] as num?)?.toDouble(),
       totalMeters: (row['totalMeters'] as num?)?.toDouble(),

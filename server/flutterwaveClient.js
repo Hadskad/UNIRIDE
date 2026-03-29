@@ -1,0 +1,182 @@
+const https = require("https");
+const { URL } = require("url");
+
+function asNonEmptyString(value) {
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  return trimmed.length === 0 ? null : trimmed;
+}
+
+function asNumber(value) {
+  if (typeof value === "number" && Number.isFinite(value)) return value;
+  const parsed = Number(value);
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
+function requestJson({ method, url, headers, body }) {
+  return new Promise((resolve, reject) => {
+    const parsed = new URL(url);
+    const payload = body == null ? null : JSON.stringify(body);
+    const request = https.request(
+      {
+        protocol: parsed.protocol,
+        hostname: parsed.hostname,
+        port: parsed.port || undefined,
+        path: `${parsed.pathname}${parsed.search}`,
+        method,
+        headers: {
+          Accept: "application/json",
+          ...(payload == null
+            ? {}
+            : {
+                "Content-Type": "application/json",
+                "Content-Length": Buffer.byteLength(payload),
+              }),
+          ...(headers ?? {}),
+        },
+      },
+      (response) => {
+        const chunks = [];
+        response.on("data", (chunk) => chunks.push(Buffer.from(chunk)));
+        response.on("end", () => {
+          const text = Buffer.concat(chunks).toString("utf8");
+          let parsedBody = null;
+          if (text.trim().length > 0) {
+            try {
+              parsedBody = JSON.parse(text);
+            } catch (_) {
+              parsedBody = null;
+            }
+          }
+
+          if ((response.statusCode ?? 500) >= 400) {
+            const message =
+              parsedBody?.message ||
+              parsedBody?.error ||
+              `Flutterwave request failed with ${response.statusCode}.`;
+            const error = new Error(message);
+            error.statusCode = response.statusCode;
+            error.responseBody = parsedBody;
+            return reject(error);
+          }
+
+          return resolve({
+            statusCode: response.statusCode ?? 200,
+            body: parsedBody,
+          });
+        });
+      }
+    );
+
+    request.on("error", reject);
+    request.setTimeout(15000, () => request.destroy(new Error("Flutterwave request timed out.")));
+    if (payload != null) request.write(payload);
+    request.end();
+  });
+}
+
+function createFlutterwaveClient({
+  secretKey,
+  logger,
+  apiBaseUrl = "https://api.flutterwave.com/v3",
+} = {}) {
+  const key = asNonEmptyString(secretKey);
+  if (key == null) {
+    throw new Error("Missing Flutterwave secret key.");
+  }
+
+  async function initializeSubscriptionPayment({
+    txRef,
+    amountNaira,
+    billingEmail,
+    paymentPlanId,
+    redirectUrl,
+    customerName,
+    customerPhone,
+    meta,
+  }) {
+    const url = `${apiBaseUrl}/payments`;
+    const response = await requestJson({
+      method: "POST",
+      url,
+      headers: {
+        Authorization: `Bearer ${key}`,
+      },
+      body: {
+        tx_ref: txRef,
+        amount: amountNaira,
+        currency: "NGN",
+        redirect_url: redirectUrl,
+        payment_plan: paymentPlanId,
+        customer: {
+          email: billingEmail,
+          name: customerName,
+          phone_number: customerPhone ?? undefined,
+        },
+        customizations: {
+          title: "Uniride Pro",
+          description: "Monthly Uniride Pro subscription",
+        },
+        meta: meta ?? undefined,
+      },
+    });
+
+    const checkoutUrl = asNonEmptyString(response.body?.data?.link);
+    if (checkoutUrl == null) {
+      throw new Error("Flutterwave did not return a checkout link.");
+    }
+
+    return {
+      checkoutUrl,
+      raw: response.body,
+    };
+  }
+
+  async function verifyTransactionById(transactionId) {
+    const id = asNumber(transactionId);
+    if (id == null || id <= 0) {
+      throw new Error("Invalid Flutterwave transaction id.");
+    }
+
+    const response = await requestJson({
+      method: "GET",
+      url: `${apiBaseUrl}/transactions/${id}/verify`,
+      headers: {
+        Authorization: `Bearer ${key}`,
+      },
+    });
+
+    return response.body?.data ?? null;
+  }
+
+  async function verifyTransactionByReference(txRef) {
+    const reference = asNonEmptyString(txRef);
+    if (reference == null) {
+      throw new Error("Invalid Flutterwave tx_ref.");
+    }
+
+    const response = await requestJson({
+      method: "GET",
+      url: `${apiBaseUrl}/transactions/verify_by_reference?tx_ref=${encodeURIComponent(reference)}`,
+      headers: {
+        Authorization: `Bearer ${key}`,
+      },
+    });
+
+    return response.body?.data ?? null;
+  }
+
+  logger?.info?.({ event: "flutterwave_client_ready" });
+
+  return {
+    initializeSubscriptionPayment,
+    verifyTransactionById,
+    verifyTransactionByReference,
+  };
+}
+
+module.exports = {
+  createFlutterwaveClient,
+  asNonEmptyString,
+  asNumber,
+};

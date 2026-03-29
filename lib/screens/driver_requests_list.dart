@@ -71,7 +71,7 @@ class _DriverRequestsListState extends State<DriverRequestsList> {
     final location = locationService.location;
     if (location == null) {
       if (mounted) {
-        final raw = locationService.error ?? 'Getting GPS location…';
+        final raw = locationService.error ?? 'Getting GPS location...';
         final msg = _friendlyLocationError(raw);
         setState(() {
           _loading = false;
@@ -199,7 +199,7 @@ class _DriverRequestsListState extends State<DriverRequestsList> {
           const Expanded(
             child: StatePanel(
               icon: Icons.hourglass_top,
-              title: 'Loading requests…',
+              title: 'Loading requests...',
             ),
           ),
         ],
@@ -258,7 +258,8 @@ class _DriverRequestsListState extends State<DriverRequestsList> {
                       LatLng(driverLoc.lat, driverLoc.lng),
                       LatLng(offer.pickupLat, offer.pickupLng),
                     );
-              final tripMeters = _validCoord(offer.pickupLat, offer.pickupLng) && _validCoord(offer.destLat, offer.destLng)
+              final tripMeters = _validCoord(offer.pickupLat, offer.pickupLng) &&
+                      _validCoord(offer.destLat, offer.destLng)
                   ? _distance.as(
                       LengthUnit.Meter,
                       LatLng(offer.pickupLat, offer.pickupLng),
@@ -334,6 +335,7 @@ class _DriverRequestsListState extends State<DriverRequestsList> {
           offer: offer,
           studentName: result.studentName,
           studentPhone: result.studentPhone,
+          scheduledTimeLabel: offer.scheduledTimeLabel,
           fareNaira: result.fareNaira,
           totalMeters: result.totalMeters,
           driverToPickupMeters: result.driverToPickupMeters,
@@ -389,6 +391,7 @@ class _RideOfferCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final toPickupText = _kmText(driverToPickupMeters);
     final tripText = _kmText(tripMeters);
+    final scheduledTimeLabel = offer.scheduledTimeLabel?.trim();
 
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
@@ -400,18 +403,35 @@ class _RideOfferCard extends StatelessWidget {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              Text(
-                '${offer.pickupName} → ${offer.destinationName}',
-                style: Theme.of(context).textTheme.titleMedium,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                ),
-                const SizedBox(height: 6),
-                Text('To pickup: $toPickupText  •  Trip: $tripText'),
-                const SizedBox(height: 10),
-                SizedBox(
-                  height: 44,
-                  child: FilledButton(
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Expanded(
+                    child: Text(
+                      '${offer.pickupName} -> ${offer.destinationName}',
+                      style: Theme.of(context).textTheme.titleMedium,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                  if (scheduledTimeLabel != null && scheduledTimeLabel.isNotEmpty) ...[
+                    const SizedBox(width: 8),
+                    Text(
+                      scheduledTimeLabel,
+                      style: Theme.of(context).textTheme.labelLarge?.copyWith(
+                            fontWeight: FontWeight.w900,
+                            color: const Color(0xFF0B3F80),
+                          ),
+                    ),
+                  ],
+                ],
+              ),
+              const SizedBox(height: 6),
+              Text('To pickup: $toPickupText  •  Trip: $tripText'),
+              const SizedBox(height: 10),
+              SizedBox(
+                height: 44,
+                child: FilledButton(
                   onPressed: onAccept,
                   child: accepting
                       ? const SizedBox(

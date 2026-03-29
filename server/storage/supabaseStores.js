@@ -54,6 +54,7 @@ function rideToDb(ride) {
     student_id: ride.studentId ?? null,
     student_name: ride.studentName ?? null,
     student_phone: ride.studentPhone ?? null,
+    scheduled_time_label: ride.scheduledTimeLabel ?? null,
     driver_id: ride.driverId ?? null,
     driver_name: ride.driverName ?? null,
     driver_phone: ride.driverPhone ?? null,
@@ -63,6 +64,8 @@ function rideToDb(ride) {
     total_meters: ride.totalMeters ?? null,
     fare_naira: ride.fareNaira ?? null,
     fare_calculated_at: ride.fareCalculatedAt ?? null,
+    completed_at: ride.completedAt ?? null,
+    cancelled_at: ride.cancelledAt ?? null,
     created_at: ride.createdAt,
     updated_at: ride.updatedAt,
   };
@@ -82,6 +85,7 @@ function rideFromDb(row) {
     studentId: row.student_id ?? null,
     studentName: row.student_name ?? null,
     studentPhone: row.student_phone ?? null,
+    scheduledTimeLabel: row.scheduled_time_label ?? null,
     driverId: row.driver_id ?? null,
     driverName: row.driver_name ?? null,
     driverPhone: row.driver_phone ?? null,
@@ -91,6 +95,8 @@ function rideFromDb(row) {
     totalMeters: row.total_meters ?? null,
     fareNaira: row.fare_naira ?? null,
     fareCalculatedAt: row.fare_calculated_at ?? null,
+    completedAt: row.completed_at ?? null,
+    cancelledAt: row.cancelled_at ?? null,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
@@ -138,6 +144,43 @@ function driverLocationFromDb(row) {
   };
 }
 
+function subscriptionFromDb(row) {
+  if (!row) return null;
+  return {
+    userId: row.user_id,
+    billingEmail: row.billing_email,
+    status: row.status,
+    provider: row.provider,
+    paymentPlanId: row.payment_plan_id ?? null,
+    flutterwaveSubscriptionId: row.flutterwave_subscription_id ?? null,
+    flutterwaveCustomerId: row.flutterwave_customer_id ?? null,
+    lastTxRef: row.last_tx_ref ?? null,
+    startedAt: row.started_at ?? null,
+    currentPeriodEnd: row.current_period_end ?? null,
+    cancelledAt: row.cancelled_at ?? null,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+function subscriptionToDb(item) {
+  return {
+    user_id: item.userId,
+    billing_email: item.billingEmail,
+    status: item.status,
+    provider: item.provider,
+    payment_plan_id: item.paymentPlanId ?? null,
+    flutterwave_subscription_id: item.flutterwaveSubscriptionId ?? null,
+    flutterwave_customer_id: item.flutterwaveCustomerId ?? null,
+    last_tx_ref: item.lastTxRef ?? null,
+    started_at: item.startedAt ?? null,
+    current_period_end: item.currentPeriodEnd ?? null,
+    cancelled_at: item.cancelledAt ?? null,
+    created_at: item.createdAt,
+    updated_at: item.updatedAt,
+  };
+}
+
 async function createSupabaseStores({ supabaseUrl, serviceKey, logger } = {}) {
   const createClient = await loadSupabaseCreateClient();
   const supabase = createClient(supabaseUrl, serviceKey, {
@@ -169,7 +212,7 @@ async function createSupabaseStores({ supabaseUrl, serviceKey, logger } = {}) {
     async listWaitingRides() {
       const { data, error } = await supabase
         .from("rides")
-        .select("id,pickup_name,pickup_lat,pickup_lng,dest_lat,dest_lng,destination_name,status,created_at")
+        .select("id,pickup_name,pickup_lat,pickup_lng,dest_lat,dest_lng,destination_name,status,scheduled_time_label,created_at")
         .eq("status", "waiting");
       if (error) throw error;
       return (data ?? []).map(rideFromDb).filter(Boolean);
@@ -191,13 +234,32 @@ async function createSupabaseStores({ supabaseUrl, serviceKey, logger } = {}) {
       if (error) throw error;
       return Array.isArray(data) && data.length > 0 ? rideFromDb(data[0]) : null;
     },
-    async updateRideStatus({ rideId, status, updatedAt }) {
+    async updateRideStatus({ rideId, status, updatedAt, completedAt, cancelledAt }) {
+      const update = {
+        status,
+        updated_at: updatedAt,
+      };
+      if (completedAt != null) update.completed_at = completedAt;
+      if (cancelledAt != null) update.cancelled_at = cancelledAt;
+
       const { error } = await supabase
         .from("rides")
-        .update({ status, updated_at: updatedAt })
+        .update(update)
         .eq("id", rideId);
       if (error) throw error;
       return true;
+    },
+    async countCompletedRidesByStudent(studentId) {
+      const id = asNonEmptyString(studentId);
+      if (!id) return 0;
+
+      const { count, error } = await supabase
+        .from("rides")
+        .select("id", { count: "exact", head: true })
+        .eq("student_id", id)
+        .eq("status", "completed");
+      if (error) throw error;
+      return count ?? 0;
     },
     async setFareDetails({
       rideId,
@@ -343,12 +405,183 @@ async function createSupabaseStores({ supabaseUrl, serviceKey, logger } = {}) {
     },
   };
 
+  const entitlements = {
+    async getConfig(key) {
+      const configKey = asNonEmptyString(key);
+      if (!configKey) return null;
+
+      const { data, error } = await supabase
+        .from("app_config")
+        .select("key,value_text,value_int,updated_at")
+        .eq("key", configKey)
+        .maybeSingle();
+      if (error) throw error;
+      if (!data) return null;
+      return {
+        key: data.key,
+        valueText: data.value_text ?? null,
+        valueInt: data.value_int ?? null,
+        updatedAt: data.updated_at ?? null,
+      };
+    },
+    async getUserEntitlement(userId) {
+      const id = asNonEmptyString(userId);
+      if (!id) return null;
+
+      const { data, error } = await supabase
+        .from("user_entitlements")
+        .select("user_id,free_completed_rides_limit,paywall_disabled,updated_at")
+        .eq("user_id", id)
+        .maybeSingle();
+      if (error) throw error;
+      if (!data) return null;
+      return {
+        userId: data.user_id,
+        freeCompletedRidesLimit: data.free_completed_rides_limit ?? null,
+        paywallDisabled: data.paywall_disabled === true,
+        updatedAt: data.updated_at ?? null,
+      };
+    },
+  };
+
+  const subscriptions = {
+    async getByUserId(userId) {
+      const id = asNonEmptyString(userId);
+      if (!id) return null;
+
+      const { data, error } = await supabase
+        .from("subscriptions")
+        .select("*")
+        .eq("user_id", id)
+        .maybeSingle();
+      if (error) throw error;
+      return subscriptionFromDb(data);
+    },
+    async getByBillingEmail(billingEmail) {
+      const email = asNonEmptyString(billingEmail);
+      if (!email) return null;
+
+      const { data, error } = await supabase
+        .from("subscriptions")
+        .select("*")
+        .eq("billing_email", email)
+        .order("updated_at", { ascending: false })
+        .limit(1)
+        .maybeSingle();
+      if (error) throw error;
+      return subscriptionFromDb(data);
+    },
+    async getByTxRef(txRef) {
+      const reference = asNonEmptyString(txRef);
+      if (!reference) return null;
+
+      const { data, error } = await supabase
+        .from("subscriptions")
+        .select("*")
+        .eq("last_tx_ref", reference)
+        .maybeSingle();
+      if (error) throw error;
+      return subscriptionFromDb(data);
+    },
+    async getByFlutterwaveSubscriptionId(subscriptionId) {
+      const id = asNumber(subscriptionId);
+      if (id == null) return null;
+
+      const { data, error } = await supabase
+        .from("subscriptions")
+        .select("*")
+        .eq("flutterwave_subscription_id", id)
+        .maybeSingle();
+      if (error) throw error;
+      return subscriptionFromDb(data);
+    },
+    async upsert(item) {
+      const { error } = await supabase
+        .from("subscriptions")
+        .upsert([subscriptionToDb(item)], { onConflict: "user_id" });
+      if (error) throw error;
+      return this.getByUserId(item.userId);
+    },
+    async markActive(item) {
+      const { error } = await supabase
+        .from("subscriptions")
+        .update({
+          billing_email: item.billingEmail,
+          status: "active",
+          payment_plan_id: item.paymentPlanId ?? null,
+          flutterwave_subscription_id: item.flutterwaveSubscriptionId ?? null,
+          flutterwave_customer_id: item.flutterwaveCustomerId ?? null,
+          last_tx_ref: item.lastTxRef ?? null,
+          started_at: item.startedAt ?? null,
+          current_period_end: item.currentPeriodEnd ?? null,
+          cancelled_at: null,
+          updated_at: item.updatedAt,
+        })
+        .eq("user_id", item.userId);
+      if (error) throw error;
+      return this.getByUserId(item.userId);
+    },
+    async markCancelled({ userId, updatedAt, cancelledAt }) {
+      const { error } = await supabase
+        .from("subscriptions")
+        .update({
+          status: "cancelled",
+          cancelled_at: cancelledAt ?? updatedAt,
+          updated_at: updatedAt,
+        })
+        .eq("user_id", userId);
+      if (error) throw error;
+      return this.getByUserId(userId);
+    },
+    async markPastDue({ userId, updatedAt }) {
+      const { error } = await supabase
+        .from("subscriptions")
+        .update({
+          status: "past_due",
+          updated_at: updatedAt,
+        })
+        .eq("user_id", userId);
+      if (error) throw error;
+      return this.getByUserId(userId);
+    },
+  };
+
+  const billingEvents = {
+    async insertEvent(item) {
+      let payloadJson = item.payloadJson;
+      try {
+        payloadJson = JSON.parse(item.payloadJson);
+      } catch (_) {}
+      const { error } = await supabase.from("billing_events").upsert(
+        [
+          {
+            id: item.id,
+            user_id: item.userId ?? null,
+            subscription_user_id: item.subscriptionUserId ?? null,
+            event_type: item.eventType,
+            provider: item.provider,
+            tx_ref: item.txRef ?? null,
+            flutterwave_transaction_id: item.flutterwaveTransactionId ?? null,
+            payload_json: payloadJson,
+            created_at: item.createdAt,
+          },
+        ],
+        { onConflict: "id" }
+      );
+      if (error) throw error;
+      return true;
+    },
+  };
+
   logger?.info?.({ event: "storage_ready", mode: "supabase" });
 
   return {
     rides,
     pickupPoints,
     fcmTokens,
+    entitlements,
+    subscriptions,
+    billingEvents,
     driverLocations,
     // Keeping signature consistent with sqliteStores.
     close: () => {},

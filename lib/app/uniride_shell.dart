@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import 'package:firebase_auth/firebase_auth.dart';
@@ -9,6 +11,7 @@ import '../features/auth/role_selection_screen.dart';
 import '../models/user_profile.dart';
 import '../features/onboarding/profile_screen.dart';
 import '../features/onboarding/user_type_screen.dart';
+import '../services/ride_entitlement_service.dart';
 import '../features/rider/rider_home.dart';
 import '../features/student/student_home.dart';
 import '../state/app_controller.dart';
@@ -67,12 +70,25 @@ class UnirideShell extends StatelessWidget {
                 });
               }
 
+              WidgetsBinding.instance.addPostFrameCallback((_) {
+                final entitlement = context.read<RideEntitlementService>();
+                if (nextType == UserType.student) {
+                  unawaited(entitlement.refresh());
+                } else {
+                  entitlement.clear();
+                }
+              });
+
               return _AuthedShell(controller: controller);
             },
           );
         },
       );
     }
+
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      context.read<RideEntitlementService>().clear();
+    });
 
     return _AuthedShell(controller: controller);
   }

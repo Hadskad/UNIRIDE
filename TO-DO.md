@@ -11,3 +11,8 @@ This makes SQLite persist across deploys/restarts (your code already reads UNIRI
 
 
 To add a persistent disk in Render, navigate to your service in the Render Dashboard, go to the Disks tab, and click Add Disk. Specify a unique absolute mount path (e.g., /var/data) and choose a size (minimum 1 GB). This enables file persistence across deploys and restarts, as the default filesystem is ephemeral.
+
+
+flutter run --release --dart-define=UNIRIDE_API_BASE_URL=https://uniride-backend-uoad.onrender.com
+
+flutter build appbundle --release --dart-define=UNIRIDE_API_BASE_URL=https://uniride-backend-uoad.onrender.com

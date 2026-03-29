@@ -4,7 +4,9 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
 import '../app/uniride_theme.dart';
+import '../features/paywall/paywall_placeholder_screen.dart';
 import '../models/ride_request.dart';
+import '../services/ride_entitlement_service.dart';
 import '../services/sync_service.dart';
 import '../state/app_controller.dart';
 import 'ride_matched_screen.dart';
@@ -24,6 +26,7 @@ class WaitingForDriverScreen extends StatefulWidget {
 class _WaitingForDriverScreenState extends State<WaitingForDriverScreen> {
   Timer? _timer;
   bool _pushedMatched = false;
+  bool _handledCompletion = false;
   DateTime? _lastCheckedAt;
 
   @override
@@ -91,6 +94,23 @@ class _WaitingForDriverScreenState extends State<WaitingForDriverScreen> {
 
     final hasDriverInfo = (request.driverName?.trim().isNotEmpty ?? false) &&
         (request.driverPhone?.trim().isNotEmpty ?? false);
+
+    if (!_handledCompletion && request.status == RideRequest.statusCompleted) {
+      _handledCompletion = true;
+      WidgetsBinding.instance.addPostFrameCallback((_) async {
+        if (!mounted) return;
+        final navigator = Navigator.of(context);
+        final entitlement = context.read<RideEntitlementService>();
+        final latest = await entitlement.refresh();
+        if (!mounted) return;
+        if (latest?.blocked ?? entitlement.isBlocked) {
+          await navigator.pushReplacement(
+            MaterialPageRoute(builder: (_) => const PaywallPlaceholderScreen()),
+          );
+        }
+      });
+    }
+
     if (!_pushedMatched && request.status == RideRequest.statusAccepted && hasDriverInfo) {
       _pushedMatched = true;
       WidgetsBinding.instance.addPostFrameCallback((_) async {

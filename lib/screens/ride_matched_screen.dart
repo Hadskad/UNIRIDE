@@ -5,7 +5,9 @@ import 'package:provider/provider.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../app/uniride_theme.dart';
+import '../features/paywall/paywall_placeholder_screen.dart';
 import '../models/ride_request.dart';
+import '../services/ride_entitlement_service.dart';
 import '../services/sync_service.dart';
 import '../ui/formatters.dart';
 import 'waiting_for_driver_screen.dart';
@@ -28,6 +30,7 @@ class _RideMatchedScreenState extends State<RideMatchedScreen> {
   Timer? _timer;
   bool _calling = false;
   bool _pushedBackToWaiting = false;
+  bool _handledCompletion = false;
 
   @override
   void initState() {
@@ -73,6 +76,22 @@ class _RideMatchedScreenState extends State<RideMatchedScreen> {
 
     final canCancel =
         request.status != RideRequest.statusCompleted && request.status != RideRequest.statusCancelled;
+
+    if (!_handledCompletion && request.status == RideRequest.statusCompleted) {
+      _handledCompletion = true;
+      WidgetsBinding.instance.addPostFrameCallback((_) async {
+        if (!mounted) return;
+        final navigator = Navigator.of(context);
+        final entitlement = context.read<RideEntitlementService>();
+        final latest = await entitlement.refresh();
+        if (!mounted) return;
+        if (latest?.blocked ?? entitlement.isBlocked) {
+          await navigator.pushReplacement(
+            MaterialPageRoute(builder: (_) => const PaywallPlaceholderScreen()),
+          );
+        }
+      });
+    }
 
     if (!_pushedBackToWaiting && request.status == RideRequest.statusWaiting) {
       _pushedBackToWaiting = true;

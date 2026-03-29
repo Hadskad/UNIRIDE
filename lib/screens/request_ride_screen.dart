@@ -6,9 +6,12 @@ import '../app/uniride_theme.dart';
 import '../map/offline_map_view.dart';
 import '../models/map_location.dart';
 import '../services/pickup_service.dart';
+import '../services/ride_entitlement_service.dart';
 import '../services/sync_service.dart';
 import '../state/app_controller.dart';
+import '../ui/schedule_options.dart';
 import '../ui/user_facing_messages.dart';
+import '../features/paywall/paywall_placeholder_screen.dart';
 import '../widgets/ride_request_panel.dart';
 import 'waiting_for_driver_screen.dart';
 
@@ -20,9 +23,13 @@ class RequestRideScreen extends StatefulWidget {
 }
 
 class _RequestRideScreenState extends State<RequestRideScreen> {
+  static final List<String> _scheduleOptions = buildScheduleTimeOptions();
+
   MapLocation? _selectedPickup;
   MapLocation? _selectedDestination;
   LatLng? _draftPickupPoint;
+  bool _scheduleEnabled = false;
+  String? _selectedScheduleTime;
 
   @override
   Widget build(BuildContext context) {
@@ -107,7 +114,21 @@ class _RequestRideScreenState extends State<RequestRideScreen> {
             selectedPickup: _selectedPickup,
             selectedDestination: _selectedDestination,
             destinationOptions: locations,
+            scheduleEnabled: _scheduleEnabled,
+            scheduleOptions: _scheduleOptions,
+            selectedScheduleTime: _selectedScheduleTime,
             onChangePickup: () => _openPickupSearch(context, locations),
+            onScheduleEnabledChanged: (enabled) {
+              setState(() {
+                _scheduleEnabled = enabled;
+                if (!enabled) {
+                  _selectedScheduleTime = null;
+                } else {
+                  _selectedScheduleTime ??= _scheduleOptions.first;
+                }
+              });
+            },
+            onScheduleTimeChanged: (value) => setState(() => _selectedScheduleTime = value),
             onSelectedDestination: (d) => setState(() => _selectedDestination = d),
             onRequestRide: () => _requestRide(context),
           ),
@@ -121,16 +142,32 @@ class _RequestRideScreenState extends State<RequestRideScreen> {
     final pickup = _selectedPickup;
     final destination = _selectedDestination;
     if (pickup == null || destination == null) return;
+    final scheduledTimeLabel = _scheduleEnabled ? _selectedScheduleTime : null;
+    if (_scheduleEnabled && (scheduledTimeLabel == null || scheduledTimeLabel.trim().isEmpty)) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Select a schedule time before requesting the ride.')),
+      );
+      return;
+    }
 
     final sync = context.read<SyncService>();
+    final entitlement = context.read<RideEntitlementService>();
     final app = context.read<AppController>();
     final profile = app.profile;
     final navigator = Navigator.of(context);
+    final latestEntitlement = await entitlement.refresh();
+    if ((latestEntitlement?.blocked ?? entitlement.isBlocked) && context.mounted) {
+      await navigator.pushReplacement(
+        MaterialPageRoute(builder: (_) => const PaywallPlaceholderScreen()),
+      );
+      return;
+    }
     final request = await sync.createRideRequest(
       pickup: pickup,
       destination: destination,
       studentName: profile?.name,
       studentPhone: profile?.phone,
+      scheduledTimeLabel: scheduledTimeLabel,
     );
 
     if (app.isOnline) {
@@ -142,6 +179,18 @@ class _RequestRideScreenState extends State<RequestRideScreen> {
       }
 
       final refreshed = sync.cached(request.id);
+      if (refreshed == null && context.mounted) {
+        final latestAfterSync = await entitlement.refresh();
+        if ((latestAfterSync?.blocked ?? entitlement.isBlocked) && context.mounted) {
+          await navigator.pushReplacement(
+            MaterialPageRoute(builder: (_) => const PaywallPlaceholderScreen()),
+          );
+          return;
+        }
+      }
+      if (refreshed == null && context.mounted) {
+        return;
+      }
       if (refreshed != null && !refreshed.synced && context.mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(content: Text(UserFacingMessages.rideRequestSendFailed)),

@@ -15,11 +15,13 @@ void main() {
       status: RideRequest.statusWaiting,
       synced: false,
       statusSynced: true,
+      scheduledTimeLabel: '8:30 AM',
     );
 
     final decoded = RideRequest.fromJson(request.toJson());
     expect(decoded.id, 'r1');
     expect(decoded.pickupName, 'Gate');
     expect(decoded.status, RideRequest.statusWaiting);
+    expect(decoded.scheduledTimeLabel, '8:30 AM');
   });
 }

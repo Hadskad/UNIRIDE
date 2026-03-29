@@ -24,6 +24,7 @@ class ActiveRideScreen extends StatefulWidget {
     this.studentName,
     this.studentPhone,
     this.pickupDetail,
+    this.scheduledTimeLabel,
     this.fareNaira,
     this.totalMeters,
     this.driverToPickupMeters,
@@ -35,6 +36,7 @@ class ActiveRideScreen extends StatefulWidget {
   final String? studentName;
   final String? studentPhone;
   final String? pickupDetail;
+  final String? scheduledTimeLabel;
   final int? fareNaira;
   final double? totalMeters;
   final double? driverToPickupMeters;
@@ -110,6 +112,7 @@ class _ActiveRideScreenState extends State<ActiveRideScreen> {
     final pickupDetail = (widget.pickupDetail?.trim().isNotEmpty ?? false)
         ? widget.pickupDetail!.trim()
         : 'Drop-off: ${offer.destinationName}';
+    final scheduledTimeLabel = widget.scheduledTimeLabel?.trim();
 
     return Scaffold(
       backgroundColor: Colors.transparent,
@@ -166,6 +169,10 @@ class _ActiveRideScreenState extends State<ActiveRideScreen> {
                         driverToPickupMeters: _driverToPickupMeters,
                         pickupToDestinationMeters: _pickupToDestinationMeters,
                       ),
+                      if (scheduledTimeLabel != null && scheduledTimeLabel.isNotEmpty) ...[
+                        const SizedBox(height: 10),
+                        _ScheduleCard(scheduledTimeLabel: scheduledTimeLabel),
+                      ],
                       const SizedBox(height: 10),
                       _PassengerCard(
                         passengerName: studentName,
@@ -710,6 +717,48 @@ class _FareCard extends StatelessWidget {
                 ),
               ),
             ],
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _ScheduleCard extends StatelessWidget {
+  const _ScheduleCard({
+    required this.scheduledTimeLabel,
+  });
+
+  final String scheduledTimeLabel;
+
+  @override
+  Widget build(BuildContext context) {
+    final base = Theme.of(context);
+
+    return Card(
+      elevation: 12,
+      shadowColor: Colors.black.withValues(alpha: 0.18),
+      color: Colors.white,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
+        child: Row(
+          children: [
+            const Icon(Icons.schedule, color: Color(0xFF0B3F80)),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Text(
+                'Scheduled Ride',
+                style: base.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w900),
+              ),
+            ),
+            Text(
+              scheduledTimeLabel,
+              style: base.textTheme.titleMedium?.copyWith(
+                    fontWeight: FontWeight.w900,
+                    color: const Color(0xFF0B3F80),
+                  ),
+            ),
           ],
         ),
       ),

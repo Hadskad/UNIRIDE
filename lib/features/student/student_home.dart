@@ -1,7 +1,10 @@
 import 'package:flutter/material.dart';
+import 'package:provider/provider.dart';
 
 import '../../app/uniride_theme.dart';
+import '../../features/paywall/paywall_placeholder_screen.dart';
 import '../../screens/request_ride_screen.dart';
+import '../../services/ride_entitlement_service.dart';
 import '../settings/settings_screen.dart';
 
 class StudentHome extends StatelessWidget {
@@ -9,6 +12,11 @@ class StudentHome extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final entitlement = context.watch<RideEntitlementService>();
+    if (entitlement.isBlocked) {
+      return const PaywallPlaceholderScreen();
+    }
+
     return Scaffold(
       appBar: AppBar(
         backgroundColor: UnirideTheme.splashBlueTop,

@@ -6,6 +6,7 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:hive_ce_flutter/hive_ce_flutter.dart';
 
 import '../services/connectivity_service.dart';
+import '../services/billing_service.dart';
 import '../features/auth/auth_service.dart';
 import '../services/driver_location_service.dart';
 import '../services/driver_request_service.dart';
@@ -16,6 +17,7 @@ import '../services/local_storage.dart';
 import '../services/pickup_service.dart';
 import '../services/ride_service.dart';
 import '../services/ride_action_service.dart';
+import '../services/ride_entitlement_service.dart';
 import '../services/sync_service.dart';
 import '../services/upload_service.dart';
 import '../state/app_controller.dart';
@@ -62,6 +64,8 @@ class _UnirideBootstrapState extends State<UnirideBootstrap> {
     final driverLocationService = DriverLocationService(apiBaseUri: apiBaseUri, auth: firebase?.auth);
     final driverRequestService = DriverRequestService(apiBaseUri: apiBaseUri, auth: firebase?.auth);
     final rideActionService = RideActionService(apiBaseUri: apiBaseUri, auth: firebase?.auth);
+    final rideEntitlementService = RideEntitlementService(apiBaseUri: apiBaseUri, auth: firebase?.auth);
+    final billingService = BillingService(apiBaseUri: apiBaseUri, auth: firebase?.auth);
     final fcmRegistrationService = FcmRegistrationService(apiBaseUri: apiBaseUri, auth: firebase?.auth);
     final pickupService = PickupService(
       connectivity: connectivity,
@@ -99,6 +103,8 @@ class _UnirideBootstrapState extends State<UnirideBootstrap> {
       driverLocationService: driverLocationService,
       driverRequestService: driverRequestService,
       rideActionService: rideActionService,
+      rideEntitlementService: rideEntitlementService,
+      billingService: billingService,
       syncService: syncService,
     );
   }
@@ -145,6 +151,8 @@ class _UnirideBootstrapState extends State<UnirideBootstrap> {
             ChangeNotifierProvider<DriverLocationService>.value(value: boot.driverLocationService),
             Provider<DriverRequestService>.value(value: boot.driverRequestService),
             Provider<RideActionService>.value(value: boot.rideActionService),
+            ChangeNotifierProvider<RideEntitlementService>.value(value: boot.rideEntitlementService),
+            Provider<BillingService>.value(value: boot.billingService),
             ChangeNotifierProvider<SyncService>.value(value: boot.syncService),
             Provider<FirebaseServices?>.value(value: boot.firebase),
             Provider<AuthService?>.value(value: boot.authService),
@@ -190,6 +198,8 @@ class _Bootstrapped {
     required this.driverLocationService,
     required this.driverRequestService,
     required this.rideActionService,
+    required this.rideEntitlementService,
+    required this.billingService,
     required this.syncService,
   });
 
@@ -205,5 +215,7 @@ class _Bootstrapped {
   final DriverLocationService driverLocationService;
   final DriverRequestService driverRequestService;
   final RideActionService rideActionService;
+  final RideEntitlementService rideEntitlementService;
+  final BillingService billingService;
   final SyncService syncService;
 }

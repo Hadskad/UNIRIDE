@@ -21,6 +21,7 @@ create table if not exists public.rides (
   student_id text,
   student_name text,
   student_phone text,
+  scheduled_time_label text,
   driver_id text,
   driver_name text,
   driver_phone text,
@@ -30,6 +31,8 @@ create table if not exists public.rides (
   total_meters double precision,
   fare_naira bigint,
   fare_calculated_at bigint,
+  completed_at bigint,
+  cancelled_at bigint,
   created_at bigint not null,
   updated_at bigint not null
 );
@@ -68,3 +71,59 @@ create table if not exists public.driver_locations (
 
 create index if not exists driver_locations_updated_at_idx on public.driver_locations(updated_at);
 create index if not exists driver_locations_available_idx on public.driver_locations(available);
+
+create table if not exists public.app_config (
+  key text primary key,
+  value_text text,
+  value_int bigint,
+  updated_at bigint not null
+);
+
+insert into public.app_config (key, value_int, updated_at)
+values ('free_completed_rides_limit', 10, extract(epoch from now())::bigint * 1000)
+on conflict (key) do nothing;
+
+insert into public.app_config (key, value_int, updated_at)
+values ('billing_monthly_amount_naira', 1000, extract(epoch from now())::bigint * 1000)
+on conflict (key) do nothing;
+
+create table if not exists public.user_entitlements (
+  user_id text primary key,
+  free_completed_rides_limit bigint,
+  paywall_disabled boolean not null default false,
+  updated_at bigint not null
+);
+
+create table if not exists public.subscriptions (
+  user_id text primary key,
+  billing_email text not null,
+  status text not null,
+  provider text not null default 'flutterwave',
+  payment_plan_id bigint,
+  flutterwave_subscription_id bigint,
+  flutterwave_customer_id bigint,
+  last_tx_ref text,
+  started_at bigint,
+  current_period_end bigint,
+  cancelled_at bigint,
+  created_at bigint not null,
+  updated_at bigint not null
+);
+
+create index if not exists subscriptions_status_idx on public.subscriptions(status);
+create index if not exists subscriptions_billing_email_idx on public.subscriptions(billing_email);
+
+create table if not exists public.billing_events (
+  id text primary key,
+  user_id text,
+  subscription_user_id text,
+  event_type text not null,
+  provider text not null default 'flutterwave',
+  tx_ref text,
+  flutterwave_transaction_id bigint,
+  payload_json jsonb not null,
+  created_at bigint not null
+);
+
+create index if not exists billing_events_created_at_idx on public.billing_events(created_at);
+create index if not exists billing_events_tx_ref_idx on public.billing_events(tx_ref);

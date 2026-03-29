@@ -6,6 +6,23 @@ import 'package:firebase_auth/firebase_auth.dart';
 
 import '../models/ride_request.dart';
 
+class RideServiceException implements Exception {
+  const RideServiceException({
+    required this.message,
+    this.code,
+    this.statusCode,
+  });
+
+  final String message;
+  final String? code;
+  final int? statusCode;
+
+  bool get isFreeRideLimitReached => code == 'FREE_RIDE_LIMIT_REACHED';
+
+  @override
+  String toString() => message;
+}
+
 class RideStatusSnapshot {
   const RideStatusSnapshot({
     required this.status,
@@ -15,6 +32,7 @@ class RideStatusSnapshot {
     this.driverName,
     this.driverPhone,
     this.vehicleInfo,
+    this.scheduledTimeLabel,
     this.driverToPickupMeters,
     this.pickupToDestinationMeters,
     this.totalMeters,
@@ -29,6 +47,7 @@ class RideStatusSnapshot {
   final String? driverName;
   final String? driverPhone;
   final String? vehicleInfo;
+  final String? scheduledTimeLabel;
 
   final double? driverToPickupMeters;
   final double? pickupToDestinationMeters;
@@ -82,16 +101,20 @@ class RideService {
         'destinationName': request.destinationName,
         if (request.studentName != null) 'studentName': request.studentName,
         if (request.studentPhone != null) 'studentPhone': request.studentPhone,
+        if (request.scheduledTimeLabel != null) 'scheduledTimeLabel': request.scheduledTimeLabel,
       })));
 
       final response = await httpRequest.close().timeout(const Duration(seconds: 12));
-      await response.drain<void>();
       if (response.statusCode < 200 || response.statusCode >= 300) {
-        throw HttpException('Backend returned ${response.statusCode}.');
+        final bodyBytes = await response.fold<List<int>>(<int>[], (acc, e) => acc..addAll(e));
+        throw _parseBackendException(response.statusCode, bodyBytes);
       }
+      await response.drain<void>();
     } on TimeoutException {
       rethrow;
     } on SocketException {
+      rethrow;
+    } on RideServiceException {
       rethrow;
     } on HttpException {
       rethrow;
@@ -153,6 +176,7 @@ class RideService {
             driverName: (decoded['driverName'] as String?)?.trim(),
             driverPhone: (decoded['driverPhone'] as String?)?.trim(),
             vehicleInfo: (decoded['vehicleInfo'] as String?)?.trim(),
+            scheduledTimeLabel: (decoded['scheduledTimeLabel'] as String?)?.trim(),
             driverToPickupMeters: asDouble(decoded['driverToPickupMeters']),
             pickupToDestinationMeters: asDouble(decoded['pickupToDestinationMeters']),
             totalMeters: asDouble(decoded['totalMeters']),
@@ -168,6 +192,8 @@ class RideService {
     } on TimeoutException {
       rethrow;
     } on SocketException {
+      rethrow;
+    } on RideServiceException {
       rethrow;
     } on HttpException {
       rethrow;
@@ -209,6 +235,8 @@ class RideService {
       rethrow;
     } on SocketException {
       rethrow;
+    } on RideServiceException {
+      rethrow;
     } on HttpException {
       rethrow;
     } catch (e) {
@@ -232,5 +260,23 @@ class RideService {
   Uri _rideStatusUpdateEndpoint(Uri base) {
     final path = base.path.endsWith('/') ? '${base.path}ride-status-update' : '${base.path}/ride-status-update';
     return base.replace(path: path);
+  }
+
+  RideServiceException _parseBackendException(int statusCode, List<int> bodyBytes) {
+    try {
+      final decoded = jsonDecode(utf8.decode(bodyBytes, allowMalformed: true));
+      if (decoded is Map) {
+        return RideServiceException(
+          message: (decoded['error'] ?? 'Backend returned $statusCode.').toString(),
+          code: (decoded['code'] as String?)?.trim(),
+          statusCode: statusCode,
+        );
+      }
+    } catch (_) {}
+
+    return RideServiceException(
+      message: 'Backend returned $statusCode.',
+      statusCode: statusCode,
+    );
   }
 }

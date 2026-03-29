@@ -67,11 +67,11 @@ function getAvailableRides({ rides }) {
     }
 
     const stepMeters =
-      asNumber(process.env.MATCH_STEP_METERS) ?? 500;
+      asNumber(process.env.MATCH_STEP_METERS) ?? 1000;
     const maxMeters =
-      asNumber(process.env.MATCH_MAX_METERS) ?? 1000;
+      asNumber(process.env.MATCH_MAX_METERS) ?? 13000;
     const stepIntervalMs =
-      asNumber(process.env.MATCH_STEP_INTERVAL_MS) ?? 30000;
+      asNumber(process.env.MATCH_STEP_INTERVAL_MS) ?? 25000;
 
     let waiting;
     try {
@@ -85,7 +85,7 @@ function getAvailableRides({ rides }) {
       driverLng: lng,
       rides: waiting,
       nowMs: Date.now(),
-      stepMeters,
+      stepMeters,           
       maxMeters,
       stepIntervalMs,
     });
@@ -98,6 +98,7 @@ function getAvailableRides({ rides }) {
       destLat: ride.destLat,
       destLng: ride.destLng,
       destinationName: ride.destinationName,
+      scheduledTimeLabel: ride.scheduledTimeLabel ?? null,
     }));
 
     return res.status(200).json(offers);

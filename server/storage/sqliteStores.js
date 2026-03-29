@@ -25,11 +25,14 @@ function createDb() {
       driverName TEXT,
       driverPhone TEXT,
       vehicleInfo TEXT,
+      scheduledTimeLabel TEXT,
       driverToPickupMeters REAL,
       pickupToDestinationMeters REAL,
       totalMeters REAL,
       fareNaira INTEGER,
       fareCalculatedAt INTEGER,
+      completedAt INTEGER,
+      cancelledAt INTEGER,
       createdAt INTEGER NOT NULL,
       updatedAt INTEGER NOT NULL
     );
@@ -68,6 +71,54 @@ function createDb() {
 
     CREATE INDEX IF NOT EXISTS driver_locations_updatedAt_idx ON driver_locations(updatedAt);
     CREATE INDEX IF NOT EXISTS driver_locations_available_idx ON driver_locations(available);
+
+    CREATE TABLE IF NOT EXISTS app_config (
+      key TEXT PRIMARY KEY,
+      valueText TEXT,
+      valueInt INTEGER,
+      updatedAt INTEGER NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS user_entitlements (
+      userId TEXT PRIMARY KEY,
+      freeCompletedRidesLimit INTEGER,
+      paywallDisabled INTEGER NOT NULL DEFAULT 0,
+      updatedAt INTEGER NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS subscriptions (
+      userId TEXT PRIMARY KEY,
+      billingEmail TEXT NOT NULL,
+      status TEXT NOT NULL,
+      provider TEXT NOT NULL,
+      paymentPlanId INTEGER,
+      flutterwaveSubscriptionId INTEGER,
+      flutterwaveCustomerId INTEGER,
+      lastTxRef TEXT,
+      startedAt INTEGER,
+      currentPeriodEnd INTEGER,
+      cancelledAt INTEGER,
+      createdAt INTEGER NOT NULL,
+      updatedAt INTEGER NOT NULL
+    );
+
+    CREATE INDEX IF NOT EXISTS subscriptions_status_idx ON subscriptions(status);
+    CREATE INDEX IF NOT EXISTS subscriptions_billing_email_idx ON subscriptions(billingEmail);
+
+    CREATE TABLE IF NOT EXISTS billing_events (
+      id TEXT PRIMARY KEY,
+      userId TEXT,
+      subscriptionUserId TEXT,
+      eventType TEXT NOT NULL,
+      provider TEXT NOT NULL,
+      txRef TEXT,
+      flutterwaveTransactionId INTEGER,
+      payloadJson TEXT NOT NULL,
+      createdAt INTEGER NOT NULL
+    );
+
+    CREATE INDEX IF NOT EXISTS billing_events_created_at_idx ON billing_events(createdAt);
+    CREATE INDEX IF NOT EXISTS billing_events_tx_ref_idx ON billing_events(txRef);
   `);
 
   // Forward-only migrations for existing SQLite databases.
@@ -84,6 +135,20 @@ function createDb() {
   alterIfMissing("ALTER TABLE rides ADD COLUMN totalMeters REAL;");
   alterIfMissing("ALTER TABLE rides ADD COLUMN fareNaira INTEGER;");
   alterIfMissing("ALTER TABLE rides ADD COLUMN fareCalculatedAt INTEGER;");
+  alterIfMissing("ALTER TABLE rides ADD COLUMN scheduledTimeLabel TEXT;");
+  alterIfMissing("ALTER TABLE rides ADD COLUMN completedAt INTEGER;");
+  alterIfMissing("ALTER TABLE rides ADD COLUMN cancelledAt INTEGER;");
+
+  db.prepare(`
+    INSERT INTO app_config (key, valueInt, updatedAt)
+    VALUES (?, ?, ?)
+    ON CONFLICT(key) DO NOTHING
+  `).run("free_completed_rides_limit", 10, Date.now());
+  db.prepare(`
+    INSERT INTO app_config (key, valueInt, updatedAt)
+    VALUES (?, ?, ?)
+    ON CONFLICT(key) DO NOTHING
+  `).run("billing_monthly_amount_naira", 1000, Date.now());
 
   return db;
 }
@@ -104,13 +169,16 @@ function createSqliteStores({ logger } = {}) {
       studentId,
       studentName,
       studentPhone,
+      scheduledTimeLabel,
+      completedAt,
+      cancelledAt,
       createdAt,
       updatedAt
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `);
   const ridesById = db.prepare("SELECT * FROM rides WHERE id = ?");
   const ridesWaiting = db.prepare(`
-    SELECT id, pickupName, pickupLat, pickupLng, destLat, destLng, destinationName, status, createdAt
+    SELECT id, pickupName, pickupLat, pickupLng, destLat, destLng, destinationName, status, scheduledTimeLabel, createdAt
     FROM rides
     WHERE status = 'waiting'
   `);
@@ -124,7 +192,14 @@ function createSqliteStores({ logger } = {}) {
         updatedAt = ?
     WHERE id = ? AND status = 'waiting'
   `);
-  const ridesUpdateStatus = db.prepare("UPDATE rides SET status = ?, updatedAt = ? WHERE id = ?");
+  const ridesUpdateStatus = db.prepare(`
+    UPDATE rides
+    SET status = ?,
+        completedAt = COALESCE(?, completedAt),
+        cancelledAt = COALESCE(?, cancelledAt),
+        updatedAt = ?
+    WHERE id = ?
+  `);
   const ridesSetFareDetails = db.prepare(`
     UPDATE rides
     SET driverToPickupMeters = ?,
@@ -147,8 +222,15 @@ function createSqliteStores({ logger } = {}) {
         totalMeters = NULL,
         fareNaira = NULL,
         fareCalculatedAt = NULL,
+        completedAt = NULL,
+        cancelledAt = NULL,
         updatedAt = ?
     WHERE id = ? AND status = 'accepted' AND driverId = ?
+  `);
+  const ridesCompletedCountByStudent = db.prepare(`
+    SELECT COUNT(*) AS c
+    FROM rides
+    WHERE studentId = ? AND status = 'completed'
   `);
 
   const pickupInsert = db.prepare(`
@@ -181,6 +263,112 @@ function createSqliteStores({ logger } = {}) {
     "SELECT token FROM user_fcm_tokens WHERE uid = ? ORDER BY updatedAt DESC LIMIT 50"
   );
   const fcmDeleteToken = db.prepare("DELETE FROM user_fcm_tokens WHERE token = ?");
+  const appConfigByKey = db.prepare(`
+    SELECT key, valueText, valueInt, updatedAt
+    FROM app_config
+    WHERE key = ?
+    LIMIT 1
+  `);
+  const userEntitlementByUserId = db.prepare(`
+    SELECT userId, freeCompletedRidesLimit, paywallDisabled, updatedAt
+    FROM user_entitlements
+    WHERE userId = ?
+    LIMIT 1
+  `);
+  const subscriptionByUserId = db.prepare(`
+    SELECT *
+    FROM subscriptions
+    WHERE userId = ?
+    LIMIT 1
+  `);
+  const subscriptionByBillingEmail = db.prepare(`
+    SELECT *
+    FROM subscriptions
+    WHERE billingEmail = ?
+    ORDER BY updatedAt DESC
+    LIMIT 1
+  `);
+  const subscriptionByTxRef = db.prepare(`
+    SELECT *
+    FROM subscriptions
+    WHERE lastTxRef = ?
+    LIMIT 1
+  `);
+  const subscriptionByFlutterwaveSubscriptionId = db.prepare(`
+    SELECT *
+    FROM subscriptions
+    WHERE flutterwaveSubscriptionId = ?
+    LIMIT 1
+  `);
+  const subscriptionUpsert = db.prepare(`
+    INSERT INTO subscriptions (
+      userId,
+      billingEmail,
+      status,
+      provider,
+      paymentPlanId,
+      flutterwaveSubscriptionId,
+      flutterwaveCustomerId,
+      lastTxRef,
+      startedAt,
+      currentPeriodEnd,
+      cancelledAt,
+      createdAt,
+      updatedAt
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(userId) DO UPDATE SET
+      billingEmail = excluded.billingEmail,
+      status = excluded.status,
+      provider = excluded.provider,
+      paymentPlanId = excluded.paymentPlanId,
+      flutterwaveSubscriptionId = excluded.flutterwaveSubscriptionId,
+      flutterwaveCustomerId = excluded.flutterwaveCustomerId,
+      lastTxRef = excluded.lastTxRef,
+      startedAt = excluded.startedAt,
+      currentPeriodEnd = excluded.currentPeriodEnd,
+      cancelledAt = excluded.cancelledAt,
+      updatedAt = excluded.updatedAt
+  `);
+  const subscriptionMarkActive = db.prepare(`
+    UPDATE subscriptions
+    SET billingEmail = ?,
+        status = 'active',
+        paymentPlanId = ?,
+        flutterwaveSubscriptionId = ?,
+        flutterwaveCustomerId = ?,
+        lastTxRef = ?,
+        startedAt = COALESCE(startedAt, ?),
+        currentPeriodEnd = ?,
+        cancelledAt = NULL,
+        updatedAt = ?
+    WHERE userId = ?
+  `);
+  const subscriptionMarkCancelled = db.prepare(`
+    UPDATE subscriptions
+    SET status = 'cancelled',
+        cancelledAt = ?,
+        updatedAt = ?
+    WHERE userId = ?
+  `);
+  const subscriptionMarkPastDue = db.prepare(`
+    UPDATE subscriptions
+    SET status = 'past_due',
+        updatedAt = ?
+    WHERE userId = ?
+  `);
+  const billingEventInsert = db.prepare(`
+    INSERT OR REPLACE INTO billing_events (
+      id,
+      userId,
+      subscriptionUserId,
+      eventType,
+      provider,
+      txRef,
+      flutterwaveTransactionId,
+      payloadJson,
+      createdAt
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `);
 
   const driverUpsert = db.prepare(`
     INSERT INTO driver_locations (driverId, lat, lng, updatedAt, available)
@@ -221,6 +409,9 @@ function createSqliteStores({ logger } = {}) {
         ride.studentId,
         ride.studentName,
         ride.studentPhone,
+        ride.scheduledTimeLabel,
+        ride.completedAt ?? null,
+        ride.cancelledAt ?? null,
         ride.createdAt,
         ride.updatedAt
       );
@@ -237,9 +428,13 @@ function createSqliteStores({ logger } = {}) {
       if (result.changes === 0) return null;
       return ridesById.get(rideId) ?? null;
     },
-    async updateRideStatus({ rideId, status, updatedAt }) {
-      ridesUpdateStatus.run(status, updatedAt, rideId);
+    async updateRideStatus({ rideId, status, updatedAt, completedAt, cancelledAt }) {
+      ridesUpdateStatus.run(status, completedAt ?? null, cancelledAt ?? null, updatedAt, rideId);
       return true;
+    },
+    async countCompletedRidesByStudent(studentId) {
+      if (!studentId) return 0;
+      return ridesCompletedCountByStudent.get(studentId)?.c ?? 0;
     },
     async setFareDetails({
       rideId,
@@ -292,6 +487,98 @@ function createSqliteStores({ logger } = {}) {
     },
   };
 
+  const entitlements = {
+    async getConfig(key) {
+      if (!key) return null;
+      return appConfigByKey.get(key) ?? null;
+    },
+    async getUserEntitlement(userId) {
+      if (!userId) return null;
+      const row = userEntitlementByUserId.get(userId);
+      if (!row) return null;
+      return {
+        ...row,
+        paywallDisabled: row.paywallDisabled === 1,
+      };
+    },
+  };
+
+  const subscriptions = {
+    async getByUserId(userId) {
+      if (!userId) return null;
+      return subscriptionByUserId.get(userId) ?? null;
+    },
+    async getByBillingEmail(billingEmail) {
+      if (!billingEmail) return null;
+      return subscriptionByBillingEmail.get(billingEmail) ?? null;
+    },
+    async getByTxRef(txRef) {
+      if (!txRef) return null;
+      return subscriptionByTxRef.get(txRef) ?? null;
+    },
+    async getByFlutterwaveSubscriptionId(subscriptionId) {
+      if (subscriptionId == null) return null;
+      return subscriptionByFlutterwaveSubscriptionId.get(subscriptionId) ?? null;
+    },
+    async upsert(item) {
+      subscriptionUpsert.run(
+        item.userId,
+        item.billingEmail,
+        item.status,
+        item.provider,
+        item.paymentPlanId ?? null,
+        item.flutterwaveSubscriptionId ?? null,
+        item.flutterwaveCustomerId ?? null,
+        item.lastTxRef ?? null,
+        item.startedAt ?? null,
+        item.currentPeriodEnd ?? null,
+        item.cancelledAt ?? null,
+        item.createdAt,
+        item.updatedAt
+      );
+      return subscriptionByUserId.get(item.userId) ?? null;
+    },
+    async markActive(item) {
+      subscriptionMarkActive.run(
+        item.billingEmail,
+        item.paymentPlanId ?? null,
+        item.flutterwaveSubscriptionId ?? null,
+        item.flutterwaveCustomerId ?? null,
+        item.lastTxRef ?? null,
+        item.startedAt ?? null,
+        item.currentPeriodEnd ?? null,
+        item.updatedAt,
+        item.userId
+      );
+      return subscriptionByUserId.get(item.userId) ?? null;
+    },
+    async markCancelled({ userId, updatedAt, cancelledAt }) {
+      subscriptionMarkCancelled.run(cancelledAt ?? updatedAt, updatedAt, userId);
+      return subscriptionByUserId.get(userId) ?? null;
+    },
+    async markPastDue({ userId, updatedAt }) {
+      subscriptionMarkPastDue.run(updatedAt, userId);
+      return subscriptionByUserId.get(userId) ?? null;
+    },
+  };
+
+  const billingEvents = {
+    async insertEvent(item) {
+      billingEventInsert.run(
+        item.id,
+        item.userId ?? null,
+        item.subscriptionUserId ?? null,
+        item.eventType,
+        item.provider,
+        item.txRef ?? null,
+        item.flutterwaveTransactionId ?? null,
+        item.payloadJson,
+        item.createdAt
+      );
+      return true;
+    },
+  };
+
   const driverLocations = {
     async upsertLocation({ driverId, lat, lng, updatedAt, available }) {
       driverUpsert.run(driverId, lat, lng, updatedAt, available ? 1 : 0);
@@ -319,6 +606,9 @@ function createSqliteStores({ logger } = {}) {
     rides,
     pickupPoints,
     fcmTokens,
+    entitlements,
+    subscriptions,
+    billingEvents,
     driverLocations,
     close: () => {
       try {

@@ -19,6 +19,7 @@ class RideRequest {
     this.driverName,
     this.driverPhone,
     this.vehicleInfo,
+    this.scheduledTimeLabel,
     this.driverToPickupMeters,
     this.pickupToDestinationMeters,
     this.totalMeters,
@@ -53,6 +54,7 @@ class RideRequest {
   final String? driverName;
   final String? driverPhone;
   final String? vehicleInfo;
+  final String? scheduledTimeLabel;
 
   final double? driverToPickupMeters;
   final double? pickupToDestinationMeters;
@@ -78,6 +80,7 @@ class RideRequest {
     String? driverName,
     String? driverPhone,
     String? vehicleInfo,
+    String? scheduledTimeLabel,
     double? driverToPickupMeters,
     double? pickupToDestinationMeters,
     double? totalMeters,
@@ -102,6 +105,7 @@ class RideRequest {
       driverName: driverName ?? this.driverName,
       driverPhone: driverPhone ?? this.driverPhone,
       vehicleInfo: vehicleInfo ?? this.vehicleInfo,
+      scheduledTimeLabel: scheduledTimeLabel ?? this.scheduledTimeLabel,
       driverToPickupMeters: driverToPickupMeters ?? this.driverToPickupMeters,
       pickupToDestinationMeters: pickupToDestinationMeters ?? this.pickupToDestinationMeters,
       totalMeters: totalMeters ?? this.totalMeters,
@@ -128,6 +132,7 @@ class RideRequest {
         'driverName': driverName,
         'driverPhone': driverPhone,
         'vehicleInfo': vehicleInfo,
+        'scheduledTimeLabel': scheduledTimeLabel,
         'driverToPickupMeters': driverToPickupMeters,
         'pickupToDestinationMeters': pickupToDestinationMeters,
         'totalMeters': totalMeters,
@@ -179,6 +184,7 @@ class RideRequest {
     final driverName = (json['driverName'] as String?)?.trim();
     final driverPhone = (json['driverPhone'] as String?)?.trim();
     final vehicleInfo = (json['vehicleInfo'] as String?)?.trim();
+    final scheduledTimeLabel = (json['scheduledTimeLabel'] as String?)?.trim();
 
     final driverToPickupMeters = (json['driverToPickupMeters'] as num?)?.toDouble();
     final pickupToDestinationMeters = (json['pickupToDestinationMeters'] as num?)?.toDouble();
@@ -204,6 +210,7 @@ class RideRequest {
       driverName: driverName == null || driverName.isEmpty ? null : driverName,
       driverPhone: driverPhone == null || driverPhone.isEmpty ? null : driverPhone,
       vehicleInfo: vehicleInfo == null || vehicleInfo.isEmpty ? null : vehicleInfo,
+      scheduledTimeLabel: scheduledTimeLabel == null || scheduledTimeLabel.isEmpty ? null : scheduledTimeLabel,
       driverToPickupMeters: driverToPickupMeters,
       pickupToDestinationMeters: pickupToDestinationMeters,
       totalMeters: totalMeters,

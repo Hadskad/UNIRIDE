@@ -21,7 +21,60 @@ function asNonEmptyString(value) {
   return trimmed.length === 0 ? null : trimmed;
 }
 
-function createRideRequest({ rides, logger, notificationService, driverLocations, fcmTokens }) {
+function asScheduledTimeLabel(value) {
+  const label = asNonEmptyString(value);
+  if (label == null) return null;
+  return /^(1[0-2]|[1-9]):([0-5][0-9]) (AM|PM)$/.test(label) ? label : null;
+}
+
+async function resolveRideEntitlement({ rides, entitlements, subscriptions, studentId }) {
+  const safeStudentId = asNonEmptyString(studentId);
+  if (safeStudentId == null) {
+    return {
+      completedRides: 0,
+      freeRideLimit: 10,
+      remainingFreeRides: 10,
+      blocked: false,
+      paywallDisabled: false,
+      hasActiveSubscription: false,
+      subscriptionStatus: "inactive",
+      billingMonthlyAmountNaira: 1000,
+    };
+  }
+
+  const [completedRides, globalConfig, userEntitlement, subscription, billingAmountConfig] = await Promise.all([
+    rides.countCompletedRidesByStudent(safeStudentId),
+    entitlements?.getConfig?.("free_completed_rides_limit"),
+    entitlements?.getUserEntitlement?.(safeStudentId),
+    subscriptions?.getByUserId?.(safeStudentId),
+    entitlements?.getConfig?.("billing_monthly_amount_naira"),
+  ]);
+
+  const paywallDisabled = userEntitlement?.paywallDisabled === true;
+  const configuredLimit =
+    asNumber(userEntitlement?.freeCompletedRidesLimit) ??
+    asNumber(globalConfig?.valueInt) ??
+    10;
+  const freeRideLimit = Number.isFinite(configuredLimit) && configuredLimit >= 0 ? configuredLimit : 10;
+  const subscriptionStatus = asNonEmptyString(subscription?.status) ?? "inactive";
+  const hasActiveSubscription = subscriptionStatus === "active";
+  const blocked = !paywallDisabled && completedRides >= freeRideLimit && !hasActiveSubscription;
+  const remainingFreeRides = paywallDisabled ? Number.MAX_SAFE_INTEGER : Math.max(0, freeRideLimit - completedRides);
+  const billingMonthlyAmountNaira = asNumber(billingAmountConfig?.valueInt) ?? 1000;
+
+  return {
+    completedRides,
+    freeRideLimit,
+    remainingFreeRides,
+    blocked,
+    paywallDisabled,
+    hasActiveSubscription,
+    subscriptionStatus,
+    billingMonthlyAmountNaira,
+  };
+}
+
+function createRideRequest({ rides, entitlements, subscriptions, logger, notificationService, driverLocations, fcmTokens }) {
   return async (req, res) => {
     const body = req.body ?? {};
 
@@ -36,6 +89,8 @@ function createRideRequest({ rides, logger, notificationService, driverLocations
     const destinationName = asNonEmptyString(body.destinationName);
     const studentName = asNonEmptyString(body.studentName);
     const studentPhone = asNonEmptyString(body.studentPhone);
+    const scheduleRawProvided = Object.prototype.hasOwnProperty.call(body, "scheduledTimeLabel");
+    const scheduledTimeLabel = asScheduledTimeLabel(body.scheduledTimeLabel);
     const studentId = req.user?.uid ?? null;
 
     if (pickupLat == null || pickupLng == null || pickupName == null || destinationName == null) {
@@ -43,6 +98,26 @@ function createRideRequest({ rides, logger, notificationService, driverLocations
         error:
           "Invalid ride request payload. Expected pickupLat, pickupLng, pickupName, destinationName.",
       });
+    }
+    if (scheduleRawProvided && scheduledTimeLabel == null) {
+      return res.status(400).json({
+        error: "Invalid scheduledTimeLabel. Expected values like 8:30 AM.",
+      });
+    }
+    if (studentId != null) {
+      try {
+        const entitlement = await resolveRideEntitlement({ rides, entitlements, subscriptions, studentId });
+        if (entitlement.blocked) {
+          return res.status(403).json({
+            error: "Free ride limit reached.",
+            code: "FREE_RIDE_LIMIT_REACHED",
+            ...entitlement,
+          });
+        }
+      } catch (e) {
+        logger?.error?.({ event: "ride_entitlement_check_failed", studentId, err: String(e) });
+        return res.status(500).json({ error: "Failed to validate ride entitlement." });
+      }
     }
 
     const now = Date.now();
@@ -59,6 +134,7 @@ function createRideRequest({ rides, logger, notificationService, driverLocations
         studentId,
         studentName: studentName ?? null,
         studentPhone: studentPhone ?? null,
+        scheduledTimeLabel,
         driverId: null,
         driverName: null,
         driverPhone: null,
@@ -102,6 +178,22 @@ function createRideRequest({ rides, logger, notificationService, driverLocations
   };
 }
 
+function getRideEntitlement({ rides, entitlements, subscriptions }) {
+  return async (req, res) => {
+    const studentId = req.user?.uid ?? null;
+    if (!studentId) {
+      return res.status(401).json({ error: "Authentication required." });
+    }
+
+    try {
+      const entitlement = await resolveRideEntitlement({ rides, entitlements, subscriptions, studentId });
+      return res.status(200).json(entitlement);
+    } catch (_) {
+      return res.status(500).json({ error: "Failed to load ride entitlement." });
+    }
+  };
+}
+
 function getRideStatus({ rides }) {
   return async (req, res) => {
     const rideId = (req.params.rideId ?? "").toString().trim();
@@ -126,6 +218,7 @@ function getRideStatus({ rides }) {
       driverName: ride.driverName ?? null,
       driverPhone: ride.driverPhone ?? null,
       vehicleInfo: ride.vehicleInfo ?? null,
+      scheduledTimeLabel: ride.scheduledTimeLabel ?? null,
       driverToPickupMeters: revealFare ? (ride.driverToPickupMeters ?? null) : null,
       pickupToDestinationMeters: revealFare ? (ride.pickupToDestinationMeters ?? null) : null,
       totalMeters: revealFare ? (ride.totalMeters ?? null) : null,
@@ -250,6 +343,7 @@ function acceptRide({ rides, driverLocations, logger, notificationService, fcmTo
       driverName: accepted.driverName,
       driverPhone: accepted.driverPhone,
       vehicleInfo: accepted.vehicleInfo ?? null,
+      scheduledTimeLabel: accepted.scheduledTimeLabel ?? null,
       driverToPickupMeters: accepted.driverToPickupMeters ?? null,
       pickupToDestinationMeters: accepted.pickupToDestinationMeters ?? null,
       totalMeters: accepted.totalMeters ?? null,
@@ -362,7 +456,12 @@ function updateRideStatus({ rides, logger, notificationService, fcmTokens }) {
 
       const now = Date.now();
       try {
-        await rides.updateRideStatus({ rideId, status: "cancelled", updatedAt: now });
+        await rides.updateRideStatus({
+          rideId,
+          status: "cancelled",
+          updatedAt: now,
+          cancelledAt: now,
+        });
       } catch (_) {
         return res.status(500).json({ error: "Failed to cancel ride." });
       }
@@ -398,9 +497,27 @@ function updateRideStatus({ rides, logger, notificationService, fcmTokens }) {
       return res.status(200).json({ ok: true, status: "waiting" });
     }
 
+    if (status === "completed") {
+      if (currentStatus !== "accepted" && currentStatus !== "picked_up" && currentStatus !== "in_progress") {
+        return res.status(409).json({
+          error: "Ride cannot be completed from this status.",
+          status: currentStatus,
+        });
+      }
+      if (!ride.driverId || !tokenUid || tokenUid !== ride.driverId) {
+        return res.status(403).json({ error: "Only the assigned driver can complete this ride." });
+      }
+    }
+
     const now = Date.now();
     try {
-      await rides.updateRideStatus({ rideId, status, updatedAt: now });
+      await rides.updateRideStatus({
+        rideId,
+        status,
+        updatedAt: now,
+        completedAt: status === "completed" ? now : undefined,
+        cancelledAt: status === "cancelled" ? now : undefined,
+      });
     } catch (_) {
       return res.status(500).json({ error: "Failed to update ride." });
     }
@@ -433,6 +550,7 @@ function updateRideStatus({ rides, logger, notificationService, fcmTokens }) {
 
 module.exports = {
   createRideRequest,
+  getRideEntitlement,
   getRideStatus,
   acceptRide,
   updateRideStatus,
