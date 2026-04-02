@@ -7,9 +7,13 @@ import 'app/uniride_bootstrap.dart';
 @pragma('vm:entry-point')
 Future<void> _firebaseMessagingBackgroundHandler(RemoteMessage message) async {
   WidgetsFlutterBinding.ensureInitialized();
-  
+
   try {
-    await Firebase.initializeApp();
+    if (Firebase.apps.isEmpty) {
+      await Firebase.initializeApp();
+    } else {
+      Firebase.app();
+    }
   } catch (_) {
     // If Firebase isn't configured for this build, ignore background messages.
   }

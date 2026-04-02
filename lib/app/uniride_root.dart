@@ -7,6 +7,7 @@ import 'package:provider/provider.dart';
 import '../features/auth/auth_service.dart';
 import '../screens/waiting_for_driver_screen.dart';
 import '../screens/driver_home_screen.dart';
+import '../services/connectivity_service.dart';
 import '../services/fcm_registration_service.dart';
 import '../services/fcm_service.dart';
 import '../services/sync_service.dart';
@@ -25,17 +26,22 @@ class UnirideRoot extends StatefulWidget {
   State<UnirideRoot> createState() => _UnirideRootState();
 }
 
-class _UnirideRootState extends State<UnirideRoot> {
+class _UnirideRootState extends State<UnirideRoot> with WidgetsBindingObserver {
   StreamSubscription<String>? _tokenSub;
   StreamSubscription<RemoteMessage>? _foregroundSub;
   StreamSubscription<RemoteMessage>? _openedSub;
   StreamSubscription? _authSub;
+  ConnectivityService? _connectivity;
 
   String? _latestFcmToken;
+  String? _lastFirestoreSyncKey;
+  String? _lastBackendSyncKey;
+  bool _registeringToken = false;
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       unawaited(_initFcm());
     });
@@ -45,13 +51,16 @@ class _UnirideRootState extends State<UnirideRoot> {
     final fcm = context.read<FcmService?>();
     if (fcm == null) return;
     final auth = context.read<AuthService?>();
+    final connectivity = context.read<ConnectivityService>();
 
     await fcm.init();
     if (!mounted) return;
 
+    _latestFcmToken = fcm.currentToken?.trim();
+
     _tokenSub?.cancel();
     _tokenSub = fcm.tokenStream.listen((token) {
-      _latestFcmToken = token;
+      _latestFcmToken = token.trim();
       unawaited(_registerTokenIfPossible());
     });
 
@@ -68,12 +77,27 @@ class _UnirideRootState extends State<UnirideRoot> {
 
     _authSub?.cancel();
     if (auth != null) {
-      _authSub = auth.authStateChanges().listen((_) {
-        unawaited(_registerTokenIfPossible());
+      _authSub = auth.authStateChanges().listen((user) {
+        if (user == null) {
+          _resetRegistrationCache(fcm);
+          return;
+        }
+        unawaited(_refreshTokenAndRegister());
       });
     }
 
+    _connectivity?.removeListener(_handleConnectivityChange);
+    _connectivity = connectivity;
+    _connectivity?.addListener(_handleConnectivityChange);
+
     unawaited(_registerTokenIfPossible());
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      unawaited(_refreshTokenAndRegister());
+    }
   }
 
   void _onForegroundMessage(RemoteMessage message) {
@@ -138,34 +162,109 @@ class _UnirideRootState extends State<UnirideRoot> {
     unawaited(sync.pollStatus(rideId));
   }
 
+  void _handleConnectivityChange() {
+    final connectivity = _connectivity;
+    if (!mounted || connectivity == null || !connectivity.isOnline) return;
+    unawaited(_refreshTokenAndRegister());
+  }
+
+  Future<void> _refreshTokenAndRegister() async {
+    final fcm = context.read<FcmService?>();
+    if (fcm == null) return;
+
+    await fcm.refreshToken();
+    if (!mounted) return;
+
+    final currentToken = fcm.currentToken?.trim();
+    if (currentToken != null && currentToken.isNotEmpty) {
+      _latestFcmToken = currentToken;
+    }
+    await _registerTokenIfPossible();
+  }
+
+  void _resetRegistrationCache(FcmService fcm) {
+    _lastFirestoreSyncKey = null;
+    _lastBackendSyncKey = null;
+    fcm.clearRegistrationDiagnostics();
+  }
+
   Future<void> _registerTokenIfPossible() async {
-    final token = _latestFcmToken?.trim();
+    if (_registeringToken) return;
+
+    final fcm = context.read<FcmService?>();
+    final token = (_latestFcmToken ?? fcm?.currentToken)?.trim();
     if (token == null || token.isEmpty) return;
 
     final auth = context.read<AuthService?>();
     final user = auth?.currentUser;
     if (auth == null || user == null) return;
 
-    final platform = context.read<FcmService?>()?.platformLabel() ?? 'unknown';
+    final platform = fcm?.platformLabel() ?? 'unknown';
     final registration = context.read<FcmRegistrationService>();
+    final syncKey = '${user.uid}|$platform|$token';
 
+    _registeringToken = true;
     try {
-      await auth.addFcmToken(
+      if (_lastFirestoreSyncKey != syncKey && fcm != null) {
+        fcm.markFirestoreRegistrationPending(uid: user.uid);
+        try {
+          await auth.addFcmToken(
+            uid: user.uid,
+            token: token,
+            platform: platform,
+          );
+          _lastFirestoreSyncKey = syncKey;
+          fcm.recordFirestoreRegistration(
+            success: true,
+            uid: user.uid,
+            detail: 'Stored token in Firestore.',
+          );
+        } catch (e) {
+          fcm.recordFirestoreRegistration(
+            success: false,
+            uid: user.uid,
+            detail: 'Firestore token sync failed: $e',
+          );
+        }
+      }
+
+      if (!registration.isConfigured) {
+        fcm?.recordBackendRegistration(
+          configured: false,
+          uid: user.uid,
+          detail: 'UNIRIDE_API_BASE_URL is not configured.',
+        );
+        return;
+      }
+
+      if (_lastBackendSyncKey == syncKey || fcm == null) return;
+
+      fcm.markBackendRegistrationPending(
+        configured: true,
         uid: user.uid,
+      );
+      final result = await registration.registerToken(
         token: token,
         platform: platform,
       );
-    } catch (_) {
-      // Firestore token saving should not block the app.
-    }
-
-    if (registration.isConfigured) {
-      unawaited(registration.registerToken(token: token, platform: platform));
+      if (result.ok) {
+        _lastBackendSyncKey = syncKey;
+      }
+      fcm.recordBackendRegistration(
+        configured: true,
+        success: result.ok,
+        uid: user.uid,
+        detail: result.detail,
+      );
+    } finally {
+      _registeringToken = false;
     }
   }
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _connectivity?.removeListener(_handleConnectivityChange);
     _tokenSub?.cancel();
     _foregroundSub?.cancel();
     _openedSub?.cancel();

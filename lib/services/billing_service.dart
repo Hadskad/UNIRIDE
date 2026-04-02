@@ -9,14 +9,20 @@ class BillingStatus {
     required this.status,
     required this.billingEmail,
     required this.hasActiveSubscription,
+    required this.hasSubscriptionAccess,
     required this.currentPeriodEnd,
+    required this.startedAt,
+    required this.cancelledAt,
     required this.amountNaira,
   });
 
   final String status;
   final String? billingEmail;
   final bool hasActiveSubscription;
+  final bool hasSubscriptionAccess;
   final int? currentPeriodEnd;
+  final int? startedAt;
+  final int? cancelledAt;
   final int amountNaira;
 }
 
@@ -76,19 +82,7 @@ class BillingService {
       final bodyBytes = await response.fold<List<int>>(<int>[], (acc, e) => acc..addAll(e));
       final decoded = _decodeJson(response.statusCode, bodyBytes);
 
-      int asInt(Object? value, {int? fallback}) {
-        if (value is int) return value;
-        if (value is num) return value.toInt();
-        return int.tryParse((value ?? '').toString()) ?? (fallback ?? 0);
-      }
-
-      return BillingStatus(
-        status: (decoded['status'] ?? 'inactive').toString(),
-        billingEmail: (decoded['billingEmail'] as String?)?.trim(),
-        hasActiveSubscription: decoded['hasActiveSubscription'] == true,
-        currentPeriodEnd: decoded['currentPeriodEnd'] == null ? null : asInt(decoded['currentPeriodEnd']),
-        amountNaira: asInt(decoded['amountNaira'], fallback: 1000),
-      );
+      return _billingStatusFromDecoded(decoded);
     } finally {
       client.close(force: true);
     }
@@ -145,6 +139,67 @@ class BillingService {
       throw BillingServiceException('Invalid billing response from the server.');
     }
     return decoded;
+  }
+
+  Future<BillingStatus> cancelSubscription() async {
+    final base = _apiBaseUri;
+    if (base == null) {
+      throw StateError('BillingService is not configured.');
+    }
+
+    final client = HttpClient();
+    try {
+      final request = await client.postUrl(_endpoint(base, 'billing/cancel')).timeout(const Duration(seconds: 8));
+      request.headers.contentType = ContentType.json;
+      await _attachAuth(request);
+      request.add(utf8.encode('{}'));
+      final response = await request.close().timeout(const Duration(seconds: 12));
+      final bodyBytes = await response.fold<List<int>>(<int>[], (acc, e) => acc..addAll(e));
+      final decoded = _decodeJson(response.statusCode, bodyBytes);
+      return _billingStatusFromDecoded(decoded);
+    } finally {
+      client.close(force: true);
+    }
+  }
+
+  Future<BillingStatus> refreshSubscription() async {
+    final base = _apiBaseUri;
+    if (base == null) {
+      throw StateError('BillingService is not configured.');
+    }
+
+    final client = HttpClient();
+    try {
+      final request = await client.postUrl(_endpoint(base, 'billing/refresh')).timeout(const Duration(seconds: 8));
+      request.headers.contentType = ContentType.json;
+      await _attachAuth(request);
+      request.add(utf8.encode('{}'));
+      final response = await request.close().timeout(const Duration(seconds: 12));
+      final bodyBytes = await response.fold<List<int>>(<int>[], (acc, e) => acc..addAll(e));
+      final decoded = _decodeJson(response.statusCode, bodyBytes);
+      return _billingStatusFromDecoded(decoded);
+    } finally {
+      client.close(force: true);
+    }
+  }
+
+  BillingStatus _billingStatusFromDecoded(Map decoded) {
+    int asInt(Object? value, {int? fallback}) {
+      if (value is int) return value;
+      if (value is num) return value.toInt();
+      return int.tryParse((value ?? '').toString()) ?? (fallback ?? 0);
+    }
+
+    return BillingStatus(
+      status: (decoded['status'] ?? 'inactive').toString(),
+      billingEmail: (decoded['billingEmail'] as String?)?.trim(),
+      hasActiveSubscription: decoded['hasActiveSubscription'] == true,
+      hasSubscriptionAccess: decoded['hasSubscriptionAccess'] == true,
+      currentPeriodEnd: decoded['currentPeriodEnd'] == null ? null : asInt(decoded['currentPeriodEnd']),
+      startedAt: decoded['startedAt'] == null ? null : asInt(decoded['startedAt']),
+      cancelledAt: decoded['cancelledAt'] == null ? null : asInt(decoded['cancelledAt']),
+      amountNaira: asInt(decoded['amountNaira'], fallback: 1000),
+    );
   }
 
   Uri _endpoint(Uri base, String pathSegment) {

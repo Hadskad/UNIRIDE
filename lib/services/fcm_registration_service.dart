@@ -3,6 +3,18 @@ import 'dart:io';
 
 import 'package:firebase_auth/firebase_auth.dart';
 
+class FcmRegistrationResult {
+  const FcmRegistrationResult({
+    required this.ok,
+    required this.detail,
+    this.statusCode,
+  });
+
+  final bool ok;
+  final String detail;
+  final int? statusCode;
+}
+
 class FcmRegistrationService {
   FcmRegistrationService({
     required Uri? apiBaseUri,
@@ -15,15 +27,25 @@ class FcmRegistrationService {
 
   bool get isConfigured => _apiBaseUri != null;
 
-  Future<bool> registerToken({
+  Future<FcmRegistrationResult> registerToken({
     required String token,
     required String platform,
   }) async {
     final base = _apiBaseUri;
-    if (base == null) return false;
+    if (base == null) {
+      return const FcmRegistrationResult(
+        ok: false,
+        detail: 'UNIRIDE_API_BASE_URL is not configured.',
+      );
+    }
 
     final trimmedToken = token.trim();
-    if (trimmedToken.isEmpty) return false;
+    if (trimmedToken.isEmpty) {
+      return const FcmRegistrationResult(
+        ok: false,
+        detail: 'FCM token is empty.',
+      );
+    }
 
     final endpoint = _fcmTokensEndpoint(base);
     final client = HttpClient();
@@ -37,10 +59,30 @@ class FcmRegistrationService {
       })));
 
       final response = await request.close().timeout(const Duration(seconds: 12));
-      await response.drain<void>();
-      return response.statusCode >= 200 && response.statusCode < 300;
-    } catch (_) {
-      return false;
+      final body = await utf8.decoder.bind(response).join();
+      final statusCode = response.statusCode;
+      if (statusCode >= 200 && statusCode < 300) {
+        return FcmRegistrationResult(
+          ok: true,
+          detail: 'Backend token registration succeeded.',
+          statusCode: statusCode,
+        );
+      }
+
+      final trimmedBody = body.trim();
+      final detail = trimmedBody.isEmpty
+          ? 'Backend token registration failed with HTTP $statusCode.'
+          : 'Backend token registration failed with HTTP $statusCode: $trimmedBody';
+      return FcmRegistrationResult(
+        ok: false,
+        detail: detail,
+        statusCode: statusCode,
+      );
+    } catch (e) {
+      return FcmRegistrationResult(
+        ok: false,
+        detail: 'Backend token registration request failed: $e',
+      );
     } finally {
       client.close(force: true);
     }
@@ -62,4 +104,3 @@ class FcmRegistrationService {
     return base.replace(path: path);
   }
 }
-

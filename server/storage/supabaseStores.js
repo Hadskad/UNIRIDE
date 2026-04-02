@@ -386,6 +386,17 @@ async function createSupabaseStores({ supabaseUrl, serviceKey, logger } = {}) {
       if (error) throw error;
       return driverLocationFromDb(data);
     },
+    async deleteByDriverId(driverId) {
+      const id = (driverId ?? "").toString().trim();
+      if (!id) return true;
+
+      const { error } = await supabase
+        .from("driver_locations")
+        .delete()
+        .eq("driver_id", id);
+      if (error) throw error;
+      return true;
+    },
     async listAvailableSinceInBounds({ sinceMs, minLat, maxLat, minLng, maxLng, limit }) {
       const safeSince = typeof sinceMs === "number" && Number.isFinite(sinceMs) ? sinceMs : 0;
       const safeLimit = typeof limit === "number" && Number.isFinite(limit) ? limit : 5000;
@@ -538,6 +549,19 @@ async function createSupabaseStores({ supabaseUrl, serviceKey, logger } = {}) {
         .from("subscriptions")
         .update({
           status: "past_due",
+          updated_at: updatedAt,
+        })
+        .eq("user_id", userId);
+      if (error) throw error;
+      return this.getByUserId(userId);
+    },
+    async markInactive({ userId, updatedAt }) {
+      const { error } = await supabase
+        .from("subscriptions")
+        .update({
+          status: "inactive",
+          current_period_end: null,
+          cancelled_at: null,
           updated_at: updatedAt,
         })
         .eq("user_id", userId);

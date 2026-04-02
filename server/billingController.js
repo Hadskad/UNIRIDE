@@ -9,6 +9,24 @@ function asPositiveInt(value, fallback = null) {
   return Math.trunc(parsed);
 }
 
+function asEpochMs(value) {
+  if (typeof value === "number" && Number.isFinite(value)) {
+    if (value > 1e12) return Math.trunc(value);
+    if (value > 1e9) return Math.trunc(value * 1000);
+  }
+  if (typeof value === "string") {
+    const trimmed = value.trim();
+    if (!trimmed) return null;
+    const parsedNumber = Number(trimmed);
+    if (Number.isFinite(parsedNumber)) {
+      return asEpochMs(parsedNumber);
+    }
+    const parsedDate = Date.parse(trimmed);
+    return Number.isFinite(parsedDate) ? parsedDate : null;
+  }
+  return null;
+}
+
 function normalizeEmail(value) {
   const email = asNonEmptyString(value);
   if (email == null) return null;
@@ -59,7 +77,7 @@ function verifyWebhookSignature(req) {
   const rawBody = typeof req.rawBody === "string" ? req.rawBody : "";
   const signatureHeader = asNonEmptyString(req.headers["flutterwave-signature"]);
   if (signatureHeader != null) {
-    const digest = crypto.createHmac("sha256", secretHash).update(rawBody).digest("hex");
+    const digest = crypto.createHmac("sha256", secretHash).update(rawBody).digest("base64");
     return constantTimeEquals(digest, signatureHeader);
   }
 
@@ -68,6 +86,48 @@ function verifyWebhookSignature(req) {
     return constantTimeEquals(legacyHeader, secretHash);
   }
 
+  return false;
+}
+
+function addOneMonth(epochMs) {
+  const start = new Date(epochMs);
+  if (!Number.isFinite(start.getTime())) return null;
+  const next = new Date(start.getTime());
+  next.setUTCMonth(next.getUTCMonth() + 1);
+  return next.getTime();
+}
+
+function isSuccessfulTransactionStatus(status) {
+  const normalized = asNonEmptyString(status)?.toLowerCase() ?? "";
+  return normalized === "successful" || normalized === "success";
+}
+
+function isPendingTransactionStatus(status) {
+  const normalized = asNonEmptyString(status)?.toLowerCase() ?? "";
+  return normalized === "pending";
+}
+
+function isFailedTransactionStatus(status) {
+  const normalized = asNonEmptyString(status)?.toLowerCase() ?? "";
+  return (
+    normalized === "failed" ||
+    normalized === "cancelled" ||
+    normalized === "canceled" ||
+    normalized === "declined" ||
+    normalized === "abandoned" ||
+    normalized === "expired" ||
+    normalized === "error"
+  );
+}
+
+function subscriptionProvidesAccess(subscription, now = Date.now()) {
+  if (!subscription) return false;
+  const status = asNonEmptyString(subscription.status)?.toLowerCase() ?? "inactive";
+  if (status === "active") return true;
+  if (status === "cancelled") {
+    const currentPeriodEnd = asPositiveInt(subscription.currentPeriodEnd);
+    return currentPeriodEnd != null && currentPeriodEnd > now;
+  }
   return false;
 }
 
@@ -95,6 +155,41 @@ function normalizeVerifiedTransaction(data) {
       asPositiveInt(data.plan) ??
       asPositiveInt(data.plan_id),
     userId: asNonEmptyString(meta.userId) ?? asNonEmptyString(meta.user_id),
+    chargedAt:
+      asEpochMs(data.created_at) ??
+      asEpochMs(data.createdAt) ??
+      asEpochMs(data.paid_at),
+  };
+}
+
+function normalizeProviderSubscription(data) {
+  if (data == null || typeof data !== "object") return null;
+  const customer = typeof data.customer === "object" && data.customer != null ? data.customer : {};
+  return {
+    id: asPositiveInt(data.id),
+    status: asNonEmptyString(data.status)?.toLowerCase() ?? null,
+    customerId: asPositiveInt(data.customer_id) ?? asPositiveInt(customer.id),
+    customerEmail: normalizeEmail(data.customer_email ?? customer.email),
+    planId: asPositiveInt(data.plan) ?? asPositiveInt(data.payment_plan) ?? asPositiveInt(data.plan_id),
+    createdAt: asEpochMs(data.created_at) ?? asEpochMs(data.createdAt),
+    cancelledAt:
+      asEpochMs(data.cancelled_at) ??
+      asEpochMs(data.cancelledAt) ??
+      asEpochMs(data.canceled_at),
+  };
+}
+
+function toBillingStatus(subscription, amountNaira) {
+  const status = asNonEmptyString(subscription?.status) ?? "inactive";
+  return {
+    status,
+    billingEmail: subscription?.billingEmail ?? null,
+    hasActiveSubscription: status === "active",
+    hasSubscriptionAccess: subscriptionProvidesAccess(subscription),
+    currentPeriodEnd: subscription?.currentPeriodEnd ?? null,
+    startedAt: subscription?.startedAt ?? null,
+    cancelledAt: subscription?.cancelledAt ?? null,
+    amountNaira,
   };
 }
 
@@ -144,14 +239,7 @@ function getBillingStatus({ subscriptions, entitlements }) {
         subscriptions.getByUserId(userId),
         loadBillingConfig({ entitlements }),
       ]);
-      const status = asNonEmptyString(subscription?.status) ?? "inactive";
-      return res.status(200).json({
-        status,
-        billingEmail: subscription?.billingEmail ?? null,
-        hasActiveSubscription: status === "active",
-        currentPeriodEnd: subscription?.currentPeriodEnd ?? null,
-        amountNaira: config.amountNaira,
-      });
+      return res.status(200).json(toBillingStatus(subscription, config.amountNaira));
     } catch (_) {
       return res.status(500).json({ error: "Failed to load billing status." });
     }
@@ -240,6 +328,124 @@ function createSubscribeSession({ subscriptions, entitlements, flutterwave, logg
   };
 }
 
+async function syncSubscriptionState({ subscriptions, entitlements, flutterwave, userId }) {
+  const config = await loadBillingConfig({ entitlements });
+  const existing = await subscriptions.getByUserId(userId);
+  if (!existing) {
+    return toBillingStatus(null, config.amountNaira);
+  }
+
+  let providerSubscription = null;
+  if (flutterwave && existing.flutterwaveSubscriptionId != null) {
+    try {
+      const all = await flutterwave.listSubscriptions();
+      providerSubscription = all
+        .map(normalizeProviderSubscription)
+        .filter(Boolean)
+        .find((item) => item.id === existing.flutterwaveSubscriptionId) ?? null;
+    } catch (_) {}
+  }
+
+  let verifiedTransaction = null;
+  if (flutterwave && existing.lastTxRef) {
+    try {
+      verifiedTransaction = normalizeVerifiedTransaction(
+        await flutterwave.verifyTransactionByReference(existing.lastTxRef)
+      );
+    } catch (_) {}
+  }
+
+  const chargedAt = verifiedTransaction?.chargedAt ?? existing.startedAt ?? Date.now();
+  const computedPeriodEnd = addOneMonth(chargedAt);
+  const currentPeriodEnd =
+    asPositiveInt(existing.currentPeriodEnd) ??
+    providerSubscription?.currentPeriodEnd ??
+    computedPeriodEnd;
+  const providerStatus = providerSubscription?.status;
+  const localStatus = asNonEmptyString(existing.status)?.toLowerCase() ?? "inactive";
+  const verifiedStatus = asNonEmptyString(verifiedTransaction?.status)?.toLowerCase() ?? null;
+  const nextStatus =
+    providerStatus === "cancelled" || providerStatus === "deactivated"
+      ? "cancelled"
+      : providerStatus === "active" || isSuccessfulTransactionStatus(verifiedStatus)
+        ? "active"
+        : isFailedTransactionStatus(verifiedStatus)
+          ? "past_due"
+        : localStatus;
+
+  if (nextStatus === "active") {
+    const updated = await subscriptions.markActive({
+      userId: existing.userId,
+      billingEmail:
+        verifiedTransaction?.billingEmail ??
+        providerSubscription?.customerEmail ??
+        existing.billingEmail,
+      paymentPlanId:
+        verifiedTransaction?.paymentPlanId ??
+        providerSubscription?.planId ??
+        existing.paymentPlanId,
+      flutterwaveSubscriptionId:
+        verifiedTransaction?.subscriptionId ??
+        providerSubscription?.id ??
+        existing.flutterwaveSubscriptionId,
+      flutterwaveCustomerId:
+        verifiedTransaction?.customerId ??
+        providerSubscription?.customerId ??
+        existing.flutterwaveCustomerId,
+      lastTxRef: verifiedTransaction?.txRef ?? existing.lastTxRef,
+      startedAt: existing.startedAt ?? chargedAt,
+      currentPeriodEnd,
+      updatedAt: Date.now(),
+    });
+    return toBillingStatus(updated, config.amountNaira);
+  }
+
+  if (nextStatus === "cancelled") {
+    const updated = await subscriptions.markCancelled({
+      userId: existing.userId,
+      updatedAt: Date.now(),
+      cancelledAt: providerSubscription?.cancelledAt ?? Date.now(),
+    });
+    return toBillingStatus(
+      {
+        ...updated,
+        currentPeriodEnd: updated?.currentPeriodEnd ?? currentPeriodEnd,
+      },
+      config.amountNaira
+    );
+  }
+
+  if (
+    localStatus === "pending" &&
+    providerSubscription == null &&
+    verifiedTransaction == null
+  ) {
+    const updated = await subscriptions.markInactive({
+      userId: existing.userId,
+      updatedAt: Date.now(),
+    });
+    return toBillingStatus(updated, config.amountNaira);
+  }
+
+  if (
+    localStatus === "pending" &&
+    providerSubscription == null &&
+    isPendingTransactionStatus(verifiedStatus)
+  ) {
+    return toBillingStatus(existing, config.amountNaira);
+  }
+
+  if (localStatus === "past_due") {
+    const updated = await subscriptions.markPastDue({
+      userId: existing.userId,
+      updatedAt: Date.now(),
+    });
+    return toBillingStatus(updated, config.amountNaira);
+  }
+
+  return toBillingStatus(existing, config.amountNaira);
+}
+
 function handleFlutterwaveReturn({ entitlements }) {
   return async (req, res) => {
     let amountNaira = 1000;
@@ -274,6 +480,77 @@ function handleFlutterwaveReturn({ entitlements }) {
     </div>
   </body>
 </html>`);
+  };
+}
+
+function cancelSubscription({ subscriptions, entitlements, flutterwave, logger }) {
+  return async (req, res) => {
+    if (!flutterwave) {
+      return res.status(503).json({ error: "Billing is not configured right now." });
+    }
+
+    const userId = req.user?.uid ?? null;
+    if (!userId) {
+      return res.status(401).json({ error: "Authentication required." });
+    }
+
+    let subscription = null;
+    try {
+      subscription = await subscriptions.getByUserId(userId);
+    } catch (_) {
+      return res.status(500).json({ error: "Failed to load subscription." });
+    }
+
+    if (!subscription || subscription.flutterwaveSubscriptionId == null) {
+      return res.status(404).json({ error: "No cancellable subscription found." });
+    }
+
+    try {
+      await flutterwave.cancelSubscription(subscription.flutterwaveSubscriptionId);
+      await subscriptions.markCancelled({
+        userId,
+        updatedAt: Date.now(),
+        cancelledAt: Date.now(),
+      });
+      const status = await syncSubscriptionState({
+        subscriptions,
+        entitlements,
+        flutterwave,
+        userId,
+      });
+      logger?.info?.({ event: "billing_subscription_cancel_requested", userId });
+      return res.status(200).json(status);
+    } catch (e) {
+      logger?.error?.({ event: "billing_subscription_cancel_failed", userId, err: String(e) });
+      return res.status(502).json({ error: "Could not cancel subscription right now." });
+    }
+  };
+}
+
+function refreshSubscription({ subscriptions, entitlements, flutterwave, logger }) {
+  return async (req, res) => {
+    if (!flutterwave) {
+      return res.status(503).json({ error: "Billing is not configured right now." });
+    }
+
+    const userId = req.user?.uid ?? null;
+    if (!userId) {
+      return res.status(401).json({ error: "Authentication required." });
+    }
+
+    try {
+      const status = await syncSubscriptionState({
+        subscriptions,
+        entitlements,
+        flutterwave,
+        userId,
+      });
+      logger?.info?.({ event: "billing_subscription_refreshed", userId, status: status.status });
+      return res.status(200).json(status);
+    } catch (e) {
+      logger?.error?.({ event: "billing_subscription_refresh_failed", userId, err: String(e) });
+      return res.status(500).json({ error: "Could not refresh subscription status." });
+    }
   };
 }
 
@@ -377,8 +654,11 @@ function handleFlutterwaveWebhook({ subscriptions, billingEvents, entitlements, 
             verified.subscriptionId ?? matchedSubscription.flutterwaveSubscriptionId ?? null,
           flutterwaveCustomerId: verified.customerId ?? matchedSubscription.flutterwaveCustomerId ?? null,
           lastTxRef: verified.txRef ?? matchedSubscription.lastTxRef,
-          startedAt: matchedSubscription.startedAt ?? now,
-          currentPeriodEnd: matchedSubscription.currentPeriodEnd ?? null,
+          startedAt: matchedSubscription.startedAt ?? verified.chargedAt ?? now,
+          currentPeriodEnd:
+            addOneMonth(verified.chargedAt ?? now) ??
+            matchedSubscription.currentPeriodEnd ??
+            null,
           updatedAt: now,
         });
 
@@ -438,6 +718,8 @@ module.exports = {
   loadBillingConfig,
   getBillingStatus,
   createSubscribeSession,
+  cancelSubscription,
+  refreshSubscription,
   handleFlutterwaveReturn,
   handleFlutterwaveWebhook,
 };

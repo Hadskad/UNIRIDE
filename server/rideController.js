@@ -27,6 +27,17 @@ function asScheduledTimeLabel(value) {
   return /^(1[0-2]|[1-9]):([0-5][0-9]) (AM|PM)$/.test(label) ? label : null;
 }
 
+function subscriptionProvidesAccess(subscription, now = Date.now()) {
+  if (!subscription) return false;
+  const status = asNonEmptyString(subscription.status)?.toLowerCase() ?? "inactive";
+  if (status === "active") return true;
+  if (status === "cancelled") {
+    const currentPeriodEnd = asNumber(subscription.currentPeriodEnd);
+    return currentPeriodEnd != null && currentPeriodEnd > now;
+  }
+  return false;
+}
+
 async function resolveRideEntitlement({ rides, entitlements, subscriptions, studentId }) {
   const safeStudentId = asNonEmptyString(studentId);
   if (safeStudentId == null) {
@@ -57,7 +68,7 @@ async function resolveRideEntitlement({ rides, entitlements, subscriptions, stud
     10;
   const freeRideLimit = Number.isFinite(configuredLimit) && configuredLimit >= 0 ? configuredLimit : 10;
   const subscriptionStatus = asNonEmptyString(subscription?.status) ?? "inactive";
-  const hasActiveSubscription = subscriptionStatus === "active";
+  const hasActiveSubscription = subscriptionProvidesAccess(subscription);
   const blocked = !paywallDisabled && completedRides >= freeRideLimit && !hasActiveSubscription;
   const remainingFreeRides = paywallDisabled ? Number.MAX_SAFE_INTEGER : Math.max(0, freeRideLimit - completedRides);
   const billingMonthlyAmountNaira = asNumber(billingAmountConfig?.valueInt) ?? 1000;

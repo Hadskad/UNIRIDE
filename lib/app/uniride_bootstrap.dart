@@ -6,6 +6,7 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:hive_ce_flutter/hive_ce_flutter.dart';
 
 import '../services/connectivity_service.dart';
+import '../services/account_service.dart';
 import '../services/billing_service.dart';
 import '../features/auth/auth_service.dart';
 import '../services/driver_location_service.dart';
@@ -66,6 +67,7 @@ class _UnirideBootstrapState extends State<UnirideBootstrap> {
     final rideActionService = RideActionService(apiBaseUri: apiBaseUri, auth: firebase?.auth);
     final rideEntitlementService = RideEntitlementService(apiBaseUri: apiBaseUri, auth: firebase?.auth);
     final billingService = BillingService(apiBaseUri: apiBaseUri, auth: firebase?.auth);
+    final accountService = AccountService(apiBaseUri: apiBaseUri, auth: firebase?.auth);
     final fcmRegistrationService = FcmRegistrationService(apiBaseUri: apiBaseUri, auth: firebase?.auth);
     final pickupService = PickupService(
       connectivity: connectivity,
@@ -105,18 +107,24 @@ class _UnirideBootstrapState extends State<UnirideBootstrap> {
       rideActionService: rideActionService,
       rideEntitlementService: rideEntitlementService,
       billingService: billingService,
+      accountService: accountService,
       syncService: syncService,
     );
   }
 
   Future<FirebaseServices?> _initFirebase() async {
     try {
-      await Firebase.initializeApp();
+      if (Firebase.apps.isEmpty) {
+        await Firebase.initializeApp();
+      } else {
+        Firebase.app();
+      }
       return FirebaseServices(
         auth: FirebaseAuth.instance,
         firestore: FirebaseFirestore.instance,
       );
-    } catch (_) {
+    } catch (e) {
+      debugPrint('[Firebase] initializeApp failed: $e');
       return null;
     }
   }
@@ -153,6 +161,7 @@ class _UnirideBootstrapState extends State<UnirideBootstrap> {
             Provider<RideActionService>.value(value: boot.rideActionService),
             ChangeNotifierProvider<RideEntitlementService>.value(value: boot.rideEntitlementService),
             Provider<BillingService>.value(value: boot.billingService),
+            Provider<AccountService>.value(value: boot.accountService),
             ChangeNotifierProvider<SyncService>.value(value: boot.syncService),
             Provider<FirebaseServices?>.value(value: boot.firebase),
             Provider<AuthService?>.value(value: boot.authService),
@@ -200,6 +209,7 @@ class _Bootstrapped {
     required this.rideActionService,
     required this.rideEntitlementService,
     required this.billingService,
+    required this.accountService,
     required this.syncService,
   });
 
@@ -217,5 +227,6 @@ class _Bootstrapped {
   final RideActionService rideActionService;
   final RideEntitlementService rideEntitlementService;
   final BillingService billingService;
+  final AccountService accountService;
   final SyncService syncService;
 }

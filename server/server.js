@@ -2,6 +2,7 @@ const express = require("express");
 const { rateLimit } = require("express-rate-limit");
 
 const rideController = require("./rideController");
+const accountController = require("./accountController");
 const billingController = require("./billingController");
 const driverController = require("./driverController");
 const pickupController = require("./pickupController");
@@ -131,11 +132,39 @@ async function main() {
       logger,
     })
   );
+  app.post(
+    "/billing/cancel",
+    billingController.cancelSubscription({
+      subscriptions: stores.subscriptions,
+      entitlements: stores.entitlements,
+      flutterwave,
+      logger,
+    })
+  );
+  app.post(
+    "/billing/refresh",
+    billingController.refreshSubscription({
+      subscriptions: stores.subscriptions,
+      entitlements: stores.entitlements,
+      flutterwave,
+      logger,
+    })
+  );
   app.get(
     "/billing/status",
     billingController.getBillingStatus({
       subscriptions: stores.subscriptions,
       entitlements: stores.entitlements,
+    })
+  );
+  app.post(
+    "/account/delete",
+    accountController.deleteAccount({
+      fcmTokens: stores.fcmTokens,
+      driverLocations: stores.driverLocations,
+      subscriptions: stores.subscriptions,
+      flutterwave,
+      logger,
     })
   );
   app.get("/ride-status/:rideId", rideController.getRideStatus({ rides: stores.rides }));

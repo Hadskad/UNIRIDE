@@ -208,5 +208,8 @@ Use your existing mobile flows to validate:
 - Blocked student opens paywall, enters billing email, and receives a Flutterwave checkout URL
 - Successful Flutterwave webhook activates `subscriptions.status='active'`
 - Active subscriber can request rides again even after crossing the free completed-ride limit
+- Student opens Settings -> Subscription -> Manage Subscription and sees backend-driven status details
+- `POST /billing/cancel` cancels renewal only and keeps access until `current_period_end`
+- `POST /billing/refresh` re-syncs subscription state after checkout return or delayed webhooks
 - Pickup points create + list (`POST/GET /pickup-points`)
 - Driver toggles OFFLINE -> `available=false` is sent once and driver stops receiving new request notifications

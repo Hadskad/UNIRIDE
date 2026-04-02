@@ -356,6 +356,14 @@ function createSqliteStores({ logger } = {}) {
         updatedAt = ?
     WHERE userId = ?
   `);
+  const subscriptionMarkInactive = db.prepare(`
+    UPDATE subscriptions
+    SET status = 'inactive',
+        currentPeriodEnd = NULL,
+        cancelledAt = NULL,
+        updatedAt = ?
+    WHERE userId = ?
+  `);
   const billingEventInsert = db.prepare(`
     INSERT OR REPLACE INTO billing_events (
       id,
@@ -393,6 +401,10 @@ function createSqliteStores({ logger } = {}) {
     FROM driver_locations
     WHERE driverId = ?
     LIMIT 1
+  `);
+  const driverDeleteById = db.prepare(`
+    DELETE FROM driver_locations
+    WHERE driverId = ?
   `);
 
   const rides = {
@@ -560,6 +572,10 @@ function createSqliteStores({ logger } = {}) {
       subscriptionMarkPastDue.run(updatedAt, userId);
       return subscriptionByUserId.get(userId) ?? null;
     },
+    async markInactive({ userId, updatedAt }) {
+      subscriptionMarkInactive.run(updatedAt, userId);
+      return subscriptionByUserId.get(userId) ?? null;
+    },
   };
 
   const billingEvents = {
@@ -587,6 +603,11 @@ function createSqliteStores({ logger } = {}) {
     async getByDriverId(driverId) {
       if (!driverId) return null;
       return driverById.get(driverId) ?? null;
+    },
+    async deleteByDriverId(driverId) {
+      if (!driverId) return true;
+      driverDeleteById.run(driverId);
+      return true;
     },
     async listAvailableSinceInBounds({ sinceMs, minLat, maxLat, minLng, maxLng, limit }) {
       return driversSinceInBounds.all(

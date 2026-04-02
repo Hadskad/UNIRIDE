@@ -1,72 +1,90 @@
 # Push Notifications (FCM)
 
-UniRide uses Firebase Cloud Messaging (FCM) to deliver ride notifications even when the app is not open.
+UniRide uses Firebase Cloud Messaging (FCM) to deliver ride notifications when the app is in the foreground, background, or opened from a notification.
 
-## What’s implemented
+## Current implementation
 
-- **Rider**: notified when a new ride request is created (only for “nearby” riders).
-- **Student**: notified when a rider accepts a ride.
-- **Student**: notified when a ride is marked **completed** or **cancelled**.
+- Requests notification permission during app startup.
+- Initializes Firebase before using FlutterFire messaging APIs.
+- On Apple platforms, waits for an APNs token before calling `getToken()`.
+- Retains the current FCM token in app state instead of relying only on stream delivery.
+- Stores the token in the signed-in user Firestore doc (`users/{uid}.fcmTokens`).
+- Registers the token with the backend (`POST /fcm-tokens`) when `UNIRIDE_API_BASE_URL` is configured.
+- Exposes a Settings -> Notification Diagnostics panel for permission, APNs, token, and registration state.
 
-Each notification includes a `data` payload with:
+## Delivered notification types
+
+- Rider: `new_ride_request`
+- Student: `ride_accepted`
+- Student: `ride_status` for `completed` and `cancelled`
+
+Each payload includes:
 
 - `rideId`
 - `type`
-- `status` (for status notifications)
+- `status` for ride status notifications
 
-## Nearby rider logic (backend)
+## Required Firebase and device setup
 
-When a new ride request is created, the backend looks at the last known driver locations posted to `POST /driver-location` and:
+### Server
 
-1. scans for drivers within **1km**
-2. if none, expands to **2km**, **3km**, **4km**
-3. caps at **5km**
+- The backend sends push notifications with `firebase-admin`.
+- The runtime must have Application Default Credentials configured with `GOOGLE_APPLICATION_CREDENTIALS`.
+- The Firebase Admin credentials must belong to the same Firebase project as the mobile apps.
 
-Only drivers that have posted a recent location (defaults to **2 minutes**) are considered. You can tune this with:
+### Android
 
-- `DRIVER_STALE_MS` (milliseconds)
+- Test on a device or emulator with Google Play services / Google APIs.
+- The `firebase_messaging` plugin already contributes `POST_NOTIFICATIONS` in its Android manifest.
+- Android 13+ users must grant notification permission before notifications can be shown.
 
-## Backend setup
+### iOS
 
-The server sends pushes using `firebase-admin` with **ADC**. For local/prod, provide credentials via:
+- `ios/Runner/Info.plist` includes `UIBackgroundModes` for `fetch` and `remote-notification`.
+- `ios/Runner/Runner.entitlements` enables `aps-environment` for development signing.
+- The Xcode target must still have Push Notifications capability enabled.
+- The app must be signed with a provisioning profile that supports push notifications.
+- Firebase Console must have a valid APNs authentication key uploaded for the Apple app.
 
-- `GOOGLE_APPLICATION_CREDENTIALS`
+## Running locally
 
-Start the server:
+Start the backend:
 
 ```bash
 cd server
 npm start
 ```
 
-## Flutter setup (Android first)
-
-The Flutter app:
-
-- requests notification permission on startup
-- retrieves an FCM token and refreshes it when it changes
-- stores the token in the signed-in user Firestore doc (`users/{uid}.fcmTokens`)
-- registers the token with the backend (`POST /fcm-tokens`) when `UNIRIDE_API_BASE_URL` is configured
-
-Run the app with the API base URL:
+Run the app with the backend base URL:
 
 ```bash
 flutter run --dart-define=UNIRIDE_API_BASE_URL=http://<YOUR_SERVER_HOST>:3000
 ```
 
-## End-to-end test flow (no builds)
+## On-device diagnostics
+
+Open Settings -> Notification Diagnostics and verify:
+
+- Permission status is not `denied`
+- APNs status is `available` on iOS
+- FCM token is present
+- Firestore sync is `success`
+- Backend sync is `success` or `not_configured`
+
+If backend sync fails, the panel now shows the failure reason returned by the registration request.
+
+## End-to-end test flow
 
 1. Start the backend with valid `GOOGLE_APPLICATION_CREDENTIALS`.
-2. Run **two** app sessions:
+2. Run two app sessions:
    - Student user
    - Rider user
-3. On rider: set ONLINE so location updates post to the server.
+3. On rider, set ONLINE so location updates post to the server.
 4. Create a ride request as student:
-   - rider should receive **New ride request**
-   - tapping it opens the rider requests bottom sheet (requests list)
+   - rider should receive `New ride request`
+   - tapping it opens the rider requests bottom sheet
 5. Accept the ride as rider:
-   - student should receive **Ride accepted**
+   - student should receive `Ride accepted`
    - tapping it opens `WaitingForDriverScreen(rideId)`
-6. Complete or cancel the ride (status update):
-   - student should receive **Ride completed** or **Ride cancelled**
-
+6. Complete or cancel the ride:
+   - student should receive `Ride completed` or `Ride cancelled`

@@ -65,3 +65,52 @@ Firebase Console → Authentication → Sign-in method:
 
 To use Google Sign-In on iOS you must add the iOS app in Firebase and include `GoogleService-Info.plist` in `ios/Runner/`.
 Then add the reversed client ID URL scheme from that plist into `ios/Runner/Info.plist` (`CFBundleURLTypes`).
+
+
+
+Global free-ride limit
+This controls the default limit for everyone.
+
+Run this in Supabase SQL editor:
+
+insert into public.app_config (key, value_int, updated_at)
+values ('free_completed_rides_limit', 10, extract(epoch from now())::bigint * 1000)
+on conflict (key) do update
+set value_int = excluded.value_int,
+    updated_at = excluded.updated_at;
+To change it to, say, 1000 for testing:
+
+update public.app_config
+set value_int = 1000,
+    updated_at = extract(epoch from now())::bigint * 1000
+where key = 'free_completed_rides_limit';
+Per-user override
+If you want only your account to have a different limit, use user_entitlements.
+
+Example:
+
+insert into public.user_entitlements (user_id, free_completed_rides_limit, paywall_disabled, updated_at)
+values ('YOUR_FIREBASE_UID', 1000, false, extract(epoch from now())::bigint * 1000)
+on conflict (user_id) do update
+set free_completed_rides_limit = excluded.free_completed_rides_limit,
+    paywall_disabled = excluded.paywall_disabled,
+    updated_at = excluded.updated_at;
+Disable paywall entirely for one user
+insert into public.user_entitlements (user_id, free_completed_rides_limit, paywall_disabled, updated_at)
+values ('YOUR_FIREBASE_UID', null, true, extract(epoch from now())::bigint * 1000)
+on conflict (user_id) do update
+set paywall_disabled = excluded.paywall_disabled,
+    updated_at = excluded.updated_at;
+How it works
+Backend resolution order is:
+
+if user_entitlements.paywall_disabled = true → user is never blocked
+else if user has free_completed_rides_limit override → use that
+else use global app_config.free_completed_rides_limit
+then compare that limit against the user’s count of rides with:
+status = 'completed'
+student_id = current user
+So:
+
+app_config = default for everyone
+user_entitlements = special override for specific users

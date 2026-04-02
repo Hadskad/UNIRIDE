@@ -4,13 +4,122 @@ import 'dart:io';
 import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:flutter/foundation.dart';
 
+const Object _fcmUnset = Object();
+
+@immutable
+class FcmDiagnostics {
+  const FcmDiagnostics({
+    required this.platform,
+    required this.initialized,
+    required this.permissionStatus,
+    required this.apnsStatus,
+    required this.backendConfigured,
+    this.apnsToken,
+    this.fcmToken,
+    this.hasInitialMessage = false,
+    this.lastForegroundMessage,
+    this.lastOpenedMessage,
+    this.lastFirestoreRegistrationStatus = 'idle',
+    this.lastFirestoreRegistrationDetail,
+    this.lastBackendRegistrationStatus = 'idle',
+    this.lastBackendRegistrationDetail,
+    this.lastRegistrationUid,
+    this.lastUpdatedAt,
+  });
+
+  factory FcmDiagnostics.initial({
+    required String platform,
+  }) {
+    return FcmDiagnostics(
+      platform: platform,
+      initialized: false,
+      permissionStatus: 'unknown',
+      apnsStatus: platform == 'ios' ? 'pending' : 'not_applicable',
+      backendConfigured: false,
+    );
+  }
+
+  final String platform;
+  final bool initialized;
+  final String permissionStatus;
+  final String apnsStatus;
+  final bool backendConfigured;
+  final String? apnsToken;
+  final String? fcmToken;
+  final bool hasInitialMessage;
+  final String? lastForegroundMessage;
+  final String? lastOpenedMessage;
+  final String lastFirestoreRegistrationStatus;
+  final String? lastFirestoreRegistrationDetail;
+  final String lastBackendRegistrationStatus;
+  final String? lastBackendRegistrationDetail;
+  final String? lastRegistrationUid;
+  final DateTime? lastUpdatedAt;
+
+  FcmDiagnostics copyWith({
+    String? platform,
+    bool? initialized,
+    String? permissionStatus,
+    String? apnsStatus,
+    bool? backendConfigured,
+    Object? apnsToken = _fcmUnset,
+    Object? fcmToken = _fcmUnset,
+    bool? hasInitialMessage,
+    Object? lastForegroundMessage = _fcmUnset,
+    Object? lastOpenedMessage = _fcmUnset,
+    String? lastFirestoreRegistrationStatus,
+    Object? lastFirestoreRegistrationDetail = _fcmUnset,
+    String? lastBackendRegistrationStatus,
+    Object? lastBackendRegistrationDetail = _fcmUnset,
+    Object? lastRegistrationUid = _fcmUnset,
+    DateTime? lastUpdatedAt,
+  }) {
+    return FcmDiagnostics(
+      platform: platform ?? this.platform,
+      initialized: initialized ?? this.initialized,
+      permissionStatus: permissionStatus ?? this.permissionStatus,
+      apnsStatus: apnsStatus ?? this.apnsStatus,
+      backendConfigured: backendConfigured ?? this.backendConfigured,
+      apnsToken: identical(apnsToken, _fcmUnset) ? this.apnsToken : apnsToken as String?,
+      fcmToken: identical(fcmToken, _fcmUnset) ? this.fcmToken : fcmToken as String?,
+      hasInitialMessage: hasInitialMessage ?? this.hasInitialMessage,
+      lastForegroundMessage: identical(lastForegroundMessage, _fcmUnset)
+          ? this.lastForegroundMessage
+          : lastForegroundMessage as String?,
+      lastOpenedMessage: identical(lastOpenedMessage, _fcmUnset)
+          ? this.lastOpenedMessage
+          : lastOpenedMessage as String?,
+      lastFirestoreRegistrationStatus:
+          lastFirestoreRegistrationStatus ?? this.lastFirestoreRegistrationStatus,
+      lastFirestoreRegistrationDetail: identical(lastFirestoreRegistrationDetail, _fcmUnset)
+          ? this.lastFirestoreRegistrationDetail
+          : lastFirestoreRegistrationDetail as String?,
+      lastBackendRegistrationStatus:
+          lastBackendRegistrationStatus ?? this.lastBackendRegistrationStatus,
+      lastBackendRegistrationDetail: identical(lastBackendRegistrationDetail, _fcmUnset)
+          ? this.lastBackendRegistrationDetail
+          : lastBackendRegistrationDetail as String?,
+      lastRegistrationUid: identical(lastRegistrationUid, _fcmUnset)
+          ? this.lastRegistrationUid
+          : lastRegistrationUid as String?,
+      lastUpdatedAt: lastUpdatedAt ?? DateTime.now(),
+    );
+  }
+}
+
 class FcmService {
-  FcmService();
+  FcmService()
+      : _diagnostics = ValueNotifier(
+          FcmDiagnostics.initial(platform: _detectPlatformLabel()),
+        );
 
   final FirebaseMessaging _messaging = FirebaseMessaging.instance;
+  final ValueNotifier<FcmDiagnostics> _diagnostics;
 
   bool _initialized = false;
   RemoteMessage? _initialMessage;
+  String? _currentToken;
+  StreamSubscription<String>? _tokenRefreshSub;
 
   final StreamController<String> _tokenController = StreamController.broadcast();
   final StreamController<RemoteMessage> _foregroundController = StreamController.broadcast();
@@ -19,6 +128,9 @@ class FcmService {
   Stream<String> get tokenStream => _tokenController.stream;
   Stream<RemoteMessage> get foregroundMessages => _foregroundController.stream;
   Stream<RemoteMessage> get openedAppMessages => _openedController.stream;
+  ValueListenable<FcmDiagnostics> get diagnosticsListenable => _diagnostics;
+  FcmDiagnostics get diagnostics => _diagnostics.value;
+  String? get currentToken => _currentToken;
 
   void _log(String message) {
     if (!kDebugMode) return;
@@ -26,16 +138,50 @@ class FcmService {
   }
 
   Future<void> init() async {
-    if (_initialized) return;
+    if (_initialized) {
+      await refreshState();
+      return;
+    }
     _initialized = true;
+
+    _tokenRefreshSub = _messaging.onTokenRefresh.listen(
+      (token) {
+        final trimmed = token.trim();
+        if (trimmed.isEmpty) return;
+        _currentToken = trimmed;
+        _log('token: refreshed (${_shortToken(trimmed)})');
+        _updateDiagnostics(
+          (current) => current.copyWith(
+            initialized: true,
+            fcmToken: trimmed,
+          ),
+        );
+        _tokenController.add(trimmed);
+      },
+      onError: (Object error) {
+        _log('token: refresh stream failed ($error)');
+      },
+    );
 
     try {
       // iOS-compatible. Android 13+ also uses runtime permission.
       final settings = await _messaging.requestPermission();
       _log('permission: ${settings.authorizationStatus.name}');
+      _updateDiagnostics(
+        (current) => current.copyWith(
+          initialized: true,
+          permissionStatus: settings.authorizationStatus.name,
+        ),
+      );
     } catch (_) {
       // Permission request may fail on unsupported platforms; ignore.
       _log('permission: request failed');
+      _updateDiagnostics(
+        (current) => current.copyWith(
+          initialized: true,
+          permissionStatus: 'request_failed',
+        ),
+      );
     }
 
     try {
@@ -47,33 +193,28 @@ class FcmService {
       );
     } catch (_) {}
 
-    try {
-      final token = await _messaging.getToken();
-      if (token != null && token.trim().isNotEmpty) {
-        final trimmed = token.trim();
-        _log('token: acquired (${_shortToken(trimmed)})');
-        _tokenController.add(trimmed);
-      } else {
-        _log('token: empty/null');
-      }
-    } catch (e) {
-      _log('token: getToken failed ($e)');
-    }
-
-    _messaging.onTokenRefresh.listen((token) {
-      final trimmed = token.trim();
-      if (trimmed.isEmpty) return;
-      _log('token: refreshed (${_shortToken(trimmed)})');
-      _tokenController.add(trimmed);
-    });
+    await _updateApnsState();
+    await refreshToken();
 
     FirebaseMessaging.onMessage.listen((message) {
-      _log('message: foreground (${_describeMessage(message)})');
+      final summary = _describeMessage(message);
+      _log('message: foreground ($summary)');
+      _updateDiagnostics(
+        (current) => current.copyWith(
+          lastForegroundMessage: summary,
+        ),
+      );
       _foregroundController.add(message);
     });
 
     FirebaseMessaging.onMessageOpenedApp.listen((message) {
-      _log('message: opened (${_describeMessage(message)})');
+      final summary = _describeMessage(message);
+      _log('message: opened ($summary)');
+      _updateDiagnostics(
+        (current) => current.copyWith(
+          lastOpenedMessage: summary,
+        ),
+      );
       _openedController.add(message);
     });
 
@@ -84,9 +225,31 @@ class FcmService {
       } else {
         _log('message: initial (none)');
       }
+      _updateDiagnostics(
+        (current) => current.copyWith(
+          hasInitialMessage: _initialMessage != null,
+        ),
+      );
     } catch (_) {
       _initialMessage = null;
       _log('message: initial failed');
+    }
+  }
+
+  Future<void> refreshState() async {
+    try {
+      final settings = await _messaging.getNotificationSettings();
+      _updateDiagnostics(
+        (current) => current.copyWith(
+          permissionStatus: settings.authorizationStatus.name,
+        ),
+      );
+    } catch (_) {}
+
+    await _updateApnsState();
+
+    if ((_currentToken ?? '').trim().isEmpty) {
+      await refreshToken();
     }
   }
 
@@ -97,10 +260,217 @@ class FcmService {
   }
 
   String platformLabel() {
+    return _detectPlatformLabel();
+  }
+
+  void recordFirestoreRegistration({
+    required bool success,
+    required String uid,
+    String? detail,
+  }) {
+    _updateDiagnostics(
+      (current) => current.copyWith(
+        lastFirestoreRegistrationStatus: success ? 'success' : 'failed',
+        lastFirestoreRegistrationDetail: detail,
+        lastRegistrationUid: uid,
+      ),
+    );
+  }
+
+  void markFirestoreRegistrationPending({
+    required String uid,
+  }) {
+    _updateDiagnostics(
+      (current) => current.copyWith(
+        lastFirestoreRegistrationStatus: 'pending',
+        lastFirestoreRegistrationDetail: 'Saving token to Firestore.',
+        lastRegistrationUid: uid,
+      ),
+    );
+  }
+
+  void recordBackendRegistration({
+    required bool configured,
+    bool? success,
+    String? uid,
+    String? detail,
+  }) {
+    final status = configured
+        ? (success == true ? 'success' : 'failed')
+        : 'not_configured';
+    _updateDiagnostics(
+      (current) => current.copyWith(
+        backendConfigured: configured,
+        lastBackendRegistrationStatus: status,
+        lastBackendRegistrationDetail: detail,
+        lastRegistrationUid: uid,
+      ),
+    );
+  }
+
+  void markBackendRegistrationPending({
+    required bool configured,
+    required String uid,
+  }) {
+    _updateDiagnostics(
+      (current) => current.copyWith(
+        backendConfigured: configured,
+        lastBackendRegistrationStatus: configured ? 'pending' : 'not_configured',
+        lastBackendRegistrationDetail: configured
+            ? 'Registering token with backend.'
+            : 'UNIRIDE_API_BASE_URL is not configured.',
+        lastRegistrationUid: uid,
+      ),
+    );
+  }
+
+  void clearRegistrationDiagnostics() {
+    _updateDiagnostics(
+      (current) => current.copyWith(
+        lastFirestoreRegistrationStatus: 'idle',
+        lastFirestoreRegistrationDetail: null,
+        lastBackendRegistrationStatus: current.backendConfigured ? 'idle' : 'not_configured',
+        lastBackendRegistrationDetail: current.backendConfigured
+            ? null
+            : 'UNIRIDE_API_BASE_URL is not configured.',
+        lastRegistrationUid: null,
+      ),
+    );
+  }
+
+  Future<void> refreshToken() async {
+    await _resolveCurrentToken();
+  }
+
+  static String _detectPlatformLabel() {
     if (kIsWeb) return 'web';
     if (Platform.isAndroid) return 'android';
     if (Platform.isIOS) return 'ios';
+    if (Platform.isMacOS) return 'macos';
     return 'unknown';
+  }
+
+  bool get _isApplePlatform {
+    if (kIsWeb) return false;
+    return Platform.isIOS || Platform.isMacOS;
+  }
+
+  Future<void> _resolveCurrentToken() async {
+    if (_isApplePlatform) {
+      final apnsToken = await _awaitApnsToken();
+      if (apnsToken == null) {
+        _log('token: waiting for APNs token');
+        return;
+      }
+    }
+
+    try {
+      final token = await _messaging.getToken();
+      if (token != null && token.trim().isNotEmpty) {
+        final trimmed = token.trim();
+        _currentToken = trimmed;
+        _log('token: acquired (${_shortToken(trimmed)})');
+        _updateDiagnostics(
+          (current) => current.copyWith(
+            initialized: true,
+            fcmToken: trimmed,
+          ),
+        );
+        _tokenController.add(trimmed);
+      } else {
+        _log('token: empty/null');
+      }
+    } catch (e) {
+      _log('token: getToken failed ($e)');
+    }
+  }
+
+  Future<void> _updateApnsState() async {
+    if (!_isApplePlatform) {
+      _updateDiagnostics(
+        (current) => current.copyWith(
+          apnsStatus: 'not_applicable',
+          apnsToken: null,
+        ),
+      );
+      return;
+    }
+
+    try {
+      final token = await _messaging.getAPNSToken();
+      final trimmed = token?.trim();
+      if (trimmed != null && trimmed.isNotEmpty) {
+        _updateDiagnostics(
+          (current) => current.copyWith(
+            apnsStatus: 'available',
+            apnsToken: trimmed,
+          ),
+        );
+        return;
+      }
+      _updateDiagnostics(
+        (current) => current.copyWith(
+          apnsStatus: 'pending',
+          apnsToken: null,
+        ),
+      );
+    } catch (e) {
+      _log('apns: getAPNSToken failed ($e)');
+      _updateDiagnostics(
+        (current) => current.copyWith(
+          apnsStatus: 'failed',
+          apnsToken: null,
+        ),
+      );
+    }
+  }
+
+  Future<String?> _awaitApnsToken({
+    Duration timeout = const Duration(seconds: 10),
+  }) async {
+    if (!_isApplePlatform) return null;
+
+    final deadline = DateTime.now().add(timeout);
+    while (true) {
+      try {
+        final token = await _messaging.getAPNSToken();
+        final trimmed = token?.trim();
+        if (trimmed != null && trimmed.isNotEmpty) {
+          _updateDiagnostics(
+            (current) => current.copyWith(
+              apnsStatus: 'available',
+              apnsToken: trimmed,
+            ),
+          );
+          return trimmed;
+        }
+      } catch (e) {
+        _log('apns: wait failed ($e)');
+        _updateDiagnostics(
+          (current) => current.copyWith(
+            apnsStatus: 'failed',
+            apnsToken: null,
+          ),
+        );
+        return null;
+      }
+
+      if (DateTime.now().isAfter(deadline)) {
+        _updateDiagnostics(
+          (current) => current.copyWith(
+            apnsStatus: 'pending',
+            apnsToken: null,
+          ),
+        );
+        return null;
+      }
+
+      await Future<void>.delayed(const Duration(milliseconds: 400));
+    }
+  }
+
+  void _updateDiagnostics(FcmDiagnostics Function(FcmDiagnostics current) update) {
+    _diagnostics.value = update(_diagnostics.value);
   }
 
   static String _shortToken(String token) {
@@ -124,8 +494,10 @@ class FcmService {
 
   @mustCallSuper
   Future<void> dispose() async {
+    await _tokenRefreshSub?.cancel();
     await _tokenController.close();
     await _foregroundController.close();
     await _openedController.close();
+    _diagnostics.dispose();
   }
 }

@@ -47,3 +47,5 @@ app.*.map.json
 server/node_modules/
 android/key.properties
 android/app/upload-keystore.jks
+
+student-web/

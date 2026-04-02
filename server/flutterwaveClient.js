@@ -166,12 +166,43 @@ function createFlutterwaveClient({
     return response.body?.data ?? null;
   }
 
+  async function listSubscriptions() {
+    const response = await requestJson({
+      method: "GET",
+      url: `${apiBaseUrl}/subscriptions`,
+      headers: {
+        Authorization: `Bearer ${key}`,
+      },
+    });
+
+    return Array.isArray(response.body?.data) ? response.body.data : [];
+  }
+
+  async function cancelSubscription(subscriptionId) {
+    const id = asNumber(subscriptionId);
+    if (id == null || id <= 0) {
+      throw new Error("Invalid Flutterwave subscription id.");
+    }
+
+    const response = await requestJson({
+      method: "PUT",
+      url: `${apiBaseUrl}/subscriptions/${id}/cancel`,
+      headers: {
+        Authorization: `Bearer ${key}`,
+      },
+    });
+
+    return response.body?.data ?? null;
+  }
+
   logger?.info?.({ event: "flutterwave_client_ready" });
 
   return {
     initializeSubscriptionPayment,
     verifyTransactionById,
     verifyTransactionByReference,
+    listSubscriptions,
+    cancelSubscription,
   };
 }
 

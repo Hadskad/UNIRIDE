@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -6,6 +8,9 @@ import 'package:url_launcher/url_launcher.dart';
 
 import '../../app/uniride_theme.dart';
 import '../../features/auth/auth_service.dart';
+import '../../features/subscription/subscription_management_screen.dart';
+import '../../services/account_service.dart';
+import '../../services/fcm_service.dart';
 import '../../services/firebase_services.dart';
 import '../../state/app_controller.dart';
 
@@ -30,6 +35,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
     final controller = context.watch<AppController>();
     final firebase = context.watch<FirebaseServices?>();
     final authService = context.watch<AuthService?>();
+    final accountService = context.watch<AccountService>();
+    final fcm = context.read<FcmService?>();
 
     final firebaseUser = firebase?.auth.currentUser;
     final profile = controller.profile;
@@ -42,6 +49,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
     final canChangePassword = firebaseUser != null && authService != null && _isPasswordAccount(firebaseUser);
     final rider = controller.userType == UserType.rider;
+    final student = controller.userType == UserType.student;
 
     return Scaffold(
       backgroundColor: UnirideTheme.splashBlueTop,
@@ -65,7 +73,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
           child: ListView(
             padding: const EdgeInsets.fromLTRB(16, 18, 16, 18),
             children: [
-              _SectionTitle('SECTION 1: ACCOUNT PROFILE'),
+              _SectionTitle('ACCOUNT PROFILE'),
               const SizedBox(height: 10),
               _AccountCard(
                 name: name.isEmpty ? '—' : name,
@@ -96,8 +104,28 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 ),
                 const SizedBox(height: 18),
               ],
-              _SectionTitle('SECTION 4: GENERAL'),
+              _SectionTitle('GENERAL'),
               const SizedBox(height: 10),
+              if (fcm != null) ...[
+                ValueListenableBuilder<FcmDiagnostics>(
+                  valueListenable: fcm.diagnosticsListenable,
+                  builder: (context, diagnostics, _) {
+                    return _SettingsTile(
+                      icon: Icons.notifications_active_outlined,
+                      title: 'Notification Diagnostics',
+                      trailing: Text(
+                        _diagnosticSummary(diagnostics),
+                        style: Theme.of(context).textTheme.labelMedium?.copyWith(
+                              fontWeight: FontWeight.w900,
+                              color: _diagnosticSummaryColor(diagnostics),
+                            ),
+                      ),
+                      onTap: _busy ? null : () => _openNotificationDiagnostics(fcm),
+                    );
+                  },
+                ),
+                const SizedBox(height: 10),
+              ],
               _SettingsTile(
                 icon: Icons.shield_outlined,
                 title: 'Privacy Policy',
@@ -111,6 +139,21 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 trailing: const Icon(Icons.chevron_right),
                 onTap: _busy ? null : _openSupportHelp,
               ),
+              if (student) ...[
+                const SizedBox(height: 18),
+                _SectionTitle('SUBSCRIPTION'),
+                const SizedBox(height: 10),
+                _SettingsTile(
+                  icon: Icons.workspace_premium_outlined,
+                  title: 'Manage Subscription',
+                  trailing: const Icon(Icons.chevron_right),
+                  onTap: _busy
+                      ? null
+                      : () => Navigator.of(context).push(
+                            MaterialPageRoute(builder: (_) => const SubscriptionManagementScreen()),
+                          ),
+                ),
+              ],
               const SizedBox(height: 22),
               SizedBox(
                 height: 52,
@@ -129,6 +172,26 @@ class _SettingsScreenState extends State<SettingsScreen> {
                           child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
                         )
                       : const Text('LOGOUT'),
+                ),
+              ),
+              const SizedBox(height: 10),
+              SizedBox(
+                height: 52,
+                child: OutlinedButton(
+                  style: OutlinedButton.styleFrom(
+                    foregroundColor: const Color(0xFFD32F2F),
+                    side: const BorderSide(color: Color(0xFFD32F2F)),
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+                    textStyle: const TextStyle(fontWeight: FontWeight.w900, letterSpacing: 0.5),
+                  ),
+                  onPressed: _busy
+                      ? null
+                      : () => _confirmDeleteAccount(
+                            controller: controller,
+                            authService: authService,
+                            accountService: accountService,
+                          ),
+                  child: const Text('DELETE ACCOUNT'),
                 ),
               ),
               const SizedBox(height: 10),
@@ -183,6 +246,114 @@ class _SettingsScreenState extends State<SettingsScreen> {
       await controller.reset();
       if (!mounted) return;
       Navigator.of(context).maybePop();
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _confirmDeleteAccount({
+    required AppController controller,
+    required AuthService? authService,
+    required AccountService accountService,
+  }) async {
+    final confirmationController = TextEditingController();
+    String? validationError;
+
+    final confirmed = await showDialog<bool>(
+      context: context,
+      barrierDismissible: false,
+      builder: (dialogContext) {
+        return StatefulBuilder(
+          builder: (context, setDialogState) {
+            return AlertDialog(
+              title: const Text('Delete account?'),
+              content: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Text(
+                    'This permanently removes your account access. Your profile will be deleted, renewal billing will be cancelled, and this action cannot be undone.',
+                  ),
+                  const SizedBox(height: 12),
+                  const Text(
+                    'Type DELETE to confirm.',
+                    style: TextStyle(fontWeight: FontWeight.w800),
+                  ),
+                  const SizedBox(height: 10),
+                  TextField(
+                    controller: confirmationController,
+                    autofocus: true,
+                    decoration: InputDecoration(
+                      hintText: 'DELETE',
+                      errorText: validationError,
+                    ),
+                    onChanged: (_) {
+                      if (validationError != null) {
+                        setDialogState(() => validationError = null);
+                      }
+                    },
+                    onSubmitted: (_) {
+                      final matches = confirmationController.text.trim().toUpperCase() == 'DELETE';
+                      if (!matches) {
+                        setDialogState(() => validationError = 'Type DELETE exactly to continue.');
+                        return;
+                      }
+                      Navigator.of(dialogContext).pop(true);
+                    },
+                  ),
+                ],
+              ),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.of(dialogContext).pop(false),
+                  child: const Text('Cancel'),
+                ),
+                FilledButton(
+                  style: FilledButton.styleFrom(
+                    backgroundColor: const Color(0xFFD32F2F),
+                    foregroundColor: Colors.white,
+                  ),
+                  onPressed: () {
+                    final matches = confirmationController.text.trim().toUpperCase() == 'DELETE';
+                    if (!matches) {
+                      setDialogState(() => validationError = 'Type DELETE exactly to continue.');
+                      return;
+                    }
+                    Navigator.of(dialogContext).pop(true);
+                  },
+                  child: const Text('Delete account'),
+                ),
+              ],
+            );
+          },
+        );
+      },
+    );
+
+    confirmationController.dispose();
+
+    if (confirmed != true) return;
+
+    setState(() => _busy = true);
+    try {
+      await accountService.deleteAccount();
+      await authService?.signOut();
+      await controller.reset();
+      if (!mounted) return;
+      Navigator.of(context).popUntil((route) => route.isFirst);
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Account deleted successfully.')),
+      );
+    } on AccountServiceException catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(e.message)),
+      );
+    } catch (_) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Could not delete account right now. Please try again.')),
+      );
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -286,6 +457,156 @@ class _SettingsScreenState extends State<SettingsScreen> {
         const SnackBar(content: Text('Could not copy. Please try again.')),
       );
     }
+  }
+
+  String _diagnosticSummary(FcmDiagnostics diagnostics) {
+    final token = (diagnostics.fcmToken ?? '').trim();
+    if (diagnostics.permissionStatus == 'denied') return 'Permission denied';
+    if (diagnostics.platform == 'ios' && diagnostics.apnsStatus != 'available') {
+      return 'Waiting for APNs';
+    }
+    if (token.isEmpty) return 'No token';
+    if (diagnostics.lastBackendRegistrationStatus == 'failed') {
+      return 'Backend failed';
+    }
+    if (diagnostics.lastFirestoreRegistrationStatus == 'failed') {
+      return 'Firestore failed';
+    }
+    if (diagnostics.lastBackendRegistrationStatus == 'success' ||
+        diagnostics.lastBackendRegistrationStatus == 'not_configured') {
+      return 'Ready';
+    }
+    return 'Pending';
+  }
+
+  Color _diagnosticSummaryColor(FcmDiagnostics diagnostics) {
+    final summary = _diagnosticSummary(diagnostics);
+    return switch (summary) {
+      'Ready' => const Color(0xFF2E7D32),
+      'Pending' || 'Waiting for APNs' => const Color(0xFFF57C00),
+      _ => const Color(0xFFD32F2F),
+    };
+  }
+
+  Future<void> _openNotificationDiagnostics(FcmService fcm) async {
+    await showDialog<void>(
+      context: context,
+      builder: (dialogContext) {
+        return AlertDialog(
+          title: const Text('Notification diagnostics'),
+          content: SizedBox(
+            width: 420,
+            child: ValueListenableBuilder<FcmDiagnostics>(
+              valueListenable: fcm.diagnosticsListenable,
+              builder: (context, diagnostics, _) {
+                final fcmToken = diagnostics.fcmToken?.trim() ?? '';
+                final apnsToken = diagnostics.apnsToken?.trim() ?? '';
+                return SingleChildScrollView(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      _DiagnosticRow(label: 'Platform', value: diagnostics.platform),
+                      _DiagnosticRow(
+                        label: 'Initialized',
+                        value: diagnostics.initialized ? 'yes' : 'no',
+                      ),
+                      _DiagnosticRow(
+                        label: 'Permission',
+                        value: diagnostics.permissionStatus,
+                      ),
+                      _DiagnosticRow(
+                        label: 'APNs',
+                        value: diagnostics.apnsStatus,
+                      ),
+                      _DiagnosticRow(
+                        label: 'Initial message',
+                        value: diagnostics.hasInitialMessage ? 'available' : 'none',
+                      ),
+                      _DiagnosticRow(
+                        label: 'Firestore sync',
+                        value: diagnostics.lastFirestoreRegistrationStatus,
+                        detail: diagnostics.lastFirestoreRegistrationDetail,
+                      ),
+                      _DiagnosticRow(
+                        label: 'Backend sync',
+                        value: diagnostics.lastBackendRegistrationStatus,
+                        detail: diagnostics.lastBackendRegistrationDetail,
+                      ),
+                      if (diagnostics.lastRegistrationUid != null &&
+                          diagnostics.lastRegistrationUid!.trim().isNotEmpty)
+                        _DiagnosticRow(
+                          label: 'Last UID',
+                          value: diagnostics.lastRegistrationUid!,
+                        ),
+                      if (diagnostics.lastForegroundMessage != null)
+                        _DiagnosticRow(
+                          label: 'Last foreground',
+                          value: diagnostics.lastForegroundMessage!,
+                        ),
+                      if (diagnostics.lastOpenedMessage != null)
+                        _DiagnosticRow(
+                          label: 'Last opened',
+                          value: diagnostics.lastOpenedMessage!,
+                        ),
+                      const SizedBox(height: 12),
+                      Text(
+                        'FCM token',
+                        style: Theme.of(context).textTheme.labelLarge?.copyWith(fontWeight: FontWeight.w900),
+                      ),
+                      const SizedBox(height: 4),
+                      SelectableText(
+                        fcmToken.isEmpty ? 'Not available yet.' : fcmToken,
+                        style: Theme.of(context).textTheme.bodySmall,
+                      ),
+                      if (fcmToken.isNotEmpty)
+                        Align(
+                          alignment: Alignment.centerLeft,
+                          child: TextButton.icon(
+                            onPressed: () => _copyToClipboard(fcmToken),
+                            icon: const Icon(Icons.copy, size: 18),
+                            label: const Text('Copy FCM token'),
+                          ),
+                        ),
+                      if (diagnostics.platform == 'ios') ...[
+                        const SizedBox(height: 8),
+                        Text(
+                          'APNs token',
+                          style: Theme.of(context).textTheme.labelLarge?.copyWith(fontWeight: FontWeight.w900),
+                        ),
+                        const SizedBox(height: 4),
+                        SelectableText(
+                          apnsToken.isEmpty ? 'Not available yet.' : apnsToken,
+                          style: Theme.of(context).textTheme.bodySmall,
+                        ),
+                      ],
+                      const SizedBox(height: 8),
+                      Text(
+                        'Apple devices still require Push Notifications, Background Modes, valid signing, and an APNs key uploaded in Firebase.',
+                        style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                              color: Colors.black.withValues(alpha: 0.7),
+                              fontWeight: FontWeight.w600,
+                            ),
+                      ),
+                    ],
+                  ),
+                );
+              },
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => unawaited(fcm.refreshState()),
+              child: const Text('Refresh'),
+            ),
+            TextButton(
+              onPressed: () => Navigator.of(dialogContext).pop(),
+              child: const Text('Close'),
+            ),
+          ],
+        );
+      },
+    );
   }
 }
 
@@ -505,6 +826,51 @@ class _SettingsTile extends StatelessWidget {
             ],
           ),
         ),
+      ),
+    );
+  }
+}
+
+class _DiagnosticRow extends StatelessWidget {
+  const _DiagnosticRow({
+    required this.label,
+    required this.value,
+    this.detail,
+  });
+
+  final String label;
+  final String value;
+  final String? detail;
+
+  @override
+  Widget build(BuildContext context) {
+    final bodyStyle = Theme.of(context).textTheme.bodyMedium?.copyWith(
+          fontWeight: FontWeight.w700,
+        );
+    final detailText = detail?.trim() ?? '';
+
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 10),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            label,
+            style: Theme.of(context).textTheme.labelLarge?.copyWith(fontWeight: FontWeight.w900),
+          ),
+          const SizedBox(height: 2),
+          SelectableText(value, style: bodyStyle),
+          if (detailText.isNotEmpty) ...[
+            const SizedBox(height: 2),
+            Text(
+              detailText,
+              style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                    color: Colors.black.withValues(alpha: 0.68),
+                    fontWeight: FontWeight.w600,
+                  ),
+            ),
+          ],
+        ],
       ),
     );
   }
