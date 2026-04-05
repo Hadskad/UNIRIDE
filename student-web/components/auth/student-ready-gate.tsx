@@ -1,0 +1,34 @@
+"use client";
+
+import { useEffect } from "react";
+import { useRouter } from "next/navigation";
+
+import { useAuth } from "@/components/auth/auth-provider";
+import { LoadingScreen } from "@/components/screens/loading-screen";
+
+export function StudentReadyGate({ children }: { children: React.ReactNode }) {
+  const router = useRouter();
+  const { isInitializing, user, isStudentReady } = useAuth();
+
+  useEffect(() => {
+    if (isInitializing) return;
+    if (user == null) {
+      router.replace("/login");
+      return;
+    }
+    if (!isStudentReady) {
+      router.replace("/onboarding");
+    }
+  }, [isInitializing, isStudentReady, router, user]);
+
+  if (isInitializing || user == null || !isStudentReady) {
+    return (
+      <LoadingScreen
+        title="Preparing your student dashboard"
+        message="Checking your onboarding status before opening the protected app shell."
+      />
+    );
+  }
+
+  return <>{children}</>;
+}

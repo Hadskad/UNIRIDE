@@ -25,7 +25,7 @@ class SyncService extends ChangeNotifier {
   final Map<String, RideRequest> _cache = {};
 
   bool _initialized = false;
-  bool _syncing = false;
+  Future<void>? _activeSync;
   int _pendingNewRequests = 0;
   int _pendingStatusUpdates = 0;
   String? _lastSyncMessage;
@@ -115,60 +115,71 @@ class SyncService extends ChangeNotifier {
   }
 
   Future<void> syncPending() async {
-    if (_syncing) return;
     if (!_connectivity.isOnline) return;
-
-    _syncing = true;
-    try {
-      final pending = await _db.unsynced();
-      var changed = false;
-      for (final r in pending) {
-        if (r.status == RideRequest.statusCancelled) continue;
-        try {
-          await _rideService.createRideRequest(r);
-        } on RideServiceException catch (e) {
-          if (e.isFreeRideLimitReached) {
-            await _db.deleteById(r.id);
-            _cache.remove(r.id);
-            _setSyncMessage(e.message);
-            changed = true;
-            continue;
-          }
-          _setSyncMessage(e.message);
-          continue;
-        } catch (e) {
-          _setSyncMessage(UserFacingMessages.forNetworkException(e));
-          continue;
-        }
-        final updated = r.copyWith(synced: true);
-        await _db.upsert(updated);
-        _cache[r.id] = updated;
-        changed = true;
-      }
-
-      final pendingStatus = await _db.pendingStatusUpdates();
-      for (final r in pendingStatus) {
-        if (!r.synced) continue;
-        try {
-          await _rideService.updateRideStatus(
-            rideId: r.id,
-            status: r.status,
-          );
-        } catch (e) {
-          _setSyncMessage(UserFacingMessages.forNetworkException(e));
-          continue;
-        }
-        final updated = r.copyWith(statusSynced: true);
-        await _db.upsert(updated);
-        _cache[r.id] = updated;
-        changed = true;
-      }
-
-      await _refreshPendingCounts();
-      if (changed) notifyListeners();
-    } finally {
-      _syncing = false;
+    final inFlight = _activeSync;
+    if (inFlight != null) {
+      await inFlight;
+      return;
     }
+
+    final future = _runSyncPending();
+    _activeSync = future;
+    try {
+      await future;
+    } finally {
+      if (identical(_activeSync, future)) {
+        _activeSync = null;
+      }
+    }
+  }
+
+  Future<void> _runSyncPending() async {
+    final pending = await _db.unsynced();
+    var changed = false;
+    for (final r in pending) {
+      if (r.status == RideRequest.statusCancelled) continue;
+      try {
+        await _rideService.createRideRequest(r);
+      } on RideServiceException catch (e) {
+        if (e.isFreeRideLimitReached) {
+          await _db.deleteById(r.id);
+          _cache.remove(r.id);
+          _setSyncMessage(e.message);
+          changed = true;
+          continue;
+        }
+        _setSyncMessage(e.message);
+        continue;
+      } catch (e) {
+        _setSyncMessage(UserFacingMessages.forNetworkException(e));
+        continue;
+      }
+      final updated = r.copyWith(synced: true);
+      await _db.upsert(updated);
+      _cache[r.id] = updated;
+      changed = true;
+    }
+
+    final pendingStatus = await _db.pendingStatusUpdates();
+    for (final r in pendingStatus) {
+      if (!r.synced) continue;
+      try {
+        await _rideService.updateRideStatus(
+          rideId: r.id,
+          status: r.status,
+        );
+      } catch (e) {
+        _setSyncMessage(UserFacingMessages.forNetworkException(e));
+        continue;
+      }
+      final updated = r.copyWith(statusSynced: true);
+      await _db.upsert(updated);
+      _cache[r.id] = updated;
+      changed = true;
+    }
+
+    await _refreshPendingCounts();
+    if (changed) notifyListeners();
   }
 
   Future<RideRequest?> pollStatus(String requestId) async {

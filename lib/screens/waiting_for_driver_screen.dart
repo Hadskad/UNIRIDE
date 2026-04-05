@@ -35,7 +35,6 @@ class _WaitingForDriverScreenState extends State<WaitingForDriverScreen> {
     final sync = context.read<SyncService>();
     unawaited(sync.load(widget.requestId));
     unawaited(sync.syncPending());
-    _lastCheckedAt = DateTime.now();
 
     WidgetsBinding.instance.addPostFrameCallback((_) {
       unawaited(_refreshNow());
@@ -187,11 +186,15 @@ class _WaitingForDriverScreenState extends State<WaitingForDriverScreen> {
                   _StatusRow(
                     status: request.status,
                     message: request.status == RideRequest.statusWaiting
-                        ? (isOnline
-                            ? (showSearchHint
-                                ? 'No riders nearby yet. Keep waiting…'
-                                : 'Waiting for a driver to accept your request…')
-                            : 'Offline. Your request will send when you’re back online.')
+                        ? (!request.synced
+                            ? (isOnline
+                                ? 'Sending your request to the server…'
+                                : 'Offline. Your request will send when you’re back online.')
+                            : (isOnline
+                                ? (showSearchHint
+                                    ? 'No riders nearby yet. Keep waiting…'
+                                    : 'Waiting for a driver to accept your request…')
+                                : 'Offline. Your request will send when you’re back online.'))
                         : 'Status: ${request.status}',
                   ),
                   const SizedBox(height: 16),
@@ -246,6 +249,8 @@ class _WaitingForDriverScreenState extends State<WaitingForDriverScreen> {
   Future<void> _refreshNow() async {
     final sync = context.read<SyncService>();
     await sync.syncPending();
+    final request = sync.cached(widget.requestId) ?? await sync.load(widget.requestId);
+    if (request == null || !request.synced) return;
     await sync.pollStatus(widget.requestId);
     if (!mounted) return;
     setState(() => _lastCheckedAt = DateTime.now());

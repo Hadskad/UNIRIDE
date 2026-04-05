@@ -191,11 +191,6 @@ class _RequestRideScreenState extends State<RequestRideScreen> {
       if (refreshed == null && context.mounted) {
         return;
       }
-      if (refreshed != null && !refreshed.synced && context.mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text(UserFacingMessages.rideRequestSendFailed)),
-        );
-      }
     } else {
       if (context.mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
