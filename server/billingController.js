@@ -57,7 +57,51 @@ function buildPublicBaseUrl(req) {
   return `${protocol}://${host}`;
 }
 
+function normalizeAbsoluteHttpUrl(value) {
+  const raw = asNonEmptyString(value);
+  if (raw == null) return null;
+
+  try {
+    const parsed = new URL(raw);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+      return null;
+    }
+    parsed.hash = "";
+    return parsed.toString().replace(/\/+$/, "");
+  } catch (_) {
+    return null;
+  }
+}
+
+function buildStudentWebBaseUrl(req) {
+  const configured = normalizeAbsoluteHttpUrl(process.env.UNIRIDE_STUDENT_WEB_BASE_URL);
+  if (configured != null) return configured;
+
+  const originHeader = req.headers["origin"];
+  const origin =
+    typeof originHeader === "string"
+      ? originHeader
+      : Array.isArray(originHeader)
+        ? originHeader[0]
+        : null;
+  return normalizeAbsoluteHttpUrl(origin);
+}
+
+function buildStudentWebSubscriptionUrl(req) {
+  const baseUrl = buildStudentWebBaseUrl(req);
+  if (baseUrl == null) return null;
+
+  const url = new URL("/subscription", `${baseUrl}/`);
+  return url;
+}
+
 function buildRedirectUrl(req) {
+  const subscriptionUrl = buildStudentWebSubscriptionUrl(req);
+  if (subscriptionUrl != null) {
+    subscriptionUrl.searchParams.set("billingReturn", "1");
+    return subscriptionUrl.toString();
+  }
+
   return `${buildPublicBaseUrl(req)}/billing/flutterwave-return`;
 }
 
@@ -448,6 +492,21 @@ async function syncSubscriptionState({ subscriptions, entitlements, flutterwave,
 
 function handleFlutterwaveReturn({ entitlements }) {
   return async (req, res) => {
+    const studentWebUrl = buildStudentWebSubscriptionUrl(req);
+    if (studentWebUrl != null) {
+      studentWebUrl.searchParams.set("billingReturn", "1");
+
+      const allowedQueryParams = ["status", "tx_ref", "transaction_id"];
+      for (const key of allowedQueryParams) {
+        const value = asNonEmptyString(req.query?.[key]);
+        if (value != null) {
+          studentWebUrl.searchParams.set(key, value);
+        }
+      }
+
+      return res.redirect(302, studentWebUrl.toString());
+    }
+
     let amountNaira = 1000;
     try {
       const config = await loadBillingConfig({ entitlements });

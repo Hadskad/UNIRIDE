@@ -123,6 +123,12 @@ async function main() {
       subscriptions: stores.subscriptions,
     })
   );
+  app.get(
+    "/rides/current",
+    rideController.getCurrentRide({
+      rides: stores.rides,
+    })
+  );
   app.post(
     "/billing/subscribe-session",
     billingController.createSubscribeSession({

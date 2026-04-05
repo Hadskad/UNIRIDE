@@ -18,6 +18,14 @@ UniRide uses Firebase Cloud Messaging (FCM) to deliver ride notifications when t
 - Student: `ride_accepted`
 - Student: `ride_status` for `completed` and `cancelled`
 
+## Android channel behavior
+
+- `ride_requests`: dedicated high-importance channel for driver ride requests.
+- `ride_updates`: default channel for general ride status notifications.
+- Foreground `new_ride_request` messages are mirrored into a local heads-up notification so drivers still get a strong alert while the app is open.
+- Background and terminated `new_ride_request` notifications now target the `ride_requests` channel from the backend payload.
+- The app creates both channels during bootstrap, and Android will remember user overrides after the first creation.
+
 Each payload includes:
 
 - `rideId`
@@ -37,6 +45,7 @@ Each payload includes:
 - Test on a device or emulator with Google Play services / Google APIs.
 - The `firebase_messaging` plugin already contributes `POST_NOTIFICATIONS` in its Android manifest.
 - Android 13+ users must grant notification permission before notifications can be shown.
+- Drivers can still mute or downgrade the `ride_requests` channel in device settings, and Do Not Disturb / OEM battery policies can still reduce interruption behavior.
 
 ### iOS
 
@@ -81,7 +90,7 @@ If backend sync fails, the panel now shows the failure reason returned by the re
    - Rider user
 3. On rider, set ONLINE so location updates post to the server.
 4. Create a ride request as student:
-   - rider should receive `New ride request`
+   - rider should receive a heads-up `New ride request`
    - tapping it opens the rider requests bottom sheet
 5. Accept the ride as rider:
    - student should receive `Ride accepted`

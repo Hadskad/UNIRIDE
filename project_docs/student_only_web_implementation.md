@@ -150,6 +150,8 @@ Firebase Hosting if mostly static/client-rendered
 Firebase App Hosting only if you later lean hard into SSR
 Keep backend on Render
 Keep Supabase as the backend data store behind the API
+
+
 Phase 12: QA and Acceptance
 
 Test matrix:
@@ -167,6 +169,8 @@ cancellation/completion states
 account deletion
 Add smoke tests for critical routes and API integration
 Add manual staging checklist
+
+
 Phase 13: Deployment and Rollout
 
 Deploy staging first
@@ -210,6 +214,15 @@ Completed on April 1, 2026:
 - Phase 7: request flow now supports pickup selection, destination selection, optional scheduling, backend submission, and route transition to ride status
 - Phase 8: ride tracking now polls `/ride-status/:rideId`, supports manual refresh, surfaces driver and fare details, and allows student cancellation while still eligible
 
+Completed on April 4, 2026:
+
+- Phase 9: billing and paywall flow now supports blocked-user redirect to `/subscription`, billing email capture, Flutterwave checkout redirect, browser return handling, billing refresh/cancel actions, and request unlock after successful verification
+
+Completed on April 5, 2026:
+
+- Fixed campus pickup/destination locations now use one canonical source in `data/pickup_hubs.json`, with Flutter reading it directly and `student-web` syncing from it before dev/build/lint/typecheck
+- Active ride resume now uses a new authenticated `/rides/current` backend lookup plus a browser cache hint, so reopening the web app routes students back into any non-terminal ride instead of always landing on `/request`
+
 Still pending:
 
-- Phase 9 onward, including billing checkout UX, PMTiles map integration, deployment hardening, and QA.
+- Phase 10 onward, including PMTiles map integration, deployment hardening, and QA.

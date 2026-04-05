@@ -16,3 +16,5 @@ To add a persistent disk in Render, navigate to your service in the Render Dashb
 flutter run --release --dart-define=UNIRIDE_API_BASE_URL=https://uniride-backend-uoad.onrender.com
 
 flutter build appbundle --release --dart-define=UNIRIDE_API_BASE_URL=https://uniride-backend-uoad.onrender.com
+
+To update locations, update data/pickup_hubs.json

@@ -10,6 +10,7 @@ import '../screens/driver_home_screen.dart';
 import '../services/connectivity_service.dart';
 import '../services/fcm_registration_service.dart';
 import '../services/fcm_service.dart';
+import '../services/local_notification_service.dart';
 import '../services/sync_service.dart';
 import '../state/app_controller.dart';
 import 'uniride_shell.dart';
@@ -30,6 +31,7 @@ class _UnirideRootState extends State<UnirideRoot> with WidgetsBindingObserver {
   StreamSubscription<String>? _tokenSub;
   StreamSubscription<RemoteMessage>? _foregroundSub;
   StreamSubscription<RemoteMessage>? _openedSub;
+  StreamSubscription<NotificationRoutePayload>? _localNotificationTapSub;
   StreamSubscription? _authSub;
   ConnectivityService? _connectivity;
 
@@ -52,8 +54,10 @@ class _UnirideRootState extends State<UnirideRoot> with WidgetsBindingObserver {
     if (fcm == null) return;
     final auth = context.read<AuthService?>();
     final connectivity = context.read<ConnectivityService>();
+    final localNotifications = context.read<LocalNotificationService>();
 
     await fcm.init();
+    await localNotifications.init();
     if (!mounted) return;
 
     _latestFcmToken = fcm.currentToken?.trim();
@@ -70,9 +74,19 @@ class _UnirideRootState extends State<UnirideRoot> with WidgetsBindingObserver {
     _openedSub?.cancel();
     _openedSub = fcm.openedAppMessages.listen(_onOpenedFromNotification);
 
+    _localNotificationTapSub?.cancel();
+    _localNotificationTapSub = localNotifications.tapStream.listen(
+      _onLocalNotificationTapped,
+    );
+
     final initial = fcm.takeInitialMessage();
     if (initial != null) {
       _onOpenedFromNotification(initial);
+    }
+
+    final localLaunchPayload = localNotifications.takeLaunchPayload();
+    if (localLaunchPayload != null) {
+      _onLocalNotificationTapped(localLaunchPayload);
     }
 
     _authSub?.cancel();
@@ -109,6 +123,11 @@ class _UnirideRootState extends State<UnirideRoot> with WidgetsBindingObserver {
       _refreshRideStatus(rideId);
     }
 
+    if (type == 'new_ride_request') {
+      unawaited(_showDriverRideRequestNotification(message));
+      return;
+    }
+
     final notification = message.notification;
     final title = notification?.title?.trim();
     final body = notification?.body?.trim();
@@ -124,33 +143,77 @@ class _UnirideRootState extends State<UnirideRoot> with WidgetsBindingObserver {
     );
   }
 
+  Future<void> _showDriverRideRequestNotification(RemoteMessage message) async {
+    final navContext = widget.navigatorKey.currentContext;
+    if (navContext == null) return;
+
+    final controller = navContext.read<AppController>();
+    if (controller.userType != UserType.rider) return;
+
+    final localNotifications = navContext.read<LocalNotificationService>();
+    final messenger = ScaffoldMessenger.maybeOf(navContext);
+    final shown = await localNotifications.showForegroundRideRequestNotification(
+      message,
+    );
+    if (shown) return;
+
+    final notification = message.notification;
+    final title = notification?.title?.trim();
+    final body = notification?.body?.trim();
+    if ((title == null || title.isEmpty) && (body == null || body.isEmpty)) {
+      return;
+    }
+
+    if (!mounted || messenger == null) return;
+
+    messenger.showSnackBar(
+      SnackBar(
+        content: Text([
+          if (title != null && title.isNotEmpty) title,
+          if (body != null && body.isNotEmpty) body,
+        ].join('\n')),
+      ),
+    );
+  }
+
   void _onOpenedFromNotification(RemoteMessage message) {
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      final data = message.data;
-      final rideId = (data['rideId'] ?? '').toString().trim();
-      final type = (data['type'] ?? '').toString().trim();
-
-      if (rideId.isEmpty || type.isEmpty) return;
-
-      final navContext = widget.navigatorKey.currentContext;
-      if (navContext == null) return;
-
-      final controller = navContext.read<AppController>();
-
-      if (type == 'new_ride_request' && controller.userType == UserType.rider) {
-        unawaited(showDriverRequestsBottomSheet(navContext));
-        return;
-      }
-
-      _refreshRideStatus(rideId);
-
-      // For MVP: all student-related notifications open the request status flow.
-      widget.navigatorKey.currentState?.push(
-        MaterialPageRoute(
-          builder: (_) => WaitingForDriverScreen(requestId: rideId),
-        ),
+      final payload = NotificationRoutePayload(
+        rideId: (message.data['rideId'] ?? '').toString().trim(),
+        type: (message.data['type'] ?? '').toString().trim(),
       );
+      _routeFromNotificationPayload(payload);
     });
+  }
+
+  void _onLocalNotificationTapped(NotificationRoutePayload payload) {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _routeFromNotificationPayload(payload);
+    });
+  }
+
+  void _routeFromNotificationPayload(NotificationRoutePayload payload) {
+    final rideId = payload.rideId.trim();
+    final type = payload.type.trim();
+    if (rideId.isEmpty || type.isEmpty) return;
+
+    final navContext = widget.navigatorKey.currentContext;
+    if (navContext == null) return;
+
+    final controller = navContext.read<AppController>();
+
+    if (type == 'new_ride_request' && controller.userType == UserType.rider) {
+      unawaited(showDriverRequestsBottomSheet(navContext));
+      return;
+    }
+
+    _refreshRideStatus(rideId);
+
+    widget.navigatorKey.currentState?.push(
+      MaterialPageRoute(
+        builder: (_) => WaitingForDriverScreen(requestId: rideId),
+      ),
+    );
   }
 
   void _refreshRideStatus(String rideId) {
@@ -268,6 +331,7 @@ class _UnirideRootState extends State<UnirideRoot> with WidgetsBindingObserver {
     _tokenSub?.cancel();
     _foregroundSub?.cancel();
     _openedSub?.cancel();
+    _localNotificationTapSub?.cancel();
     _authSub?.cancel();
     super.dispose();
   }

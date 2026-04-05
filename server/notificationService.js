@@ -25,18 +25,39 @@ function degreesLngForMeters(meters, atLatDegrees) {
   return meters / denom;
 }
 
-async function sendToTokens({ tokens, notification, data, logger, fcmTokens }) {
+function buildAndroidNotificationConfig({
+  channelId,
+  notificationPriority,
+  tag,
+  ticker,
+  useDefaultVibration = false,
+}) {
+  return {
+    priority: "high",
+    notification: {
+      channelId,
+      priority: notificationPriority,
+      defaultSound: true,
+      defaultVibrateTimings: useDefaultVibration,
+      visibility: "public",
+      icon: "ic_stat_uniride",
+      ...(ticker ? { ticker } : {}),
+      ...(tag ? { tag } : {}),
+    },
+  };
+}
+
+async function sendToTokens({ tokens, notification, data, logger, fcmTokens, android }) {
   const cleanTokens = (tokens ?? []).map((t) => t.toString().trim()).filter(Boolean);
   if (cleanTokens.length === 0) return { ok: true, sent: 0 };
 
   try {
+    const androidConfig = android ?? { priority: "high" };
     const resp = await firebase.messaging().sendEachForMulticast({
       tokens: cleanTokens,
       notification,
       data,
-      android: {
-        priority: "high",
-      },
+      android: androidConfig,
     });
 
     if (resp.failureCount > 0) {
@@ -68,10 +89,10 @@ async function sendToTokens({ tokens, notification, data, logger, fcmTokens }) {
   }
 }
 
-async function sendToUser({ uid, notification, data, logger, fcmTokens }) {
+async function sendToUser({ uid, notification, data, logger, fcmTokens, android }) {
   if (!uid) return { ok: false, sent: 0 };
   const tokens = await fcmTokens?.tokensForUid?.(uid);
-  return sendToTokens({ tokens, notification, data, logger, fcmTokens });
+  return sendToTokens({ tokens, notification, data, logger, fcmTokens, android });
 }
 
 async function nearbyDriverIdsExpanding({
@@ -158,6 +179,13 @@ async function notifyNearbyRidersNewRequest({
     },
     logger,
     fcmTokens,
+    android: buildAndroidNotificationConfig({
+      channelId: "ride_requests",
+      notificationPriority: "high",
+      ticker: "New ride request",
+      tag: `ride_request_${rideId}`,
+      useDefaultVibration: true,
+    }),
   });
 }
 
@@ -176,6 +204,11 @@ async function notifyStudentRideAccepted({ logger, studentId, rideId, fcmTokens 
     },
     logger,
     fcmTokens,
+    android: buildAndroidNotificationConfig({
+      channelId: "ride_updates",
+      notificationPriority: "default",
+      tag: `ride_update_${rideId}_accepted`,
+    }),
   });
 }
 
@@ -200,6 +233,11 @@ async function notifyStudentRideStatus({ logger, studentId, rideId, status, fcmT
     },
     logger,
     fcmTokens,
+    android: buildAndroidNotificationConfig({
+      channelId: "ride_updates",
+      notificationPriority: "default",
+      tag: `ride_update_${rideId}_${normalized}`,
+    }),
   });
 }
 

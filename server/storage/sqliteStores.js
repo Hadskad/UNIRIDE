@@ -232,6 +232,14 @@ function createSqliteStores({ logger } = {}) {
     FROM rides
     WHERE studentId = ? AND status = 'completed'
   `);
+  const ridesLatestActiveByStudent = db.prepare(`
+    SELECT *
+    FROM rides
+    WHERE studentId = ?
+      AND status IN (?, ?, ?, ?)
+    ORDER BY updatedAt DESC, createdAt DESC
+    LIMIT 1
+  `);
 
   const pickupInsert = db.prepare(`
     INSERT INTO pickup_points (id, name, lat, lng, createdAt, createdBy)
@@ -447,6 +455,18 @@ function createSqliteStores({ logger } = {}) {
     async countCompletedRidesByStudent(studentId) {
       if (!studentId) return 0;
       return ridesCompletedCountByStudent.get(studentId)?.c ?? 0;
+    },
+    async getLatestActiveRideByStudent(studentId, statuses) {
+      if (!studentId || !Array.isArray(statuses) || statuses.length !== 4) return null;
+      return (
+        ridesLatestActiveByStudent.get(
+          studentId,
+          statuses[0],
+          statuses[1],
+          statuses[2],
+          statuses[3]
+        ) ?? null
+      );
     },
     async setFareDetails({
       rideId,

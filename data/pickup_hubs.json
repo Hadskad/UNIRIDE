@@ -3,78 +3,130 @@
     "id": "unimaid_quarters",
     "name": "Quarters",
     "lat": 11.81556705734327,
-    "lng": 13.198506100561536
+    "lng": 13.198506100561536,
+    "enabled": true,
+    "pickupEnabled": true,
+    "destinationEnabled": true,
+    "sortOrder": 10
   },
   {
     "id": "park",
     "name": "Park",
     "lat": 11.799671521952714,
-    "lng": 13.19489448208298
+    "lng": 13.19489448208298,
+    "enabled": true,
+    "pickupEnabled": true,
+    "destinationEnabled": true,
+    "sortOrder": 20
   },
   {
     "id": "complex",
     "name": "Complex",
     "lat": 11.811501437064111,
-    "lng": 13.204300494794253
+    "lng": 13.204300494794253,
+    "enabled": true,
+    "pickupEnabled": true,
+    "destinationEnabled": true,
+    "sortOrder": 30
   },
   {
     "id": "nuga_hall",
     "name": "Nuga Hall",
     "lat": 11.800191352783788,
-    "lng": 13.198494193735636
+    "lng": 13.198494193735636,
+    "enabled": true,
+    "pickupEnabled": true,
+    "destinationEnabled": true,
+    "sortOrder": 40
   },
   {
     "id": "senate",
     "name": "Senate building",
     "lat": 11.801857055305284,
-    "lng": 13.192486257489582
+    "lng": 13.192486257489582,
+    "enabled": true,
+    "pickupEnabled": true,
+    "destinationEnabled": true,
+    "sortOrder": 50
   },
   {
     "id": "ict",
     "name": "ICT",
     "lat": 11.802647412215764,
-    "lng": 13.196904450481922
+    "lng": 13.196904450481922,
+    "enabled": true,
+    "pickupEnabled": true,
+    "destinationEnabled": true,
+    "sortOrder": 60
   },
   {
     "id": "new_male_a",
     "name": "New Male A Hostel",
     "lat": 11.80037770327665,
-    "lng": 13.204279051514254
+    "lng": 13.204279051514254,
+    "enabled": true,
+    "pickupEnabled": true,
+    "destinationEnabled": true,
+    "sortOrder": 70
   },
   {
     "id": "aisha_buhari",
     "name": "Aisha Buhari Hostel",
     "lat": 11.80517124840681,
-    "lng": 13.207646932699504
+    "lng": 13.207646932699504,
+    "enabled": true,
+    "pickupEnabled": true,
+    "destinationEnabled": true,
+    "sortOrder": 80
   },
   {
     "id": "unimaid_garden",
     "name": "Unimaid Garden",
     "lat": 11.806867944372987,
-    "lng": 13.19621416524352
+    "lng": 13.19621416524352,
+    "enabled": true,
+    "pickupEnabled": true,
+    "destinationEnabled": true,
+    "sortOrder": 90
   },
   {
     "id": "new_male_b",
     "name": "New Male B Hostel",
     "lat": 11.807985626169566,
-    "lng": 13.202420293357987
+    "lng": 13.202420293357987,
+    "enabled": true,
+    "pickupEnabled": true,
+    "destinationEnabled": true,
+    "sortOrder": 100
   },
   {
     "id": "d_block",
     "name": "D Block Male Hostel",
     "lat": 11.804270378174687,
-    "lng": 13.201012479168837
+    "lng": 13.201012479168837,
+    "enabled": true,
+    "pickupEnabled": true,
+    "destinationEnabled": true,
+    "sortOrder": 110
   },
   {
     "id": "clinic",
     "name": "Clinic",
     "lat": 11.80369045163252,
-    "lng": 13.197639628987458
+    "lng": 13.197639628987458,
+    "enabled": true,
+    "pickupEnabled": true,
+    "destinationEnabled": true,
+    "sortOrder": 120
   },
   {
     "id": "central_mosque",
     "name": "Central Mosque",
     "lat": 11.806784723242572,
-    "lng": 13.201783229628049
+    "lng": 13.201783229628049,
+    "enabled": true,
+    "pickupEnabled": true,
+    "destinationEnabled": true,
+    "sortOrder": 130
   }
 ]

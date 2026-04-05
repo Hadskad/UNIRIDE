@@ -36,7 +36,7 @@ class _RequestRideScreenState extends State<RequestRideScreen> {
     final controller = context.watch<AppController>();
     final pickupService = context.watch<PickupService>();
     final sync = context.watch<SyncService>();
-    final locations = pickupService.hubLocations;
+    final destinationLocations = pickupService.hubDestinationLocations;
 
     final base = Theme.of(context);
     final scheme = base.colorScheme;
@@ -113,11 +113,11 @@ class _RequestRideScreenState extends State<RequestRideScreen> {
           RideRequestPanel(
             selectedPickup: _selectedPickup,
             selectedDestination: _selectedDestination,
-            destinationOptions: locations,
+            destinationOptions: destinationLocations,
             scheduleEnabled: _scheduleEnabled,
             scheduleOptions: _scheduleOptions,
             selectedScheduleTime: _selectedScheduleTime,
-            onChangePickup: () => _openPickupSearch(context, locations),
+            onChangePickup: () => _openPickupSearch(context, pickupService.hubPickupLocations),
             onScheduleEnabledChanged: (enabled) {
               setState(() {
                 _scheduleEnabled = enabled;

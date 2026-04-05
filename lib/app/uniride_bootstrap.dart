@@ -14,6 +14,7 @@ import '../services/driver_request_service.dart';
 import '../services/fcm_registration_service.dart';
 import '../services/fcm_service.dart';
 import '../services/firebase_services.dart';
+import '../services/local_notification_service.dart';
 import '../services/local_storage.dart';
 import '../services/pickup_service.dart';
 import '../services/ride_service.dart';
@@ -77,11 +78,13 @@ class _UnirideBootstrapState extends State<UnirideBootstrap> {
       connectivity: connectivity,
       rideService: rideService,
     );
+    final localNotificationService = LocalNotificationService();
 
     _setProgress(0.56);
     await Future.wait([
       pickupService.init(),
       syncService.init(),
+      localNotificationService.init(),
     ]);
     _setProgress(0.72);
 
@@ -99,6 +102,7 @@ class _UnirideBootstrapState extends State<UnirideBootstrap> {
       authService: authService,
       fcmService: firebase == null ? null : FcmService(),
       fcmRegistrationService: fcmRegistrationService,
+      localNotificationService: localNotificationService,
       controller: controller,
       pickupService: pickupService,
       rideService: rideService,
@@ -167,6 +171,7 @@ class _UnirideBootstrapState extends State<UnirideBootstrap> {
             Provider<AuthService?>.value(value: boot.authService),
             Provider<FcmService?>.value(value: boot.fcmService),
             Provider<FcmRegistrationService>.value(value: boot.fcmRegistrationService),
+            Provider<LocalNotificationService>.value(value: boot.localNotificationService),
           ],
           child: MaterialApp(
             title: 'Uniride',
@@ -201,6 +206,7 @@ class _Bootstrapped {
     required this.authService,
     required this.fcmService,
     required this.fcmRegistrationService,
+    required this.localNotificationService,
     required this.controller,
     required this.pickupService,
     required this.rideService,
@@ -219,6 +225,7 @@ class _Bootstrapped {
   final AuthService? authService;
   final FcmService? fcmService;
   final FcmRegistrationService fcmRegistrationService;
+  final LocalNotificationService localNotificationService;
   final AppController controller;
   final PickupService pickupService;
   final RideService rideService;

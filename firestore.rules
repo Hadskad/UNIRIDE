@@ -1,0 +1,96 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function allowedRole(role) {
+      return role in ["student", "rider"];
+    }
+
+    function validName(name) {
+      return name is string && name.size() >= 1 && name.size() <= 120;
+    }
+
+    function validPhone(phone) {
+      return phone is string &&
+        phone.size() >= 8 &&
+        phone.size() <= 20 &&
+        phone.matches("^\\+[1-9][0-9]{7,19}$");
+    }
+
+    function validPlateNumber(value) {
+      return value == null || (value is string && value.size() >= 1 && value.size() <= 32);
+    }
+
+    function validDeleted(value) {
+      return !("deleted" in value) || value.deleted is bool;
+    }
+
+    function validCreatedAt(value) {
+      return !("createdAt" in value) || value.createdAt is timestamp;
+    }
+
+    function validFcmTokens(value) {
+      return !("fcmTokens" in value) || (value.fcmTokens is list && value.fcmTokens.size() <= 20);
+    }
+
+    function validFcmPlatform(value) {
+      return !("fcmPlatform" in value) ||
+        (value.fcmPlatform is string && value.fcmPlatform.size() >= 1 && value.fcmPlatform.size() <= 32);
+    }
+
+    function validFcmUpdatedAt(value) {
+      return !("fcmUpdatedAt" in value) || value.fcmUpdatedAt is timestamp;
+    }
+
+    function validUserShape(value) {
+      return value.keys().hasAll(["name", "phone", "role"]) &&
+        value.keys().hasOnly([
+          "name",
+          "phone",
+          "role",
+          "plateNumber",
+          "createdAt",
+          "deleted",
+          "fcmTokens",
+          "fcmPlatform",
+          "fcmUpdatedAt",
+        ]) &&
+        validName(value.name) &&
+        validPhone(value.phone) &&
+        allowedRole(value.role) &&
+        validPlateNumber(value.plateNumber) &&
+        validDeleted(value) &&
+        validCreatedAt(value) &&
+        validFcmTokens(value) &&
+        validFcmPlatform(value) &&
+        validFcmUpdatedAt(value);
+    }
+
+    match /users/{userId} {
+      allow read: if isOwner(userId);
+
+      allow create: if isOwner(userId) && validUserShape(request.resource.data);
+
+      allow update: if isOwner(userId) &&
+        validUserShape(request.resource.data) &&
+        request.resource.data.role == resource.data.role &&
+        (
+          !("createdAt" in resource.data) ||
+          request.resource.data.createdAt == resource.data.createdAt
+        );
+
+      allow delete: if false;
+    }
+
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

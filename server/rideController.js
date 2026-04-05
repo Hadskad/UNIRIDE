@@ -8,6 +8,7 @@ const ALLOWED_STATUSES = new Set([
   "completed",
   "cancelled",
 ]);
+const ACTIVE_RIDE_STATUSES = ["waiting", "accepted", "picked_up", "in_progress"];
 
 function asNumber(value) {
   if (typeof value === "number" && Number.isFinite(value)) return value;
@@ -101,7 +102,10 @@ function createRideRequest({ rides, entitlements, subscriptions, logger, notific
     const studentName = asNonEmptyString(body.studentName);
     const studentPhone = asNonEmptyString(body.studentPhone);
     const scheduleRawProvided = Object.prototype.hasOwnProperty.call(body, "scheduledTimeLabel");
-    const scheduledTimeLabel = asScheduledTimeLabel(body.scheduledTimeLabel);
+    const scheduleValue = body.scheduledTimeLabel;
+    const scheduleMeaningfullyProvided =
+      typeof scheduleValue === "string" ? scheduleValue.trim().length > 0 : scheduleValue != null;
+    const scheduledTimeLabel = asScheduledTimeLabel(scheduleValue);
     const studentId = req.user?.uid ?? null;
 
     if (pickupLat == null || pickupLng == null || pickupName == null || destinationName == null) {
@@ -110,7 +114,7 @@ function createRideRequest({ rides, entitlements, subscriptions, logger, notific
           "Invalid ride request payload. Expected pickupLat, pickupLng, pickupName, destinationName.",
       });
     }
-    if (scheduleRawProvided && scheduledTimeLabel == null) {
+    if (scheduleRawProvided && scheduleMeaningfullyProvided && scheduledTimeLabel == null) {
       return res.status(400).json({
         error: "Invalid scheduledTimeLabel. Expected values like 8:30 AM.",
       });
@@ -217,24 +221,26 @@ function getRideStatus({ rides }) {
     }
     if (!ride) return res.status(404).json({ error: "Ride not found." });
 
-    const revealStudent = ride.status !== "waiting";
-    const revealFare = ride.status !== "waiting";
+    return res.status(200).json(toRideStatusResponse(ride));
+  };
+}
+
+function getCurrentRide({ rides }) {
+  return async (req, res) => {
+    const studentId = req.user?.uid ?? null;
+    if (!studentId) {
+      return res.status(401).json({ error: "Authentication required." });
+    }
+
+    let ride;
+    try {
+      ride = await rides.getLatestActiveRideByStudent(studentId, ACTIVE_RIDE_STATUSES);
+    } catch (_) {
+      return res.status(500).json({ error: "Failed to load current ride." });
+    }
 
     return res.status(200).json({
-      rideId: ride.id,
-      status: ride.status,
-      studentName: revealStudent ? (ride.studentName ?? null) : null,
-      studentPhone: revealStudent ? (ride.studentPhone ?? null) : null,
-      driverId: ride.driverId ?? null,
-      driverName: ride.driverName ?? null,
-      driverPhone: ride.driverPhone ?? null,
-      vehicleInfo: ride.vehicleInfo ?? null,
-      scheduledTimeLabel: ride.scheduledTimeLabel ?? null,
-      driverToPickupMeters: revealFare ? (ride.driverToPickupMeters ?? null) : null,
-      pickupToDestinationMeters: revealFare ? (ride.pickupToDestinationMeters ?? null) : null,
-      totalMeters: revealFare ? (ride.totalMeters ?? null) : null,
-      fareNaira: revealFare ? (ride.fareNaira ?? null) : null,
-      fareCalculatedAt: revealFare ? (ride.fareCalculatedAt ?? null) : null,
+      ride: ride ? toRideStatusResponse(ride) : null,
     });
   };
 }
@@ -420,6 +426,29 @@ function calculateFareNaira({ totalMeters }) {
   return Math.max(0, rounded);
 }
 
+function toRideStatusResponse(ride) {
+  const revealStudent = ride.status !== "waiting";
+  const revealFare = ride.status !== "waiting";
+
+  return {
+    id: ride.id,
+    rideId: ride.id,
+    status: ride.status,
+    studentName: revealStudent ? (ride.studentName ?? null) : null,
+    studentPhone: revealStudent ? (ride.studentPhone ?? null) : null,
+    driverId: ride.driverId ?? null,
+    driverName: ride.driverName ?? null,
+    driverPhone: ride.driverPhone ?? null,
+    vehicleInfo: ride.vehicleInfo ?? null,
+    scheduledTimeLabel: ride.scheduledTimeLabel ?? null,
+    driverToPickupMeters: revealFare ? (ride.driverToPickupMeters ?? null) : null,
+    pickupToDestinationMeters: revealFare ? (ride.pickupToDestinationMeters ?? null) : null,
+    totalMeters: revealFare ? (ride.totalMeters ?? null) : null,
+    fareNaira: revealFare ? (ride.fareNaira ?? null) : null,
+    fareCalculatedAt: revealFare ? (ride.fareCalculatedAt ?? null) : null,
+  };
+}
+
 function updateRideStatus({ rides, logger, notificationService, fcmTokens }) {
   return async (req, res) => {
     const body = req.body ?? {};
@@ -563,6 +592,7 @@ module.exports = {
   createRideRequest,
   getRideEntitlement,
   getRideStatus,
+  getCurrentRide,
   acceptRide,
   updateRideStatus,
 };

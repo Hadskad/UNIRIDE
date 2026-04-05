@@ -40,7 +40,17 @@ class PickupService extends ChangeNotifier {
   bool _initialized = false;
   bool _uploading = false;
 
-  List<MapLocation> get hubLocations => List.unmodifiable(_hubs.map(_hubToLocation));
+  List<MapLocation> get hubLocations => List.unmodifiable(
+        _hubs.where((hub) => hub.enabled).map(_hubToLocation),
+      );
+
+  List<MapLocation> get hubPickupLocations => List.unmodifiable(
+        _hubs.where((hub) => hub.enabled && hub.pickupEnabled).map(_hubToLocation),
+      );
+
+  List<MapLocation> get hubDestinationLocations => List.unmodifiable(
+        _hubs.where((hub) => hub.enabled && hub.destinationEnabled).map(_hubToLocation),
+      );
 
   List<MapLocation> get remoteLocations => List.unmodifiable(_remotePickups.map(_remoteToLocation));
 
@@ -157,10 +167,19 @@ class PickupService extends ChangeNotifier {
       final raw = await rootBundle.loadString(_hubsAssetPath);
       final decoded = jsonDecode(raw);
       if (decoded is! List) return;
-      final hubs = decoded.whereType<Map>().map((m) => PickupHub.fromJson(m.cast<String, dynamic>())).toList();
+      final hubs = decoded
+          .whereType<Map>()
+          .map((m) => PickupHub.fromJson(m.cast<String, dynamic>()))
+          .where((hub) => hub.id.trim().isNotEmpty && hub.name.trim().isNotEmpty)
+          .toList()
+        ..sort((a, b) {
+          final order = a.sortOrder.compareTo(b.sortOrder);
+          if (order != 0) return order;
+          return a.name.toLowerCase().compareTo(b.name.toLowerCase());
+        });
       _hubs
         ..clear()
-        ..addAll(hubs.where((h) => h.id.trim().isNotEmpty && h.name.trim().isNotEmpty));
+        ..addAll(hubs);
     } catch (_) {
       // Leave hubs empty (map still works; custom points still function).
       _hubs.clear();
