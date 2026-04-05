@@ -277,6 +277,27 @@ async function createSupabaseStores({ supabaseUrl, serviceKey, logger } = {}) {
       if (error) throw error;
       return rideFromDb(data);
     },
+    async listRidesByStatuses({ statuses, limit }) {
+      const safeStatuses = Array.isArray(statuses)
+        ? statuses
+            .map((status) => asNonEmptyString(status))
+            .filter(Boolean)
+        : [];
+      if (safeStatuses.length === 0) return [];
+
+      const safeLimit =
+        typeof limit === "number" && Number.isFinite(limit) ? Math.max(1, Math.trunc(limit)) : 100;
+
+      const { data, error } = await supabase
+        .from("rides")
+        .select("*")
+        .in("status", safeStatuses)
+        .order("updated_at", { ascending: false })
+        .order("created_at", { ascending: false })
+        .limit(safeLimit);
+      if (error) throw error;
+      return (data ?? []).map(rideFromDb).filter(Boolean);
+    },
     async setFareDetails({
       rideId,
       driverToPickupMeters,

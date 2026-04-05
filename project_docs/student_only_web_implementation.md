@@ -222,6 +222,7 @@ Completed on April 5, 2026:
 
 - Fixed campus pickup/destination locations now use one canonical source in `data/pickup_hubs.json`, with Flutter reading it directly and `student-web` syncing from it before dev/build/lint/typecheck
 - Active ride resume now uses a new authenticated `/rides/current` backend lookup plus a browser cache hint, so reopening the web app routes students back into any non-terminal ride instead of always landing on `/request`
+- A separate `/admin` panel now supports passcode login, signed cookie session auth, read-only live ride monitoring, and 5-second polling for waiting, active, and completed rides
 
 Still pending:
 

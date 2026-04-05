@@ -240,6 +240,13 @@ function createSqliteStores({ logger } = {}) {
     ORDER BY updatedAt DESC, createdAt DESC
     LIMIT 1
   `);
+  const ridesByStatuses = db.prepare(`
+    SELECT *
+    FROM rides
+    WHERE status IN (${["?", "?", "?", "?"].join(", ")})
+    ORDER BY updatedAt DESC, createdAt DESC
+    LIMIT ?
+  `);
 
   const pickupInsert = db.prepare(`
     INSERT INTO pickup_points (id, name, lat, lng, createdAt, createdBy)
@@ -467,6 +474,23 @@ function createSqliteStores({ logger } = {}) {
           statuses[3]
         ) ?? null
       );
+    },
+    async listRidesByStatuses({ statuses, limit }) {
+      const safeStatuses = Array.isArray(statuses)
+        ? statuses.filter((status) => typeof status === "string" && status.trim().length > 0)
+        : [];
+      if (safeStatuses.length === 0 || safeStatuses.length > 4) return [];
+
+      const safeLimit =
+        typeof limit === "number" && Number.isFinite(limit) ? Math.max(1, Math.trunc(limit)) : 100;
+
+      const params = [...safeStatuses];
+      while (params.length < 4) {
+        params.push("__unmatched_status__");
+      }
+      params.push(safeLimit);
+
+      return ridesByStatuses.all(...params);
     },
     async setFareDetails({
       rideId,

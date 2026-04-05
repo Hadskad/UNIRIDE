@@ -4,6 +4,7 @@ const { rateLimit } = require("express-rate-limit");
 const rideController = require("./rideController");
 const accountController = require("./accountController");
 const billingController = require("./billingController");
+const adminController = require("./adminController");
 const driverController = require("./driverController");
 const pickupController = require("./pickupController");
 const fcmTokenController = require("./fcmTokenController");
@@ -86,12 +87,20 @@ async function main() {
       entitlements: stores.entitlements,
     })
   );
+  app.get(
+    "/admin/rides",
+    adminController.listAdminRides({
+      rides: stores.rides,
+      logger,
+    })
+  );
 
   app.use((req, res, next) => {
     if (
       req.path === "/health" ||
       req.path === "/billing/flutterwave-webhook" ||
-      req.path === "/billing/flutterwave-return"
+      req.path === "/billing/flutterwave-return" ||
+      req.path === "/admin/rides"
     ) {
       return next();
     }
