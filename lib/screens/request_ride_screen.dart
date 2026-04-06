@@ -7,6 +7,7 @@ import '../map/offline_map_view.dart';
 import '../models/map_location.dart';
 import '../services/pickup_service.dart';
 import '../services/ride_entitlement_service.dart';
+import '../services/ride_session_service.dart';
 import '../services/sync_service.dart';
 import '../state/app_controller.dart';
 import '../ui/schedule_options.dart';
@@ -152,6 +153,7 @@ class _RequestRideScreenState extends State<RequestRideScreen> {
 
     final sync = context.read<SyncService>();
     final entitlement = context.read<RideEntitlementService>();
+    final rideSession = context.read<RideSessionService>();
     final app = context.read<AppController>();
     final profile = app.profile;
     final navigator = Navigator.of(context);
@@ -169,6 +171,7 @@ class _RequestRideScreenState extends State<RequestRideScreen> {
       studentPhone: profile?.phone,
       scheduledTimeLabel: scheduledTimeLabel,
     );
+    await rideSession.saveStudentWaiting(request.id);
 
     if (app.isOnline) {
       try {

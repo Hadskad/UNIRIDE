@@ -212,6 +212,10 @@ function getRideEntitlement({ rides, entitlements, subscriptions }) {
 function getRideStatus({ rides }) {
   return async (req, res) => {
     const rideId = (req.params.rideId ?? "").toString().trim();
+    const userId = req.user?.uid ?? null;
+    if (!userId) {
+      return res.status(401).json({ error: "Authentication required." });
+    }
 
     let ride;
     try {
@@ -220,6 +224,9 @@ function getRideStatus({ rides }) {
       return res.status(500).json({ error: "Failed to load ride." });
     }
     if (!ride) return res.status(404).json({ error: "Ride not found." });
+    if (ride.studentId !== userId && ride.driverId !== userId) {
+      return res.status(404).json({ error: "Ride not found." });
+    }
 
     return res.status(200).json(toRideStatusResponse(ride));
   };
@@ -237,6 +244,26 @@ function getCurrentRide({ rides }) {
       ride = await rides.getLatestActiveRideByStudent(studentId, ACTIVE_RIDE_STATUSES);
     } catch (_) {
       return res.status(500).json({ error: "Failed to load current ride." });
+    }
+
+    return res.status(200).json({
+      ride: ride ? toRideStatusResponse(ride) : null,
+    });
+  };
+}
+
+function getCurrentDriverRide({ rides }) {
+  return async (req, res) => {
+    const driverId = req.user?.uid ?? null;
+    if (!driverId) {
+      return res.status(401).json({ error: "Authentication required." });
+    }
+
+    let ride;
+    try {
+      ride = await rides.getLatestActiveRideByDriver(driverId, ACTIVE_RIDE_STATUSES);
+    } catch (_) {
+      return res.status(500).json({ error: "Failed to load current driver ride." });
     }
 
     return res.status(200).json({
@@ -433,6 +460,12 @@ function toRideStatusResponse(ride) {
   return {
     id: ride.id,
     rideId: ride.id,
+    pickupLat: ride.pickupLat,
+    pickupLng: ride.pickupLng,
+    pickupName: ride.pickupName,
+    destLat: ride.destLat,
+    destLng: ride.destLng,
+    destinationName: ride.destinationName,
     status: ride.status,
     studentName: revealStudent ? (ride.studentName ?? null) : null,
     studentPhone: revealStudent ? (ride.studentPhone ?? null) : null,
@@ -446,6 +479,8 @@ function toRideStatusResponse(ride) {
     totalMeters: revealFare ? (ride.totalMeters ?? null) : null,
     fareNaira: revealFare ? (ride.fareNaira ?? null) : null,
     fareCalculatedAt: revealFare ? (ride.fareCalculatedAt ?? null) : null,
+    createdAt: ride.createdAt ?? null,
+    updatedAt: ride.updatedAt ?? null,
   };
 }
 
@@ -593,6 +628,7 @@ module.exports = {
   getRideEntitlement,
   getRideStatus,
   getCurrentRide,
+  getCurrentDriverRide,
   acceptRide,
   updateRideStatus,
 };

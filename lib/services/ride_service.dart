@@ -25,7 +25,14 @@ class RideServiceException implements Exception {
 
 class RideStatusSnapshot {
   const RideStatusSnapshot({
+    required this.rideId,
     required this.status,
+    this.pickupLat,
+    this.pickupLng,
+    this.pickupName,
+    this.destLat,
+    this.destLng,
+    this.destinationName,
     this.studentName,
     this.studentPhone,
     this.driverId,
@@ -38,9 +45,18 @@ class RideStatusSnapshot {
     this.totalMeters,
     this.fareNaira,
     this.fareCalculatedAt,
+    this.createdAt,
+    this.updatedAt,
   });
 
+  final String rideId;
   final String status;
+  final double? pickupLat;
+  final double? pickupLng;
+  final String? pickupName;
+  final double? destLat;
+  final double? destLng;
+  final String? destinationName;
   final String? studentName;
   final String? studentPhone;
   final String? driverId;
@@ -54,6 +70,8 @@ class RideStatusSnapshot {
   final double? totalMeters;
   final int? fareNaira;
   final int? fareCalculatedAt;
+  final int? createdAt;
+  final int? updatedAt;
 }
 
 class RideService {
@@ -152,43 +170,13 @@ class RideService {
       try {
         final decoded = jsonDecode(body);
         if (decoded is Map) {
-          final status = (decoded['status'] ?? '').toString().trim();
-          if (status.isEmpty) {
-            throw const FormatException('Missing ride status.');
-          }
-
-          double? asDouble(Object? value) {
-            if (value is num) return value.toDouble();
-            return double.tryParse((value ?? '').toString());
-          }
-
-          int? asInt(Object? value) {
-            if (value is int) return value;
-            if (value is num) return value.toInt();
-            return int.tryParse((value ?? '').toString());
-          }
-
-          return RideStatusSnapshot(
-            status: status,
-            studentName: (decoded['studentName'] as String?)?.trim(),
-            studentPhone: (decoded['studentPhone'] as String?)?.trim(),
-            driverId: (decoded['driverId'] as String?)?.trim(),
-            driverName: (decoded['driverName'] as String?)?.trim(),
-            driverPhone: (decoded['driverPhone'] as String?)?.trim(),
-            vehicleInfo: (decoded['vehicleInfo'] as String?)?.trim(),
-            scheduledTimeLabel: (decoded['scheduledTimeLabel'] as String?)?.trim(),
-            driverToPickupMeters: asDouble(decoded['driverToPickupMeters']),
-            pickupToDestinationMeters: asDouble(decoded['pickupToDestinationMeters']),
-            totalMeters: asDouble(decoded['totalMeters']),
-            fareNaira: asInt(decoded['fareNaira']),
-            fareCalculatedAt: asInt(decoded['fareCalculatedAt']),
-          );
+          return _rideStatusSnapshotFromDecoded(decoded, fallbackRideId: rideId);
         }
       } catch (_) {
         // Allow plain-text status bodies (back-compat).
       }
 
-      return RideStatusSnapshot(status: body);
+      return RideStatusSnapshot(rideId: rideId, status: body);
     } on TimeoutException {
       rethrow;
     } on SocketException {
@@ -204,6 +192,26 @@ class RideService {
     } finally {
       client.close(force: true);
     }
+  }
+
+  Future<RideStatusSnapshot?> fetchCurrentRide() async {
+    final base = _apiBaseUri;
+    if (base == null) {
+      throw StateError('RideService is not configured.');
+    }
+
+    final endpoint = _currentRideEndpoint(base);
+    return _fetchCurrentRideEndpoint(endpoint);
+  }
+
+  Future<RideStatusSnapshot?> fetchCurrentDriverRide() async {
+    final base = _apiBaseUri;
+    if (base == null) {
+      throw StateError('RideService is not configured.');
+    }
+
+    final endpoint = _currentDriverRideEndpoint(base);
+    return _fetchCurrentRideEndpoint(endpoint);
   }
 
   Future<void> updateRideStatus({
@@ -260,6 +268,105 @@ class RideService {
   Uri _rideStatusUpdateEndpoint(Uri base) {
     final path = base.path.endsWith('/') ? '${base.path}ride-status-update' : '${base.path}/ride-status-update';
     return base.replace(path: path);
+  }
+
+  Uri _currentRideEndpoint(Uri base) {
+    final path = base.path.endsWith('/') ? '${base.path}rides/current' : '${base.path}/rides/current';
+    return base.replace(path: path);
+  }
+
+  Uri _currentDriverRideEndpoint(Uri base) {
+    final path = base.path.endsWith('/')
+        ? '${base.path}rides/current-driver'
+        : '${base.path}/rides/current-driver';
+    return base.replace(path: path);
+  }
+
+  Future<RideStatusSnapshot?> _fetchCurrentRideEndpoint(Uri endpoint) async {
+    final client = HttpClient();
+    try {
+      final httpRequest = await client.getUrl(endpoint).timeout(const Duration(seconds: 8));
+      await _attachAuth(httpRequest);
+      final response = await httpRequest.close().timeout(const Duration(seconds: 12));
+      final bodyBytes = await response.fold<List<int>>(<int>[], (acc, e) => acc..addAll(e));
+      final decoded = _decodeJsonResponse(response.statusCode, bodyBytes);
+      final ride = decoded['ride'];
+      if (ride == null) return null;
+      if (ride is! Map) {
+        throw const FormatException('Invalid current ride payload.');
+      }
+      return _rideStatusSnapshotFromDecoded(ride.cast<Object?, Object?>());
+    } finally {
+      client.close(force: true);
+    }
+  }
+
+  Map _decodeJsonResponse(int statusCode, List<int> bodyBytes) {
+    final body = utf8.decode(bodyBytes, allowMalformed: true).trim();
+    if (statusCode < 200 || statusCode >= 300) {
+      throw _parseBackendException(statusCode, bodyBytes);
+    }
+    if (body.isEmpty) {
+      throw const FormatException('Empty response body.');
+    }
+
+    final decoded = jsonDecode(body);
+    if (decoded is! Map) {
+      throw const FormatException('Invalid response body.');
+    }
+    return decoded;
+  }
+
+  RideStatusSnapshot _rideStatusSnapshotFromDecoded(
+    Map<Object?, Object?> decoded, {
+    String? fallbackRideId,
+  }) {
+    final rideId = (decoded['rideId'] ?? decoded['id'] ?? fallbackRideId ?? '').toString().trim();
+    final status = (decoded['status'] ?? '').toString().trim();
+    if (rideId.isEmpty || status.isEmpty) {
+      throw const FormatException('Missing ride details.');
+    }
+
+    double? asDouble(Object? value) {
+      if (value is num) return value.toDouble();
+      return double.tryParse((value ?? '').toString());
+    }
+
+    int? asInt(Object? value) {
+      if (value is int) return value;
+      if (value is num) return value.toInt();
+      return int.tryParse((value ?? '').toString());
+    }
+
+    String? asTrimmedString(Object? value) {
+      final trimmed = (value ?? '').toString().trim();
+      return trimmed.isEmpty ? null : trimmed;
+    }
+
+    return RideStatusSnapshot(
+      rideId: rideId,
+      status: status,
+      pickupLat: asDouble(decoded['pickupLat']),
+      pickupLng: asDouble(decoded['pickupLng']),
+      pickupName: asTrimmedString(decoded['pickupName']),
+      destLat: asDouble(decoded['destLat']),
+      destLng: asDouble(decoded['destLng']),
+      destinationName: asTrimmedString(decoded['destinationName']),
+      studentName: asTrimmedString(decoded['studentName']),
+      studentPhone: asTrimmedString(decoded['studentPhone']),
+      driverId: asTrimmedString(decoded['driverId']),
+      driverName: asTrimmedString(decoded['driverName']),
+      driverPhone: asTrimmedString(decoded['driverPhone']),
+      vehicleInfo: asTrimmedString(decoded['vehicleInfo']),
+      scheduledTimeLabel: asTrimmedString(decoded['scheduledTimeLabel']),
+      driverToPickupMeters: asDouble(decoded['driverToPickupMeters']),
+      pickupToDestinationMeters: asDouble(decoded['pickupToDestinationMeters']),
+      totalMeters: asDouble(decoded['totalMeters']),
+      fareNaira: asInt(decoded['fareNaira']),
+      fareCalculatedAt: asInt(decoded['fareCalculatedAt']),
+      createdAt: asInt(decoded['createdAt']),
+      updatedAt: asInt(decoded['updatedAt']),
+    );
   }
 
   RideServiceException _parseBackendException(int statusCode, List<int> bodyBytes) {

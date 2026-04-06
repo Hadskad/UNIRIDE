@@ -54,6 +54,48 @@ class SyncService extends ChangeNotifier {
     return item;
   }
 
+  Future<RideRequest?> upsertRemoteRide(RideStatusSnapshot snapshot) async {
+    final rideId = snapshot.rideId.trim();
+    if (rideId.isEmpty) return null;
+
+    final existing = await _db.getById(rideId);
+    final createdAtMs = snapshot.createdAt;
+    final createdAt = createdAtMs == null ? existing?.createdAt ?? DateTime.now() : DateTime.fromMillisecondsSinceEpoch(createdAtMs);
+
+    final next = RideRequest(
+      id: rideId,
+      pickupLat: snapshot.pickupLat ?? existing?.pickupLat ?? 0,
+      pickupLng: snapshot.pickupLng ?? existing?.pickupLng ?? 0,
+      destLat: snapshot.destLat ?? existing?.destLat ?? 0,
+      destLng: snapshot.destLng ?? existing?.destLng ?? 0,
+      pickupName: snapshot.pickupName ?? existing?.pickupName ?? 'Pickup',
+      destinationName: snapshot.destinationName ?? existing?.destinationName ?? 'Destination',
+      createdAt: createdAt,
+      status: snapshot.status,
+      synced: true,
+      statusSynced: true,
+      studentName: snapshot.studentName ?? existing?.studentName,
+      studentPhone: snapshot.studentPhone ?? existing?.studentPhone,
+      driverId: snapshot.driverId ?? existing?.driverId,
+      driverName: snapshot.driverName ?? existing?.driverName,
+      driverPhone: snapshot.driverPhone ?? existing?.driverPhone,
+      vehicleInfo: snapshot.vehicleInfo ?? existing?.vehicleInfo,
+      scheduledTimeLabel: snapshot.scheduledTimeLabel ?? existing?.scheduledTimeLabel,
+      driverToPickupMeters: snapshot.driverToPickupMeters ?? existing?.driverToPickupMeters,
+      pickupToDestinationMeters:
+          snapshot.pickupToDestinationMeters ?? existing?.pickupToDestinationMeters,
+      totalMeters: snapshot.totalMeters ?? existing?.totalMeters,
+      fareNaira: snapshot.fareNaira ?? existing?.fareNaira,
+      fareCalculatedAtMs: snapshot.fareCalculatedAt ?? existing?.fareCalculatedAtMs,
+    );
+
+    await _db.upsert(next);
+    _cache[rideId] = next;
+    await _refreshPendingCounts();
+    notifyListeners();
+    return next;
+  }
+
   Future<RideRequest> createRideRequest({
     required MapLocation pickup,
     required MapLocation destination,

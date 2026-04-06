@@ -240,6 +240,14 @@ function createSqliteStores({ logger } = {}) {
     ORDER BY updatedAt DESC, createdAt DESC
     LIMIT 1
   `);
+  const ridesLatestActiveByDriver = db.prepare(`
+    SELECT *
+    FROM rides
+    WHERE driverId = ?
+      AND status IN (?, ?, ?, ?)
+    ORDER BY updatedAt DESC, createdAt DESC
+    LIMIT 1
+  `);
   const ridesByStatuses = db.prepare(`
     SELECT *
     FROM rides
@@ -468,6 +476,18 @@ function createSqliteStores({ logger } = {}) {
       return (
         ridesLatestActiveByStudent.get(
           studentId,
+          statuses[0],
+          statuses[1],
+          statuses[2],
+          statuses[3]
+        ) ?? null
+      );
+    },
+    async getLatestActiveRideByDriver(driverId, statuses) {
+      if (!driverId || !Array.isArray(statuses) || statuses.length !== 4) return null;
+      return (
+        ridesLatestActiveByDriver.get(
+          driverId,
           statuses[0],
           statuses[1],
           statuses[2],

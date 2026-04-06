@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 
+import 'ride_recovery_host.dart';
 import 'uniride_theme.dart';
 import '../features/auth/auth_service.dart';
 import '../features/auth/login_screen.dart';
@@ -33,6 +34,10 @@ class UnirideShell extends StatelessWidget {
           }
           final user = snapshot.data;
           if (user == null) {
+            WidgetsBinding.instance.addPostFrameCallback((_) {
+              if (!context.mounted) return;
+              unawaited(clearRideRecoveryState(context));
+            });
             return LoginScreen(authService: authService);
           }
 
@@ -79,7 +84,9 @@ class UnirideShell extends StatelessWidget {
                 }
               });
 
-              return _AuthedShell(controller: controller);
+              return RideRecoveryHost(
+                child: _AuthedShell(controller: controller),
+              );
             },
           );
         },
@@ -88,9 +95,12 @@ class UnirideShell extends StatelessWidget {
 
     WidgetsBinding.instance.addPostFrameCallback((_) {
       context.read<RideEntitlementService>().clear();
+      unawaited(clearRideRecoveryState(context));
     });
 
-    return _AuthedShell(controller: controller);
+    return RideRecoveryHost(
+      child: _AuthedShell(controller: controller),
+    );
   }
 }
 

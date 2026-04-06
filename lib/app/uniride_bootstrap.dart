@@ -20,7 +20,9 @@ import '../services/pickup_service.dart';
 import '../services/ride_service.dart';
 import '../services/ride_action_service.dart';
 import '../services/ride_entitlement_service.dart';
+import '../services/ride_recovery_service.dart';
 import '../services/sync_service.dart';
+import '../services/ride_session_service.dart';
 import '../services/upload_service.dart';
 import '../state/app_controller.dart';
 import 'uniride_theme.dart';
@@ -69,6 +71,8 @@ class _UnirideBootstrapState extends State<UnirideBootstrap> {
     final rideEntitlementService = RideEntitlementService(apiBaseUri: apiBaseUri, auth: firebase?.auth);
     final billingService = BillingService(apiBaseUri: apiBaseUri, auth: firebase?.auth);
     final accountService = AccountService(apiBaseUri: apiBaseUri, auth: firebase?.auth);
+    final rideSessionService = RideSessionService(storage: storage);
+    final rideRecoveryService = RideRecoveryService();
     final fcmRegistrationService = FcmRegistrationService(apiBaseUri: apiBaseUri, auth: firebase?.auth);
     final pickupService = PickupService(
       connectivity: connectivity,
@@ -84,6 +88,7 @@ class _UnirideBootstrapState extends State<UnirideBootstrap> {
     await Future.wait([
       pickupService.init(),
       syncService.init(),
+      rideSessionService.init(),
       localNotificationService.init(),
     ]);
     _setProgress(0.72);
@@ -112,6 +117,8 @@ class _UnirideBootstrapState extends State<UnirideBootstrap> {
       rideEntitlementService: rideEntitlementService,
       billingService: billingService,
       accountService: accountService,
+      rideSessionService: rideSessionService,
+      rideRecoveryService: rideRecoveryService,
       syncService: syncService,
     );
   }
@@ -166,6 +173,8 @@ class _UnirideBootstrapState extends State<UnirideBootstrap> {
             ChangeNotifierProvider<RideEntitlementService>.value(value: boot.rideEntitlementService),
             Provider<BillingService>.value(value: boot.billingService),
             Provider<AccountService>.value(value: boot.accountService),
+            ChangeNotifierProvider<RideSessionService>.value(value: boot.rideSessionService),
+            Provider<RideRecoveryService>.value(value: boot.rideRecoveryService),
             ChangeNotifierProvider<SyncService>.value(value: boot.syncService),
             Provider<FirebaseServices?>.value(value: boot.firebase),
             Provider<AuthService?>.value(value: boot.authService),
@@ -216,6 +225,8 @@ class _Bootstrapped {
     required this.rideEntitlementService,
     required this.billingService,
     required this.accountService,
+    required this.rideSessionService,
+    required this.rideRecoveryService,
     required this.syncService,
   });
 
@@ -235,5 +246,7 @@ class _Bootstrapped {
   final RideEntitlementService rideEntitlementService;
   final BillingService billingService;
   final AccountService accountService;
+  final RideSessionService rideSessionService;
+  final RideRecoveryService rideRecoveryService;
   final SyncService syncService;
 }

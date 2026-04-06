@@ -1,0 +1,136 @@
+import 'ride_offer.dart';
+
+enum RideSessionRole { student, rider }
+
+enum RideSessionPhase { waiting, matched, active }
+
+class RiderActiveSessionData {
+  const RiderActiveSessionData({
+    required this.offer,
+    this.studentName,
+    this.studentPhone,
+    this.scheduledTimeLabel,
+    this.fareNaira,
+    this.totalMeters,
+    this.driverToPickupMeters,
+    this.pickupToDestinationMeters,
+  });
+
+  final RideOffer offer;
+  final String? studentName;
+  final String? studentPhone;
+  final String? scheduledTimeLabel;
+  final int? fareNaira;
+  final double? totalMeters;
+  final double? driverToPickupMeters;
+  final double? pickupToDestinationMeters;
+
+  Map<String, dynamic> toJson() => {
+        'offer': {
+          'id': offer.id,
+          'pickupName': offer.pickupName,
+          'pickupLat': offer.pickupLat,
+          'pickupLng': offer.pickupLng,
+          'destLat': offer.destLat,
+          'destLng': offer.destLng,
+          'destinationName': offer.destinationName,
+          'scheduledTimeLabel': offer.scheduledTimeLabel,
+        },
+        'studentName': studentName,
+        'studentPhone': studentPhone,
+        'scheduledTimeLabel': scheduledTimeLabel,
+        'fareNaira': fareNaira,
+        'totalMeters': totalMeters,
+        'driverToPickupMeters': driverToPickupMeters,
+        'pickupToDestinationMeters': pickupToDestinationMeters,
+      };
+
+  factory RiderActiveSessionData.fromJson(Map<String, dynamic> json) {
+    final offerJson = (json['offer'] is Map)
+        ? (json['offer'] as Map).cast<Object?, Object?>()
+        : <Object?, Object?>{};
+
+    double? asDouble(Object? value) {
+      if (value is num) return value.toDouble();
+      return double.tryParse((value ?? '').toString());
+    }
+
+    int? asInt(Object? value) {
+      if (value is int) return value;
+      if (value is num) return value.toInt();
+      return int.tryParse((value ?? '').toString());
+    }
+
+    String? asTrimmedString(Object? value) {
+      final trimmed = (value ?? '').toString().trim();
+      return trimmed.isEmpty ? null : trimmed;
+    }
+
+    return RiderActiveSessionData(
+      offer: RideOffer.fromJson(offerJson),
+      studentName: asTrimmedString(json['studentName']),
+      studentPhone: asTrimmedString(json['studentPhone']),
+      scheduledTimeLabel: asTrimmedString(json['scheduledTimeLabel']),
+      fareNaira: asInt(json['fareNaira']),
+      totalMeters: asDouble(json['totalMeters']),
+      driverToPickupMeters: asDouble(json['driverToPickupMeters']),
+      pickupToDestinationMeters: asDouble(json['pickupToDestinationMeters']),
+    );
+  }
+}
+
+class RideSession {
+  const RideSession({
+    required this.rideId,
+    required this.role,
+    required this.phase,
+    required this.updatedAtMs,
+    this.riderActiveData,
+  });
+
+  final String rideId;
+  final RideSessionRole role;
+  final RideSessionPhase phase;
+  final int updatedAtMs;
+  final RiderActiveSessionData? riderActiveData;
+
+  Map<String, dynamic> toJson() => {
+        'rideId': rideId,
+        'role': role.name,
+        'phase': phase.name,
+        'updatedAtMs': updatedAtMs,
+        'riderActiveData': riderActiveData?.toJson(),
+      };
+
+  factory RideSession.fromJson(Map<String, dynamic> json) {
+    RideSessionRole parseRole(Object? value) {
+      return switch ((value ?? '').toString().trim()) {
+        'rider' => RideSessionRole.rider,
+        _ => RideSessionRole.student,
+      };
+    }
+
+    RideSessionPhase parsePhase(Object? value) {
+      return switch ((value ?? '').toString().trim()) {
+        'matched' => RideSessionPhase.matched,
+        'active' => RideSessionPhase.active,
+        _ => RideSessionPhase.waiting,
+      };
+    }
+
+    final riderDataRaw = json['riderActiveData'];
+    final riderData = riderDataRaw is Map<String, dynamic>
+        ? RiderActiveSessionData.fromJson(riderDataRaw)
+        : riderDataRaw is Map
+            ? RiderActiveSessionData.fromJson(riderDataRaw.cast<String, dynamic>())
+            : null;
+
+    return RideSession(
+      rideId: (json['rideId'] ?? '').toString(),
+      role: parseRole(json['role']),
+      phase: parsePhase(json['phase']),
+      updatedAtMs: (json['updatedAtMs'] as num?)?.toInt() ?? DateTime.now().millisecondsSinceEpoch,
+      riderActiveData: riderData,
+    );
+  }
+}

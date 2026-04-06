@@ -138,6 +138,12 @@ async function main() {
       rides: stores.rides,
     })
   );
+  app.get(
+    "/rides/current-driver",
+    rideController.getCurrentDriverRide({
+      rides: stores.rides,
+    })
+  );
   app.post(
     "/billing/subscribe-session",
     billingController.createSubscribeSession({

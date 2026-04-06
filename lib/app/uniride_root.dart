@@ -5,12 +5,12 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
 import '../features/auth/auth_service.dart';
-import '../screens/waiting_for_driver_screen.dart';
 import '../screens/driver_home_screen.dart';
 import '../services/connectivity_service.dart';
 import '../services/fcm_registration_service.dart';
 import '../services/fcm_service.dart';
 import '../services/local_notification_service.dart';
+import '../services/ride_recovery_service.dart';
 import '../services/sync_service.dart';
 import '../state/app_controller.dart';
 import 'uniride_shell.dart';
@@ -207,28 +207,33 @@ class _UnirideRootState extends State<UnirideRoot> with WidgetsBindingObserver {
       return;
     }
 
-    _refreshRideStatus(rideId);
-
-    widget.navigatorKey.currentState?.push(
-      MaterialPageRoute(
-        builder: (_) => WaitingForDriverScreen(requestId: rideId),
-      ),
+    unawaited(
+      navContext.read<RideRecoveryService>().recoverFromNotification(
+            navContext,
+            rideId: rideId,
+          ),
     );
-  }
-
-  void _refreshRideStatus(String rideId) {
-    final navContext = widget.navigatorKey.currentContext;
-    if (navContext == null) return;
-    final sync = navContext.read<SyncService>();
-    unawaited(sync.load(rideId));
-    unawaited(sync.syncPending());
-    unawaited(sync.pollStatus(rideId));
   }
 
   void _handleConnectivityChange() {
     final connectivity = _connectivity;
     if (!mounted || connectivity == null || !connectivity.isOnline) return;
     unawaited(_refreshTokenAndRegister());
+  }
+
+  void _refreshRideStatus(String rideId) {
+    final navContext = widget.navigatorKey.currentContext;
+    if (navContext == null) return;
+    final sync = navContext.read<SyncService>();
+    unawaited(_refreshRideStatusAsync(sync, rideId));
+  }
+
+  Future<void> _refreshRideStatusAsync(SyncService sync, String rideId) async {
+    await sync.load(rideId);
+    await sync.syncPending();
+    final request = sync.cached(rideId) ?? await sync.load(rideId);
+    if (request == null || !request.synced) return;
+    await sync.pollStatus(rideId);
   }
 
   Future<void> _refreshTokenAndRegister() async {

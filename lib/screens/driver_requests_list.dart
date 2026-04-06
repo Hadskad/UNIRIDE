@@ -8,6 +8,7 @@ import '../models/ride_offer.dart';
 import '../services/driver_location_service.dart';
 import '../services/driver_request_service.dart';
 import '../services/ride_action_service.dart';
+import '../services/ride_session_service.dart';
 import '../state/app_controller.dart';
 import '../ui/user_facing_messages.dart';
 import '../widgets/state_panel.dart';
@@ -305,7 +306,10 @@ class _DriverRequestsListState extends State<DriverRequestsList> {
 
     setState(() => _acceptingRideId = rideId);
     final driverLoc = context.read<DriverLocationService>().location;
-    final result = await context.read<RideActionService>().acceptRide(
+    final rideAction = context.read<RideActionService>();
+    final sessions = context.read<RideSessionService>();
+    final navigator = Navigator.of(context);
+    final result = await rideAction.acceptRide(
           rideId: rideId,
           driverId: driverId,
           driverName: profile.name,
@@ -329,7 +333,18 @@ class _DriverRequestsListState extends State<DriverRequestsList> {
     _timer?.cancel();
     _timer = null;
 
-    await Navigator.of(context).push(
+    await sessions.saveRiderActive(
+          offer: offer,
+          studentName: result.studentName,
+          studentPhone: result.studentPhone,
+          scheduledTimeLabel: offer.scheduledTimeLabel,
+          fareNaira: result.fareNaira,
+          totalMeters: result.totalMeters,
+          driverToPickupMeters: result.driverToPickupMeters,
+          pickupToDestinationMeters: result.pickupToDestinationMeters,
+        );
+
+    await navigator.push(
       MaterialPageRoute(
         builder: (_) => ActiveRideScreen(
           offer: offer,

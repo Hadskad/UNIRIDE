@@ -13,6 +13,7 @@ import '../models/ride_offer.dart';
 import '../services/driver_location_service.dart';
 import '../services/ride_service.dart';
 import '../services/ride_action_service.dart';
+import '../services/ride_session_service.dart';
 import '../state/app_controller.dart';
 import '../ui/formatters.dart';
 import '../ui/user_facing_messages.dart';
@@ -82,6 +83,7 @@ class _ActiveRideScreenState extends State<ActiveRideScreen> {
     _pickupToDestinationMeters = widget.pickupToDestinationMeters;
 
     WidgetsBinding.instance.addPostFrameCallback((_) {
+      unawaited(_persistRideSession());
       unawaited(_refreshStudentDetailsIfNeeded());
     });
 
@@ -246,8 +248,13 @@ class _ActiveRideScreenState extends State<ActiveRideScreen> {
   Future<void> _setStatus(String next) async {
     if (_updating) return;
     setState(() => _updating = true);
+    final rideAction = context.read<RideActionService>();
+    final app = context.read<AppController>();
+    final sessions = context.read<RideSessionService>();
+    final messenger = ScaffoldMessenger.of(context);
+    final navigator = Navigator.of(context);
 
-    final ok = await context.read<RideActionService>().updateRideStatus(
+    final ok = await rideAction.updateRideStatus(
           rideId: widget.offer.id,
           status: next,
         );
@@ -255,16 +262,17 @@ class _ActiveRideScreenState extends State<ActiveRideScreen> {
 
     setState(() => _updating = false);
     if (!ok) {
-      final online = context.read<AppController>().isOnline;
+      final online = app.isOnline;
       final msg = online ? UserFacingMessages.backendUnavailable : UserFacingMessages.noInternet;
-      ScaffoldMessenger.of(context).showSnackBar(
+      messenger.showSnackBar(
         SnackBar(content: Text(msg)),
       );
       return;
     }
 
     if (next == _statusCompleted) {
-      Navigator.of(context).pop();
+      await sessions.clear();
+      navigator.pop();
     }
   }
 
@@ -293,16 +301,21 @@ class _ActiveRideScreenState extends State<ActiveRideScreen> {
 
   Future<void> _cancelRideToWaiting() async {
     if (_updating) return;
-    final driverId = context.read<AppController>().profile?.id;
+    final app = context.read<AppController>();
+    final rideAction = context.read<RideActionService>();
+    final sessions = context.read<RideSessionService>();
+    final messenger = ScaffoldMessenger.of(context);
+    final navigator = Navigator.of(context);
+    final driverId = app.profile?.id;
     if (driverId == null || driverId.trim().isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(
+      messenger.showSnackBar(
         const SnackBar(content: Text('Driver profile is missing.')),
       );
       return;
     }
 
     setState(() => _updating = true);
-    final ok = await context.read<RideActionService>().updateRideStatus(
+    final ok = await rideAction.updateRideStatus(
           rideId: widget.offer.id,
           status: _statusWaiting,
           driverId: driverId,
@@ -311,19 +324,24 @@ class _ActiveRideScreenState extends State<ActiveRideScreen> {
     setState(() => _updating = false);
 
     if (!ok) {
-      final online = context.read<AppController>().isOnline;
+      final online = app.isOnline;
       final msg = online ? UserFacingMessages.backendUnavailable : UserFacingMessages.noInternet;
-      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
+      messenger.showSnackBar(SnackBar(content: Text(msg)));
       return;
     }
 
-    Navigator.of(context).pop();
+    await sessions.clear();
+    navigator.pop();
   }
 
   Future<void> _pollRideStatus() async {
+    final rideService = context.read<RideService>();
+    final sessions = context.read<RideSessionService>();
+    final messenger = ScaffoldMessenger.of(context);
+    final navigator = Navigator.of(context);
     RideStatusSnapshot snapshot;
     try {
-      snapshot = await context.read<RideService>().fetchRideStatus(rideId: widget.offer.id);
+      snapshot = await rideService.fetchRideStatus(rideId: widget.offer.id);
     } catch (_) {
       return;
     }
@@ -344,16 +362,18 @@ class _ActiveRideScreenState extends State<ActiveRideScreen> {
 
     final status = snapshot.status.trim().toLowerCase();
     if (status == _statusCancelled) {
-      ScaffoldMessenger.of(context).showSnackBar(
+      await sessions.clear();
+      messenger.showSnackBar(
         const SnackBar(content: Text('Ride was cancelled by the student.')),
       );
-      Navigator.of(context).pop();
+      navigator.pop();
       return;
     }
 
     if (status == _statusWaiting) {
       // Request is no longer assigned to this driver (released back to pool).
-      Navigator.of(context).pop();
+      await sessions.clear();
+      navigator.pop();
     }
   }
 
@@ -414,6 +434,7 @@ class _ActiveRideScreenState extends State<ActiveRideScreen> {
         if (nextDriverToPickup != null) _driverToPickupMeters = nextDriverToPickup;
         if (nextPickupToDest != null) _pickupToDestinationMeters = nextPickupToDest;
       });
+      await _persistRideSession();
     } catch (e) {
       if (!mounted) return;
       if (showError) {
@@ -424,6 +445,20 @@ class _ActiveRideScreenState extends State<ActiveRideScreen> {
     } finally {
       if (mounted) setState(() => _refreshingDetails = false);
     }
+  }
+
+  Future<void> _persistRideSession() {
+    final sessions = context.read<RideSessionService>();
+    return sessions.saveRiderActive(
+          offer: widget.offer,
+          studentName: _studentName,
+          studentPhone: _studentPhone,
+          scheduledTimeLabel: widget.scheduledTimeLabel,
+          fareNaira: _fareNaira,
+          totalMeters: _totalMeters,
+          driverToPickupMeters: _driverToPickupMeters,
+          pickupToDestinationMeters: _pickupToDestinationMeters,
+        );
   }
 }
 

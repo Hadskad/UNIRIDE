@@ -8,6 +8,7 @@ import '../app/uniride_theme.dart';
 import '../features/paywall/paywall_placeholder_screen.dart';
 import '../models/ride_request.dart';
 import '../services/ride_entitlement_service.dart';
+import '../services/ride_session_service.dart';
 import '../services/sync_service.dart';
 import '../ui/formatters.dart';
 import 'waiting_for_driver_screen.dart';
@@ -31,6 +32,7 @@ class _RideMatchedScreenState extends State<RideMatchedScreen> {
   bool _calling = false;
   bool _pushedBackToWaiting = false;
   bool _handledCompletion = false;
+  bool _clearedCancelledSession = false;
 
   @override
   void initState() {
@@ -81,8 +83,11 @@ class _RideMatchedScreenState extends State<RideMatchedScreen> {
       _handledCompletion = true;
       WidgetsBinding.instance.addPostFrameCallback((_) async {
         if (!mounted) return;
+        final sessions = context.read<RideSessionService>();
         final navigator = Navigator.of(context);
         final entitlement = context.read<RideEntitlementService>();
+        await sessions.clear();
+        if (!mounted) return;
         final latest = await entitlement.refresh();
         if (!mounted) return;
         if (latest?.blocked ?? entitlement.isBlocked) {
@@ -93,11 +98,24 @@ class _RideMatchedScreenState extends State<RideMatchedScreen> {
       });
     }
 
+    if (!_clearedCancelledSession && request.status == RideRequest.statusCancelled) {
+      _clearedCancelledSession = true;
+      WidgetsBinding.instance.addPostFrameCallback((_) async {
+        if (!mounted) return;
+        final sessions = context.read<RideSessionService>();
+        await sessions.clear();
+      });
+    }
+
     if (!_pushedBackToWaiting && request.status == RideRequest.statusWaiting) {
       _pushedBackToWaiting = true;
       WidgetsBinding.instance.addPostFrameCallback((_) async {
         if (!mounted) return;
-        await Navigator.of(context).pushReplacement(
+        final sessions = context.read<RideSessionService>();
+        final navigator = Navigator.of(context);
+        await sessions.saveStudentWaiting(request.id);
+        if (!mounted) return;
+        await navigator.pushReplacement(
           MaterialPageRoute(
             builder: (_) => WaitingForDriverScreen(requestId: request.id),
           ),
@@ -151,14 +169,18 @@ class _RideMatchedScreenState extends State<RideMatchedScreen> {
     );
 
     if (confirmed != true) return;
+    if (!mounted) return;
 
+    final sessions = context.read<RideSessionService>();
+    final navigator = Navigator.of(context);
     await sync.setStatus(
       requestId: requestId,
       status: RideRequest.statusCancelled,
     );
+    await sessions.clear();
 
     if (!mounted) return;
-    Navigator.of(context).pop();
+    navigator.pop();
   }
 
   Future<void> _callRider(String phone) async {

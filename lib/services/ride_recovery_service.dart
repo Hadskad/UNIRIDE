@@ -1,0 +1,272 @@
+import 'package:flutter/material.dart';
+import 'package:provider/provider.dart';
+
+import '../features/auth/auth_service.dart';
+import '../models/ride_offer.dart';
+import '../models/ride_request.dart';
+import '../models/ride_session.dart';
+import '../screens/active_ride_screen.dart';
+import '../screens/ride_matched_screen.dart';
+import '../screens/waiting_for_driver_screen.dart';
+import '../state/app_controller.dart';
+import 'ride_service.dart';
+import 'ride_session_service.dart';
+import 'sync_service.dart';
+
+class RideRecoveryService {
+  bool _recovering = false;
+  String? _startupKey;
+
+  Future<void> recoverStartup(BuildContext context) async {
+    final controller = context.read<AppController>();
+    final auth = context.read<AuthService?>();
+    final userId = auth?.currentUser?.uid;
+    final userType = controller.userType;
+    final profile = controller.profile;
+    if (userId == null || userType == null || profile == null) return;
+
+    final key = '$userId|${userType.name}';
+    if (_startupKey == key) return;
+    _startupKey = key;
+    await _recover(context);
+  }
+
+  Future<void> recoverFromNotification(
+    BuildContext context, {
+    required String rideId,
+  }) async {
+    await _recover(context, preferredRideId: rideId, force: true);
+  }
+
+  void reset() {
+    _startupKey = null;
+  }
+
+  Future<void> _recover(
+    BuildContext context, {
+    String? preferredRideId,
+    bool force = false,
+  }) async {
+    if (_recovering) return;
+    final controller = context.read<AppController>();
+    final auth = context.read<AuthService?>();
+    final navigator = Navigator.of(context);
+    final userId = auth?.currentUser?.uid;
+    if (userId == null || controller.userType == null || controller.profile == null) return;
+
+    _recovering = true;
+    try {
+      switch (controller.userType!) {
+        case UserType.student:
+          final recovered = await _resolveStudentRide(context, preferredRideId: preferredRideId);
+          if (recovered == null) return;
+          if (!context.mounted) return;
+          final route = recovered.status == RideRequest.statusWaiting
+              ? MaterialPageRoute(builder: (_) => WaitingForDriverScreen(requestId: recovered.id))
+              : MaterialPageRoute(builder: (_) => RideMatchedScreen(requestId: recovered.id));
+          await navigator.push(route);
+          break;
+        case UserType.rider:
+          final recovered = await _resolveRiderRide(context, preferredRideId: preferredRideId);
+          if (recovered == null) return;
+          if (!context.mounted) return;
+          await navigator.push(
+            MaterialPageRoute(
+              builder: (_) => ActiveRideScreen(
+                offer: recovered.offer,
+                studentName: recovered.studentName,
+                studentPhone: recovered.studentPhone,
+                scheduledTimeLabel: recovered.scheduledTimeLabel,
+                fareNaira: recovered.fareNaira,
+                totalMeters: recovered.totalMeters,
+                driverToPickupMeters: recovered.driverToPickupMeters,
+                pickupToDestinationMeters: recovered.pickupToDestinationMeters,
+              ),
+            ),
+          );
+          break;
+      }
+    } finally {
+      _recovering = false;
+      if (force) {
+        _startupKey = '$userId|${controller.userType!.name}';
+      }
+    }
+  }
+
+  Future<RideRequest?> _resolveStudentRide(
+    BuildContext context, {
+    String? preferredRideId,
+  }) async {
+    final sessions = context.read<RideSessionService>();
+    final sync = context.read<SyncService>();
+    final rideService = context.read<RideService>();
+    final online = context.read<AppController>().isOnline;
+    final session = sessions.current;
+    final requestedRideId = _normalize(preferredRideId);
+    final sessionRideId =
+        session != null && session.role == RideSessionRole.student ? session.rideId.trim() : null;
+    final rideId = requestedRideId ?? sessionRideId;
+
+    if (rideId != null && rideId.isNotEmpty) {
+      await sync.load(rideId);
+    }
+    await sync.syncPending();
+
+    RideRequest? request =
+        rideId == null || rideId.isEmpty ? null : (sync.cached(rideId) ?? await sync.load(rideId));
+    if (online) {
+      final snapshot = await _tryFetchCurrentStudentRide(rideService);
+      if (snapshot != null) {
+        request = await sync.upsertRemoteRide(snapshot);
+      } else if (request == null || request.synced) {
+        await sessions.clear();
+        return null;
+      }
+    }
+
+    if (request == null) {
+      await sessions.clear();
+      return null;
+    }
+
+    if (_isTerminalStatus(request.status)) {
+      await sessions.clear();
+      return null;
+    }
+
+    if (request.status == RideRequest.statusWaiting) {
+      await sessions.saveStudentWaiting(request.id);
+    } else {
+      await sessions.saveStudentMatched(request.id);
+    }
+    return request;
+  }
+
+  Future<RiderActiveSessionData?> _resolveRiderRide(
+    BuildContext context, {
+    String? preferredRideId,
+  }) async {
+    final sessions = context.read<RideSessionService>();
+    final rideService = context.read<RideService>();
+    final online = context.read<AppController>().isOnline;
+    final session = sessions.current;
+    final existing = session?.role == RideSessionRole.rider ? session?.riderActiveData : null;
+    RideStatusSnapshot? snapshot;
+
+    if (online) {
+      snapshot = await _tryFetchCurrentDriverRide(rideService);
+      if (snapshot == null) {
+        await sessions.clear();
+        return null;
+      }
+    }
+
+    if (snapshot != null && !_isRiderActiveStatus(snapshot.status)) {
+      await sessions.clear();
+      return null;
+    }
+
+    RiderActiveSessionData? resolved;
+    if (snapshot != null) {
+      resolved = _mergeRiderSnapshot(snapshot, existing);
+      if (resolved != null) {
+        await sessions.saveRiderActive(
+          offer: resolved.offer,
+          studentName: resolved.studentName,
+          studentPhone: resolved.studentPhone,
+          scheduledTimeLabel: resolved.scheduledTimeLabel,
+          fareNaira: resolved.fareNaira,
+          totalMeters: resolved.totalMeters,
+          driverToPickupMeters: resolved.driverToPickupMeters,
+          pickupToDestinationMeters: resolved.pickupToDestinationMeters,
+        );
+      }
+      return resolved;
+    }
+
+    if (existing == null) {
+      await sessions.clear();
+      return null;
+    }
+    return existing;
+  }
+
+  Future<RideStatusSnapshot?> _tryFetchCurrentStudentRide(RideService rideService) async {
+    try {
+      return await rideService.fetchCurrentRide();
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<RideStatusSnapshot?> _tryFetchCurrentDriverRide(RideService rideService) async {
+    try {
+      return await rideService.fetchCurrentDriverRide();
+    } catch (_) {
+      return null;
+    }
+  }
+
+  RiderActiveSessionData? _mergeRiderSnapshot(
+    RideStatusSnapshot snapshot,
+    RiderActiveSessionData? existing,
+  ) {
+    final pickupName = _normalize(snapshot.pickupName) ?? existing?.offer.pickupName;
+    final destinationName = _normalize(snapshot.destinationName) ?? existing?.offer.destinationName;
+    final pickupLat = snapshot.pickupLat ?? existing?.offer.pickupLat;
+    final pickupLng = snapshot.pickupLng ?? existing?.offer.pickupLng;
+    final destLat = snapshot.destLat ?? existing?.offer.destLat;
+    final destLng = snapshot.destLng ?? existing?.offer.destLng;
+
+    if (pickupName == null ||
+        destinationName == null ||
+        pickupLat == null ||
+        pickupLng == null ||
+        destLat == null ||
+        destLng == null) {
+      return existing;
+    }
+
+    final offer = RideOffer(
+      id: snapshot.rideId,
+      pickupName: pickupName,
+      pickupLat: pickupLat,
+      pickupLng: pickupLng,
+      destLat: destLat,
+      destLng: destLng,
+      destinationName: destinationName,
+      scheduledTimeLabel: _normalize(snapshot.scheduledTimeLabel) ?? existing?.offer.scheduledTimeLabel,
+    );
+
+    return RiderActiveSessionData(
+      offer: offer,
+      studentName: _normalize(snapshot.studentName) ?? existing?.studentName,
+      studentPhone: _normalize(snapshot.studentPhone) ?? existing?.studentPhone,
+      scheduledTimeLabel: _normalize(snapshot.scheduledTimeLabel) ?? existing?.scheduledTimeLabel,
+      fareNaira: snapshot.fareNaira ?? existing?.fareNaira,
+      totalMeters: snapshot.totalMeters ?? existing?.totalMeters,
+      driverToPickupMeters: snapshot.driverToPickupMeters ?? existing?.driverToPickupMeters,
+      pickupToDestinationMeters:
+          snapshot.pickupToDestinationMeters ?? existing?.pickupToDestinationMeters,
+    );
+  }
+
+  bool _isTerminalStatus(String status) {
+    final normalized = status.trim().toLowerCase();
+    return normalized == RideRequest.statusCompleted || normalized == RideRequest.statusCancelled;
+  }
+
+  bool _isRiderActiveStatus(String status) {
+    final normalized = status.trim().toLowerCase();
+    return normalized == RideRequest.statusAccepted ||
+        normalized == RideRequest.statusPickedUp ||
+        normalized == RideRequest.statusInProgress;
+  }
+
+  String? _normalize(String? value) {
+    final trimmed = value?.trim();
+    if (trimmed == null || trimmed.isEmpty) return null;
+    return trimmed;
+  }
+}
