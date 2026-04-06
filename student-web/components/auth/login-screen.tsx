@@ -80,23 +80,8 @@ export function LoginScreen() {
               Request rides from your iPhone without waiting for the App Store.
             </h1>
             <p className="mt-5 max-w-xl text-base leading-7 text-white/70 md:text-lg">
-              This web app is limited to student accounts. Rider operations stay on the mobile app.
-              Google and email sign-in are supported from day one.
+              Sign in with Google or email to request and track your rides.
             </p>
-          </div>
-          <div className="grid gap-4 md:grid-cols-3">
-            <FeatureCard
-              title="Student-only guardrails"
-              body="No rider mode, no role switching, and onboarding is locked to the student data contract."
-            />
-            <FeatureCard
-              title="Shared backend"
-              body="The web app talks to the same Render API and Firebase identity layer as the existing app."
-            />
-            <FeatureCard
-              title="Phase-by-phase rollout"
-              body="Auth, onboarding, and protected app structure are live first. Ride request UI lands next."
-            />
           </div>
         </section>
 
@@ -217,20 +202,5 @@ export function LoginScreen() {
         </section>
       </div>
     </main>
-  );
-}
-
-function FeatureCard({
-  title,
-  body,
-}: {
-  title: string;
-  body: string;
-}) {
-  return (
-    <div className="rounded-[1.5rem] border border-white/[0.08] bg-white/5 p-5">
-      <h3 className="text-lg font-semibold text-white">{title}</h3>
-      <p className="mt-2 text-sm leading-6 text-white/70">{body}</p>
-    </div>
   );
 }

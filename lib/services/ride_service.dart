@@ -11,13 +11,16 @@ class RideServiceException implements Exception {
     required this.message,
     this.code,
     this.statusCode,
+    this.existingRide,
   });
 
   final String message;
   final String? code;
   final int? statusCode;
+  final RideStatusSnapshot? existingRide;
 
   bool get isFreeRideLimitReached => code == 'FREE_RIDE_LIMIT_REACHED';
+  bool get isActiveRideExists => code == 'ACTIVE_RIDE_EXISTS';
 
   @override
   String toString() => message;
@@ -373,10 +376,20 @@ class RideService {
     try {
       final decoded = jsonDecode(utf8.decode(bodyBytes, allowMalformed: true));
       if (decoded is Map) {
+        RideStatusSnapshot? existingRide;
+        final ridePayload = decoded['ride'];
+        if (ridePayload is Map) {
+          try {
+            existingRide = _rideStatusSnapshotFromDecoded(ridePayload.cast<Object?, Object?>());
+          } catch (_) {
+            existingRide = null;
+          }
+        }
         return RideServiceException(
           message: (decoded['error'] ?? 'Backend returned $statusCode.').toString(),
           code: (decoded['code'] as String?)?.trim(),
           statusCode: statusCode,
+          existingRide: existingRide,
         );
       }
     } catch (_) {}

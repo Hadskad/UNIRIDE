@@ -227,7 +227,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
       await authService.sendPasswordResetEmail(trimmed);
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Password reset email sent.')),
+        const SnackBar(content: Text('Password reset email sent, check your spam folder if you don\'t see the email.')),
       );
     } catch (_) {
       if (!mounted) return;

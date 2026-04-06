@@ -190,6 +190,16 @@ class SyncService extends ChangeNotifier {
           changed = true;
           continue;
         }
+        if (e.isActiveRideExists) {
+          await _db.deleteById(r.id);
+          _cache.remove(r.id);
+          if (e.existingRide != null) {
+            await upsertRemoteRide(e.existingRide!);
+          }
+          _setSyncMessage(e.message);
+          changed = true;
+          continue;
+        }
         _setSyncMessage(e.message);
         continue;
       } catch (e) {

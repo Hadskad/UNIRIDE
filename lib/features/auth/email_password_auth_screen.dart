@@ -208,7 +208,7 @@ class _EmailPasswordAuthScreenState extends State<EmailPasswordAuthScreen> {
       await widget.authService.sendPasswordResetEmail(email);
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Password reset email sent.')),
+        const SnackBar(content: Text('Password reset email sent, check your spam folder if you don\'t see the email.')),
       );
     } catch (e) {
       setState(() => _error = friendlyAuthError(e));

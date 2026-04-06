@@ -12,7 +12,7 @@ export function SettingsOverview() {
       <Panel
         eyebrow="Profile"
         title="Student account details"
-        description="This page reflects the same remote profile document the mobile app reads."
+        description=""
       >
         <dl className="grid gap-4 sm:grid-cols-2">
           <Field label="Name" value={userDoc?.name ?? "Not set"} />
@@ -25,7 +25,7 @@ export function SettingsOverview() {
       <Panel
         eyebrow="Session"
         title="Access controls"
-        description="Only student accounts are allowed through this web shell. Use sign out to switch accounts."
+        description=""
       >
         <Button onClick={() => signOut()}>Sign out</Button>
       </Panel>

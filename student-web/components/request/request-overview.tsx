@@ -17,6 +17,7 @@ import {
   getPickupPoints,
   getRideEntitlement,
 } from "@/lib/api/student-api";
+import { ApiError } from "@/lib/api/client";
 import {
   clearCachedActiveRide,
   readCachedActiveRide,
@@ -161,9 +162,9 @@ export function RequestOverview() {
   return (
     <div className="grid gap-5 xl:grid-cols-[1.08fr_0.92fr]">
       <Panel
-        eyebrow="Phase 7"
+        eyebrow=""
         title="Request a ride"
-        description="The web app now submits student ride requests directly to the live backend with the same payload shape as the mobile app."
+        description=""
       >
         {loading ? (
           <p className="text-sm text-white/70">{loadingMessage}</p>
@@ -222,6 +223,37 @@ export function RequestOverview() {
                 }
                 router.push(`/ride/${rideId}`);
               } catch (nextError) {
+                if (
+                  nextError instanceof ApiError &&
+                  nextError.payload?.code === "ACTIVE_RIDE_EXISTS"
+                ) {
+                  const existingRide = nextError.payload.ride;
+                  const existingRideId =
+                    typeof existingRide === "object" && existingRide != null
+                      ? (
+                          ("rideId" in existingRide ? existingRide.rideId : null) ??
+                          ("id" in existingRide ? existingRide.id : null)
+                        )
+                      : null;
+                  const existingStatus =
+                    typeof existingRide === "object" &&
+                    existingRide != null &&
+                    "status" in existingRide &&
+                    typeof existingRide.status === "string"
+                      ? existingRide.status
+                      : "waiting";
+                  if (typeof existingRideId === "string" && existingRideId.trim().length > 0) {
+                    if (user) {
+                      writeCachedActiveRide({
+                        uid: user.uid,
+                        rideId: existingRideId,
+                        status: existingStatus,
+                      });
+                    }
+                    router.push(`/ride/${existingRideId}`);
+                    return;
+                  }
+                }
                 setError(
                   nextError instanceof Error
                     ? nextError.message
@@ -358,9 +390,9 @@ export function RequestOverview() {
 
       <div className="space-y-5">
         <Panel
-          eyebrow="Live payload"
+          eyebrow=""
           title="Selected request"
-          description="This summary matches the backend payload shape before submission."
+          description=""
         >
           <dl className="grid gap-4">
             <SummaryRow label="Student" value={userDoc?.name ?? "Unknown"} />
@@ -380,7 +412,7 @@ export function RequestOverview() {
         <Panel
           eyebrow="Entitlement"
           title="Ride access"
-          description="This is loaded from `/ride-entitlement` and refreshed every time this route mounts."
+          description=""
         >
           {loading ? (
             <p className="text-sm text-white/70">Loading entitlement...</p>

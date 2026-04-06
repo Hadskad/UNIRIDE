@@ -7,6 +7,7 @@ import '../map/offline_map_view.dart';
 import '../models/map_location.dart';
 import '../services/pickup_service.dart';
 import '../services/ride_entitlement_service.dart';
+import '../services/ride_service.dart';
 import '../services/ride_session_service.dart';
 import '../services/sync_service.dart';
 import '../state/app_controller.dart';
@@ -14,6 +15,7 @@ import '../ui/schedule_options.dart';
 import '../ui/user_facing_messages.dart';
 import '../features/paywall/paywall_placeholder_screen.dart';
 import '../widgets/ride_request_panel.dart';
+import 'ride_matched_screen.dart';
 import 'waiting_for_driver_screen.dart';
 
 class RequestRideScreen extends StatefulWidget {
@@ -31,6 +33,7 @@ class _RequestRideScreenState extends State<RequestRideScreen> {
   LatLng? _draftPickupPoint;
   bool _scheduleEnabled = false;
   String? _selectedScheduleTime;
+  bool _requesting = false;
 
   @override
   Widget build(BuildContext context) {
@@ -131,7 +134,7 @@ class _RequestRideScreenState extends State<RequestRideScreen> {
             },
             onScheduleTimeChanged: (value) => setState(() => _selectedScheduleTime = value),
             onSelectedDestination: (d) => setState(() => _selectedDestination = d),
-            onRequestRide: () => _requestRide(context),
+            onRequestRide: _requesting ? null : () => _requestRide(context),
           ),
           const SizedBox(height: 12),
         ],
@@ -140,6 +143,7 @@ class _RequestRideScreenState extends State<RequestRideScreen> {
   }
 
   Future<void> _requestRide(BuildContext context) async {
+    if (_requesting) return;
     final pickup = _selectedPickup;
     final destination = _selectedDestination;
     if (pickup == null || destination == null) return;
@@ -153,61 +157,94 @@ class _RequestRideScreenState extends State<RequestRideScreen> {
 
     final sync = context.read<SyncService>();
     final entitlement = context.read<RideEntitlementService>();
+    final rideService = context.read<RideService>();
     final rideSession = context.read<RideSessionService>();
     final app = context.read<AppController>();
     final profile = app.profile;
     final navigator = Navigator.of(context);
-    final latestEntitlement = await entitlement.refresh();
-    if ((latestEntitlement?.blocked ?? entitlement.isBlocked) && context.mounted) {
-      await navigator.pushReplacement(
-        MaterialPageRoute(builder: (_) => const PaywallPlaceholderScreen()),
-      );
-      return;
-    }
-    final request = await sync.createRideRequest(
-      pickup: pickup,
-      destination: destination,
-      studentName: profile?.name,
-      studentPhone: profile?.phone,
-      scheduledTimeLabel: scheduledTimeLabel,
-    );
-    await rideSession.saveStudentWaiting(request.id);
-
-    if (app.isOnline) {
-      try {
-        await sync.syncPending();
-        await sync.load(request.id);
-      } catch (_) {
-        // SyncService tracks a user-facing message; avoid blocking navigation.
-      }
-
-      final refreshed = sync.cached(request.id);
-      if (refreshed == null && context.mounted) {
-        final latestAfterSync = await entitlement.refresh();
-        if ((latestAfterSync?.blocked ?? entitlement.isBlocked) && context.mounted) {
-          await navigator.pushReplacement(
-            MaterialPageRoute(builder: (_) => const PaywallPlaceholderScreen()),
-          );
-          return;
-        }
-      }
-      if (refreshed == null && context.mounted) {
+    setState(() => _requesting = true);
+    try {
+      final latestEntitlement = await entitlement.refresh();
+      if ((latestEntitlement?.blocked ?? entitlement.isBlocked) && context.mounted) {
+        await navigator.pushReplacement(
+          MaterialPageRoute(builder: (_) => const PaywallPlaceholderScreen()),
+        );
         return;
       }
-    } else {
-      if (context.mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text(UserFacingMessages.rideRequestQueued)),
-        );
+      final request = await sync.createRideRequest(
+        pickup: pickup,
+        destination: destination,
+        studentName: profile?.name,
+        studentPhone: profile?.phone,
+        scheduledTimeLabel: scheduledTimeLabel,
+      );
+      await rideSession.saveStudentWaiting(request.id);
+
+      var requestIdToOpen = request.id;
+      if (app.isOnline) {
+        try {
+          await sync.syncPending();
+          await sync.load(request.id);
+        } catch (_) {
+          // SyncService tracks a user-facing message; avoid blocking navigation.
+        }
+
+        var refreshed = sync.cached(request.id);
+        if (refreshed == null) {
+          try {
+            final currentRide = await rideService.fetchCurrentRide();
+            if (currentRide != null) {
+              final resolved = await sync.upsertRemoteRide(currentRide);
+              if (resolved != null) {
+                requestIdToOpen = resolved.id;
+                refreshed = resolved;
+              }
+            }
+          } catch (_) {}
+        }
+
+        if (refreshed == null && context.mounted) {
+          final latestAfterSync = await entitlement.refresh();
+          if ((latestAfterSync?.blocked ?? entitlement.isBlocked) && context.mounted) {
+            await navigator.pushReplacement(
+              MaterialPageRoute(builder: (_) => const PaywallPlaceholderScreen()),
+            );
+            return;
+          }
+        }
+        if (refreshed == null && context.mounted) {
+          return;
+        }
+      } else {
+        if (context.mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text(UserFacingMessages.rideRequestQueued)),
+          );
+        }
+      }
+
+      final openedRequest = sync.cached(requestIdToOpen);
+      if (openedRequest?.status == 'accepted') {
+        await rideSession.saveStudentMatched(requestIdToOpen);
+      } else {
+        await rideSession.saveStudentWaiting(requestIdToOpen);
+      }
+
+      if (!context.mounted) return;
+      await navigator.push(
+        MaterialPageRoute(
+          builder: (_) => openedRequest?.status == 'accepted'
+              ? RideMatchedScreen(requestId: requestIdToOpen)
+              : WaitingForDriverScreen(requestId: requestIdToOpen),
+        ),
+      );
+    } finally {
+      if (mounted) {
+        setState(() => _requesting = false);
+      } else {
+        _requesting = false;
       }
     }
-
-    if (!context.mounted) return;
-    await navigator.push(
-      MaterialPageRoute(
-        builder: (_) => WaitingForDriverScreen(requestId: request.id),
-      ),
-    );
   }
 
   Future<void> _openPickupSearch(BuildContext context, List<MapLocation> locations) async {

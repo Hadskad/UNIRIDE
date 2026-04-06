@@ -30,7 +30,7 @@ class RideRequestPanel extends StatelessWidget {
   final ValueChanged<bool> onScheduleEnabledChanged;
   final ValueChanged<String?> onScheduleTimeChanged;
   final ValueChanged<MapLocation> onSelectedDestination;
-  final VoidCallback onRequestRide;
+  final VoidCallback? onRequestRide;
 
   @override
   Widget build(BuildContext context) {

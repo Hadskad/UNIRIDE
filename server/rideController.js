@@ -121,6 +121,24 @@ function createRideRequest({ rides, entitlements, subscriptions, logger, notific
     }
     if (studentId != null) {
       try {
+        const existingActiveRide = await rides.getLatestActiveRideByStudent(studentId, ACTIVE_RIDE_STATUSES);
+        if (existingActiveRide) {
+          if (existingActiveRide.id === id) {
+            return res.status(200).json(toRideStatusResponse(existingActiveRide));
+          }
+          return res.status(409).json({
+            error: "You already have an active ride.",
+            code: "ACTIVE_RIDE_EXISTS",
+            ride: toRideStatusResponse(existingActiveRide),
+          });
+        }
+      } catch (e) {
+        logger?.error?.({ event: "ride_active_lookup_failed", studentId, err: String(e) });
+        return res.status(500).json({ error: "Failed to validate active ride state." });
+      }
+    }
+    if (studentId != null) {
+      try {
         const entitlement = await resolveRideEntitlement({ rides, entitlements, subscriptions, studentId });
         if (entitlement.blocked) {
           return res.status(403).json({
@@ -160,7 +178,23 @@ function createRideRequest({ rides, entitlements, subscriptions, logger, notific
     } catch (e) {
       try {
         const existing = await rides.getRideById(id);
-        if (existing) return res.status(409).json({ error: "Ride already exists." });
+        if (existing) {
+          if (existing.studentId != null && existing.studentId === studentId) {
+            return res.status(200).json(toRideStatusResponse(existing));
+          }
+          return res.status(409).json({ error: "Ride already exists." });
+        }
+        const existingActiveRide =
+          studentId == null
+            ? null
+            : await rides.getLatestActiveRideByStudent(studentId, ACTIVE_RIDE_STATUSES);
+        if (existingActiveRide) {
+          return res.status(409).json({
+            error: "You already have an active ride.",
+            code: "ACTIVE_RIDE_EXISTS",
+            ride: toRideStatusResponse(existingActiveRide),
+          });
+        }
       } catch (_) {}
 
       logger?.error?.({ event: "ride_create_failed", err: String(e) });

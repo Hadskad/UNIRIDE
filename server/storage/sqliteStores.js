@@ -39,6 +39,10 @@ function createDb() {
 
     CREATE INDEX IF NOT EXISTS rides_status_idx ON rides(status);
     CREATE INDEX IF NOT EXISTS rides_createdAt_idx ON rides(createdAt);
+    CREATE UNIQUE INDEX IF NOT EXISTS rides_active_student_unique_idx
+      ON rides(studentId)
+      WHERE studentId IS NOT NULL
+        AND status IN ('waiting', 'accepted', 'picked_up', 'in_progress');
 
     CREATE TABLE IF NOT EXISTS pickup_points (
       id TEXT PRIMARY KEY,

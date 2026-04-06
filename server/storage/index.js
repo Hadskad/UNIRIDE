@@ -6,6 +6,13 @@ function normalizeMode(raw) {
 
 async function createStores({ logger } = {}) {
   const mode = normalizeMode(process.env.UNIRIDE_STORAGE);
+  const nodeEnv = (process.env.NODE_ENV ?? "").toString().trim().toLowerCase();
+
+  if (nodeEnv === "production" && mode !== "supabase") {
+    const msg = "Production storage must use UNIRIDE_STORAGE=supabase.";
+    logger?.error?.({ event: "storage_init_failed", mode, err: msg });
+    throw new Error(msg);
+  }
 
   if (mode === "supabase") {
     const supabaseUrl = (process.env.SUPABASE_URL ?? "").toString().trim();
@@ -28,4 +35,3 @@ async function createStores({ logger } = {}) {
 module.exports = {
   createStores,
 };
-

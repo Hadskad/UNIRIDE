@@ -39,6 +39,10 @@ create table if not exists public.rides (
 
 create index if not exists rides_status_idx on public.rides(status);
 create index if not exists rides_created_at_idx on public.rides(created_at);
+create unique index if not exists rides_active_student_unique_idx
+  on public.rides(student_id)
+  where student_id is not null
+    and status in ('waiting', 'accepted', 'picked_up', 'in_progress');
 
 create table if not exists public.pickup_points (
   id text primary key,

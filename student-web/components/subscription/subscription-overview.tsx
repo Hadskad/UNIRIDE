@@ -248,9 +248,9 @@ export function SubscriptionOverview() {
   return (
     <div className="grid gap-5 xl:grid-cols-[1.08fr_0.92fr]">
       <Panel
-        eyebrow="Phase 9"
+        eyebrow="Billing"
         title="Billing and subscription"
-        description="Checkout, refresh, and cancellation now run through the same Flutterwave-backed billing flow used by the mobile app."
+        description=""
       >
         {notice ? <Alert tone={notice.tone}>{notice.message}</Alert> : null}
         {error ? <Alert tone="error">{error}</Alert> : null}
@@ -441,7 +441,7 @@ export function SubscriptionOverview() {
         <Panel
           eyebrow="Status"
           title="Current billing details"
-          description="This reflects the authenticated `/billing/status` and `/ride-entitlement` responses."
+          description=""
         >
           <dl className="grid gap-4 sm:grid-cols-2">
             <Metric label="Subscription status" value={currentBilling.status} />
@@ -465,7 +465,7 @@ export function SubscriptionOverview() {
         <Panel
           eyebrow="Entitlement"
           title="Ride access"
-          description="Billing and ride entitlement are refreshed together so blocked students can resume requesting rides without signing out."
+          description=""
         >
           <dl className="grid gap-4 sm:grid-cols-2">
             <Metric
