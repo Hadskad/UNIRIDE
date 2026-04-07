@@ -30,6 +30,7 @@ This creates the required tables:
 - `user_entitlements` (per-user paywall overrides)
 - `subscriptions` (per-user Flutterwave subscription state)
 - `billing_events` (billing webhook/event audit trail)
+- `ride_notifications` (per-ride per-driver notification dedupe state)
 
 
 
@@ -161,6 +162,16 @@ create table if not exists public.billing_events (
 
 create index if not exists billing_events_created_at_idx on public.billing_events(created_at);
 create index if not exists billing_events_tx_ref_idx on public.billing_events(tx_ref);
+
+create table if not exists public.ride_notifications (
+  ride_id text not null,
+  driver_id text not null,
+  last_notified_step bigint not null,
+  last_notified_at bigint not null,
+  primary key (ride_id, driver_id)
+);
+
+create index if not exists ride_notifications_ride_id_idx on public.ride_notifications(ride_id);
 ```
 
 ## 3) Configure the backend to use Supabase
@@ -176,6 +187,12 @@ Set Render environment variables:
 Optional but recommended:
 
 - `UNIRIDE_PUBLIC_API_BASE_URL=https://your-api-host`
+- `MATCH_STEP_METERS=1000`
+- `MATCH_MAX_METERS=13000`
+- `MATCH_STEP_INTERVAL_MS=25000`
+- `NOTIFICATION_SWEEP_INTERVAL_MS=10000`
+- `NOTIFICATION_SWEEP_RIDE_LIMIT=100`
+- `NOTIFICATION_SWEEP_DRIVER_LIMIT=100`
 
 Firebase Admin is still used for:
 
@@ -203,6 +220,8 @@ Use your existing mobile flows to validate:
 - Driver posts GPS (`POST /driver-location`) -> returns `200`
 - New ride request notification is sent to nearby *online* drivers (FCM)
 - Driver fetches offers (`GET /available-rides?lat=...&lng=...`) -> sees ride
+- New request notifications expand using the same backend-configured radius schedule as `/available-rides`
+- Drivers who come online later within the current eligible radius receive catch-up notifications
 - Driver accepts (`POST /accept-ride`) -> student receives acceptance (FCM)
 - Student status refresh (`GET /ride-status/:rideId`) -> shows driver info + fare (after acceptance)
 - Blocked student opens paywall, enters billing email, and receives a Flutterwave checkout URL

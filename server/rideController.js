@@ -86,7 +86,16 @@ async function resolveRideEntitlement({ rides, entitlements, subscriptions, stud
   };
 }
 
-function createRideRequest({ rides, entitlements, subscriptions, logger, notificationService, driverLocations, fcmTokens }) {
+function createRideRequest({
+  rides,
+  entitlements,
+  subscriptions,
+  logger,
+  notificationService,
+  driverLocations,
+  rideNotifications,
+  fcmTokens,
+}) {
   return async (req, res) => {
     const body = req.body ?? {};
 
@@ -212,12 +221,14 @@ function createRideRequest({ rides, entitlements, subscriptions, logger, notific
       await notificationService?.notifyNearbyRidersNewRequest?.({
         logger,
         driverLocations,
+        rideNotifications,
         fcmTokens,
         pickupLat,
         pickupLng,
         pickupName,
         destinationName,
         rideId: id,
+        createdAt: created?.createdAt ?? now,
       });
     } catch (_) {
       // Notification delivery should not block request creation.

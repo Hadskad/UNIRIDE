@@ -23,6 +23,13 @@ async function main() {
           logger,
         })
       : null;
+  const stopRideNotificationSweep = notificationService.startRideRequestNotificationSweep({
+    rides: stores.rides,
+    rideNotifications: stores.rideNotifications,
+    driverLocations: stores.driverLocations,
+    fcmTokens: stores.fcmTokens,
+    logger,
+  });
 
   const app = express();
   app.set("trust proxy", true);
@@ -121,6 +128,7 @@ async function main() {
       logger,
       notificationService,
       driverLocations: stores.driverLocations,
+      rideNotifications: stores.rideNotifications,
       fcmTokens: stores.fcmTokens,
     })
   );
@@ -211,7 +219,14 @@ async function main() {
 
   app.post(
     "/driver-location",
-    driverController.postDriverLocation({ driverLocations: stores.driverLocations, logger })
+    driverController.postDriverLocation({
+      driverLocations: stores.driverLocations,
+      rides: stores.rides,
+      rideNotifications: stores.rideNotifications,
+      logger,
+      notificationService,
+      fcmTokens: stores.fcmTokens,
+    })
   );
   app.get("/available-rides", driverController.getAvailableRides({ rides: stores.rides }));
 
@@ -231,6 +246,9 @@ async function main() {
   });
 
   const close = () => {
+    try {
+      stopRideNotificationSweep?.();
+    } catch (_) {}
     try {
       stores?.close?.();
     } catch (_) {}

@@ -123,6 +123,16 @@ function createDb() {
 
     CREATE INDEX IF NOT EXISTS billing_events_created_at_idx ON billing_events(createdAt);
     CREATE INDEX IF NOT EXISTS billing_events_tx_ref_idx ON billing_events(txRef);
+
+    CREATE TABLE IF NOT EXISTS ride_notifications (
+      rideId TEXT NOT NULL,
+      driverId TEXT NOT NULL,
+      lastNotifiedStep INTEGER NOT NULL,
+      lastNotifiedAt INTEGER NOT NULL,
+      PRIMARY KEY (rideId, driverId)
+    );
+
+    CREATE INDEX IF NOT EXISTS ride_notifications_ride_id_idx ON ride_notifications(rideId);
   `);
 
   // Forward-only migrations for existing SQLite databases.
@@ -433,6 +443,28 @@ function createSqliteStores({ logger } = {}) {
     DELETE FROM driver_locations
     WHERE driverId = ?
   `);
+  const rideNotificationsByRideId = db.prepare(`
+    SELECT rideId, driverId, lastNotifiedStep, lastNotifiedAt
+    FROM ride_notifications
+    WHERE rideId = ?
+  `);
+  const rideNotificationUpsert = db.prepare(`
+    INSERT INTO ride_notifications (rideId, driverId, lastNotifiedStep, lastNotifiedAt)
+    VALUES (?, ?, ?, ?)
+    ON CONFLICT(rideId, driverId) DO UPDATE SET
+      lastNotifiedStep = excluded.lastNotifiedStep,
+      lastNotifiedAt = excluded.lastNotifiedAt
+  `);
+  const rideNotificationsUpsertMany = db.transaction((items) => {
+    for (const item of items) {
+      rideNotificationUpsert.run(
+        item.rideId,
+        item.driverId,
+        item.lastNotifiedStep,
+        item.lastNotifiedAt
+      );
+    }
+  });
 
   const rides = {
     async insertRide(ride) {
@@ -689,6 +721,28 @@ function createSqliteStores({ logger } = {}) {
     },
   };
 
+  const rideNotifications = {
+    async listByRideId(rideId) {
+      if (!rideId) return [];
+      return rideNotificationsByRideId.all(rideId);
+    },
+    async upsertMany(items) {
+      const safeItems = Array.isArray(items)
+        ? items.filter(
+            (item) =>
+              item &&
+              typeof item.rideId === "string" &&
+              item.rideId.trim().length > 0 &&
+              typeof item.driverId === "string" &&
+              item.driverId.trim().length > 0
+          )
+        : [];
+      if (safeItems.length === 0) return true;
+      rideNotificationsUpsertMany(safeItems);
+      return true;
+    },
+  };
+
   logger?.info?.({ event: "storage_ready", mode: "sqlite" });
 
   return {
@@ -699,6 +753,7 @@ function createSqliteStores({ logger } = {}) {
     subscriptions,
     billingEvents,
     driverLocations,
+    rideNotifications,
     close: () => {
       try {
         db.close();

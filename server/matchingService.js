@@ -1,4 +1,7 @@
 const EARTH_RADIUS_METERS = 6371000;
+const MATCH_STEP_METERS_DEFAULT = 1000;
+const MATCH_MAX_METERS_DEFAULT = 13000;
+const MATCH_STEP_INTERVAL_MS_DEFAULT = 25000;
 
 function toRadians(degrees) {
   return (degrees * Math.PI) / 180;
@@ -17,11 +20,42 @@ function haversineMeters(lat1, lng1, lat2, lng2) {
   return EARTH_RADIUS_METERS * c;
 }
 
+function asPositiveNumber(value, fallback) {
+  if (typeof value === "number" && Number.isFinite(value) && value > 0) return value;
+  const parsed = Number(value);
+  if (Number.isFinite(parsed) && parsed > 0) return parsed;
+  return fallback;
+}
+
+function normalizeMatchingConfig({
+  stepMeters = MATCH_STEP_METERS_DEFAULT,
+  maxMeters = MATCH_MAX_METERS_DEFAULT,
+  stepIntervalMs = MATCH_STEP_INTERVAL_MS_DEFAULT,
+} = {}) {
+  const safeStep = asPositiveNumber(stepMeters, MATCH_STEP_METERS_DEFAULT);
+  const configuredMax = asPositiveNumber(maxMeters, MATCH_MAX_METERS_DEFAULT);
+  const safeMax = Math.max(safeStep, configuredMax);
+  const safeInterval = asPositiveNumber(stepIntervalMs, MATCH_STEP_INTERVAL_MS_DEFAULT);
+  return {
+    stepMeters: safeStep,
+    maxMeters: safeMax,
+    stepIntervalMs: safeInterval,
+  };
+}
+
+function readMatchingConfigFromEnv(env = process.env) {
+  return normalizeMatchingConfig({
+    stepMeters: env?.MATCH_STEP_METERS,
+    maxMeters: env?.MATCH_MAX_METERS,
+    stepIntervalMs: env?.MATCH_STEP_INTERVAL_MS,
+  });
+}
+
 function findNearbyRides({
   driverLat,
   driverLng,
   rides,
-  radiusMeters = 1000,
+  radiusMeters = MATCH_STEP_METERS_DEFAULT,
 }) {
   const matches = [];
   for (const ride of rides) {
@@ -43,14 +77,15 @@ function findNearbyRides({
 
 function radiusForRideAgeMs({
   rideAgeMs,
-  stepMeters = 1000,
-  maxMeters = 5000,
-  stepIntervalMs = 30000,
+  stepMeters = MATCH_STEP_METERS_DEFAULT,
+  maxMeters = MATCH_MAX_METERS_DEFAULT,
+  stepIntervalMs = MATCH_STEP_INTERVAL_MS_DEFAULT,
 }) {
-  const safeStep = Number.isFinite(stepMeters) && stepMeters > 0 ? stepMeters : 1000;
-  const safeMax = Number.isFinite(maxMeters) && maxMeters > 0 ? maxMeters : 5000;
-  const safeInterval =
-    Number.isFinite(stepIntervalMs) && stepIntervalMs > 0 ? stepIntervalMs : 30000;
+  const {
+    stepMeters: safeStep,
+    maxMeters: safeMax,
+    stepIntervalMs: safeInterval,
+  } = normalizeMatchingConfig({ stepMeters, maxMeters, stepIntervalMs });
 
   const age = Number.isFinite(rideAgeMs) && rideAgeMs > 0 ? rideAgeMs : 0;
   const steps = 1 + Math.floor(age / safeInterval);
@@ -58,14 +93,31 @@ function radiusForRideAgeMs({
   return Math.min(safeMax, radius);
 }
 
+function radiusStepForRideAgeMs({
+  rideAgeMs,
+  stepMeters = MATCH_STEP_METERS_DEFAULT,
+  maxMeters = MATCH_MAX_METERS_DEFAULT,
+  stepIntervalMs = MATCH_STEP_INTERVAL_MS_DEFAULT,
+}) {
+  const {
+    stepMeters: safeStep,
+    maxMeters: safeMax,
+    stepIntervalMs: safeInterval,
+  } = normalizeMatchingConfig({ stepMeters, maxMeters, stepIntervalMs });
+  const age = Number.isFinite(rideAgeMs) && rideAgeMs > 0 ? rideAgeMs : 0;
+  const uncappedStep = 1 + Math.floor(age / safeInterval);
+  const maxStep = Math.max(1, Math.ceil(safeMax / safeStep));
+  return Math.min(maxStep, uncappedStep);
+}
+
 function findNearbyRidesExpanding({
   driverLat,
   driverLng,
   rides,
   nowMs,
-  stepMeters = 1000,
-  maxMeters = 5000,
-  stepIntervalMs = 30000,
+  stepMeters = MATCH_STEP_METERS_DEFAULT,
+  maxMeters = MATCH_MAX_METERS_DEFAULT,
+  stepIntervalMs = MATCH_STEP_INTERVAL_MS_DEFAULT,
 }) {
   const now = Number.isFinite(nowMs) ? nowMs : Date.now();
 
@@ -99,6 +151,9 @@ function findNearbyRidesExpanding({
 module.exports = {
   haversineMeters,
   findNearbyRides,
+  normalizeMatchingConfig,
+  readMatchingConfigFromEnv,
   radiusForRideAgeMs,
+  radiusStepForRideAgeMs,
   findNearbyRidesExpanding,
 };

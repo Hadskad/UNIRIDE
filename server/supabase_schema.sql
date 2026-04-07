@@ -131,3 +131,13 @@ create table if not exists public.billing_events (
 
 create index if not exists billing_events_created_at_idx on public.billing_events(created_at);
 create index if not exists billing_events_tx_ref_idx on public.billing_events(tx_ref);
+
+create table if not exists public.ride_notifications (
+  ride_id text not null,
+  driver_id text not null,
+  last_notified_step bigint not null,
+  last_notified_at bigint not null,
+  primary key (ride_id, driver_id)
+);
+
+create index if not exists ride_notifications_ride_id_idx on public.ride_notifications(ride_id);

@@ -4,6 +4,12 @@ function asNonEmptyString(value) {
   return trimmed.length === 0 ? null : trimmed;
 }
 
+function asNumber(value) {
+  if (typeof value === "number" && Number.isFinite(value)) return value;
+  const parsed = Number(value);
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
 async function loadSupabaseCreateClient() {
   try {
     // Prefer CommonJS require when supported.
@@ -141,6 +147,25 @@ function driverLocationFromDb(row) {
     lat: row.lat,
     lng: row.lng,
     updatedAt: row.updated_at,
+  };
+}
+
+function rideNotificationFromDb(row) {
+  if (!row) return null;
+  return {
+    rideId: row.ride_id,
+    driverId: row.driver_id,
+    lastNotifiedStep: row.last_notified_step,
+    lastNotifiedAt: row.last_notified_at,
+  };
+}
+
+function rideNotificationToDb(item) {
+  return {
+    ride_id: item.rideId,
+    driver_id: item.driverId,
+    last_notified_step: item.lastNotifiedStep,
+    last_notified_at: item.lastNotifiedAt,
   };
 }
 
@@ -469,6 +494,40 @@ async function createSupabaseStores({ supabaseUrl, serviceKey, logger } = {}) {
     },
   };
 
+  const rideNotifications = {
+    async listByRideId(rideId) {
+      const id = asNonEmptyString(rideId);
+      if (!id) return [];
+
+      const { data, error } = await supabase
+        .from("ride_notifications")
+        .select("ride_id,driver_id,last_notified_step,last_notified_at")
+        .eq("ride_id", id);
+      if (error) throw error;
+      return (data ?? []).map(rideNotificationFromDb).filter(Boolean);
+    },
+    async upsertMany(items) {
+      const safeItems = Array.isArray(items)
+        ? items.filter(
+            (item) =>
+              item &&
+              asNonEmptyString(item.rideId) &&
+              asNonEmptyString(item.driverId) &&
+              asNumber(item.lastNotifiedStep) != null &&
+              asNumber(item.lastNotifiedAt) != null
+          )
+        : [];
+      if (safeItems.length === 0) return true;
+
+      const payload = safeItems.map(rideNotificationToDb);
+      const { error } = await supabase
+        .from("ride_notifications")
+        .upsert(payload, { onConflict: "ride_id,driver_id" });
+      if (error) throw error;
+      return true;
+    },
+  };
+
   const entitlements = {
     async getConfig(key) {
       const configKey = asNonEmptyString(key);
@@ -660,6 +719,7 @@ async function createSupabaseStores({ supabaseUrl, serviceKey, logger } = {}) {
     subscriptions,
     billingEvents,
     driverLocations,
+    rideNotifications,
     // Keeping signature consistent with sqliteStores.
     close: () => {},
   };

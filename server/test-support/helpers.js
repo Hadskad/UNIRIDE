@@ -58,6 +58,11 @@ function createTestLogger() {
 function createTestNotificationService() {
   return {
     async notifyNearbyRidersNewRequest() {},
+    async sweepWaitingRideNotifications() {},
+    startRideRequestNotificationSweep() {
+      return () => {};
+    },
+    async notifyDriverAvailabilityCatchUp() {},
     async notifyStudentRideAccepted() {},
     async notifyStudentRideStatus() {},
   };

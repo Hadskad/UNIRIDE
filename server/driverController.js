@@ -1,4 +1,4 @@
-const { findNearbyRidesExpanding } = require("./matchingService");
+const { findNearbyRidesExpanding, readMatchingConfigFromEnv } = require("./matchingService");
 
 function asNumber(value) {
   if (typeof value === "number" && Number.isFinite(value)) return value;
@@ -12,7 +12,7 @@ function asNonEmptyString(value) {
   return trimmed.length === 0 ? null : trimmed;
 }
 
-function postDriverLocation({ driverLocations, logger }) {
+function postDriverLocation({ driverLocations, rides, rideNotifications, logger, notificationService, fcmTokens }) {
   return async (req, res) => {
     const body = req.body ?? {};
     const driverId = asNonEmptyString(body.driverId);
@@ -51,6 +51,27 @@ function postDriverLocation({ driverLocations, logger }) {
     }
 
     logger?.info?.({ event: "driver_location_updated", driverId });
+
+    if (available) {
+      Promise.resolve(
+        notificationService?.notifyDriverAvailabilityCatchUp?.({
+          logger,
+          rides,
+          rideNotifications,
+          fcmTokens,
+          driverId,
+          lat,
+          lng,
+        })
+      ).catch((err) => {
+        logger?.error?.({
+          event: "driver_availability_catchup_failed",
+          driverId,
+          err: String(err),
+        });
+      });
+    }
+
     return res.status(200).json({ ok: true });
   };
 }
@@ -66,12 +87,7 @@ function getAvailableRides({ rides }) {
         .json({ error: "Expected lat and lng query parameters." });
     }
 
-    const stepMeters =
-      asNumber(process.env.MATCH_STEP_METERS) ?? 1000;
-    const maxMeters =
-      asNumber(process.env.MATCH_MAX_METERS) ?? 13000;
-    const stepIntervalMs =
-      asNumber(process.env.MATCH_STEP_INTERVAL_MS) ?? 25000;
+    const { stepMeters, maxMeters, stepIntervalMs } = readMatchingConfigFromEnv();
 
     let waiting;
     try {
