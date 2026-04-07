@@ -25,6 +25,8 @@ export type BillingStatus = {
 export type RideStatusSnapshot = {
   rideId?: string;
   id?: string;
+  pickupName?: string | null;
+  destinationName?: string | null;
   status: string;
   studentName?: string | null;
   studentPhone?: string | null;

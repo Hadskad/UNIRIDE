@@ -15,12 +15,17 @@ Production runs only on Supabase.
 Double-submit does not create duplicate active rides.
 Double-accept yields one winner only.
 CI runs on every push.
+
 P1
 Target: handle low-thousands of registered students with moderate daily activity.
 
 Move matching work closer to the database. GET /available-rides currently loads all waiting rides and filters in app code in server/driverController.js:78 and server/driverController.js:83. That is acceptable for a pilot, not for growth. Short-term fix: query only recent waiting rides inside a bounded box in SQL/Postgres. Better fix: use Postgres geospatial indexing.
+
+
 Reduce polling pressure. Current load multipliers are in lib/services/driver_location_service.dart:72, lib/screens/driver_requests_list.dart:36, lib/screens/waiting_for_driver_screen.dart:45, and student-web/components/ride/ride-status-overview.tsx:26. Start by backing off intervals when idle and stopping redundant polling when push notifications already refreshed state.
+
 Take notification fan-out off the request path. Ride creation and status change still call notification work inline in server/rideController.js:178, server/rideController.js:373, and server/rideController.js:613. Move this to a background job or queue so API latency is not tied to FCM.
+
 Add observability beyond basic logs in server/logger.js:1. Minimum additions: request latency histograms, error-rate dashboards, queue depth, notification success/failure rate, and DB query timing.
 Add deployment safety: rolling deploys, environment validation, migrations, and backup/restore drills for Supabase.
 Suggested effort: 2-4 weeks.
@@ -31,12 +36,16 @@ Offer lookup does not scan all waiting rides.
 Poll traffic per active user is materially reduced.
 Notifications can fail without slowing the core API.
 You can see latency/error trends per endpoint.
+
 P2
 Target: support heavy peak usage and multi-campus growth.
 
 Replace most polling with event-driven updates. For rider assignment and ride-status changes, use push + realtime subscriptions instead of 8-10 second polling loops.
+
 Introduce a proper async architecture for high-churn workflows: job queue for matching, notifications, and billing reconciliation.
+
 Add geospatial storage/querying properly, likely Postgres + PostGIS, for nearby-driver and nearby-ride search. The current bounding-box plus in-process filtering in server/notificationService.js:119 and server/notificationService.js:125 will hit limits first.
+
 Split hot paths if needed: ride API, driver-location ingestion, notification worker, and admin/reporting should not all depend on one Express process in server/server.js:18.
 Add load testing before claiming scale. You need synthetic tests for 1,000+ active students and 100-300 active drivers, not just functional smoke tests from TESTING.md.
 Suggested effort: 4-8+ weeks depending on how far you push concurrency.

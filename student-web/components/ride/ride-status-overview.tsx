@@ -99,9 +99,9 @@ export function RideStatusOverview({ rideId }: { rideId: string }) {
   return (
     <div className="grid gap-5 xl:grid-cols-[1.1fr_0.9fr]">
       <Panel
-        eyebrow="Phase 8"
+        eyebrow="Searching"
         title={rideStatusTitle(status)}
-        description="This page polls the live ride status endpoint every 10 seconds and also supports manual refresh."
+        description=""
       >
         {loading ? (
           <p className="text-sm text-white/70">Loading ride status...</p>
@@ -130,6 +130,14 @@ export function RideStatusOverview({ rideId }: { rideId: string }) {
               <Metric
                 label="Scheduled time"
                 value={ride.scheduledTimeLabel ?? "Immediate ride"}
+              />
+              <Metric
+                label="Pickup"
+                value={ride.pickupName ?? "Not available"}
+              />
+              <Metric
+                label="Destination"
+                value={ride.destinationName ?? "Not available"}
               />
               <Metric
                 label="Fare"
