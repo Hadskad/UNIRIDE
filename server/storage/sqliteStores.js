@@ -1,5 +1,53 @@
+const fs = require("fs");
 const path = require("path");
 const Database = require("better-sqlite3");
+
+function managedLocationFromDb(row) {
+  if (!row) return null;
+  return {
+    id: row.id,
+    name: row.name,
+    lat: row.lat,
+    lng: row.lng,
+    enabled: row.enabled === 1,
+    pickupEnabled: row.pickupEnabled === 1,
+    destinationEnabled: row.destinationEnabled === 1,
+    sortOrder: row.sortOrder ?? 0,
+    updatedAt: row.updatedAt ?? null,
+  };
+}
+
+function loadBundledManagedLocations() {
+  const filePath = path.join(__dirname, "..", "..", "data", "pickup_hubs.json");
+  try {
+    const raw = fs.readFileSync(filePath, "utf8");
+    const decoded = JSON.parse(raw);
+    if (!Array.isArray(decoded)) return [];
+    return decoded
+      .filter((item) => item && typeof item === "object")
+      .map((item) => {
+        const id = (item.id ?? "").toString().trim();
+        const name = (item.name ?? "").toString().trim();
+        const lat = Number(item.lat);
+        const lng = Number(item.lng);
+        if (!id || !name || !Number.isFinite(lat) || !Number.isFinite(lng)) return null;
+        return {
+          id,
+          name,
+          lat,
+          lng,
+          enabled: item.enabled === false ? 0 : 1,
+          pickupEnabled: item.pickupEnabled === false ? 0 : 1,
+          destinationEnabled: item.destinationEnabled === false ? 0 : 1,
+          sortOrder: Number.isFinite(Number(item.sortOrder)) ? Math.trunc(Number(item.sortOrder)) : 0,
+          updatedAt: Date.now(),
+        };
+      })
+      .filter(Boolean);
+  } catch (_) {
+    return [];
+  }
+}
 
 function createDb() {
   const dbPath =
@@ -59,6 +107,22 @@ function createDb() {
     );
 
     CREATE INDEX IF NOT EXISTS pickup_points_createdAt_idx ON pickup_points(createdAt);
+
+    CREATE TABLE IF NOT EXISTS managed_locations (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      lat REAL NOT NULL,
+      lng REAL NOT NULL,
+      enabled INTEGER NOT NULL DEFAULT 1,
+      pickupEnabled INTEGER NOT NULL DEFAULT 1,
+      destinationEnabled INTEGER NOT NULL DEFAULT 1,
+      sortOrder INTEGER NOT NULL DEFAULT 0,
+      updatedAt INTEGER NOT NULL
+    );
+
+    CREATE INDEX IF NOT EXISTS managed_locations_enabled_idx ON managed_locations(enabled);
+    CREATE INDEX IF NOT EXISTS managed_locations_sort_order_idx ON managed_locations(sortOrder);
+    CREATE INDEX IF NOT EXISTS managed_locations_updated_at_idx ON managed_locations(updatedAt);
 
     CREATE TABLE IF NOT EXISTS route_fares (
       pickupId TEXT NOT NULL,
@@ -184,6 +248,43 @@ function createDb() {
     VALUES (?, ?, ?)
     ON CONFLICT(key) DO NOTHING
   `).run("billing_monthly_amount_naira", 1000, Date.now());
+
+  const managedLocationsCount =
+    db.prepare("SELECT COUNT(*) AS c FROM managed_locations").get()?.c ?? 0;
+  if (managedLocationsCount === 0) {
+    const seedLocations = loadBundledManagedLocations();
+    if (seedLocations.length > 0) {
+      const insertSeed = db.prepare(`
+        INSERT INTO managed_locations (
+          id,
+          name,
+          lat,
+          lng,
+          enabled,
+          pickupEnabled,
+          destinationEnabled,
+          sortOrder,
+          updatedAt
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `);
+      const insertMany = db.transaction((items) => {
+        for (const item of items) {
+          insertSeed.run(
+            item.id,
+            item.name,
+            item.lat,
+            item.lng,
+            item.enabled,
+            item.pickupEnabled,
+            item.destinationEnabled,
+            item.sortOrder,
+            item.updatedAt
+          );
+        }
+      });
+      insertMany(seedLocations);
+    }
+  }
 
   return db;
 }
@@ -315,6 +416,12 @@ function createSqliteStores({ logger } = {}) {
     WHERE createdAt > ?
     ORDER BY createdAt DESC
     LIMIT 2000
+  `);
+  const managedLocationsEnabled = db.prepare(`
+    SELECT id, name, lat, lng, enabled, pickupEnabled, destinationEnabled, sortOrder, updatedAt
+    FROM managed_locations
+    WHERE enabled = 1
+    ORDER BY sortOrder ASC, LOWER(name) ASC
   `);
 
   const fcmUpsert = db.prepare(`
@@ -636,6 +743,12 @@ function createSqliteStores({ logger } = {}) {
     },
   };
 
+  const managedLocations = {
+    async listEnabledLocations() {
+      return managedLocationsEnabled.all().map(managedLocationFromDb).filter(Boolean);
+    },
+  };
+
   const fcmTokens = {
     async upsertToken({ uid, token, platform, updatedAt }) {
       fcmUpsert.run(uid, token, platform, updatedAt);
@@ -824,6 +937,7 @@ function createSqliteStores({ logger } = {}) {
   return {
     rides,
     pickupPoints,
+    managedLocations,
     fcmTokens,
     entitlements,
     subscriptions,

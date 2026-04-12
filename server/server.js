@@ -236,6 +236,10 @@ async function main() {
     pickupController.postPickupPoint({ pickupPoints: stores.pickupPoints, logger })
   );
   app.get("/pickup-points", pickupController.getPickupPoints({ pickupPoints: stores.pickupPoints }));
+  app.get(
+    "/managed-locations",
+    pickupController.getManagedLocations({ managedLocations: stores.managedLocations })
+  );
 
   app.use((req, res) => {
     res.status(404).json({ error: "Not found." });

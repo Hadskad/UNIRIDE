@@ -26,30 +26,40 @@ class PickupService extends ChangeNotifier {
 
   static const _boxCustomPickups = 'pickups.custom';
   static const _boxRemotePickups = 'pickups.remote';
+  static const _boxManagedHubs = 'pickups.managed_hubs';
+  static const _boxManagedMeta = 'pickups.managed_meta';
+  static const _managedSnapshotReadyKey = 'snapshot_ready';
 
   final ConnectivityService _connectivity;
   final UploadService _uploadService;
   final String _hubsAssetPath;
 
-  final List<PickupHub> _hubs = [];
+  final List<PickupHub> _bundledHubs = [];
+  final List<PickupHub> _managedHubs = [];
   final List<CustomPickup> _customPickups = [];
   final List<RemotePickupPoint> _remotePickups = [];
   Box<Map>? _customBox;
   Box<Map>? _remoteBox;
+  Box<Map>? _managedHubBox;
+  Box<dynamic>? _managedMetaBox;
 
   bool _initialized = false;
   bool _uploading = false;
+  bool _syncingManagedHubs = false;
+  bool _hasManagedHubSnapshot = false;
+
+  Iterable<PickupHub> get _activeHubs => _hasManagedHubSnapshot ? _managedHubs : _bundledHubs;
 
   List<MapLocation> get hubLocations => List.unmodifiable(
-        _hubs.where((hub) => hub.enabled).map(_hubToLocation),
+        _activeHubs.where((hub) => hub.enabled).map(_hubToLocation),
       );
 
   List<MapLocation> get hubPickupLocations => List.unmodifiable(
-        _hubs.where((hub) => hub.enabled && hub.pickupEnabled).map(_hubToLocation),
+        _activeHubs.where((hub) => hub.enabled && hub.pickupEnabled).map(_hubToLocation),
       );
 
   List<MapLocation> get hubDestinationLocations => List.unmodifiable(
-        _hubs.where((hub) => hub.enabled && hub.destinationEnabled).map(_hubToLocation),
+        _activeHubs.where((hub) => hub.enabled && hub.destinationEnabled).map(_hubToLocation),
       );
 
   List<MapLocation> get remoteLocations => List.unmodifiable(_remotePickups.map(_remoteToLocation));
@@ -57,7 +67,7 @@ class PickupService extends ChangeNotifier {
   List<MapLocation> get customLocations => List.unmodifiable(_customPickups.map(_customToLocation));
 
   List<MapLocation> get allLocations => List.unmodifiable([
-        ..._hubs.map(_hubToLocation),
+        ..._activeHubs.map(_hubToLocation),
         ..._remotePickups.map(_remoteToLocation),
         ..._customPickups.map(_customToLocation),
       ]);
@@ -68,7 +78,10 @@ class PickupService extends ChangeNotifier {
 
     _customBox = await Hive.openBox<Map>(_boxCustomPickups);
     _remoteBox = await Hive.openBox<Map>(_boxRemotePickups);
-    await _loadHubs();
+    _managedHubBox = await Hive.openBox<Map>(_boxManagedHubs);
+    _managedMetaBox = await Hive.openBox<dynamic>(_boxManagedMeta);
+    await _loadBundledHubs();
+    _loadManagedHubs();
     _loadCustomPickups();
     _loadRemotePickups();
     notifyListeners();
@@ -77,6 +90,7 @@ class PickupService extends ChangeNotifier {
       // Fire-and-forget; errors keep items queued.
       unawaited(uploadPending());
       unawaited(syncRemotePickups());
+      unawaited(syncManagedHubs());
     }
   }
 
@@ -162,28 +176,72 @@ class PickupService extends ChangeNotifier {
     }
   }
 
-  Future<void> _loadHubs() async {
+  Future<void> syncManagedHubs() async {
+    if (_syncingManagedHubs) return;
+    if (!_connectivity.isOnline) return;
+
+    _syncingManagedHubs = true;
+    try {
+      final fetched = await _uploadService.fetchManagedLocations();
+      if (fetched == null) return;
+
+      final normalized = _sortedHubs(
+        fetched.where((hub) => hub.id.trim().isNotEmpty && hub.name.trim().isNotEmpty).toList(),
+      );
+      final changed =
+          !_hasManagedHubSnapshot || !_sameHubSnapshot(_managedHubs, normalized);
+
+      _managedHubs
+        ..clear()
+        ..addAll(normalized);
+      _hasManagedHubSnapshot = true;
+
+      await _replaceManagedHubCache(normalized);
+      await _managedMetaBox?.put(_managedSnapshotReadyKey, true);
+
+      if (changed) {
+        notifyListeners();
+      }
+    } catch (_) {
+      // Keep using the last successful snapshot or bundled fallback.
+    } finally {
+      _syncingManagedHubs = false;
+    }
+  }
+
+  Future<void> _loadBundledHubs() async {
     try {
       final raw = await rootBundle.loadString(_hubsAssetPath);
       final decoded = jsonDecode(raw);
       if (decoded is! List) return;
-      final hubs = decoded
+      final hubs = _sortedHubs(
+        decoded
           .whereType<Map>()
           .map((m) => PickupHub.fromJson(m.cast<String, dynamic>()))
           .where((hub) => hub.id.trim().isNotEmpty && hub.name.trim().isNotEmpty)
-          .toList()
-        ..sort((a, b) {
-          final order = a.sortOrder.compareTo(b.sortOrder);
-          if (order != 0) return order;
-          return a.name.toLowerCase().compareTo(b.name.toLowerCase());
-        });
-      _hubs
+          .toList(),
+      );
+      _bundledHubs
         ..clear()
         ..addAll(hubs);
     } catch (_) {
       // Leave hubs empty (map still works; custom points still function).
-      _hubs.clear();
+      _bundledHubs.clear();
     }
+  }
+
+  void _loadManagedHubs() {
+    final snapshotReady = _managedMetaBox?.get(_managedSnapshotReadyKey) == true;
+    final items = (_managedHubBox?.values ?? const <Map>[])
+        .whereType<Map>()
+        .map((m) => PickupHub.fromJson(m.cast<String, dynamic>()))
+        .where((hub) => hub.id.trim().isNotEmpty && hub.name.trim().isNotEmpty)
+        .toList();
+
+    _managedHubs
+      ..clear()
+      ..addAll(_sortedHubs(items));
+    _hasManagedHubSnapshot = snapshotReady;
   }
 
   void _loadCustomPickups() {
@@ -242,6 +300,46 @@ class PickupService extends ChangeNotifier {
     if (_connectivity.isOnline) {
       unawaited(uploadPending());
       unawaited(syncRemotePickups());
+      unawaited(syncManagedHubs());
+    }
+  }
+
+  List<PickupHub> _sortedHubs(List<PickupHub> hubs) {
+    final sorted = List<PickupHub>.from(hubs);
+    sorted.sort((a, b) {
+      final order = a.sortOrder.compareTo(b.sortOrder);
+      if (order != 0) return order;
+      return a.name.toLowerCase().compareTo(b.name.toLowerCase());
+    });
+    return sorted;
+  }
+
+  bool _sameHubSnapshot(List<PickupHub> current, List<PickupHub> next) {
+    if (identical(current, next)) return true;
+    if (current.length != next.length) return false;
+    for (var index = 0; index < current.length; index++) {
+      final a = current[index];
+      final b = next[index];
+      if (a.id != b.id ||
+          a.name != b.name ||
+          a.latitude != b.latitude ||
+          a.longitude != b.longitude ||
+          a.enabled != b.enabled ||
+          a.pickupEnabled != b.pickupEnabled ||
+          a.destinationEnabled != b.destinationEnabled ||
+          a.sortOrder != b.sortOrder) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  Future<void> _replaceManagedHubCache(List<PickupHub> hubs) async {
+    final box = _managedHubBox;
+    if (box == null) return;
+    await box.clear();
+    for (final hub in hubs) {
+      await box.put(hub.id, hub.toJson());
     }
   }
 

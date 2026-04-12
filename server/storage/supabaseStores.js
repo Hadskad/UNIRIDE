@@ -140,6 +140,21 @@ function pickupPointFromDb(row) {
   };
 }
 
+function managedLocationFromDb(row) {
+  if (!row) return null;
+  return {
+    id: row.id,
+    name: row.name,
+    lat: row.lat,
+    lng: row.lng,
+    enabled: row.enabled === true,
+    pickupEnabled: row.pickup_enabled === true,
+    destinationEnabled: row.destination_enabled === true,
+    sortOrder: row.sort_order ?? 0,
+    updatedAt: row.updated_at ?? null,
+  };
+}
+
 function driverLocationToDb(item) {
   return {
     driver_id: item.driverId,
@@ -435,6 +450,19 @@ async function createSupabaseStores({ supabaseUrl, serviceKey, logger } = {}) {
       const { data, error } = await query;
       if (error) throw error;
       return (data ?? []).map(pickupPointFromDb).filter(Boolean);
+    },
+  };
+
+  const managedLocations = {
+    async listEnabledLocations() {
+      const { data, error } = await supabase
+        .from("managed_locations")
+        .select("id,name,lat,lng,enabled,pickup_enabled,destination_enabled,sort_order,updated_at")
+        .eq("enabled", true)
+        .order("sort_order", { ascending: true })
+        .order("name", { ascending: true });
+      if (error) throw error;
+      return (data ?? []).map(managedLocationFromDb).filter(Boolean);
     },
   };
 
@@ -784,6 +812,7 @@ async function createSupabaseStores({ supabaseUrl, serviceKey, logger } = {}) {
   return {
     rides,
     pickupPoints,
+    managedLocations,
     fcmTokens,
     entitlements,
     subscriptions,

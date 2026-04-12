@@ -12,6 +12,7 @@ import '../../features/subscription/subscription_management_screen.dart';
 import '../../services/account_service.dart';
 import '../../services/fcm_service.dart';
 import '../../services/firebase_services.dart';
+import '../../services/local_notification_service.dart';
 import '../../services/notification_settings_service.dart';
 import '../../state/app_controller.dart';
 
@@ -38,6 +39,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     final authService = context.watch<AuthService?>();
     final accountService = context.watch<AccountService>();
     final fcm = context.read<FcmService?>();
+    final localNotifications = context.read<LocalNotificationService>();
     final notificationSettings = context.read<NotificationSettingsService>();
 
     final firebaseUser = firebase?.auth.currentUser;
@@ -111,7 +113,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   icon: Icons.notifications_paused_outlined,
                   title: 'Driver Alert Setup',
                   trailing: const Icon(Icons.chevron_right),
-                  onTap: _busy ? null : () => _openDriverAlertSetup(notificationSettings),
+                  onTap: _busy ? null : () => _openDriverAlertSetup(
+                        notificationSettings: notificationSettings,
+                        localNotifications: localNotifications,
+                      ),
                 ),
                 const SizedBox(height: 18),
               ],
@@ -471,7 +476,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
   }
 
   Future<void> _openDriverAlertSetup(
-    NotificationSettingsService notificationSettings,
+    {
+    required NotificationSettingsService notificationSettings,
+    required LocalNotificationService localNotifications,
+  }
   ) async {
     await showDialog<void>(
       context: context,
@@ -504,7 +512,18 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   style: Theme.of(context).textTheme.bodySmall?.copyWith(
                         color: Colors.black.withValues(alpha: 0.72),
                         fontWeight: FontWeight.w600,
-                      ),
+                  ),
+                ),
+                const SizedBox(height: 14),
+                SizedBox(
+                  width: double.infinity,
+                  child: FilledButton.icon(
+                    onPressed: () => unawaited(
+                      _playDriverAlertTest(localNotifications),
+                    ),
+                    icon: const Icon(Icons.volume_up_outlined),
+                    label: const Text('Play test alert'),
+                  ),
                 ),
               ],
             ),
@@ -532,6 +551,23 @@ class _SettingsScreenState extends State<SettingsScreen> {
         );
       },
     );
+  }
+
+  Future<void> _playDriverAlertTest(
+    LocalNotificationService localNotifications,
+  ) async {
+    try {
+      await localNotifications.showDriverAlertTestNotification();
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            'Could not play the driver alert test: ${e.toString()}',
+          ),
+        ),
+      );
+    }
   }
 
   Future<void> _openRideAlertChannelSettings(

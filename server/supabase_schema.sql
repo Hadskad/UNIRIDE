@@ -60,6 +60,22 @@ create table if not exists public.pickup_points (
 
 create index if not exists pickup_points_created_at_idx on public.pickup_points(created_at desc);
 
+create table if not exists public.managed_locations (
+  id text primary key,
+  name text not null,
+  lat double precision not null,
+  lng double precision not null,
+  enabled boolean not null default true,
+  pickup_enabled boolean not null default true,
+  destination_enabled boolean not null default true,
+  sort_order integer not null default 0,
+  updated_at bigint not null
+);
+
+create index if not exists managed_locations_enabled_idx on public.managed_locations(enabled);
+create index if not exists managed_locations_sort_order_idx on public.managed_locations(sort_order);
+create index if not exists managed_locations_updated_at_idx on public.managed_locations(updated_at);
+
 create table if not exists public.route_fares (
   pickup_id text not null,
   destination_id text not null,

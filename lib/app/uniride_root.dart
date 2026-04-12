@@ -10,6 +10,7 @@ import '../services/connectivity_service.dart';
 import '../services/fcm_registration_service.dart';
 import '../services/fcm_service.dart';
 import '../services/local_notification_service.dart';
+import '../services/pickup_service.dart';
 import '../services/ride_recovery_service.dart';
 import '../services/sync_service.dart';
 import '../state/app_controller.dart';
@@ -55,6 +56,7 @@ class _UnirideRootState extends State<UnirideRoot> with WidgetsBindingObserver {
     final auth = context.read<AuthService?>();
     final connectivity = context.read<ConnectivityService>();
     final localNotifications = context.read<LocalNotificationService>();
+    final pickupService = context.read<PickupService>();
 
     await fcm.init();
     await localNotifications.init();
@@ -97,6 +99,7 @@ class _UnirideRootState extends State<UnirideRoot> with WidgetsBindingObserver {
           return;
         }
         unawaited(_refreshTokenAndRegister());
+        unawaited(pickupService.syncManagedHubs());
       });
     }
 

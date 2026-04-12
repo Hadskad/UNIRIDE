@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:firebase_auth/firebase_auth.dart';
 
 import '../models/custom_pickup.dart';
+import '../models/pickup_hub.dart';
 import '../models/remote_pickup_point.dart';
 
 class UploadService {
@@ -72,6 +73,38 @@ class UploadService {
     }
   }
 
+  Future<List<PickupHub>?> fetchManagedLocations() async {
+    final base = _apiBaseUri;
+    final auth = _auth;
+    if (base == null || auth == null || auth.currentUser == null) return null;
+
+    final endpoint = _managedLocationsEndpoint(base);
+    final client = HttpClient();
+    try {
+      final request = await client.getUrl(endpoint).timeout(const Duration(seconds: 8));
+      await _attachAuth(request);
+      final response = await request.close().timeout(const Duration(seconds: 12));
+      final bodyBytes = await response.fold<List<int>>(<int>[], (acc, e) => acc..addAll(e));
+      if (response.statusCode < 200 || response.statusCode >= 300) {
+        throw HttpException(
+          'Managed locations request failed with status ${response.statusCode}.',
+          uri: endpoint,
+        );
+      }
+
+      final decoded = jsonDecode(utf8.decode(bodyBytes, allowMalformed: true));
+      if (decoded is! List) return const [];
+
+      return decoded
+          .whereType<Map>()
+          .map((item) => PickupHub.fromJson(item.cast<String, dynamic>()))
+          .where((hub) => hub.id.trim().isNotEmpty && hub.name.trim().isNotEmpty)
+          .toList();
+    } finally {
+      client.close(force: true);
+    }
+  }
+
   Future<void> _attachAuth(HttpClientRequest request) async {
     final auth = _auth;
     if (auth == null) return;
@@ -91,5 +124,11 @@ class UploadService {
         if (sinceMs != null) 'sinceMs': sinceMs.toString(),
       },
     );
+  }
+
+  Uri _managedLocationsEndpoint(Uri base) {
+    final path =
+        base.path.endsWith('/') ? '${base.path}managed-locations' : '${base.path}/managed-locations';
+    return base.replace(path: path);
   }
 }

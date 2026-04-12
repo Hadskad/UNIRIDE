@@ -71,7 +71,19 @@ function getPickupPoints({ pickupPoints }) {
   };
 }
 
+function getManagedLocations({ managedLocations }) {
+  return async (_req, res) => {
+    try {
+      const items = await managedLocations.listEnabledLocations();
+      return res.status(200).json(items);
+    } catch (_) {
+      return res.status(500).json({ error: "Failed to load managed locations." });
+    }
+  };
+}
+
 module.exports = {
   postPickupPoint,
   getPickupPoints,
+  getManagedLocations,
 };

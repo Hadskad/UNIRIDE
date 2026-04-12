@@ -19,6 +19,9 @@ flutter build appbundle --release --dart-define=UNIRIDE_API_BASE_URL=https://uni
 
 To update locations, update data/pickup_hubs.json
 
+
+Upadating or adding price fare:
+
 insert into public.route_fares (
   pickup_id,
   destination_id,
@@ -38,3 +41,37 @@ on conflict (pickup_id, destination_id) do update set
   base_fare_naira = excluded.base_fare_naira,
   active = excluded.active,
   updated_at = excluded.updated_at;
+
+
+
+Setting locations example:
+
+insert into public.managed_locations (
+  id, name, lat, lng, enabled, pickup_enabled, destination_enabled, sort_order, updated_at
+) values (
+  'park',
+  'Park',
+  11.799671521952714,
+  13.19489448208298,
+  true,
+  true,
+  true,
+  20,
+  extract(epoch from now())::bigint * 1000
+);
+
+
+Updating location example: 
+
+update public.managed_locations
+set
+  name = 'Central Mosque',
+  sort_order = 130,
+  updated_at = extract(epoch from now())::bigint * 1000
+where id = 'central_mosque';
+
+
+Delete location: 
+
+delete from public.managed_locations
+where id = 'park';

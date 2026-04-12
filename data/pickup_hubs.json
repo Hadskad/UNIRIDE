@@ -182,6 +182,16 @@
     "pickupEnabled": true,
     "destinationEnabled": true,
     "sortOrder": 150
+  },
+  {
+    "id": "ssth",
+    "name": "SSTH Quarters",
+    "lat": 11.808408545717517, 
+    "lng": 13.188325728509342,
+    "enabled": true,
+    "pickupEnabled": true,
+    "destinationEnabled": true,
+    "sortOrder": 160
   }
   
   

@@ -3,6 +3,7 @@ import 'dart:convert';
 
 import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 
 const String kRideRequestsChannelId = 'ride_requests_v2';
@@ -92,6 +93,11 @@ class LocalNotificationService {
 
   Stream<NotificationRoutePayload> get tapStream => _tapController.stream;
 
+  void _log(String message) {
+    if (!kDebugMode) return;
+    debugPrint('[LocalNotifications] $message');
+  }
+
   Future<void> init() async {
     if (_initialized) return;
 
@@ -180,6 +186,50 @@ class LocalNotificationService {
       payload: payload.toJson(),
     );
     return true;
+  }
+
+  Future<void> showDriverAlertTestNotification() async {
+    await init();
+
+    final details = NotificationDetails(
+      android: AndroidNotificationDetails(
+        kRideRequestsChannelId,
+        _rideRequestsChannel.name,
+        channelDescription: _rideRequestsChannel.description,
+        icon: 'ic_stat_uniride',
+        importance: Importance.high,
+        priority: Priority.high,
+        playSound: true,
+        sound: const RawResourceAndroidNotificationSound(
+          kRideRequestAlertSoundResourceName,
+        ),
+        enableVibration: true,
+        vibrationPattern: _rideRequestVibrationPattern,
+        visibility: NotificationVisibility.public,
+        category: AndroidNotificationCategory.recommendation,
+        styleInformation: const BigTextStyleInformation(
+          'This is a local Ride requests channel test. If you hear the custom tone here, the driver alert channel is configured correctly on this device.',
+        ),
+        ticker: 'Driver alert test',
+        audioAttributesUsage: AudioAttributesUsage.notification,
+      ),
+    );
+
+    try {
+      await _plugin.show(
+        id: 0x554E4952,
+        title: 'Driver alert test',
+        body: 'Testing the Ride requests channel sound and heads-up behavior.',
+        notificationDetails: details,
+      );
+    } on PlatformException catch (e) {
+      final message = 'PlatformException(${e.code}): ${e.message ?? 'unknown'}';
+      _log('test notification failed: $message');
+      throw StateError(message);
+    } catch (e) {
+      _log('test notification failed: $e');
+      rethrow;
+    }
   }
 
   NotificationRoutePayload? payloadFromRemoteMessage(RemoteMessage message) {
