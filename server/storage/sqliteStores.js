@@ -11,9 +11,11 @@ function createDb() {
   db.exec(`
     CREATE TABLE IF NOT EXISTS rides (
       id TEXT PRIMARY KEY,
+      pickupId TEXT,
       pickupName TEXT NOT NULL,
       pickupLat REAL NOT NULL,
       pickupLng REAL NOT NULL,
+      destinationId TEXT,
       destLat REAL NOT NULL,
       destLng REAL NOT NULL,
       destinationName TEXT NOT NULL,
@@ -29,7 +31,10 @@ function createDb() {
       driverToPickupMeters REAL,
       pickupToDestinationMeters REAL,
       totalMeters REAL,
+      routeBaseFareNaira INTEGER,
+      driverPickupSurchargeNaira INTEGER,
       fareNaira INTEGER,
+      fareMessage TEXT,
       fareCalculatedAt INTEGER,
       completedAt INTEGER,
       cancelledAt INTEGER,
@@ -54,6 +59,17 @@ function createDb() {
     );
 
     CREATE INDEX IF NOT EXISTS pickup_points_createdAt_idx ON pickup_points(createdAt);
+
+    CREATE TABLE IF NOT EXISTS route_fares (
+      pickupId TEXT NOT NULL,
+      destinationId TEXT NOT NULL,
+      baseFareNaira INTEGER NOT NULL,
+      active INTEGER NOT NULL DEFAULT 1,
+      updatedAt INTEGER NOT NULL,
+      PRIMARY KEY (pickupId, destinationId)
+    );
+
+    CREATE INDEX IF NOT EXISTS route_fares_active_idx ON route_fares(active);
 
     CREATE TABLE IF NOT EXISTS user_fcm_tokens (
       uid TEXT NOT NULL,
@@ -147,7 +163,12 @@ function createDb() {
   alterIfMissing("ALTER TABLE rides ADD COLUMN driverToPickupMeters REAL;");
   alterIfMissing("ALTER TABLE rides ADD COLUMN pickupToDestinationMeters REAL;");
   alterIfMissing("ALTER TABLE rides ADD COLUMN totalMeters REAL;");
+  alterIfMissing("ALTER TABLE rides ADD COLUMN pickupId TEXT;");
+  alterIfMissing("ALTER TABLE rides ADD COLUMN destinationId TEXT;");
+  alterIfMissing("ALTER TABLE rides ADD COLUMN routeBaseFareNaira INTEGER;");
+  alterIfMissing("ALTER TABLE rides ADD COLUMN driverPickupSurchargeNaira INTEGER;");
   alterIfMissing("ALTER TABLE rides ADD COLUMN fareNaira INTEGER;");
+  alterIfMissing("ALTER TABLE rides ADD COLUMN fareMessage TEXT;");
   alterIfMissing("ALTER TABLE rides ADD COLUMN fareCalculatedAt INTEGER;");
   alterIfMissing("ALTER TABLE rides ADD COLUMN scheduledTimeLabel TEXT;");
   alterIfMissing("ALTER TABLE rides ADD COLUMN completedAt INTEGER;");
@@ -173,9 +194,11 @@ function createSqliteStores({ logger } = {}) {
   const ridesInsert = db.prepare(`
     INSERT INTO rides (
       id,
+      pickupId,
       pickupName,
       pickupLat,
       pickupLng,
+      destinationId,
       destLat,
       destLng,
       destinationName,
@@ -188,11 +211,11 @@ function createSqliteStores({ logger } = {}) {
       cancelledAt,
       createdAt,
       updatedAt
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `);
   const ridesById = db.prepare("SELECT * FROM rides WHERE id = ?");
   const ridesWaiting = db.prepare(`
-    SELECT id, pickupName, pickupLat, pickupLng, destLat, destLng, destinationName, status, scheduledTimeLabel, createdAt
+    SELECT id, pickupId, pickupName, pickupLat, pickupLng, destinationId, destLat, destLng, destinationName, status, scheduledTimeLabel, createdAt
     FROM rides
     WHERE status = 'waiting'
   `);
@@ -217,9 +240,12 @@ function createSqliteStores({ logger } = {}) {
   const ridesSetFareDetails = db.prepare(`
     UPDATE rides
     SET driverToPickupMeters = ?,
-        pickupToDestinationMeters = ?,
-        totalMeters = ?,
+        pickupToDestinationMeters = NULL,
+        totalMeters = NULL,
+        routeBaseFareNaira = ?,
+        driverPickupSurchargeNaira = ?,
         fareNaira = ?,
+        fareMessage = ?,
         fareCalculatedAt = ?,
         updatedAt = ?
     WHERE id = ?
@@ -234,7 +260,10 @@ function createSqliteStores({ logger } = {}) {
         driverToPickupMeters = NULL,
         pickupToDestinationMeters = NULL,
         totalMeters = NULL,
+        routeBaseFareNaira = NULL,
+        driverPickupSurchargeNaira = NULL,
         fareNaira = NULL,
+        fareMessage = NULL,
         fareCalculatedAt = NULL,
         completedAt = NULL,
         cancelledAt = NULL,
@@ -465,14 +494,35 @@ function createSqliteStores({ logger } = {}) {
       );
     }
   });
+  const routeFareByIds = db.prepare(`
+    SELECT pickupId, destinationId, baseFareNaira, active, updatedAt
+    FROM route_fares
+    WHERE pickupId = ? AND destinationId = ? AND active = 1
+    LIMIT 1
+  `);
+  const routeFareUpsert = db.prepare(`
+    INSERT INTO route_fares (
+      pickupId,
+      destinationId,
+      baseFareNaira,
+      active,
+      updatedAt
+    ) VALUES (?, ?, ?, ?, ?)
+    ON CONFLICT(pickupId, destinationId) DO UPDATE SET
+      baseFareNaira = excluded.baseFareNaira,
+      active = excluded.active,
+      updatedAt = excluded.updatedAt
+  `);
 
   const rides = {
     async insertRide(ride) {
       ridesInsert.run(
         ride.id,
+        ride.pickupId ?? null,
         ride.pickupName,
         ride.pickupLat,
         ride.pickupLng,
+        ride.destinationId ?? null,
         ride.destLat,
         ride.destLng,
         ride.destinationName,
@@ -551,17 +601,19 @@ function createSqliteStores({ logger } = {}) {
     async setFareDetails({
       rideId,
       driverToPickupMeters,
-      pickupToDestinationMeters,
-      totalMeters,
+      routeBaseFareNaira,
+      driverPickupSurchargeNaira,
       fareNaira,
+      fareMessage,
       fareCalculatedAt,
     }) {
       const now = Date.now();
       ridesSetFareDetails.run(
         driverToPickupMeters,
-        pickupToDestinationMeters,
-        totalMeters,
+        routeBaseFareNaira ?? null,
+        driverPickupSurchargeNaira ?? null,
         fareNaira,
+        fareMessage ?? null,
         fareCalculatedAt,
         now,
         rideId
@@ -695,6 +747,30 @@ function createSqliteStores({ logger } = {}) {
     },
   };
 
+  const routeFares = {
+    async getRouteFare({ pickupId, destinationId }) {
+      const safePickupId = (pickupId ?? "").toString().trim();
+      const safeDestinationId = (destinationId ?? "").toString().trim();
+      if (!safePickupId || !safeDestinationId) return null;
+      return routeFareByIds.get(safePickupId, safeDestinationId) ?? null;
+    },
+    async upsertRouteFare({ pickupId, destinationId, baseFareNaira, active = true, updatedAt }) {
+      const safePickupId = (pickupId ?? "").toString().trim();
+      const safeDestinationId = (destinationId ?? "").toString().trim();
+      if (!safePickupId || !safeDestinationId) {
+        throw new Error("pickupId and destinationId are required for route fare upsert.");
+      }
+      routeFareUpsert.run(
+        safePickupId,
+        safeDestinationId,
+        baseFareNaira,
+        active ? 1 : 0,
+        updatedAt
+      );
+      return routeFareByIds.get(safePickupId, safeDestinationId) ?? null;
+    },
+  };
+
   const driverLocations = {
     async upsertLocation({ driverId, lat, lng, updatedAt, available }) {
       driverUpsert.run(driverId, lat, lng, updatedAt, available ? 1 : 0);
@@ -752,6 +828,7 @@ function createSqliteStores({ logger } = {}) {
     entitlements,
     subscriptions,
     billingEvents,
+    routeFares,
     driverLocations,
     rideNotifications,
     close: () => {

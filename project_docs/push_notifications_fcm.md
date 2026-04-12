@@ -20,11 +20,13 @@ UniRide uses Firebase Cloud Messaging (FCM) to deliver ride notifications when t
 
 ## Android channel behavior
 
-- `ride_requests`: dedicated high-importance channel for driver ride requests.
+- `ride_requests_v2`: dedicated high-importance channel for driver ride requests.
 - `ride_updates`: default channel for general ride status notifications.
+- `ride_requests_v2` uses a bundled Android alert sound (`ride_request_alert`) so drivers get a more distinctive sound than the generic system default.
 - Foreground `new_ride_request` messages are mirrored into a local heads-up notification so drivers still get a strong alert while the app is open.
-- Background and terminated `new_ride_request` notifications now target the `ride_requests` channel from the backend payload.
+- Background and terminated `new_ride_request` notifications now target the `ride_requests_v2` channel from the backend payload.
 - The app creates both channels during bootstrap, and Android will remember user overrides after the first creation.
+- Settings now includes a Driver Alert Setup entry that opens the exact Android notification channel settings screen so drivers can enable sound, Pop on screen, and lock-screen visibility.
 
 Each payload includes:
 

@@ -36,7 +36,7 @@ export function rideStatusMessage(status: string) {
     case RIDE_STATUS.waiting:
       return "Waiting for a nearby driver to accept your request.";
     case RIDE_STATUS.accepted:
-      return "A driver has accepted your request and fare details are now available.";
+      return "A driver has accepted your request and pricing details are now available.";
     case RIDE_STATUS.arriving:
       return "Your driver is getting closer to the pickup point.";
     case RIDE_STATUS.pickedUp:

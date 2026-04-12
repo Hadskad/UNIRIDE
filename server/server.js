@@ -201,6 +201,7 @@ async function main() {
     "/accept-ride",
     rideController.acceptRide({
       rides: stores.rides,
+      routeFares: stores.routeFares,
       driverLocations: stores.driverLocations,
       logger,
       notificationService,

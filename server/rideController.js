@@ -9,6 +9,7 @@ const ALLOWED_STATUSES = new Set([
   "cancelled",
 ]);
 const ACTIVE_RIDE_STATUSES = ["waiting", "accepted", "picked_up", "in_progress"];
+const MANUAL_PRICING_MESSAGE = "Please call driver for pricing";
 
 function asNumber(value) {
   if (typeof value === "number" && Number.isFinite(value)) return value;
@@ -104,9 +105,11 @@ function createRideRequest({
 
     const pickupLat = asNumber(body.pickupLat);
     const pickupLng = asNumber(body.pickupLng);
+    const pickupId = asNonEmptyString(body.pickupId);
     const pickupName = asNonEmptyString(body.pickupName);
     const destLat = asNumber(body.destLat) ?? 0;
     const destLng = asNumber(body.destLng) ?? 0;
+    const destinationId = asNonEmptyString(body.destinationId);
     const destinationName = asNonEmptyString(body.destinationName);
     const studentName = asNonEmptyString(body.studentName);
     const studentPhone = asNonEmptyString(body.studentPhone);
@@ -166,9 +169,11 @@ function createRideRequest({
     try {
       await rides.insertRide({
         id,
+        pickupId,
         pickupName,
         pickupLat,
         pickupLng,
+        destinationId,
         destLat,
         destLng,
         destinationName,
@@ -317,7 +322,7 @@ function getCurrentDriverRide({ rides }) {
   };
 }
 
-function acceptRide({ rides, driverLocations, logger, notificationService, fcmTokens }) {
+function acceptRide({ rides, routeFares, driverLocations, logger, notificationService, fcmTokens }) {
   return async (req, res) => {
     const body = req.body ?? {};
     const rideId = asNonEmptyString(body.rideId);
@@ -376,28 +381,30 @@ function acceptRide({ rides, driverLocations, logger, notificationService, fcmTo
       const driverLoc = await driverLocations?.getByDriverId?.(driverId);
       const driverLat = asNumber(driverLoc?.lat) ?? driverLatFromClient;
       const driverLng = asNumber(driverLoc?.lng) ?? driverLngFromClient;
-
-      const pickupToDestinationMeters = haversineMeters(
-        accepted.pickupLat,
-        accepted.pickupLng,
-        accepted.destLat,
-        accepted.destLng
-      );
-      const driverToPickupMeters = haversineMeters(
-        driverLat,
-        driverLng,
-        accepted.pickupLat,
-        accepted.pickupLng
-      );
-
-      const totalMeters = driverToPickupMeters + pickupToDestinationMeters;
-      const fareNaira = calculateFareNaira({ totalMeters });
+      const driverToPickupMeters =
+        driverLat == null || driverLng == null
+          ? null
+          : haversineMeters(driverLat, driverLng, accepted.pickupLat, accepted.pickupLng);
+      const routeFare = await routeFares?.getRouteFare?.({
+        pickupId: accepted.pickupId,
+        destinationId: accepted.destinationId,
+      });
+      const routeBaseFareNaira = asNumber(routeFare?.baseFareNaira);
+      const driverPickupSurchargeNaira =
+        driverToPickupMeters == null
+          ? null
+          : calculateDriverPickupSurchargeNaira({ driverToPickupMeters });
+      const fareNaira =
+        routeBaseFareNaira == null || driverPickupSurchargeNaira == null
+          ? null
+          : routeBaseFareNaira + driverPickupSurchargeNaira;
 
       fareDetails = {
         driverToPickupMeters,
-        pickupToDestinationMeters,
-        totalMeters,
+        routeBaseFareNaira,
+        driverPickupSurchargeNaira,
         fareNaira,
+        fareMessage: fareNaira == null ? MANUAL_PRICING_MESSAGE : null,
         fareCalculatedAt: now,
       };
 
@@ -434,9 +441,10 @@ function acceptRide({ rides, driverLocations, logger, notificationService, fcmTo
       vehicleInfo: accepted.vehicleInfo ?? null,
       scheduledTimeLabel: accepted.scheduledTimeLabel ?? null,
       driverToPickupMeters: accepted.driverToPickupMeters ?? null,
-      pickupToDestinationMeters: accepted.pickupToDestinationMeters ?? null,
-      totalMeters: accepted.totalMeters ?? null,
+      routeBaseFareNaira: accepted.routeBaseFareNaira ?? null,
+      driverPickupSurchargeNaira: accepted.driverPickupSurchargeNaira ?? null,
       fareNaira: accepted.fareNaira ?? null,
+      fareMessage: accepted.fareMessage ?? null,
       fareCalculatedAt: accepted.fareCalculatedAt ?? null,
     });
   };
@@ -476,26 +484,16 @@ function haversineMeters(lat1, lng1, lat2, lng2) {
   return meters;
 }
 
-function calculateFareNaira({ totalMeters }) {
-  const meters = asNumber(totalMeters);
+function calculateDriverPickupSurchargeNaira({ driverToPickupMeters }) {
+  const meters = asNumber(driverToPickupMeters);
   if (meters == null || meters < 0) {
-    throw new Error("Invalid totalMeters for fare calculation.");
+    throw new Error("Invalid driverToPickupMeters for fare calculation.");
   }
 
-  // Fare formula (given):
-  // base = 600 * (totalKm / 2.5)
-  // adjusted = base * 1.5
   // rounded to nearest ₦10.
-  const km = meters / 1000.0;
-  const baseFare = 600 * (km / 2.5);
-  const adjustedFare = baseFare * 1.5;
-
-  if (!Number.isFinite(adjustedFare) || adjustedFare < 0) {
-    throw new Error("Fare calculation failed.");
-  }
-
-  const rounded = Math.round(adjustedFare / 10) * 10;
-  return Math.max(0, rounded);
+  if (meters <= 500) return 0;
+  if (meters <= 2000) return 600;
+  return 1000;
 }
 
 function toRideStatusResponse(ride) {
@@ -520,9 +518,10 @@ function toRideStatusResponse(ride) {
     vehicleInfo: ride.vehicleInfo ?? null,
     scheduledTimeLabel: ride.scheduledTimeLabel ?? null,
     driverToPickupMeters: revealFare ? (ride.driverToPickupMeters ?? null) : null,
-    pickupToDestinationMeters: revealFare ? (ride.pickupToDestinationMeters ?? null) : null,
-    totalMeters: revealFare ? (ride.totalMeters ?? null) : null,
+    routeBaseFareNaira: revealFare ? (ride.routeBaseFareNaira ?? null) : null,
+    driverPickupSurchargeNaira: revealFare ? (ride.driverPickupSurchargeNaira ?? null) : null,
     fareNaira: revealFare ? (ride.fareNaira ?? null) : null,
+    fareMessage: revealFare ? (ride.fareMessage ?? null) : null,
     fareCalculatedAt: revealFare ? (ride.fareCalculatedAt ?? null) : null,
     createdAt: ride.createdAt ?? null,
     updatedAt: ride.updatedAt ?? null,

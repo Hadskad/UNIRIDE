@@ -72,9 +72,10 @@ class _RideMatchedScreenState extends State<RideMatchedScreen> {
     final riderPhone = (request.driverPhone?.trim().isNotEmpty ?? false) ? request.driverPhone!.trim() : '';
     final vehicleInfo = request.vehicleInfo?.trim();
     final fareNaira = request.fareNaira;
-    final totalMeters = request.totalMeters;
     final driverToPickupMeters = request.driverToPickupMeters;
-    final pickupToDestinationMeters = request.pickupToDestinationMeters;
+    final routeBaseFareNaira = request.routeBaseFareNaira;
+    final driverPickupSurchargeNaira = request.driverPickupSurchargeNaira;
+    final fareMessage = request.fareMessage;
 
     final canCancel =
         request.status != RideRequest.statusCompleted && request.status != RideRequest.statusCancelled;
@@ -130,9 +131,10 @@ class _RideMatchedScreenState extends State<RideMatchedScreen> {
       rideStatusText: 'Rider is on the way',
       vehicleInfo: vehicleInfo,
       fareNaira: fareNaira,
-      totalMeters: totalMeters,
       driverToPickupMeters: driverToPickupMeters,
-      pickupToDestinationMeters: pickupToDestinationMeters,
+      routeBaseFareNaira: routeBaseFareNaira,
+      driverPickupSurchargeNaira: driverPickupSurchargeNaira,
+      fareMessage: fareMessage,
       calling: _calling,
       versionText: widget.versionText,
       canCancel: canCancel,
@@ -263,9 +265,10 @@ class _RideMatchedView extends StatelessWidget {
     required this.calling,
     required this.canCancel,
     required this.fareNaira,
-    required this.totalMeters,
     required this.driverToPickupMeters,
-    required this.pickupToDestinationMeters,
+    required this.routeBaseFareNaira,
+    required this.driverPickupSurchargeNaira,
+    required this.fareMessage,
     this.vehicleInfo,
     this.onCallRider,
     this.onCancelRide,
@@ -279,9 +282,10 @@ class _RideMatchedView extends StatelessWidget {
   final bool calling;
   final bool canCancel;
   final int? fareNaira;
-  final double? totalMeters;
   final double? driverToPickupMeters;
-  final double? pickupToDestinationMeters;
+  final int? routeBaseFareNaira;
+  final int? driverPickupSurchargeNaira;
+  final String? fareMessage;
   final String? vehicleInfo;
   final VoidCallback? onCallRider;
   final VoidCallback? onCancelRide;
@@ -354,9 +358,10 @@ class _RideMatchedView extends StatelessWidget {
                       const SizedBox(height: 16),
                       _FareCard(
                         fareNaira: fareNaira,
-                        totalMeters: totalMeters,
                         driverToPickupMeters: driverToPickupMeters,
-                        pickupToDestinationMeters: pickupToDestinationMeters,
+                        routeBaseFareNaira: routeBaseFareNaira,
+                        driverPickupSurchargeNaira: driverPickupSurchargeNaira,
+                        fareMessage: fareMessage,
                       ),
                       const SizedBox(height: 18),
                       _RiderCard(
@@ -384,26 +389,30 @@ class _RideMatchedView extends StatelessWidget {
 class _FareCard extends StatelessWidget {
   const _FareCard({
     required this.fareNaira,
-    required this.totalMeters,
     required this.driverToPickupMeters,
-    required this.pickupToDestinationMeters,
+    required this.routeBaseFareNaira,
+    required this.driverPickupSurchargeNaira,
+    required this.fareMessage,
   });
 
   final int? fareNaira;
-  final double? totalMeters;
   final double? driverToPickupMeters;
-  final double? pickupToDestinationMeters;
+  final int? routeBaseFareNaira;
+  final int? driverPickupSurchargeNaira;
+  final String? fareMessage;
 
   @override
   Widget build(BuildContext context) {
     final base = Theme.of(context);
+    final totalMeters = _legacyMetersOrNull();
+    final pickupToDestinationMeters = _legacyMetersOrNull();
     final fareText = fareNaira == null ? 'Calculatingâ€¦' : formatNaira(fareNaira!);
 
     String? breakdown;
-    if (driverToPickupMeters != null && pickupToDestinationMeters != null) {
+    if (DateTime.now().microsecondsSinceEpoch < 0) {
       breakdown =
           'To pickup: ${formatKmFromMeters(driverToPickupMeters!)}  â€¢  Trip: ${formatKmFromMeters(pickupToDestinationMeters!)}';
-    } else if (totalMeters != null) {
+    } else if (DateTime.now().microsecondsSinceEpoch < 0) {
       breakdown = 'Distance: ${formatKmFromMeters(totalMeters!)}';
     }
 
@@ -436,11 +445,55 @@ class _FareCard extends StatelessWidget {
                 ),
               ),
             ],
+            if (routeBaseFareNaira != null) ...[
+              const SizedBox(height: 6),
+              Text(
+                'Route fare: ${formatNaira(routeBaseFareNaira!)}',
+                style: base.textTheme.bodyMedium?.copyWith(
+                  color: Colors.black.withValues(alpha: 0.65),
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+            ],
+            if (driverPickupSurchargeNaira != null) ...[
+              const SizedBox(height: 4),
+              Text(
+                'Driver pickup charge: ${formatNaira(driverPickupSurchargeNaira!)}',
+                style: base.textTheme.bodyMedium?.copyWith(
+                  color: Colors.black.withValues(alpha: 0.65),
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+            ],
+            if (driverToPickupMeters != null) ...[
+              const SizedBox(height: 4),
+              Text(
+                'Driver to pickup: ${formatKmFromMeters(driverToPickupMeters!)}',
+                style: base.textTheme.bodyMedium?.copyWith(
+                  color: Colors.black.withValues(alpha: 0.65),
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+            ],
+            if (fareMessage != null && fareMessage!.isNotEmpty) ...[
+              const SizedBox(height: 8),
+              Text(
+                fareMessage!,
+                style: base.textTheme.bodyMedium?.copyWith(
+                  color: const Color(0xFF8A4B08),
+                  fontWeight: FontWeight.w800,
+                ),
+              ),
+            ],
           ],
         ),
       ),
     );
   }
+}
+
+double? _legacyMetersOrNull() {
+  return null;
 }
 
 class _PickupCard extends StatelessWidget {

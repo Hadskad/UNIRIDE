@@ -64,6 +64,8 @@ function buildAndroidNotificationConfig({
   notificationPriority,
   tag,
   ticker,
+  sound,
+  useDefaultSound = true,
   useDefaultVibration = false,
 }) {
   return {
@@ -71,7 +73,8 @@ function buildAndroidNotificationConfig({
     notification: {
       channelId,
       priority: notificationPriority,
-      defaultSound: true,
+      defaultSound: useDefaultSound,
+      ...(sound ? { sound } : {}),
       defaultVibrateTimings: useDefaultVibration,
       visibility: "public",
       icon: "ic_stat_uniride",
@@ -210,9 +213,11 @@ async function sendRideRequestNotificationToDriver({
     logger,
     fcmTokens,
     android: buildAndroidNotificationConfig({
-      channelId: "ride_requests",
+      channelId: "ride_requests_v2",
       notificationPriority: "high",
       ticker: "New ride request",
+      sound: "ride_request_alert",
+      useDefaultSound: false,
       tag: `ride_request_${rideId}`,
       useDefaultVibration: true,
     }),

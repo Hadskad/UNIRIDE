@@ -1,14 +1,15 @@
 [
   {
-    "id": "unimaid_quarters",
-    "name": "Quarters",
-    "lat": 11.81556705734327,
-    "lng": 13.198506100561536,
+    "id": "quarters_nh",
+    "name": "Quarters NH",
+    "lat": 11.815729703629188,
+    "lng": 13.198557084042674,
     "enabled": true,
     "pickupEnabled": true,
     "destinationEnabled": true,
     "sortOrder": 10
   },
+  
   {
     "id": "park",
     "name": "Park",
@@ -29,6 +30,7 @@
     "destinationEnabled": true,
     "sortOrder": 30
   },
+
   {
     "id": "nuga_hall",
     "name": "Nuga Hall",
@@ -49,15 +51,16 @@
     "destinationEnabled": true,
     "sortOrder": 50
   },
+  
   {
-    "id": "ict",
-    "name": "ICT",
-    "lat": 11.802647412215764,
-    "lng": 13.196904450481922,
+    "id": "pharmacy",
+    "name": "Faculty of Pharmacy",
+    "lat": 11.811524992880011, 
+    "lng": 13.201390975427405,
     "enabled": true,
     "pickupEnabled": true,
     "destinationEnabled": true,
-    "sortOrder": 60
+    "sortOrder": 55
   },
   {
     "id": "new_male_a",
@@ -70,6 +73,16 @@
     "sortOrder": 70
   },
   {
+    "id": "agric",
+    "name": "Faculty of Agric",
+    "lat": 11.811650698511842, 
+    "lng": 13.206972310193887,
+    "enabled": true,
+    "pickupEnabled": true,
+    "destinationEnabled": true,
+    "sortOrder": 75
+  },
+  {
     "id": "aisha_buhari",
     "name": "Aisha Buhari Hostel",
     "lat": 11.80517124840681,
@@ -80,10 +93,31 @@
     "sortOrder": 80
   },
   {
+    "id": "aisha_hall",
+    "name": "Aisha Hall",
+    "lat": 11.801890723080541,
+    "lng": 13.200926151647495,
+    "enabled": true,
+    "pickupEnabled": true,
+    "destinationEnabled": true,
+    "sortOrder": 85
+  }
+   ,
+  {
     "id": "unimaid_garden",
     "name": "Unimaid Garden",
     "lat": 11.806867944372987,
     "lng": 13.19621416524352,
+    "enabled": true,
+    "pickupEnabled": true,
+    "destinationEnabled": true,
+    "sortOrder": 90
+  },
+  {
+    "id": "etf_09",
+    "name": "ETF 09",
+    "lat": 11.813869455265738, 
+    "lng": 13.202192879197563,
     "enabled": true,
     "pickupEnabled": true,
     "destinationEnabled": true,
@@ -128,5 +162,27 @@
     "pickupEnabled": true,
     "destinationEnabled": true,
     "sortOrder": 130
+  },
+  {
+    "id": "post_graduate",
+    "name": "Post Graduate",
+    "lat": 11.815978966292935,
+    "lng": 13.202049467475534,
+    "enabled": true,
+    "pickupEnabled": true,
+    "destinationEnabled": true,
+    "sortOrder": 140
+  },
+  {
+    "id": "c_block",
+    "name": "C Block Male hostel",
+    "lat": 11.802433647617464,
+    "lng": 13.20564942812383,
+    "enabled": true,
+    "pickupEnabled": true,
+    "destinationEnabled": true,
+    "sortOrder": 150
   }
+  
+  
 ]

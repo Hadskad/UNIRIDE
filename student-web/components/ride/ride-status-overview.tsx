@@ -95,6 +95,7 @@ export function RideStatusOverview({ rideId }: { rideId: string }) {
   const canCancel =
     status === RIDE_STATUS.waiting || status === RIDE_STATUS.accepted;
   const fareAvailable = ride?.fareNaira != null;
+  const fareMessage = ride?.fareMessage?.trim() || null;
 
   return (
     <div className="grid gap-5 xl:grid-cols-[1.1fr_0.9fr]">
@@ -141,7 +142,27 @@ export function RideStatusOverview({ rideId }: { rideId: string }) {
               />
               <Metric
                 label="Fare"
-                value={fareAvailable ? formatNaira(ride.fareNaira ?? 0) : "Not available yet"}
+                value={
+                  fareAvailable
+                    ? formatNaira(ride.fareNaira ?? 0)
+                    : fareMessage ?? "Not available yet"
+                }
+              />
+              <Metric
+                label="Route fare"
+                value={
+                  ride?.routeBaseFareNaira != null
+                    ? formatNaira(ride.routeBaseFareNaira)
+                    : "Not available"
+                }
+              />
+              <Metric
+                label="Pickup charge"
+                value={
+                  ride?.driverPickupSurchargeNaira != null
+                    ? formatNaira(ride.driverPickupSurchargeNaira)
+                    : "Not available"
+                }
               />
             </div>
 
@@ -159,6 +180,15 @@ export function RideStatusOverview({ rideId }: { rideId: string }) {
               />
               <Metric label="Total distance" value={formatDistanceMeters(ride.totalMeters)} />
             </div>
+
+            {fareMessage ? (
+              <div className="rounded-[1.25rem] border border-[rgba(242,193,78,0.24)] bg-[rgba(242,193,78,0.08)] p-4">
+                <p className="font-mono text-[11px] uppercase tracking-[0.24em] text-white/60">
+                  Pricing note
+                </p>
+                <p className="mt-2 text-sm font-medium text-white">{fareMessage}</p>
+              </div>
+            ) : null}
 
             <div className="flex flex-wrap gap-3">
               <Button
@@ -235,7 +265,7 @@ export function RideStatusOverview({ rideId }: { rideId: string }) {
         >
           <div className="space-y-3">
             <GuideItem label="waiting" body="The request exists but no driver has accepted it yet." />
-            <GuideItem label="accepted" body="A driver accepted the request and fare details should be available." />
+            <GuideItem label="accepted" body="A driver accepted the request and pricing details should be available." />
             <GuideItem label="picked_up" body="Pickup has happened and the ride is underway." />
             <GuideItem label="in_progress" body="The trip is still in motion." />
             <GuideItem label="completed" body="The ride finished successfully." />
@@ -246,7 +276,7 @@ export function RideStatusOverview({ rideId }: { rideId: string }) {
         <Panel
           eyebrow="Fare metadata"
           title="Fare visibility"
-          description="The backend only exposes fare details after the request moves beyond the waiting state."
+          description="The backend only exposes pricing details after the request moves beyond the waiting state."
         >
           <dl className="grid gap-4">
             <Metric
@@ -255,7 +285,7 @@ export function RideStatusOverview({ rideId }: { rideId: string }) {
             />
             <Metric
               label="Current availability"
-              value={fareAvailable ? "Visible" : "Hidden until acceptance"}
+              value={fareAvailable || fareMessage ? "Visible" : "Hidden until acceptance"}
             />
           </dl>
         </Panel>

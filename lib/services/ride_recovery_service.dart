@@ -78,9 +78,10 @@ class RideRecoveryService {
                 studentPhone: recovered.studentPhone,
                 scheduledTimeLabel: recovered.scheduledTimeLabel,
                 fareNaira: recovered.fareNaira,
-                totalMeters: recovered.totalMeters,
                 driverToPickupMeters: recovered.driverToPickupMeters,
-                pickupToDestinationMeters: recovered.pickupToDestinationMeters,
+                routeBaseFareNaira: recovered.routeBaseFareNaira,
+                driverPickupSurchargeNaira: recovered.driverPickupSurchargeNaira,
+                fareMessage: recovered.fareMessage,
               ),
             ),
           );
@@ -177,9 +178,10 @@ class RideRecoveryService {
           studentPhone: resolved.studentPhone,
           scheduledTimeLabel: resolved.scheduledTimeLabel,
           fareNaira: resolved.fareNaira,
-          totalMeters: resolved.totalMeters,
           driverToPickupMeters: resolved.driverToPickupMeters,
-          pickupToDestinationMeters: resolved.pickupToDestinationMeters,
+          routeBaseFareNaira: resolved.routeBaseFareNaira,
+          driverPickupSurchargeNaira: resolved.driverPickupSurchargeNaira,
+          fareMessage: resolved.fareMessage,
         );
       }
       return resolved;
@@ -245,10 +247,11 @@ class RideRecoveryService {
       studentPhone: _normalize(snapshot.studentPhone) ?? existing?.studentPhone,
       scheduledTimeLabel: _normalize(snapshot.scheduledTimeLabel) ?? existing?.scheduledTimeLabel,
       fareNaira: snapshot.fareNaira ?? existing?.fareNaira,
-      totalMeters: snapshot.totalMeters ?? existing?.totalMeters,
       driverToPickupMeters: snapshot.driverToPickupMeters ?? existing?.driverToPickupMeters,
-      pickupToDestinationMeters:
-          snapshot.pickupToDestinationMeters ?? existing?.pickupToDestinationMeters,
+      routeBaseFareNaira: snapshot.routeBaseFareNaira ?? existing?.routeBaseFareNaira,
+      driverPickupSurchargeNaira:
+          snapshot.driverPickupSurchargeNaira ?? existing?.driverPickupSurchargeNaira,
+      fareMessage: _normalize(snapshot.fareMessage) ?? existing?.fareMessage,
     );
   }
 

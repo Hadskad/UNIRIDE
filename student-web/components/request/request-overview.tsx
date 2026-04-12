@@ -32,6 +32,7 @@ import { formatNaira } from "@/lib/formatters";
 
 type FormLocation = {
   id: string;
+  backendId: string;
   name: string;
   lat: number;
   lng: number;
@@ -122,6 +123,7 @@ export function RequestOverview() {
       .filter((item) => item.id.trim().length > 0 && item.name.trim().length > 0)
       .map<FormLocation>((item) => ({
         id: `remote_${item.id}`,
+        backendId: item.id,
         name: item.name,
         lat: item.lat,
         lng: item.lng,
@@ -130,6 +132,7 @@ export function RequestOverview() {
 
     const hubPickups = PICKUP_CAMPUS_HUBS.map<FormLocation>((hub) => ({
       id: `hub_${hub.id}`,
+      backendId: hub.id,
       name: hub.name,
       lat: hub.lat,
       lng: hub.lng,
@@ -198,9 +201,11 @@ export function RequestOverview() {
               try {
                 const created = await createRideRequest({
                   id: `${Date.now()}`,
+                  pickupId: selectedPickup.backendId,
                   pickupLat: selectedPickup.lat,
                   pickupLng: selectedPickup.lng,
                   pickupName: selectedPickup.name,
+                  destinationId: selectedDestination.id,
                   destLat: selectedDestination.lat,
                   destLng: selectedDestination.lng,
                   destinationName: selectedDestination.name,

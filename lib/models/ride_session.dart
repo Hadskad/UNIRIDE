@@ -11,9 +11,10 @@ class RiderActiveSessionData {
     this.studentPhone,
     this.scheduledTimeLabel,
     this.fareNaira,
-    this.totalMeters,
     this.driverToPickupMeters,
-    this.pickupToDestinationMeters,
+    this.routeBaseFareNaira,
+    this.driverPickupSurchargeNaira,
+    this.fareMessage,
   });
 
   final RideOffer offer;
@@ -21,9 +22,10 @@ class RiderActiveSessionData {
   final String? studentPhone;
   final String? scheduledTimeLabel;
   final int? fareNaira;
-  final double? totalMeters;
   final double? driverToPickupMeters;
-  final double? pickupToDestinationMeters;
+  final int? routeBaseFareNaira;
+  final int? driverPickupSurchargeNaira;
+  final String? fareMessage;
 
   Map<String, dynamic> toJson() => {
         'offer': {
@@ -40,9 +42,10 @@ class RiderActiveSessionData {
         'studentPhone': studentPhone,
         'scheduledTimeLabel': scheduledTimeLabel,
         'fareNaira': fareNaira,
-        'totalMeters': totalMeters,
         'driverToPickupMeters': driverToPickupMeters,
-        'pickupToDestinationMeters': pickupToDestinationMeters,
+        'routeBaseFareNaira': routeBaseFareNaira,
+        'driverPickupSurchargeNaira': driverPickupSurchargeNaira,
+        'fareMessage': fareMessage,
       };
 
   factory RiderActiveSessionData.fromJson(Map<String, dynamic> json) {
@@ -72,9 +75,10 @@ class RiderActiveSessionData {
       studentPhone: asTrimmedString(json['studentPhone']),
       scheduledTimeLabel: asTrimmedString(json['scheduledTimeLabel']),
       fareNaira: asInt(json['fareNaira']),
-      totalMeters: asDouble(json['totalMeters']),
       driverToPickupMeters: asDouble(json['driverToPickupMeters']),
-      pickupToDestinationMeters: asDouble(json['pickupToDestinationMeters']),
+      routeBaseFareNaira: asInt(json['routeBaseFareNaira']),
+      driverPickupSurchargeNaira: asInt(json['driverPickupSurchargeNaira']),
+      fareMessage: asTrimmedString(json['fareMessage']),
     );
   }
 }

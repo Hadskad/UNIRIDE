@@ -84,21 +84,7 @@ class AuthScaffold extends StatelessWidget {
                         ),
                       ],
                       const SizedBox(height: 10),
-                      Text(
-                        'Secure sign-in via phone verification.',
-                        textAlign: TextAlign.center,
-                        style: base.textTheme.labelSmall?.copyWith(
-                          color: Colors.white.withValues(alpha: 0.75),
-                        ),
-                      ),
-                      const SizedBox(height: 6),
-                      Text(
-                        'Need help? Ensure your number includes country code (e.g. +234...).',
-                        textAlign: TextAlign.center,
-                        style: base.textTheme.labelSmall?.copyWith(
-                          color: Colors.white.withValues(alpha: 0.7),
-                        ),
-                      ),
+                      
                     ],
                   ),
                 ),

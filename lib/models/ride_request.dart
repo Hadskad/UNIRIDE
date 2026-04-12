@@ -1,10 +1,14 @@
 import 'map_location.dart';
 
 class RideRequest {
+  static const Object _unset = Object();
+
   const RideRequest({
     required this.id,
+    this.pickupId,
     required this.pickupLat,
     required this.pickupLng,
+    this.destinationId,
     required this.destLat,
     required this.destLng,
     required this.pickupName,
@@ -23,7 +27,10 @@ class RideRequest {
     this.driverToPickupMeters,
     this.pickupToDestinationMeters,
     this.totalMeters,
+    this.routeBaseFareNaira,
+    this.driverPickupSurchargeNaira,
     this.fareNaira,
+    this.fareMessage,
     this.fareCalculatedAtMs,
   });
 
@@ -36,8 +43,10 @@ class RideRequest {
   static const String statusCancelled = 'cancelled';
 
   final String id;
+  final String? pickupId;
   final double pickupLat;
   final double pickupLng;
+  final String? destinationId;
   final double destLat;
   final double destLng;
   final String pickupName;
@@ -59,13 +68,18 @@ class RideRequest {
   final double? driverToPickupMeters;
   final double? pickupToDestinationMeters;
   final double? totalMeters;
+  final int? routeBaseFareNaira;
+  final int? driverPickupSurchargeNaira;
   final int? fareNaira;
+  final String? fareMessage;
   final int? fareCalculatedAtMs;
 
   RideRequest copyWith({
     String? id,
+    Object? pickupId = _unset,
     double? pickupLat,
     double? pickupLng,
+    Object? destinationId = _unset,
     double? destLat,
     double? destLng,
     String? pickupName,
@@ -74,23 +88,29 @@ class RideRequest {
     String? status,
     bool? synced,
     bool? statusSynced,
-    String? studentName,
-    String? studentPhone,
-    String? driverId,
-    String? driverName,
-    String? driverPhone,
-    String? vehicleInfo,
-    String? scheduledTimeLabel,
-    double? driverToPickupMeters,
-    double? pickupToDestinationMeters,
-    double? totalMeters,
-    int? fareNaira,
-    int? fareCalculatedAtMs,
+    Object? studentName = _unset,
+    Object? studentPhone = _unset,
+    Object? driverId = _unset,
+    Object? driverName = _unset,
+    Object? driverPhone = _unset,
+    Object? vehicleInfo = _unset,
+    Object? scheduledTimeLabel = _unset,
+    Object? driverToPickupMeters = _unset,
+    Object? pickupToDestinationMeters = _unset,
+    Object? totalMeters = _unset,
+    Object? routeBaseFareNaira = _unset,
+    Object? driverPickupSurchargeNaira = _unset,
+    Object? fareNaira = _unset,
+    Object? fareMessage = _unset,
+    Object? fareCalculatedAtMs = _unset,
   }) {
     return RideRequest(
       id: id ?? this.id,
+      pickupId: identical(pickupId, _unset) ? this.pickupId : pickupId as String?,
       pickupLat: pickupLat ?? this.pickupLat,
       pickupLng: pickupLng ?? this.pickupLng,
+      destinationId:
+          identical(destinationId, _unset) ? this.destinationId : destinationId as String?,
       destLat: destLat ?? this.destLat,
       destLng: destLng ?? this.destLng,
       pickupName: pickupName ?? this.pickupName,
@@ -99,25 +119,42 @@ class RideRequest {
       status: status ?? this.status,
       synced: synced ?? this.synced,
       statusSynced: statusSynced ?? this.statusSynced,
-      studentName: studentName ?? this.studentName,
-      studentPhone: studentPhone ?? this.studentPhone,
-      driverId: driverId ?? this.driverId,
-      driverName: driverName ?? this.driverName,
-      driverPhone: driverPhone ?? this.driverPhone,
-      vehicleInfo: vehicleInfo ?? this.vehicleInfo,
-      scheduledTimeLabel: scheduledTimeLabel ?? this.scheduledTimeLabel,
-      driverToPickupMeters: driverToPickupMeters ?? this.driverToPickupMeters,
-      pickupToDestinationMeters: pickupToDestinationMeters ?? this.pickupToDestinationMeters,
-      totalMeters: totalMeters ?? this.totalMeters,
-      fareNaira: fareNaira ?? this.fareNaira,
-      fareCalculatedAtMs: fareCalculatedAtMs ?? this.fareCalculatedAtMs,
+      studentName: identical(studentName, _unset) ? this.studentName : studentName as String?,
+      studentPhone: identical(studentPhone, _unset) ? this.studentPhone : studentPhone as String?,
+      driverId: identical(driverId, _unset) ? this.driverId : driverId as String?,
+      driverName: identical(driverName, _unset) ? this.driverName : driverName as String?,
+      driverPhone: identical(driverPhone, _unset) ? this.driverPhone : driverPhone as String?,
+      vehicleInfo: identical(vehicleInfo, _unset) ? this.vehicleInfo : vehicleInfo as String?,
+      scheduledTimeLabel: identical(scheduledTimeLabel, _unset)
+          ? this.scheduledTimeLabel
+          : scheduledTimeLabel as String?,
+      driverToPickupMeters: identical(driverToPickupMeters, _unset)
+          ? this.driverToPickupMeters
+          : driverToPickupMeters as double?,
+      pickupToDestinationMeters: identical(pickupToDestinationMeters, _unset)
+          ? this.pickupToDestinationMeters
+          : pickupToDestinationMeters as double?,
+      totalMeters: identical(totalMeters, _unset) ? this.totalMeters : totalMeters as double?,
+      routeBaseFareNaira: identical(routeBaseFareNaira, _unset)
+          ? this.routeBaseFareNaira
+          : routeBaseFareNaira as int?,
+      driverPickupSurchargeNaira: identical(driverPickupSurchargeNaira, _unset)
+          ? this.driverPickupSurchargeNaira
+          : driverPickupSurchargeNaira as int?,
+      fareNaira: identical(fareNaira, _unset) ? this.fareNaira : fareNaira as int?,
+      fareMessage: identical(fareMessage, _unset) ? this.fareMessage : fareMessage as String?,
+      fareCalculatedAtMs: identical(fareCalculatedAtMs, _unset)
+          ? this.fareCalculatedAtMs
+          : fareCalculatedAtMs as int?,
     );
   }
 
   Map<String, dynamic> toJson() => {
         'id': id,
+        'pickupId': pickupId,
         'pickupLat': pickupLat,
         'pickupLng': pickupLng,
+        'destinationId': destinationId,
         'destLat': destLat,
         'destLng': destLng,
         'pickupName': pickupName,
@@ -136,7 +173,10 @@ class RideRequest {
         'driverToPickupMeters': driverToPickupMeters,
         'pickupToDestinationMeters': pickupToDestinationMeters,
         'totalMeters': totalMeters,
+        'routeBaseFareNaira': routeBaseFareNaira,
+        'driverPickupSurchargeNaira': driverPickupSurchargeNaira,
         'fareNaira': fareNaira,
+        'fareMessage': fareMessage,
         'fareCalculatedAtMs': fareCalculatedAtMs,
       };
 
@@ -150,9 +190,11 @@ class RideRequest {
 
     final pickupLat = (json['pickupLat'] as num?)?.toDouble() ?? pickupLocation?.latitude ?? 0;
     final pickupLng = (json['pickupLng'] as num?)?.toDouble() ?? pickupLocation?.longitude ?? 0;
+    final pickupId = (json['pickupId'] as String?)?.trim();
     final pickupName = (json['pickupName'] ?? '').toString().trim();
     final pickupNameResolved = pickupName.isEmpty ? (pickupLocation?.name ?? 'Pickup') : pickupName;
 
+    final destinationId = (json['destinationId'] as String?)?.trim();
     final destLat = (json['destLat'] as num?)?.toDouble() ?? 0;
     final destLng = (json['destLng'] as num?)?.toDouble() ?? 0;
     final destinationName = (json['destinationName'] ?? '').toString().trim();
@@ -189,13 +231,18 @@ class RideRequest {
     final driverToPickupMeters = (json['driverToPickupMeters'] as num?)?.toDouble();
     final pickupToDestinationMeters = (json['pickupToDestinationMeters'] as num?)?.toDouble();
     final totalMeters = (json['totalMeters'] as num?)?.toDouble();
+    final routeBaseFareNaira = (json['routeBaseFareNaira'] as num?)?.toInt();
+    final driverPickupSurchargeNaira = (json['driverPickupSurchargeNaira'] as num?)?.toInt();
     final fareNaira = (json['fareNaira'] as num?)?.toInt();
+    final fareMessage = (json['fareMessage'] as String?)?.trim();
     final fareCalculatedAtMs = (json['fareCalculatedAtMs'] as num?)?.toInt();
 
     return RideRequest(
       id: (json['id'] ?? '').toString(),
+      pickupId: pickupId == null || pickupId.isEmpty ? null : pickupId,
       pickupLat: pickupLat,
       pickupLng: pickupLng,
+      destinationId: destinationId == null || destinationId.isEmpty ? null : destinationId,
       destLat: destLat,
       destLng: destLng,
       pickupName: pickupNameResolved,
@@ -214,7 +261,10 @@ class RideRequest {
       driverToPickupMeters: driverToPickupMeters,
       pickupToDestinationMeters: pickupToDestinationMeters,
       totalMeters: totalMeters,
+      routeBaseFareNaira: routeBaseFareNaira,
+      driverPickupSurchargeNaira: driverPickupSurchargeNaira,
       fareNaira: fareNaira,
+      fareMessage: fareMessage == null || fareMessage.isEmpty ? null : fareMessage,
       fareCalculatedAtMs: fareCalculatedAtMs,
     );
   }

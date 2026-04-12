@@ -50,9 +50,11 @@ function toBool(value, defaultValue) {
 function rideToDb(ride) {
   return {
     id: ride.id,
+    pickup_id: ride.pickupId ?? null,
     pickup_name: ride.pickupName,
     pickup_lat: ride.pickupLat,
     pickup_lng: ride.pickupLng,
+    destination_id: ride.destinationId ?? null,
     dest_lat: ride.destLat,
     dest_lng: ride.destLng,
     destination_name: ride.destinationName,
@@ -68,7 +70,10 @@ function rideToDb(ride) {
     driver_to_pickup_meters: ride.driverToPickupMeters ?? null,
     pickup_to_destination_meters: ride.pickupToDestinationMeters ?? null,
     total_meters: ride.totalMeters ?? null,
+    route_base_fare_naira: ride.routeBaseFareNaira ?? null,
+    driver_pickup_surcharge_naira: ride.driverPickupSurchargeNaira ?? null,
     fare_naira: ride.fareNaira ?? null,
+    fare_message: ride.fareMessage ?? null,
     fare_calculated_at: ride.fareCalculatedAt ?? null,
     completed_at: ride.completedAt ?? null,
     cancelled_at: ride.cancelledAt ?? null,
@@ -81,9 +86,11 @@ function rideFromDb(row) {
   if (!row) return null;
   return {
     id: row.id,
+    pickupId: row.pickup_id ?? null,
     pickupName: row.pickup_name,
     pickupLat: row.pickup_lat,
     pickupLng: row.pickup_lng,
+    destinationId: row.destination_id ?? null,
     destLat: row.dest_lat,
     destLng: row.dest_lng,
     destinationName: row.destination_name,
@@ -99,7 +106,10 @@ function rideFromDb(row) {
     driverToPickupMeters: row.driver_to_pickup_meters ?? null,
     pickupToDestinationMeters: row.pickup_to_destination_meters ?? null,
     totalMeters: row.total_meters ?? null,
+    routeBaseFareNaira: row.route_base_fare_naira ?? null,
+    driverPickupSurchargeNaira: row.driver_pickup_surcharge_naira ?? null,
     fareNaira: row.fare_naira ?? null,
+    fareMessage: row.fare_message ?? null,
     fareCalculatedAt: row.fare_calculated_at ?? null,
     completedAt: row.completed_at ?? null,
     cancelledAt: row.cancelled_at ?? null,
@@ -166,6 +176,17 @@ function rideNotificationToDb(item) {
     driver_id: item.driverId,
     last_notified_step: item.lastNotifiedStep,
     last_notified_at: item.lastNotifiedAt,
+  };
+}
+
+function routeFareFromDb(row) {
+  if (!row) return null;
+  return {
+    pickupId: row.pickup_id,
+    destinationId: row.destination_id,
+    baseFareNaira: row.base_fare_naira,
+    active: row.active === true,
+    updatedAt: row.updated_at,
   };
 }
 
@@ -342,9 +363,10 @@ async function createSupabaseStores({ supabaseUrl, serviceKey, logger } = {}) {
     async setFareDetails({
       rideId,
       driverToPickupMeters,
-      pickupToDestinationMeters,
-      totalMeters,
+      routeBaseFareNaira,
+      driverPickupSurchargeNaira,
       fareNaira,
+      fareMessage,
       fareCalculatedAt,
     }) {
       const now = Date.now();
@@ -352,9 +374,12 @@ async function createSupabaseStores({ supabaseUrl, serviceKey, logger } = {}) {
         .from("rides")
         .update({
           driver_to_pickup_meters: driverToPickupMeters ?? null,
-          pickup_to_destination_meters: pickupToDestinationMeters ?? null,
-          total_meters: totalMeters ?? null,
+          pickup_to_destination_meters: null,
+          total_meters: null,
+          route_base_fare_naira: routeBaseFareNaira ?? null,
+          driver_pickup_surcharge_naira: driverPickupSurchargeNaira ?? null,
           fare_naira: fareNaira ?? null,
+          fare_message: fareMessage ?? null,
           fare_calculated_at: fareCalculatedAt ?? null,
           updated_at: now,
         })
@@ -374,7 +399,10 @@ async function createSupabaseStores({ supabaseUrl, serviceKey, logger } = {}) {
           driver_to_pickup_meters: null,
           pickup_to_destination_meters: null,
           total_meters: null,
+          route_base_fare_naira: null,
+          driver_pickup_surcharge_naira: null,
           fare_naira: null,
+          fare_message: null,
           fare_calculated_at: null,
           updated_at: updatedAt,
         })
@@ -525,6 +553,48 @@ async function createSupabaseStores({ supabaseUrl, serviceKey, logger } = {}) {
         .upsert(payload, { onConflict: "ride_id,driver_id" });
       if (error) throw error;
       return true;
+    },
+  };
+
+  const routeFares = {
+    async getRouteFare({ pickupId, destinationId }) {
+      const safePickupId = asNonEmptyString(pickupId);
+      const safeDestinationId = asNonEmptyString(destinationId);
+      if (!safePickupId || !safeDestinationId) return null;
+
+      const { data, error } = await supabase
+        .from("route_fares")
+        .select("pickup_id,destination_id,base_fare_naira,active,updated_at")
+        .eq("pickup_id", safePickupId)
+        .eq("destination_id", safeDestinationId)
+        .eq("active", true)
+        .maybeSingle();
+      if (error) throw error;
+      return routeFareFromDb(data);
+    },
+    async upsertRouteFare({ pickupId, destinationId, baseFareNaira, active = true, updatedAt }) {
+      const safePickupId = asNonEmptyString(pickupId);
+      const safeDestinationId = asNonEmptyString(destinationId);
+      if (!safePickupId || !safeDestinationId) {
+        throw new Error("pickupId and destinationId are required for route fare upsert.");
+      }
+
+      const { error } = await supabase
+        .from("route_fares")
+        .upsert(
+          [
+            {
+              pickup_id: safePickupId,
+              destination_id: safeDestinationId,
+              base_fare_naira: baseFareNaira,
+              active: active === true,
+              updated_at: updatedAt,
+            },
+          ],
+          { onConflict: "pickup_id,destination_id" }
+        );
+      if (error) throw error;
+      return this.getRouteFare({ pickupId: safePickupId, destinationId: safeDestinationId });
     },
   };
 
@@ -718,6 +788,7 @@ async function createSupabaseStores({ supabaseUrl, serviceKey, logger } = {}) {
     entitlements,
     subscriptions,
     billingEvents,
+    routeFares,
     driverLocations,
     rideNotifications,
     // Keeping signature consistent with sqliteStores.

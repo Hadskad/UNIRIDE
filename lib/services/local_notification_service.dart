@@ -5,8 +5,9 @@ import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 
-const String kRideRequestsChannelId = 'ride_requests';
+const String kRideRequestsChannelId = 'ride_requests_v2';
 const String kRideUpdatesChannelId = 'ride_updates';
+const String kRideRequestAlertSoundResourceName = 'ride_request_alert';
 
 @immutable
 class NotificationRoutePayload {
@@ -65,6 +66,9 @@ class LocalNotificationService {
         description: 'Urgent ride requests for nearby drivers.',
         importance: Importance.high,
         playSound: true,
+        sound: const RawResourceAndroidNotificationSound(
+          kRideRequestAlertSoundResourceName,
+        ),
         enableVibration: true,
         vibrationPattern: _rideRequestVibrationPattern,
         audioAttributesUsage: AudioAttributesUsage.notification,
@@ -155,6 +159,9 @@ class LocalNotificationService {
         importance: Importance.high,
         priority: Priority.high,
         playSound: true,
+        sound: const RawResourceAndroidNotificationSound(
+          kRideRequestAlertSoundResourceName,
+        ),
         enableVibration: true,
         vibrationPattern: _rideRequestVibrationPattern,
         visibility: NotificationVisibility.public,

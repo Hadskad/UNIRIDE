@@ -12,6 +12,7 @@ import '../../features/subscription/subscription_management_screen.dart';
 import '../../services/account_service.dart';
 import '../../services/fcm_service.dart';
 import '../../services/firebase_services.dart';
+import '../../services/notification_settings_service.dart';
 import '../../state/app_controller.dart';
 
 class SettingsScreen extends StatefulWidget {
@@ -37,6 +38,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     final authService = context.watch<AuthService?>();
     final accountService = context.watch<AccountService>();
     final fcm = context.read<FcmService?>();
+    final notificationSettings = context.read<NotificationSettingsService>();
 
     final firebaseUser = firebase?.auth.currentUser;
     final profile = controller.profile;
@@ -101,6 +103,15 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 _RoleVehicleCard(
                   roleLabel: 'Role: Rider',
                   plateNumber: profile?.plateNumber,
+                ),
+                const SizedBox(height: 18),
+                _SectionTitle('RIDE ALERTS'),
+                const SizedBox(height: 10),
+                _SettingsTile(
+                  icon: Icons.notifications_paused_outlined,
+                  title: 'Driver Alert Setup',
+                  trailing: const Icon(Icons.chevron_right),
+                  onTap: _busy ? null : () => _openDriverAlertSetup(notificationSettings),
                 ),
                 const SizedBox(height: 18),
               ],
@@ -457,6 +468,94 @@ class _SettingsScreenState extends State<SettingsScreen> {
         const SnackBar(content: Text('Could not copy. Please try again.')),
       );
     }
+  }
+
+  Future<void> _openDriverAlertSetup(
+    NotificationSettingsService notificationSettings,
+  ) async {
+    await showDialog<void>(
+      context: context,
+      builder: (dialogContext) {
+        return AlertDialog(
+          title: const Text('Driver ride alerts'),
+          content: SizedBox(
+            width: 420,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'UniRide now uses a dedicated Ride requests alert channel with a stronger sound. To make it harder to miss ride requests on Android, enable sound, Pop on screen, and lock-screen visibility for that channel.',
+                  style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                        fontWeight: FontWeight.w700,
+                      ),
+                ),
+                const SizedBox(height: 12),
+                Text(
+                  'Unlocked phone: Android can show a heads-up popup.',
+                  style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                        color: Colors.black.withValues(alpha: 0.72),
+                        fontWeight: FontWeight.w600,
+                      ),
+                ),
+                const SizedBox(height: 6),
+                Text(
+                  'Screen off or locked: Android should still sound and show on the lock screen, but normal notifications do not guarantee waking the screen on every device.',
+                  style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                        color: Colors.black.withValues(alpha: 0.72),
+                        fontWeight: FontWeight.w600,
+                      ),
+                ),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () {
+                Navigator.of(dialogContext).pop();
+                unawaited(_openRideAlertChannelSettings(notificationSettings));
+              },
+              child: const Text('Ride alert settings'),
+            ),
+            TextButton(
+              onPressed: () {
+                Navigator.of(dialogContext).pop();
+                unawaited(_openAppNotificationSettings(notificationSettings));
+              },
+              child: const Text('App notifications'),
+            ),
+            TextButton(
+              onPressed: () => Navigator.of(dialogContext).pop(),
+              child: const Text('Close'),
+            ),
+          ],
+        );
+      },
+    );
+  }
+
+  Future<void> _openRideAlertChannelSettings(
+    NotificationSettingsService notificationSettings,
+  ) async {
+    final ok = await notificationSettings.openDriverRideAlertSettings();
+    if (!mounted || ok) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(
+        content: Text('Could not open Ride requests settings on this device.'),
+      ),
+    );
+  }
+
+  Future<void> _openAppNotificationSettings(
+    NotificationSettingsService notificationSettings,
+  ) async {
+    final ok = await notificationSettings.openAppNotificationSettings();
+    if (!mounted || ok) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(
+        content: Text('Could not open app notification settings.'),
+      ),
+    );
   }
 
   String _diagnosticSummary(FcmDiagnostics diagnostics) {

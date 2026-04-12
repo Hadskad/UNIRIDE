@@ -25,7 +25,9 @@ export type BillingStatus = {
 export type RideStatusSnapshot = {
   rideId?: string;
   id?: string;
+  pickupId?: string | null;
   pickupName?: string | null;
+  destinationId?: string | null;
   destinationName?: string | null;
   status: string;
   studentName?: string | null;
@@ -38,7 +40,10 @@ export type RideStatusSnapshot = {
   driverToPickupMeters?: number | null;
   pickupToDestinationMeters?: number | null;
   totalMeters?: number | null;
+  routeBaseFareNaira?: number | null;
+  driverPickupSurchargeNaira?: number | null;
   fareNaira?: number | null;
+  fareMessage?: string | null;
   fareCalculatedAt?: number | null;
 };
 
@@ -62,9 +67,11 @@ export type PickupPoint = {
 
 export type CreateRideRequestInput = {
   id?: string;
+  pickupId?: string;
   pickupLat: number;
   pickupLng: number;
   pickupName: string;
+  destinationId?: string;
   destLat: number;
   destLng: number;
   destinationName: string;

@@ -25,10 +25,14 @@ function createRideHandlers(stores) {
     }),
     acceptRide: rideController.acceptRide({
       rides: stores.rides,
+      routeFares: stores.routeFares,
       driverLocations: stores.driverLocations,
       logger,
       notificationService,
       fcmTokens: stores.fcmTokens,
+    }),
+    getRideStatus: rideController.getRideStatus({
+      rides: stores.rides,
     }),
   };
 }
@@ -36,9 +40,11 @@ function createRideHandlers(stores) {
 function buildRideBody(overrides = {}) {
   return {
     id: "ride_001",
+    pickupId: "female_hostel",
     pickupLat: 11.85,
     pickupLng: 13.16,
     pickupName: "Female Hostel",
+    destinationId: "library",
     destLat: 11.86,
     destLng: 13.17,
     destinationName: "Library",
@@ -111,6 +117,12 @@ test("acceptRide yields exactly one winner when two drivers race for the same ri
   const ctx = createTempSqliteStores();
   try {
     const handlers = createRideHandlers(ctx.stores);
+    await ctx.stores.routeFares.upsertRouteFare({
+      pickupId: "female_hostel",
+      destinationId: "library",
+      baseFareNaira: 1800,
+      updatedAt: Date.now(),
+    });
 
     const created = await invokeHandler(handlers.createRideRequest, {
       body: buildRideBody({ id: "ride_race" }),
@@ -156,6 +168,119 @@ test("acceptRide yields exactly one winner when two drivers race for the same ri
     assert.ok(stored);
     assert.equal(stored.status, "accepted");
     assert.ok(stored.driverId === "driver_a" || stored.driverId === "driver_b");
+  } finally {
+    ctx.cleanup();
+  }
+});
+
+test("acceptRide calculates fare from stored route fare plus driver pickup surcharge", async () => {
+  const ctx = createTempSqliteStores();
+  try {
+    const handlers = createRideHandlers(ctx.stores);
+    await ctx.stores.routeFares.upsertRouteFare({
+      pickupId: "female_hostel",
+      destinationId: "library",
+      baseFareNaira: 1800,
+      updatedAt: Date.now(),
+    });
+
+    const created = await invokeHandler(handlers.createRideRequest, {
+      body: buildRideBody({ id: "ride_priced" }),
+      user: { uid: "student_1" },
+    });
+    assert.equal(created.statusCode, 201);
+
+    const accepted = await invokeHandler(handlers.acceptRide, {
+      body: {
+        rideId: "ride_priced",
+        driverId: "driver_1",
+        driverName: "Driver One",
+        driverPhone: "+2348011111111",
+        vehicleInfo: "ABC-123",
+        driverLat: 11.851,
+        driverLng: 13.161,
+      },
+      user: { uid: "driver_1" },
+    });
+
+    assert.equal(accepted.statusCode, 200);
+    assert.equal(accepted.body?.routeBaseFareNaira, 1800);
+    assert.equal(accepted.body?.driverPickupSurchargeNaira, 0);
+    assert.equal(accepted.body?.fareNaira, 1800);
+    assert.equal(accepted.body?.fareMessage, null);
+  } finally {
+    ctx.cleanup();
+  }
+});
+
+test("acceptRide falls back to manual pricing when route fare is missing", async () => {
+  const ctx = createTempSqliteStores();
+  try {
+    const handlers = createRideHandlers(ctx.stores);
+    const created = await invokeHandler(handlers.createRideRequest, {
+      body: buildRideBody({ id: "ride_manual_price" }),
+      user: { uid: "student_1" },
+    });
+    assert.equal(created.statusCode, 201);
+
+    const accepted = await invokeHandler(handlers.acceptRide, {
+      body: {
+        rideId: "ride_manual_price",
+        driverId: "driver_1",
+        driverName: "Driver One",
+        driverPhone: "+2348011111111",
+        vehicleInfo: "ABC-123",
+        driverLat: 11.90,
+        driverLng: 13.20,
+      },
+      user: { uid: "driver_1" },
+    });
+
+    assert.equal(accepted.statusCode, 200);
+    assert.equal(accepted.body?.fareNaira, null);
+    assert.equal(accepted.body?.fareMessage, "Please call driver for pricing");
+  } finally {
+    ctx.cleanup();
+  }
+});
+
+test("getRideStatus hides fare while waiting and reveals manual pricing after acceptance", async () => {
+  const ctx = createTempSqliteStores();
+  try {
+    const handlers = createRideHandlers(ctx.stores);
+    const created = await invokeHandler(handlers.createRideRequest, {
+      body: buildRideBody({ id: "ride_visibility" }),
+      user: { uid: "student_1" },
+    });
+    assert.equal(created.statusCode, 201);
+
+    const waiting = await invokeHandler(handlers.getRideStatus, {
+      params: { rideId: "ride_visibility" },
+      user: { uid: "student_1" },
+    });
+    assert.equal(waiting.statusCode, 200);
+    assert.equal(waiting.body?.fareNaira, null);
+    assert.equal(waiting.body?.fareMessage, null);
+
+    const accepted = await invokeHandler(handlers.acceptRide, {
+      body: {
+        rideId: "ride_visibility",
+        driverId: "driver_1",
+        driverName: "Driver One",
+        driverPhone: "+2348011111111",
+        vehicleInfo: "ABC-123",
+      },
+      user: { uid: "driver_1" },
+    });
+    assert.equal(accepted.statusCode, 200);
+
+    const afterAcceptance = await invokeHandler(handlers.getRideStatus, {
+      params: { rideId: "ride_visibility" },
+      user: { uid: "student_1" },
+    });
+    assert.equal(afterAcceptance.statusCode, 200);
+    assert.equal(afterAcceptance.body?.fareNaira, null);
+    assert.equal(afterAcceptance.body?.fareMessage, "Please call driver for pricing");
   } finally {
     ctx.cleanup();
   }

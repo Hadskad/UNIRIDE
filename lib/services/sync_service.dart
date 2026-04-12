@@ -64,8 +64,10 @@ class SyncService extends ChangeNotifier {
 
     final next = RideRequest(
       id: rideId,
+      pickupId: snapshot.pickupId ?? existing?.pickupId,
       pickupLat: snapshot.pickupLat ?? existing?.pickupLat ?? 0,
       pickupLng: snapshot.pickupLng ?? existing?.pickupLng ?? 0,
+      destinationId: snapshot.destinationId ?? existing?.destinationId,
       destLat: snapshot.destLat ?? existing?.destLat ?? 0,
       destLng: snapshot.destLng ?? existing?.destLng ?? 0,
       pickupName: snapshot.pickupName ?? existing?.pickupName ?? 'Pickup',
@@ -85,7 +87,11 @@ class SyncService extends ChangeNotifier {
       pickupToDestinationMeters:
           snapshot.pickupToDestinationMeters ?? existing?.pickupToDestinationMeters,
       totalMeters: snapshot.totalMeters ?? existing?.totalMeters,
+      routeBaseFareNaira: snapshot.routeBaseFareNaira ?? existing?.routeBaseFareNaira,
+      driverPickupSurchargeNaira:
+          snapshot.driverPickupSurchargeNaira ?? existing?.driverPickupSurchargeNaira,
       fareNaira: snapshot.fareNaira ?? existing?.fareNaira,
+      fareMessage: snapshot.fareMessage ?? existing?.fareMessage,
       fareCalculatedAtMs: snapshot.fareCalculatedAt ?? existing?.fareCalculatedAtMs,
     );
 
@@ -108,8 +114,10 @@ class SyncService extends ChangeNotifier {
     final trimmedPhone = studentPhone?.trim();
     final request = RideRequest(
       id: now.microsecondsSinceEpoch.toString(),
+      pickupId: pickup.id,
       pickupLat: pickup.latitude,
       pickupLng: pickup.longitude,
+      destinationId: destination.id,
       destLat: destination.latitude,
       destLng: destination.longitude,
       pickupName: pickup.name,
@@ -291,7 +299,13 @@ class SyncService extends ChangeNotifier {
     final nextPickupToDestinationMeters =
         revertedToWaiting ? null : (snapshot.pickupToDestinationMeters ?? current.pickupToDestinationMeters);
     final nextTotalMeters = revertedToWaiting ? null : (snapshot.totalMeters ?? current.totalMeters);
+    final nextRouteBaseFareNaira =
+        revertedToWaiting ? null : (snapshot.routeBaseFareNaira ?? current.routeBaseFareNaira);
+    final nextDriverPickupSurchargeNaira = revertedToWaiting
+        ? null
+        : (snapshot.driverPickupSurchargeNaira ?? current.driverPickupSurchargeNaira);
     final nextFareNaira = revertedToWaiting ? null : (snapshot.fareNaira ?? current.fareNaira);
+    final nextFareMessage = revertedToWaiting ? null : (snapshot.fareMessage ?? current.fareMessage);
     final nextFareCalculatedAtMs =
         revertedToWaiting ? null : (snapshot.fareCalculatedAt ?? current.fareCalculatedAtMs);
 
@@ -307,7 +321,10 @@ class SyncService extends ChangeNotifier {
         current.driverToPickupMeters == nextDriverToPickupMeters &&
         current.pickupToDestinationMeters == nextPickupToDestinationMeters &&
         current.totalMeters == nextTotalMeters &&
+        current.routeBaseFareNaira == nextRouteBaseFareNaira &&
+        current.driverPickupSurchargeNaira == nextDriverPickupSurchargeNaira &&
         current.fareNaira == nextFareNaira &&
+        current.fareMessage == nextFareMessage &&
         current.fareCalculatedAtMs == nextFareCalculatedAtMs;
 
     if (unchanged) return current;
@@ -325,7 +342,10 @@ class SyncService extends ChangeNotifier {
       driverToPickupMeters: nextDriverToPickupMeters,
       pickupToDestinationMeters: nextPickupToDestinationMeters,
       totalMeters: nextTotalMeters,
+      routeBaseFareNaira: nextRouteBaseFareNaira,
+      driverPickupSurchargeNaira: nextDriverPickupSurchargeNaira,
       fareNaira: nextFareNaira,
+      fareMessage: nextFareMessage,
       fareCalculatedAtMs: nextFareCalculatedAtMs,
     );
   }
@@ -370,15 +390,17 @@ class _RideRequestsDb {
     if (_db != null) return;
     final dbRoot = await getDatabasesPath();
     final dbPath = p.join(dbRoot, 'uniride.db');
-    _db = await openDatabase(
+      _db = await openDatabase(
       dbPath,
-      version: 5,
+      version: 6,
       onCreate: (db, _) async {
         await db.execute('''
           CREATE TABLE ride_requests (
             id TEXT PRIMARY KEY,
+            pickupId TEXT,
             pickupLat REAL NOT NULL,
             pickupLng REAL NOT NULL,
+            destinationId TEXT,
             destLat REAL NOT NULL,
             destLng REAL NOT NULL,
             pickupName TEXT NOT NULL,
@@ -397,7 +419,10 @@ class _RideRequestsDb {
             driverToPickupMeters REAL,
             pickupToDestinationMeters REAL,
             totalMeters REAL,
+            routeBaseFareNaira INTEGER,
+            driverPickupSurchargeNaira INTEGER,
             fareNaira INTEGER,
+            fareMessage TEXT,
             fareCalculatedAtMs INTEGER
           )
         ''');
@@ -423,6 +448,13 @@ class _RideRequestsDb {
         }
         if (oldVersion < 5) {
           await db.execute('ALTER TABLE ride_requests ADD COLUMN scheduledTimeLabel TEXT');
+        }
+        if (oldVersion < 6) {
+          await db.execute('ALTER TABLE ride_requests ADD COLUMN pickupId TEXT');
+          await db.execute('ALTER TABLE ride_requests ADD COLUMN destinationId TEXT');
+          await db.execute('ALTER TABLE ride_requests ADD COLUMN routeBaseFareNaira INTEGER');
+          await db.execute('ALTER TABLE ride_requests ADD COLUMN driverPickupSurchargeNaira INTEGER');
+          await db.execute('ALTER TABLE ride_requests ADD COLUMN fareMessage TEXT');
         }
       },
     );
@@ -508,8 +540,10 @@ class _RideRequestsDb {
 
   Map<String, Object?> _toRow(RideRequest r) => {
         'id': r.id,
+        'pickupId': r.pickupId,
         'pickupLat': r.pickupLat,
         'pickupLng': r.pickupLng,
+        'destinationId': r.destinationId,
         'destLat': r.destLat,
         'destLng': r.destLng,
         'pickupName': r.pickupName,
@@ -528,15 +562,20 @@ class _RideRequestsDb {
         'driverToPickupMeters': r.driverToPickupMeters,
         'pickupToDestinationMeters': r.pickupToDestinationMeters,
         'totalMeters': r.totalMeters,
+        'routeBaseFareNaira': r.routeBaseFareNaira,
+        'driverPickupSurchargeNaira': r.driverPickupSurchargeNaira,
         'fareNaira': r.fareNaira,
+        'fareMessage': r.fareMessage,
         'fareCalculatedAtMs': r.fareCalculatedAtMs,
       };
 
   RideRequest _fromRow(Map<String, Object?> row) {
     return RideRequest(
       id: (row['id'] ?? '').toString(),
+      pickupId: (row['pickupId'] as String?)?.trim(),
       pickupLat: (row['pickupLat'] as num?)?.toDouble() ?? 0,
       pickupLng: (row['pickupLng'] as num?)?.toDouble() ?? 0,
+      destinationId: (row['destinationId'] as String?)?.trim(),
       destLat: (row['destLat'] as num?)?.toDouble() ?? 0,
       destLng: (row['destLng'] as num?)?.toDouble() ?? 0,
       pickupName: (row['pickupName'] ?? '').toString(),
@@ -555,7 +594,10 @@ class _RideRequestsDb {
       driverToPickupMeters: (row['driverToPickupMeters'] as num?)?.toDouble(),
       pickupToDestinationMeters: (row['pickupToDestinationMeters'] as num?)?.toDouble(),
       totalMeters: (row['totalMeters'] as num?)?.toDouble(),
+      routeBaseFareNaira: (row['routeBaseFareNaira'] as num?)?.toInt(),
+      driverPickupSurchargeNaira: (row['driverPickupSurchargeNaira'] as num?)?.toInt(),
       fareNaira: (row['fareNaira'] as num?)?.toInt(),
+      fareMessage: (row['fareMessage'] as String?)?.trim(),
       fareCalculatedAtMs: (row['fareCalculatedAtMs'] as num?)?.toInt(),
     );
   }

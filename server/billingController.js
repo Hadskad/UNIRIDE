@@ -3,6 +3,8 @@ const crypto = require("crypto");
 const { asNonEmptyString, asNumber } = require("./flutterwaveClient");
 
 function asPositiveInt(value, fallback = null) {
+  if (value == null) return fallback;
+  if (typeof value === "string" && value.trim().length === 0) return fallback;
   const parsed = asNumber(value);
   if (parsed == null) return fallback;
   if (!Number.isFinite(parsed) || parsed < 0) return fallback;
@@ -140,6 +142,8 @@ function addOneMonth(epochMs) {
   next.setUTCMonth(next.getUTCMonth() + 1);
   return next.getTime();
 }
+
+const INITIAL_PENDING_GRACE_PERIOD_MS = 15 * 60 * 1000;
 
 function isSuccessfulTransactionStatus(status) {
   const normalized = asNonEmptyString(status)?.toLowerCase() ?? "";
@@ -408,14 +412,25 @@ async function syncSubscriptionState({ subscriptions, entitlements, flutterwave,
   const providerStatus = providerSubscription?.status;
   const localStatus = asNonEmptyString(existing.status)?.toLowerCase() ?? "inactive";
   const verifiedStatus = asNonEmptyString(verifiedTransaction?.status)?.toLowerCase() ?? null;
+  const isRetryablePendingCheckout =
+    localStatus === "pending" &&
+    providerSubscription == null &&
+    !subscriptionProvidesAccess(existing) &&
+    asPositiveInt(existing.flutterwaveSubscriptionId) == null;
+  const pendingUpdatedAt = asPositiveInt(existing.updatedAt) ?? asPositiveInt(existing.createdAt) ?? Date.now();
+  const isInitialPendingStale =
+    isRetryablePendingCheckout &&
+    Date.now() - pendingUpdatedAt >= INITIAL_PENDING_GRACE_PERIOD_MS;
   const nextStatus =
     providerStatus === "cancelled" || providerStatus === "deactivated"
       ? "cancelled"
       : providerStatus === "active" || isSuccessfulTransactionStatus(verifiedStatus)
         ? "active"
-        : isFailedTransactionStatus(verifiedStatus)
+        : isFailedTransactionStatus(verifiedStatus) && isRetryablePendingCheckout
+          ? "inactive"
+          : isFailedTransactionStatus(verifiedStatus)
           ? "past_due"
-        : localStatus;
+          : localStatus;
 
   if (nextStatus === "active") {
     const updated = await subscriptions.markActive({
@@ -459,6 +474,22 @@ async function syncSubscriptionState({ subscriptions, entitlements, flutterwave,
     );
   }
 
+  if (nextStatus === "inactive") {
+    const updated = await subscriptions.markInactive({
+      userId: existing.userId,
+      updatedAt: Date.now(),
+    });
+    return toBillingStatus(updated, config.amountNaira);
+  }
+
+  if (nextStatus === "past_due") {
+    const updated = await subscriptions.markPastDue({
+      userId: existing.userId,
+      updatedAt: Date.now(),
+    });
+    return toBillingStatus(updated, config.amountNaira);
+  }
+
   if (
     localStatus === "pending" &&
     providerSubscription == null &&
@@ -476,15 +507,14 @@ async function syncSubscriptionState({ subscriptions, entitlements, flutterwave,
     providerSubscription == null &&
     isPendingTransactionStatus(verifiedStatus)
   ) {
+    if (isInitialPendingStale) {
+      const updated = await subscriptions.markInactive({
+        userId: existing.userId,
+        updatedAt: Date.now(),
+      });
+      return toBillingStatus(updated, config.amountNaira);
+    }
     return toBillingStatus(existing, config.amountNaira);
-  }
-
-  if (localStatus === "past_due") {
-    const updated = await subscriptions.markPastDue({
-      userId: existing.userId,
-      updatedAt: Date.now(),
-    });
-    return toBillingStatus(updated, config.amountNaira);
   }
 
   return toBillingStatus(existing, config.amountNaira);
@@ -757,11 +787,20 @@ function handleFlutterwaveWebhook({ subscriptions, billingEvents, entitlements, 
         });
 
         if (subscription) {
-          await subscriptions.markPastDue({
-            userId: subscription.userId,
-            updatedAt: now,
-          });
-          logger?.info?.({ event: "billing_subscription_past_due", userId: subscription.userId });
+          const localStatus = asNonEmptyString(subscription.status)?.toLowerCase() ?? "inactive";
+          if (localStatus === "pending" && !subscriptionProvidesAccess(subscription, now)) {
+            await subscriptions.markInactive({
+              userId: subscription.userId,
+              updatedAt: now,
+            });
+            logger?.info?.({ event: "billing_subscription_reset_after_failed_checkout", userId: subscription.userId });
+          } else {
+            await subscriptions.markPastDue({
+              userId: subscription.userId,
+              updatedAt: now,
+            });
+            logger?.info?.({ event: "billing_subscription_past_due", userId: subscription.userId });
+          }
         }
       }
     } catch (e) {

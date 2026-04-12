@@ -73,9 +73,10 @@ class RideActionService {
             studentName: studentName == null || studentName.isEmpty ? null : studentName,
             studentPhone: studentPhone == null || studentPhone.isEmpty ? null : studentPhone,
             driverToPickupMeters: asDouble(decoded['driverToPickupMeters']),
-            pickupToDestinationMeters: asDouble(decoded['pickupToDestinationMeters']),
-            totalMeters: asDouble(decoded['totalMeters']),
+            routeBaseFareNaira: asInt(decoded['routeBaseFareNaira']),
+            driverPickupSurchargeNaira: asInt(decoded['driverPickupSurchargeNaira']),
             fareNaira: asInt(decoded['fareNaira']),
+            fareMessage: (decoded['fareMessage'] as String?)?.trim(),
             fareCalculatedAt: asInt(decoded['fareCalculatedAt']),
           );
         }
@@ -148,9 +149,10 @@ class AcceptRideResult {
     this.studentName,
     this.studentPhone,
     this.driverToPickupMeters,
-    this.pickupToDestinationMeters,
-    this.totalMeters,
+    this.routeBaseFareNaira,
+    this.driverPickupSurchargeNaira,
     this.fareNaira,
+    this.fareMessage,
     this.fareCalculatedAt,
   });
 
@@ -158,8 +160,9 @@ class AcceptRideResult {
   final String? studentName;
   final String? studentPhone;
   final double? driverToPickupMeters;
-  final double? pickupToDestinationMeters;
-  final double? totalMeters;
+  final int? routeBaseFareNaira;
+  final int? driverPickupSurchargeNaira;
   final int? fareNaira;
+  final String? fareMessage;
   final int? fareCalculatedAt;
 }

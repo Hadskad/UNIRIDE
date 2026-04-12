@@ -4,9 +4,11 @@
 
 create table if not exists public.rides (
   id text primary key,
+  pickup_id text,
   pickup_name text not null,
   pickup_lat double precision not null,
   pickup_lng double precision not null,
+  destination_id text,
   dest_lat double precision not null,
   dest_lng double precision not null,
   destination_name text not null,
@@ -29,7 +31,10 @@ create table if not exists public.rides (
   driver_to_pickup_meters double precision,
   pickup_to_destination_meters double precision,
   total_meters double precision,
+  route_base_fare_naira bigint,
+  driver_pickup_surcharge_naira bigint,
   fare_naira bigint,
+  fare_message text,
   fare_calculated_at bigint,
   completed_at bigint,
   cancelled_at bigint,
@@ -54,6 +59,17 @@ create table if not exists public.pickup_points (
 );
 
 create index if not exists pickup_points_created_at_idx on public.pickup_points(created_at desc);
+
+create table if not exists public.route_fares (
+  pickup_id text not null,
+  destination_id text not null,
+  base_fare_naira bigint not null,
+  active boolean not null default true,
+  updated_at bigint not null,
+  primary key (pickup_id, destination_id)
+);
+
+create index if not exists route_fares_active_idx on public.route_fares(active);
 
 create table if not exists public.user_fcm_tokens (
   uid text not null,

@@ -223,7 +223,7 @@ Use your existing mobile flows to validate:
 - New request notifications expand using the same backend-configured radius schedule as `/available-rides`
 - Drivers who come online later within the current eligible radius receive catch-up notifications
 - Driver accepts (`POST /accept-ride`) -> student receives acceptance (FCM)
-- Student status refresh (`GET /ride-status/:rideId`) -> shows driver info + fare (after acceptance)
+- Student status refresh (`GET /ride-status/:rideId`) -> shows driver info + accepted-ride pricing details (route fare + pickup surcharge, or manual pricing message)
 - Blocked student opens paywall, enters billing email, and receives a Flutterwave checkout URL
 - Successful Flutterwave webhook activates `subscriptions.status='active'`
 - Active subscriber can request rides again even after crossing the free completed-ride limit

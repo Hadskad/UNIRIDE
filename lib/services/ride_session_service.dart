@@ -51,9 +51,10 @@ class RideSessionService extends ChangeNotifier {
     String? studentPhone,
     String? scheduledTimeLabel,
     int? fareNaira,
-    double? totalMeters,
     double? driverToPickupMeters,
-    double? pickupToDestinationMeters,
+    int? routeBaseFareNaira,
+    int? driverPickupSurchargeNaira,
+    String? fareMessage,
   }) {
     return _save(
       RideSession(
@@ -67,9 +68,10 @@ class RideSessionService extends ChangeNotifier {
           studentPhone: _normalize(studentPhone),
           scheduledTimeLabel: _normalize(scheduledTimeLabel) ?? offer.scheduledTimeLabel,
           fareNaira: fareNaira,
-          totalMeters: totalMeters,
           driverToPickupMeters: driverToPickupMeters,
-          pickupToDestinationMeters: pickupToDestinationMeters,
+          routeBaseFareNaira: routeBaseFareNaira,
+          driverPickupSurchargeNaira: driverPickupSurchargeNaira,
+          fareMessage: _normalize(fareMessage),
         ),
       ),
     );

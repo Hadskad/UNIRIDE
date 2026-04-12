@@ -339,9 +339,10 @@ class _DriverRequestsListState extends State<DriverRequestsList> {
           studentPhone: result.studentPhone,
           scheduledTimeLabel: offer.scheduledTimeLabel,
           fareNaira: result.fareNaira,
-          totalMeters: result.totalMeters,
           driverToPickupMeters: result.driverToPickupMeters,
-          pickupToDestinationMeters: result.pickupToDestinationMeters,
+          routeBaseFareNaira: result.routeBaseFareNaira,
+          driverPickupSurchargeNaira: result.driverPickupSurchargeNaira,
+          fareMessage: result.fareMessage,
         );
 
     await navigator.push(
@@ -352,9 +353,10 @@ class _DriverRequestsListState extends State<DriverRequestsList> {
           studentPhone: result.studentPhone,
           scheduledTimeLabel: offer.scheduledTimeLabel,
           fareNaira: result.fareNaira,
-          totalMeters: result.totalMeters,
           driverToPickupMeters: result.driverToPickupMeters,
-          pickupToDestinationMeters: result.pickupToDestinationMeters,
+          routeBaseFareNaira: result.routeBaseFareNaira,
+          driverPickupSurchargeNaira: result.driverPickupSurchargeNaira,
+          fareMessage: result.fareMessage,
         ),
       ),
     );

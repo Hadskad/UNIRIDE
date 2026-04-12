@@ -30,9 +30,11 @@ class RideStatusSnapshot {
   const RideStatusSnapshot({
     required this.rideId,
     required this.status,
+    this.pickupId,
     this.pickupLat,
     this.pickupLng,
     this.pickupName,
+    this.destinationId,
     this.destLat,
     this.destLng,
     this.destinationName,
@@ -46,7 +48,10 @@ class RideStatusSnapshot {
     this.driverToPickupMeters,
     this.pickupToDestinationMeters,
     this.totalMeters,
+    this.routeBaseFareNaira,
+    this.driverPickupSurchargeNaira,
     this.fareNaira,
+    this.fareMessage,
     this.fareCalculatedAt,
     this.createdAt,
     this.updatedAt,
@@ -54,9 +59,11 @@ class RideStatusSnapshot {
 
   final String rideId;
   final String status;
+  final String? pickupId;
   final double? pickupLat;
   final double? pickupLng;
   final String? pickupName;
+  final String? destinationId;
   final double? destLat;
   final double? destLng;
   final String? destinationName;
@@ -71,7 +78,10 @@ class RideStatusSnapshot {
   final double? driverToPickupMeters;
   final double? pickupToDestinationMeters;
   final double? totalMeters;
+  final int? routeBaseFareNaira;
+  final int? driverPickupSurchargeNaira;
   final int? fareNaira;
+  final String? fareMessage;
   final int? fareCalculatedAt;
   final int? createdAt;
   final int? updatedAt;
@@ -114,9 +124,11 @@ class RideService {
       await _attachAuth(httpRequest);
       httpRequest.add(utf8.encode(jsonEncode({
         'id': request.id,
+        if (request.pickupId != null) 'pickupId': request.pickupId,
         'pickupLat': request.pickupLat,
         'pickupLng': request.pickupLng,
         'pickupName': request.pickupName,
+        if (request.destinationId != null) 'destinationId': request.destinationId,
         'destLat': request.destLat,
         'destLng': request.destLng,
         'destinationName': request.destinationName,
@@ -349,9 +361,11 @@ class RideService {
     return RideStatusSnapshot(
       rideId: rideId,
       status: status,
+      pickupId: asTrimmedString(decoded['pickupId']),
       pickupLat: asDouble(decoded['pickupLat']),
       pickupLng: asDouble(decoded['pickupLng']),
       pickupName: asTrimmedString(decoded['pickupName']),
+      destinationId: asTrimmedString(decoded['destinationId']),
       destLat: asDouble(decoded['destLat']),
       destLng: asDouble(decoded['destLng']),
       destinationName: asTrimmedString(decoded['destinationName']),
@@ -365,7 +379,10 @@ class RideService {
       driverToPickupMeters: asDouble(decoded['driverToPickupMeters']),
       pickupToDestinationMeters: asDouble(decoded['pickupToDestinationMeters']),
       totalMeters: asDouble(decoded['totalMeters']),
+      routeBaseFareNaira: asInt(decoded['routeBaseFareNaira']),
+      driverPickupSurchargeNaira: asInt(decoded['driverPickupSurchargeNaira']),
       fareNaira: asInt(decoded['fareNaira']),
+      fareMessage: asTrimmedString(decoded['fareMessage']),
       fareCalculatedAt: asInt(decoded['fareCalculatedAt']),
       createdAt: asInt(decoded['createdAt']),
       updatedAt: asInt(decoded['updatedAt']),

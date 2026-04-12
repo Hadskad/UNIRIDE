@@ -1,9 +1,9 @@
 [
   {
-    "id": "unimaid_quarters",
-    "name": "Quarters",
-    "lat": 11.81556705734327,
-    "lng": 13.198506100561536,
+    "id": "quarters_nh",
+    "name": "Quarters NH",
+    "lat": 11.815729703629188,
+    "lng": 13.198557084042674,
     "enabled": true,
     "pickupEnabled": true,
     "destinationEnabled": true,
@@ -50,16 +50,6 @@
     "sortOrder": 50
   },
   {
-    "id": "ict",
-    "name": "ICT",
-    "lat": 11.802647412215764,
-    "lng": 13.196904450481922,
-    "enabled": true,
-    "pickupEnabled": true,
-    "destinationEnabled": true,
-    "sortOrder": 60
-  },
-  {
     "id": "new_male_a",
     "name": "New Male A Hostel",
     "lat": 11.80037770327665,
@@ -78,6 +68,16 @@
     "pickupEnabled": true,
     "destinationEnabled": true,
     "sortOrder": 80
+  },
+  {
+    "id": "aisha_hall",
+    "name": "Aisha Hall",
+    "lat": 11.801890723080541,
+    "lng": 13.200926151647495,
+    "enabled": true,
+    "pickupEnabled": true,
+    "destinationEnabled": true,
+    "sortOrder": 85
   },
   {
     "id": "unimaid_garden",
@@ -128,5 +128,15 @@
     "pickupEnabled": true,
     "destinationEnabled": true,
     "sortOrder": 130
+  },
+  {
+    "id": "post_graduate",
+    "name": "Post Graduate",
+    "lat": 11.815978966292935,
+    "lng": 13.202049467475534,
+    "enabled": true,
+    "pickupEnabled": true,
+    "destinationEnabled": true,
+    "sortOrder": 140
   }
 ]

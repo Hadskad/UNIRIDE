@@ -16,6 +16,7 @@ import '../services/fcm_service.dart';
 import '../services/firebase_services.dart';
 import '../services/local_notification_service.dart';
 import '../services/local_storage.dart';
+import '../services/notification_settings_service.dart';
 import '../services/pickup_service.dart';
 import '../services/ride_service.dart';
 import '../services/ride_action_service.dart';
@@ -83,6 +84,7 @@ class _UnirideBootstrapState extends State<UnirideBootstrap> {
       rideService: rideService,
     );
     final localNotificationService = LocalNotificationService();
+    final notificationSettingsService = NotificationSettingsService();
 
     _setProgress(0.56);
     await Future.wait([
@@ -108,6 +110,7 @@ class _UnirideBootstrapState extends State<UnirideBootstrap> {
       fcmService: firebase == null ? null : FcmService(),
       fcmRegistrationService: fcmRegistrationService,
       localNotificationService: localNotificationService,
+      notificationSettingsService: notificationSettingsService,
       controller: controller,
       pickupService: pickupService,
       rideService: rideService,
@@ -181,6 +184,7 @@ class _UnirideBootstrapState extends State<UnirideBootstrap> {
             Provider<FcmService?>.value(value: boot.fcmService),
             Provider<FcmRegistrationService>.value(value: boot.fcmRegistrationService),
             Provider<LocalNotificationService>.value(value: boot.localNotificationService),
+            Provider<NotificationSettingsService>.value(value: boot.notificationSettingsService),
           ],
           child: MaterialApp(
             title: 'Uniride',
@@ -216,6 +220,7 @@ class _Bootstrapped {
     required this.fcmService,
     required this.fcmRegistrationService,
     required this.localNotificationService,
+    required this.notificationSettingsService,
     required this.controller,
     required this.pickupService,
     required this.rideService,
@@ -237,6 +242,7 @@ class _Bootstrapped {
   final FcmService? fcmService;
   final FcmRegistrationService fcmRegistrationService;
   final LocalNotificationService localNotificationService;
+  final NotificationSettingsService notificationSettingsService;
   final AppController controller;
   final PickupService pickupService;
   final RideService rideService;
