@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:latlong2/latlong.dart';
 import 'package:provider/provider.dart';
 
 import '../app/uniride_theme.dart';
@@ -11,6 +12,7 @@ import '../services/driver_location_service.dart';
 import '../services/pickup_service.dart';
 import '../state/app_controller.dart';
 import '../ui/user_facing_messages.dart';
+import '../widgets/driver_tracking_panel.dart';
 import 'driver_requests_list.dart';
 
 Future<void> showDriverRequestsBottomSheet(BuildContext context) async {
@@ -49,14 +51,9 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
   @override
   void initState() {
     super.initState();
-    _controller = context.read<AppController>()..addListener(_onControllerChanged);
+    _controller = context.read<AppController>()
+      ..addListener(_onControllerChanged);
     WidgetsBinding.instance.addPostFrameCallback((_) async {
-      final profile = _controller.profile;
-      if (profile == null) return;
-
-      final locationService = context.read<DriverLocationService>();
-      locationService.setPostingEnabled(_controller.driverAvailable);
-      await locationService.start(driverId: profile.id);
       if (!mounted) return;
       _applyAvailability(_controller.driverAvailable);
       await _refreshOffers();
@@ -68,7 +65,6 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
     _controller.removeListener(_onControllerChanged);
     _offersTimer?.cancel();
     _offersTimer = null;
-    context.read<DriverLocationService>().stop();
     super.dispose();
   }
 
@@ -83,6 +79,10 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
     final requestCount = _offers.length;
     final nearbyText = _nearbySummary(_offers);
     final location = locationService.location;
+    final trackingSummary = locationService.driverSummary;
+    final userPoint = location == null
+        ? null
+        : LatLng(location.lat, location.lng);
 
     return Padding(
       padding: const EdgeInsets.all(12),
@@ -96,6 +96,11 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
                 child: OfflineMapView(
                   hubLocations: pickupService.hubLocations,
                   customLocations: pickupService.customLocations,
+                  enableInternalUserTracking: false,
+                  externalUserPoint: userPoint,
+                  externalUserAccuracyMeters:
+                      locationService.userAccuracyMeters,
+                  externalLocationError: locationService.mapErrorMessage,
                   selectedLocation: null,
                   onSelectPickup: null,
                   draftPickupPoint: null,
@@ -110,7 +115,8 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
               child: Center(
                 child: _OnlinePill(
                   available: available,
-                  onToggle: (next) => _controller.setDriverAvailable(next),
+                  onToggle: (next) =>
+                      unawaited(_handleAvailabilityToggle(next)),
                 ),
               ),
             ),
@@ -128,10 +134,9 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
               right: 14,
               bottom: 14,
               child: _BottomCard(
-                statusText: available ? 'Status: You are available' : 'Status: Offline (tracking GPS locally)',
+                trackingSummary: trackingSummary,
                 nearbyText: nearbyText,
                 errorText: _composeError(
-                  locationError: locationService.error,
                   offersError: _offersError,
                   networkOnline: networkOnline,
                   available: available,
@@ -187,10 +192,9 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
     final location = locationService.location;
     if (location == null) {
       if (!mounted) return;
-      final raw = locationService.error ?? 'Getting GPS location…';
       setState(() {
         _loadingOffers = false;
-        _offersError = _friendlyLocationError(raw);
+        _offersError = locationService.driverSummary.detail;
         _offers = const [];
       });
       return;
@@ -202,7 +206,10 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
     });
 
     try {
-      final offers = await requestService.fetchAvailableRides(lat: location.lat, lng: location.lng);
+      final offers = await requestService.fetchAvailableRides(
+        lat: location.lat,
+        lng: location.lng,
+      );
       if (!mounted) return;
       if (!context.read<AppController>().driverAvailable) return;
       setState(() {
@@ -219,20 +226,6 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
         _offersError = UserFacingMessages.forNetworkException(e);
       });
     }
-  }
-
-  String _friendlyLocationError(String raw) {
-    final lower = raw.toLowerCase();
-    if (lower.contains('services') && lower.contains('disabled')) {
-      return UserFacingMessages.locationServicesDisabled;
-    }
-    if (lower.contains('permission') && lower.contains('denied')) {
-      return UserFacingMessages.locationPermissionDenied;
-    }
-    if (lower.contains('permission') && lower.contains('permanently')) {
-      return UserFacingMessages.locationPermissionDenied;
-    }
-    return raw;
   }
 
   String _nearbySummary(List<RideOffer> offers) {
@@ -256,9 +249,6 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
   }
 
   void _applyAvailability(bool available) {
-    final locationService = context.read<DriverLocationService>();
-    locationService.setPostingEnabled(available);
-
     if (!available) {
       _offersTimer?.cancel();
       _offersTimer = null;
@@ -271,17 +261,55 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
       return;
     }
 
-    _offersTimer ??= Timer.periodic(const Duration(seconds: 8), (_) => _refreshOffers());
+    _offersTimer ??= Timer.periodic(
+      const Duration(seconds: 8),
+      (_) => _refreshOffers(),
+    );
     unawaited(_refreshOffers());
   }
 
+  Future<void> _handleAvailabilityToggle(bool next) async {
+    if (next) {
+      final locationService = context.read<DriverLocationService>();
+      final approved =
+          locationService.permissionState ==
+              DriverLocationPermissionState.always
+          ? true
+          : await _confirmBackgroundLocationRationale();
+      if (!approved) return;
+    }
+    await _controller.setDriverAvailable(next);
+  }
+
+  Future<bool> _confirmBackgroundLocationRationale() async {
+    return await showDialog<bool>(
+          context: context,
+          builder: (context) => AlertDialog(
+            title: const Text('Keep driver mode live in background?'),
+            content: const Text(
+              'When you go ONLINE, Uniride keeps sharing your location while the app is minimized or the screen is locked. Android will show an ongoing notification while driver tracking is active.',
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.of(context).pop(false),
+                child: const Text('Cancel'),
+              ),
+              FilledButton(
+                onPressed: () => Navigator.of(context).pop(true),
+                child: const Text('Continue'),
+              ),
+            ],
+          ),
+        ) ??
+        false;
+  }
+
   String? _composeError({
-    required String? locationError,
     required String? offersError,
     required bool networkOnline,
     required bool available,
   }) {
-    final primary = locationError ?? offersError;
+    final primary = offersError;
     if (primary != null && primary.trim().isNotEmpty) return primary;
     if (available && !networkOnline) return UserFacingMessages.noInternet;
     return null;
@@ -289,17 +317,16 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
 }
 
 class _OnlinePill extends StatelessWidget {
-  const _OnlinePill({
-    required this.available,
-    required this.onToggle,
-  });
+  const _OnlinePill({required this.available, required this.onToggle});
 
   final bool available;
   final ValueChanged<bool> onToggle;
 
   @override
   Widget build(BuildContext context) {
-    final bg = available ? const Color(0xFF41B349) : Colors.white.withValues(alpha: 0.22);
+    final bg = available
+        ? const Color(0xFF41B349)
+        : Colors.white.withValues(alpha: 0.22);
     final fg = available ? Colors.white : Colors.white.withValues(alpha: 0.9);
 
     return Semantics(
@@ -373,17 +400,16 @@ class _ToggleKnob extends StatelessWidget {
       child: Icon(
         isOn ? Icons.check : Icons.remove,
         size: 18,
-        color: isOn ? const Color(0xFF41B349) : Colors.black.withValues(alpha: 0.45),
+        color: isOn
+            ? const Color(0xFF41B349)
+            : Colors.black.withValues(alpha: 0.45),
       ),
     );
   }
 }
 
 class _RequestsBadge extends StatelessWidget {
-  const _RequestsBadge({
-    required this.loading,
-    required this.count,
-  });
+  const _RequestsBadge({required this.loading, required this.count});
 
   final bool loading;
   final int count;
@@ -418,14 +444,14 @@ class _RequestsBadge extends StatelessWidget {
 
 class _BottomCard extends StatelessWidget {
   const _BottomCard({
-    required this.statusText,
+    required this.trackingSummary,
     required this.nearbyText,
     required this.errorText,
     required this.onViewRequests,
     required this.canViewRequests,
   });
 
-  final String statusText;
+  final DriverTrackingSummary trackingSummary;
   final String nearbyText;
   final String? errorText;
   final VoidCallback onViewRequests;
@@ -446,13 +472,21 @@ class _BottomCard extends StatelessWidget {
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             Text(
-              statusText,
-              style: base.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w800),
+              'Driver Mode',
+              style: base.textTheme.labelLarge?.copyWith(
+                fontWeight: FontWeight.w900,
+                color: Colors.black.withValues(alpha: 0.58),
+                letterSpacing: 0.5,
+              ),
             ),
-            const SizedBox(height: 4),
+            const SizedBox(height: 8),
+            DriverTrackingPanel(summary: trackingSummary, compact: true),
+            const SizedBox(height: 10),
             Text(
               nearbyText,
-              style: base.textTheme.bodySmall?.copyWith(color: Colors.black.withValues(alpha: 0.6)),
+              style: base.textTheme.bodySmall?.copyWith(
+                color: Colors.black.withValues(alpha: 0.6),
+              ),
             ),
             if (errorText != null) ...[
               const SizedBox(height: 10),
@@ -471,8 +505,13 @@ class _BottomCard extends StatelessWidget {
                 style: FilledButton.styleFrom(
                   backgroundColor: UnirideTheme.splashGold,
                   foregroundColor: Colors.black,
-                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-                  textStyle: const TextStyle(fontWeight: FontWeight.w900, letterSpacing: 0.6),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(16),
+                  ),
+                  textStyle: const TextStyle(
+                    fontWeight: FontWeight.w900,
+                    letterSpacing: 0.6,
+                  ),
                 ),
                 onPressed: canViewRequests ? onViewRequests : null,
                 child: const Text('VIEW REQUESTS'),
@@ -482,7 +521,9 @@ class _BottomCard extends StatelessWidget {
             Text(
               'Uniride',
               textAlign: TextAlign.center,
-              style: base.textTheme.labelSmall?.copyWith(color: Colors.black.withValues(alpha: 0.45)),
+              style: base.textTheme.labelSmall?.copyWith(
+                color: Colors.black.withValues(alpha: 0.45),
+              ),
             ),
           ],
         ),

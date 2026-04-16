@@ -50,6 +50,14 @@
       },
       "oauth_client": [
         {
+          "client_id": "960830751983-d91dcc1avrg95km8u9im00tutv3vs8iq.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.neurax.uniride",
+            "certificate_hash": "b4d46da557c949cb31693c04bf9534d1c7ca2203"
+          }
+        },
+        {
           "client_id": "960830751983-sm1dgss3mi1ro0ltjil4is2qgks0i64s.apps.googleusercontent.com",
           "client_type": 1,
           "android_info": {

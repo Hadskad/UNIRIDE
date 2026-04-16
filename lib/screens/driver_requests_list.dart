@@ -11,6 +11,7 @@ import '../services/ride_action_service.dart';
 import '../services/ride_session_service.dart';
 import '../state/app_controller.dart';
 import '../ui/user_facing_messages.dart';
+import '../widgets/driver_tracking_panel.dart';
 import '../widgets/state_panel.dart';
 import 'active_ride_screen.dart';
 
@@ -72,8 +73,7 @@ class _DriverRequestsListState extends State<DriverRequestsList> {
     final location = locationService.location;
     if (location == null) {
       if (mounted) {
-        final raw = locationService.error ?? 'Getting GPS location...';
-        final msg = _friendlyLocationError(raw);
+        final msg = locationService.driverSummary.detail;
         setState(() {
           _loading = false;
           _error = msg;
@@ -90,7 +90,10 @@ class _DriverRequestsListState extends State<DriverRequestsList> {
 
     try {
       final service = context.read<DriverRequestService>();
-      final offers = await service.fetchAvailableRides(lat: location.lat, lng: location.lng);
+      final offers = await service.fetchAvailableRides(
+        lat: location.lat,
+        lng: location.lng,
+      );
       if (!mounted) return;
       setState(() {
         _offers = offers;
@@ -111,7 +114,9 @@ class _DriverRequestsListState extends State<DriverRequestsList> {
   Widget build(BuildContext context) {
     final controller = context.watch<AppController>();
     final driverId = controller.profile?.id;
-    final driverLoc = context.watch<DriverLocationService>().location;
+    final locationService = context.watch<DriverLocationService>();
+    final driverLoc = locationService.location;
+    final trackingSummary = locationService.driverSummary;
     final requestService = context.watch<DriverRequestService>();
 
     final header = Padding(
@@ -125,18 +130,25 @@ class _DriverRequestsListState extends State<DriverRequestsList> {
             ),
           ),
           TextButton.icon(
-            onPressed: (_loading || !controller.driverAvailable) ? null : _refresh,
+            onPressed: (_loading || !controller.driverAvailable)
+                ? null
+                : _refresh,
             icon: const Icon(Icons.refresh),
             label: const Text('Refresh'),
           ),
         ],
       ),
     );
+    final trackingPanel = Padding(
+      padding: const EdgeInsets.fromLTRB(12, 0, 12, 10),
+      child: DriverTrackingPanel(summary: trackingSummary, compact: true),
+    );
 
     if (driverId == null) {
       return Column(
         children: [
           header,
+          trackingPanel,
           const Expanded(
             child: StatePanel(
               icon: Icons.person_outline,
@@ -152,11 +164,13 @@ class _DriverRequestsListState extends State<DriverRequestsList> {
       return Column(
         children: [
           header,
+          trackingPanel,
           const Expanded(
             child: StatePanel(
               icon: Icons.cloud_off,
               title: 'Driver service unavailable',
-              message: 'This build is missing driver networking.\n\nPlease update the app or contact support.',
+              message:
+                  'This build is missing driver networking.\n\nPlease update the app or contact support.',
             ),
           ),
         ],
@@ -167,6 +181,7 @@ class _DriverRequestsListState extends State<DriverRequestsList> {
       return Column(
         children: [
           header,
+          trackingPanel,
           const Expanded(
             child: StatePanel(
               icon: Icons.wifi_off,
@@ -182,6 +197,7 @@ class _DriverRequestsListState extends State<DriverRequestsList> {
       return Column(
         children: [
           header,
+          trackingPanel,
           const Expanded(
             child: StatePanel(
               icon: Icons.wifi_off,
@@ -197,6 +213,7 @@ class _DriverRequestsListState extends State<DriverRequestsList> {
       return Column(
         children: [
           header,
+          trackingPanel,
           const Expanded(
             child: StatePanel(
               icon: Icons.hourglass_top,
@@ -212,6 +229,7 @@ class _DriverRequestsListState extends State<DriverRequestsList> {
       return Column(
         children: [
           header,
+          trackingPanel,
           Expanded(
             child: StatePanel(
               icon: Icons.error_outline,
@@ -232,6 +250,7 @@ class _DriverRequestsListState extends State<DriverRequestsList> {
       return Column(
         children: [
           header,
+          trackingPanel,
           const Expanded(
             child: StatePanel(
               icon: Icons.local_activity_outlined,
@@ -246,6 +265,7 @@ class _DriverRequestsListState extends State<DriverRequestsList> {
     return Column(
       children: [
         header,
+        trackingPanel,
         Expanded(
           child: ListView.separated(
             itemCount: _offers.length,
@@ -259,7 +279,8 @@ class _DriverRequestsListState extends State<DriverRequestsList> {
                       LatLng(driverLoc.lat, driverLoc.lng),
                       LatLng(offer.pickupLat, offer.pickupLng),
                     );
-              final tripMeters = _validCoord(offer.pickupLat, offer.pickupLng) &&
+              final tripMeters =
+                  _validCoord(offer.pickupLat, offer.pickupLng) &&
                       _validCoord(offer.destLat, offer.destLng)
                   ? _distance.as(
                       LengthUnit.Meter,
@@ -277,10 +298,10 @@ class _DriverRequestsListState extends State<DriverRequestsList> {
                 onAccept: accepting
                     ? null
                     : () => _acceptRide(
-                          rideId: offer.id,
-                          driverId: driverId,
-                          offer: offer,
-                        ),
+                        rideId: offer.id,
+                        driverId: driverId,
+                        offer: offer,
+                      ),
               );
             },
           ),
@@ -299,7 +320,11 @@ class _DriverRequestsListState extends State<DriverRequestsList> {
     final plateNumber = profile.plateNumber?.trim();
     if (plateNumber == null || plateNumber.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Add your plate number in your profile before accepting rides.')),
+        const SnackBar(
+          content: Text(
+            'Add your plate number in your profile before accepting rides.',
+          ),
+        ),
       );
       return;
     }
@@ -310,23 +335,24 @@ class _DriverRequestsListState extends State<DriverRequestsList> {
     final sessions = context.read<RideSessionService>();
     final navigator = Navigator.of(context);
     final result = await rideAction.acceptRide(
-          rideId: rideId,
-          driverId: driverId,
-          driverName: profile.name,
-          driverPhone: profile.phone,
-          vehicleInfo: plateNumber,
-          driverLat: driverLoc?.lat,
-          driverLng: driverLoc?.lng,
-        );
+      rideId: rideId,
+      driverId: driverId,
+      driverName: profile.name,
+      driverPhone: profile.phone,
+      vehicleInfo: plateNumber,
+      driverLat: driverLoc?.lat,
+      driverLng: driverLoc?.lng,
+      driverSampledAtMs: driverLoc?.sampledAtMs,
+    );
     if (!mounted) return;
     setState(() => _acceptingRideId = null);
 
     if (!result.accepted) {
       final online = context.read<AppController>().isOnline;
-      final msg = online ? UserFacingMessages.backendUnavailable : UserFacingMessages.noInternet;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(msg)),
-      );
+      final msg = online
+          ? UserFacingMessages.backendUnavailable
+          : UserFacingMessages.noInternet;
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
       return;
     }
 
@@ -334,16 +360,16 @@ class _DriverRequestsListState extends State<DriverRequestsList> {
     _timer = null;
 
     await sessions.saveRiderActive(
-          offer: offer,
-          studentName: result.studentName,
-          studentPhone: result.studentPhone,
-          scheduledTimeLabel: offer.scheduledTimeLabel,
-          fareNaira: result.fareNaira,
-          driverToPickupMeters: result.driverToPickupMeters,
-          routeBaseFareNaira: result.routeBaseFareNaira,
-          driverPickupSurchargeNaira: result.driverPickupSurchargeNaira,
-          fareMessage: result.fareMessage,
-        );
+      offer: offer,
+      studentName: result.studentName,
+      studentPhone: result.studentPhone,
+      scheduledTimeLabel: offer.scheduledTimeLabel,
+      fareNaira: result.fareNaira,
+      driverToPickupMeters: result.driverToPickupMeters,
+      routeBaseFareNaira: result.routeBaseFareNaira,
+      driverPickupSurchargeNaira: result.driverPickupSurchargeNaira,
+      fareMessage: result.fareMessage,
+    );
 
     await navigator.push(
       MaterialPageRoute(
@@ -364,20 +390,6 @@ class _DriverRequestsListState extends State<DriverRequestsList> {
     if (!mounted) return;
     _timer = Timer.periodic(const Duration(seconds: 8), (_) => _refresh());
     await _refresh();
-  }
-
-  String _friendlyLocationError(String raw) {
-    final lower = raw.toLowerCase();
-    if (lower.contains('services') && lower.contains('disabled')) {
-      return UserFacingMessages.locationServicesDisabled;
-    }
-    if (lower.contains('permission') && lower.contains('denied')) {
-      return UserFacingMessages.locationPermissionDenied;
-    }
-    if (lower.contains('permission') && lower.contains('permanently')) {
-      return UserFacingMessages.locationPermissionDenied;
-    }
-    return raw;
   }
 
   static bool _validCoord(double lat, double lng) {
@@ -431,14 +443,15 @@ class _RideOfferCard extends StatelessWidget {
                       overflow: TextOverflow.ellipsis,
                     ),
                   ),
-                  if (scheduledTimeLabel != null && scheduledTimeLabel.isNotEmpty) ...[
+                  if (scheduledTimeLabel != null &&
+                      scheduledTimeLabel.isNotEmpty) ...[
                     const SizedBox(width: 8),
                     Text(
                       scheduledTimeLabel,
                       style: Theme.of(context).textTheme.labelLarge?.copyWith(
-                            fontWeight: FontWeight.w900,
-                            color: const Color(0xFF0B3F80),
-                          ),
+                        fontWeight: FontWeight.w900,
+                        color: const Color(0xFF0B3F80),
+                      ),
                     ),
                   ],
                 ],

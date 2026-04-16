@@ -6,10 +6,24 @@ function asNumber(value) {
   return Number.isFinite(parsed) ? parsed : null;
 }
 
+function asPositiveInt(value) {
+  const parsed = asNumber(value);
+  if (parsed == null) return null;
+  const normalized = Math.trunc(parsed);
+  return normalized > 0 ? normalized : null;
+}
+
 function asNonEmptyString(value) {
   if (typeof value !== "string") return null;
   const trimmed = value.trim();
   return trimmed.length === 0 ? null : trimmed;
+}
+
+function asBooleanOrDefault(value, fallback) {
+  if (typeof value === "boolean") return value;
+  if (typeof value === "string") return value.trim().toLowerCase() === "true";
+  if (typeof value === "number") return value !== 0;
+  return fallback;
 }
 
 function postDriverLocation({ driverLocations, rides, rideNotifications, logger, notificationService, fcmTokens }) {
@@ -18,17 +32,16 @@ function postDriverLocation({ driverLocations, rides, rideNotifications, logger,
     const driverId = asNonEmptyString(body.driverId);
     const lat = asNumber(body.lat);
     const lng = asNumber(body.lng);
-    const available =
-      typeof body.available === "boolean"
-        ? body.available
-        : (typeof body.available === "string"
-            ? body.available.trim().toLowerCase() === "true"
-            : true);
+    const sampledAtMs = asPositiveInt(body.sampledAtMs);
+    const available = asBooleanOrDefault(body.available, true);
 
     if (driverId == null || lat == null || lng == null) {
       return res
         .status(400)
         .json({ error: "Expected driverId, lat, lng." });
+    }
+    if (lat < -90 || lat > 90 || lng < -180 || lng > 180) {
+      return res.status(400).json({ error: "Invalid lat/lng coordinates." });
     }
 
     const tokenUid = req.user?.uid;
@@ -36,23 +49,57 @@ function postDriverLocation({ driverLocations, rides, rideNotifications, logger,
       return res.status(403).json({ error: "driverId must match your auth user." });
     }
 
-    const updatedAt = Date.now();
+    const receivedAt = Date.now();
+    const effectiveSampledAtMs = sampledAtMs ?? receivedAt;
+
+    let existing = null;
     try {
-      await driverLocations.upsertLocation({
-        driverId,
-        lat,
-        lng,
-        updatedAt,
-        available,
-      });
+      existing = await driverLocations?.getByDriverId?.(driverId);
+    } catch (e) {
+      logger?.error?.({ event: "driver_location_lookup_failed", driverId, err: String(e) });
+      return res.status(500).json({ error: "Failed to load current driver location." });
+    }
+
+    const existingSampledAt =
+      asPositiveInt(existing?.sampledAt) ??
+      asPositiveInt(existing?.updatedAt);
+    const existingReceivedAt = asPositiveInt(existing?.updatedAt);
+    const existingAvailable = asBooleanOrDefault(existing?.available, false);
+    const existingLat = asNumber(existing?.lat);
+    const existingLng = asNumber(existing?.lng);
+    const applied =
+      existingSampledAt == null || effectiveSampledAtMs >= existingSampledAt;
+
+    try {
+      if (applied) {
+        await driverLocations.upsertLocation({
+          driverId,
+          lat,
+          lng,
+          sampledAt: effectiveSampledAtMs,
+          updatedAt: receivedAt,
+          available,
+        });
+      }
     } catch (e) {
       logger?.error?.({ event: "driver_location_upsert_failed", driverId, err: String(e) });
       return res.status(500).json({ error: "Failed to update driver location." });
     }
 
-    logger?.info?.({ event: "driver_location_updated", driverId });
+    logger?.info?.({
+      event: applied ? "driver_location_updated" : "driver_location_ignored_stale",
+      driverId,
+      sampledAtMs: effectiveSampledAtMs,
+    });
 
-    if (available) {
+    const effectiveLat = applied ? lat : existingLat;
+    const effectiveLng = applied ? lng : existingLng;
+    const effectiveAvailable = applied ? available : existingAvailable;
+    const effectiveReceivedAt = applied ? receivedAt : existingReceivedAt;
+    const catchUpLat = effectiveLat;
+    const catchUpLng = effectiveLng;
+
+    if (effectiveAvailable && catchUpLat != null && catchUpLng != null) {
       Promise.resolve(
         notificationService?.notifyDriverAvailabilityCatchUp?.({
           logger,
@@ -60,8 +107,8 @@ function postDriverLocation({ driverLocations, rides, rideNotifications, logger,
           rideNotifications,
           fcmTokens,
           driverId,
-          lat,
-          lng,
+          lat: catchUpLat,
+          lng: catchUpLng,
         })
       ).catch((err) => {
         logger?.error?.({
@@ -72,7 +119,21 @@ function postDriverLocation({ driverLocations, rides, rideNotifications, logger,
       });
     }
 
-    return res.status(200).json({ ok: true });
+    return res.status(200).json({
+      ok: true,
+      driverId,
+      applied,
+      available,
+      receivedAt,
+      sampledAtMs: effectiveSampledAtMs,
+      effectiveLat,
+      effectiveLng,
+      effectiveAvailable,
+      effectiveReceivedAt,
+      effectiveSampledAtMs: applied
+        ? effectiveSampledAtMs
+        : (existingSampledAt ?? effectiveSampledAtMs),
+    });
   };
 }
 

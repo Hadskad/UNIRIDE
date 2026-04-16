@@ -17,6 +17,7 @@ import '../services/ride_session_service.dart';
 import '../state/app_controller.dart';
 import '../ui/formatters.dart';
 import '../ui/user_facing_messages.dart';
+import '../widgets/driver_tracking_panel.dart';
 
 class ActiveRideScreen extends StatefulWidget {
   const ActiveRideScreen({
@@ -55,12 +56,11 @@ class _ActiveRideScreenState extends State<ActiveRideScreen> {
   static const _statusWaiting = 'waiting';
   static const _statusCancelled = 'cancelled';
 
-  late final OfflineMapController _mapController =
-      OfflineMapController(assetMbtilesPath: 'assets/mbtiles/unimaid-2.mbtiles');
-  late final Future<OfflineMapTileConfig> _tileConfigFuture = _mapController.initTileConfig(
-    requestedMinZoom: 14,
-    requestedMaxZoom: 18,
+  late final OfflineMapController _mapController = OfflineMapController(
+    assetMbtilesPath: 'assets/mbtiles/unimaid-2.mbtiles',
   );
+  late final Future<OfflineMapTileConfig> _tileConfigFuture = _mapController
+      .initTileConfig(requestedMinZoom: 14, requestedMaxZoom: 18);
 
   bool _updating = false;
   bool _calling = false;
@@ -109,10 +109,16 @@ class _ActiveRideScreenState extends State<ActiveRideScreen> {
   Widget build(BuildContext context) {
     final offer = widget.offer;
     final controller = context.watch<AppController>();
-    final driverLoc = context.watch<DriverLocationService>().location;
+    final locationService = context.watch<DriverLocationService>();
+    final driverLoc = locationService.location;
+    final trackingSummary = locationService.driverSummary;
 
-    final studentName = (_studentName?.trim().isNotEmpty ?? false) ? _studentName!.trim() : 'Not available';
-    final studentPhone = (_studentPhone?.trim().isNotEmpty ?? false) ? _studentPhone!.trim() : '';
+    final studentName = (_studentName?.trim().isNotEmpty ?? false)
+        ? _studentName!.trim()
+        : 'Not available';
+    final studentPhone = (_studentPhone?.trim().isNotEmpty ?? false)
+        ? _studentPhone!.trim()
+        : '';
     final canCall = studentPhone.isNotEmpty;
 
     final pickupDetail = (widget.pickupDetail?.trim().isNotEmpty ?? false)
@@ -150,7 +156,9 @@ class _ActiveRideScreenState extends State<ActiveRideScreen> {
           _BackgroundMap(
             tileConfigFuture: _tileConfigFuture,
             pickup: LatLng(offer.pickupLat, offer.pickupLng),
-            driver: driverLoc == null ? null : LatLng(driverLoc.lat, driverLoc.lng),
+            driver: driverLoc == null
+                ? null
+                : LatLng(driverLoc.lat, driverLoc.lng),
           ),
           SafeArea(
             top: false,
@@ -165,8 +173,15 @@ class _ActiveRideScreenState extends State<ActiveRideScreen> {
                       _SyncStatusRow(
                         online: controller.isOnline,
                         onRefresh: controller.isOnline && !_refreshingDetails
-                            ? () => unawaited(_refreshStudentDetails(showError: true))
+                            ? () => unawaited(
+                                _refreshStudentDetails(showError: true),
+                              )
                             : null,
+                      ),
+                      const SizedBox(height: 10),
+                      DriverTrackingPanel(
+                        summary: trackingSummary,
+                        compact: true,
                       ),
                       const SizedBox(height: 10),
                       _FareCard(
@@ -176,7 +191,8 @@ class _ActiveRideScreenState extends State<ActiveRideScreen> {
                         driverPickupSurchargeNaira: _driverPickupSurchargeNaira,
                         fareMessage: _fareMessage,
                       ),
-                      if (scheduledTimeLabel != null && scheduledTimeLabel.isNotEmpty) ...[
+                      if (scheduledTimeLabel != null &&
+                          scheduledTimeLabel.isNotEmpty) ...[
                         const SizedBox(height: 10),
                         _ScheduleCard(scheduledTimeLabel: scheduledTimeLabel),
                       ],
@@ -185,7 +201,9 @@ class _ActiveRideScreenState extends State<ActiveRideScreen> {
                         passengerName: studentName,
                         passengerPhone: studentPhone,
                         calling: _calling,
-                        onCall: (!canCall || _calling) ? null : () => _callPhone(studentPhone),
+                        onCall: (!canCall || _calling)
+                            ? null
+                            : () => _callPhone(studentPhone),
                       ),
                       const SizedBox(height: 12),
                       _PickupCard(
@@ -199,17 +217,27 @@ class _ActiveRideScreenState extends State<ActiveRideScreen> {
                           style: FilledButton.styleFrom(
                             backgroundColor: const Color(0xFF0B3F80),
                             foregroundColor: Colors.white,
-                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
-                            textStyle: const TextStyle(fontWeight: FontWeight.w900, letterSpacing: 0.8),
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(18),
+                            ),
+                            textStyle: const TextStyle(
+                              fontWeight: FontWeight.w900,
+                              letterSpacing: 0.8,
+                            ),
                             elevation: 8,
                             shadowColor: Colors.black.withValues(alpha: 0.18),
                           ),
-                          onPressed: _updating ? null : () => _setStatus(_statusCompleted),
+                          onPressed: _updating
+                              ? null
+                              : () => _setStatus(_statusCompleted),
                           icon: _updating
                               ? const SizedBox(
                                   width: 18,
                                   height: 18,
-                                  child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                                  child: CircularProgressIndicator(
+                                    strokeWidth: 2,
+                                    color: Colors.white,
+                                  ),
                                 )
                               : const Icon(Icons.check_circle_outline),
                           label: const Text('COMPLETE RIDE'),
@@ -221,10 +249,18 @@ class _ActiveRideScreenState extends State<ActiveRideScreen> {
                         child: OutlinedButton(
                           style: OutlinedButton.styleFrom(
                             foregroundColor: Colors.white,
-                            side: BorderSide(color: Colors.white.withValues(alpha: 0.35)),
-                            backgroundColor: Colors.white.withValues(alpha: 0.06),
-                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-                            textStyle: const TextStyle(fontWeight: FontWeight.w800),
+                            side: BorderSide(
+                              color: Colors.white.withValues(alpha: 0.35),
+                            ),
+                            backgroundColor: Colors.white.withValues(
+                              alpha: 0.06,
+                            ),
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(16),
+                            ),
+                            textStyle: const TextStyle(
+                              fontWeight: FontWeight.w800,
+                            ),
                           ),
                           onPressed: _updating ? null : _confirmCancelRide,
                           child: const Text('Cancel Ride'),
@@ -235,9 +271,9 @@ class _ActiveRideScreenState extends State<ActiveRideScreen> {
                         widget.versionText,
                         textAlign: TextAlign.center,
                         style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                              color: Colors.white.withValues(alpha: 0.7),
-                              fontWeight: FontWeight.w700,
-                            ),
+                          color: Colors.white.withValues(alpha: 0.7),
+                          fontWeight: FontWeight.w700,
+                        ),
                       ),
                     ],
                   ),
@@ -260,18 +296,18 @@ class _ActiveRideScreenState extends State<ActiveRideScreen> {
     final navigator = Navigator.of(context);
 
     final ok = await rideAction.updateRideStatus(
-          rideId: widget.offer.id,
-          status: next,
-        );
+      rideId: widget.offer.id,
+      status: next,
+    );
     if (!mounted) return;
 
     setState(() => _updating = false);
     if (!ok) {
       final online = app.isOnline;
-      final msg = online ? UserFacingMessages.backendUnavailable : UserFacingMessages.noInternet;
-      messenger.showSnackBar(
-        SnackBar(content: Text(msg)),
-      );
+      final msg = online
+          ? UserFacingMessages.backendUnavailable
+          : UserFacingMessages.noInternet;
+      messenger.showSnackBar(SnackBar(content: Text(msg)));
       return;
     }
 
@@ -286,7 +322,9 @@ class _ActiveRideScreenState extends State<ActiveRideScreen> {
       context: context,
       builder: (context) => AlertDialog(
         title: const Text('Cancel ride?'),
-        content: const Text('This will release the request back to nearby drivers.'),
+        content: const Text(
+          'This will release the request back to nearby drivers.',
+        ),
         actions: [
           TextButton(
             onPressed: () => Navigator.of(context).pop(false),
@@ -321,16 +359,18 @@ class _ActiveRideScreenState extends State<ActiveRideScreen> {
 
     setState(() => _updating = true);
     final ok = await rideAction.updateRideStatus(
-          rideId: widget.offer.id,
-          status: _statusWaiting,
-          driverId: driverId,
-        );
+      rideId: widget.offer.id,
+      status: _statusWaiting,
+      driverId: driverId,
+    );
     if (!mounted) return;
     setState(() => _updating = false);
 
     if (!ok) {
       final online = app.isOnline;
-      final msg = online ? UserFacingMessages.backendUnavailable : UserFacingMessages.noInternet;
+      final msg = online
+          ? UserFacingMessages.backendUnavailable
+          : UserFacingMessages.noInternet;
       messenger.showSnackBar(SnackBar(content: Text(msg)));
       return;
     }
@@ -363,13 +403,21 @@ class _ActiveRideScreenState extends State<ActiveRideScreen> {
         nextDriverPickupSurcharge != null ||
         nextFareMessage != null) {
       setState(() {
-        if (nextFare != null) _fareNaira = nextFare;
-        if (nextDriverToPickup != null) _driverToPickupMeters = nextDriverToPickup;
-        if (nextRouteBaseFare != null) _routeBaseFareNaira = nextRouteBaseFare;
+        if (nextFare != null) {
+          _fareNaira = nextFare;
+        }
+        if (nextDriverToPickup != null) {
+          _driverToPickupMeters = nextDriverToPickup;
+        }
+        if (nextRouteBaseFare != null) {
+          _routeBaseFareNaira = nextRouteBaseFare;
+        }
         if (nextDriverPickupSurcharge != null) {
           _driverPickupSurchargeNaira = nextDriverPickupSurcharge;
         }
-        if (nextFareMessage != null) _fareMessage = nextFareMessage;
+        if (nextFareMessage != null) {
+          _fareMessage = nextFareMessage;
+        }
       });
     }
 
@@ -418,7 +466,8 @@ class _ActiveRideScreenState extends State<ActiveRideScreen> {
   Future<void> _refreshStudentDetailsIfNeeded() async {
     final name = _studentName?.trim();
     final phone = _studentPhone?.trim();
-    final missing = name == null || name.isEmpty || phone == null || phone.isEmpty;
+    final missing =
+        name == null || name.isEmpty || phone == null || phone.isEmpty;
     if (!missing) return;
     await _refreshStudentDetails();
   }
@@ -429,7 +478,9 @@ class _ActiveRideScreenState extends State<ActiveRideScreen> {
 
     setState(() => _refreshingDetails = true);
     try {
-      final snapshot = await context.read<RideService>().fetchRideStatus(rideId: widget.offer.id);
+      final snapshot = await context.read<RideService>().fetchRideStatus(
+        rideId: widget.offer.id,
+      );
       if (!mounted) return;
 
       final nextName = snapshot.studentName?.trim();
@@ -441,23 +492,39 @@ class _ActiveRideScreenState extends State<ActiveRideScreen> {
       final nextFareMessage = snapshot.fareMessage;
 
       setState(() {
-        if (nextName != null && nextName.isNotEmpty) _studentName = nextName;
-        if (nextPhone != null && nextPhone.isNotEmpty) _studentPhone = nextPhone;
-        if (nextFare != null) _fareNaira = nextFare;
-        if (nextDriverToPickup != null) _driverToPickupMeters = nextDriverToPickup;
-        if (nextRouteBaseFare != null) _routeBaseFareNaira = nextRouteBaseFare;
+        if (nextName != null && nextName.isNotEmpty) {
+          _studentName = nextName;
+        }
+        if (nextPhone != null && nextPhone.isNotEmpty) {
+          _studentPhone = nextPhone;
+        }
+        if (nextFare != null) {
+          _fareNaira = nextFare;
+        }
+        if (nextDriverToPickup != null) {
+          _driverToPickupMeters = nextDriverToPickup;
+        }
+        if (nextRouteBaseFare != null) {
+          _routeBaseFareNaira = nextRouteBaseFare;
+        }
         if (nextDriverPickupSurcharge != null) {
           _driverPickupSurchargeNaira = nextDriverPickupSurcharge;
         }
-        if (nextFareMessage != null) _fareMessage = nextFareMessage;
+        if (nextFareMessage != null) {
+          _fareMessage = nextFareMessage;
+        }
       });
       await _persistRideSession();
     } catch (e) {
       if (!mounted) return;
       if (showError) {
         final online = context.read<AppController>().isOnline;
-        final msg = online ? UserFacingMessages.forNetworkException(e) : UserFacingMessages.noInternet;
-        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
+        final msg = online
+            ? UserFacingMessages.forNetworkException(e)
+            : UserFacingMessages.noInternet;
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text(msg)));
       }
     } finally {
       if (mounted) setState(() => _refreshingDetails = false);
@@ -467,16 +534,16 @@ class _ActiveRideScreenState extends State<ActiveRideScreen> {
   Future<void> _persistRideSession() {
     final sessions = context.read<RideSessionService>();
     return sessions.saveRiderActive(
-          offer: widget.offer,
-          studentName: _studentName,
-          studentPhone: _studentPhone,
-          scheduledTimeLabel: widget.scheduledTimeLabel,
-          fareNaira: _fareNaira,
-          driverToPickupMeters: _driverToPickupMeters,
-          routeBaseFareNaira: _routeBaseFareNaira,
-          driverPickupSurchargeNaira: _driverPickupSurchargeNaira,
-          fareMessage: _fareMessage,
-        );
+      offer: widget.offer,
+      studentName: _studentName,
+      studentPhone: _studentPhone,
+      scheduledTimeLabel: widget.scheduledTimeLabel,
+      fareNaira: _fareNaira,
+      driverToPickupMeters: _driverToPickupMeters,
+      routeBaseFareNaira: _routeBaseFareNaira,
+      driverPickupSurchargeNaira: _driverPickupSurchargeNaira,
+      fareMessage: _fareMessage,
+    );
   }
 }
 
@@ -513,7 +580,11 @@ class _BackgroundMap extends StatelessWidget {
             width: 44,
             height: 44,
             alignment: Alignment.topCenter,
-            child: const Icon(Icons.place, color: UnirideTheme.splashGold, size: 34),
+            child: const Icon(
+              Icons.place,
+              color: UnirideTheme.splashGold,
+              size: 34,
+            ),
           ),
           if (driver != null)
             Marker(
@@ -521,7 +592,11 @@ class _BackgroundMap extends StatelessWidget {
               width: 44,
               height: 44,
               alignment: Alignment.center,
-              child: const Icon(Icons.directions_car, color: Colors.white, size: 26),
+              child: const Icon(
+                Icons.directions_car,
+                color: Colors.white,
+                size: 26,
+              ),
             ),
         ];
 
@@ -564,10 +639,7 @@ class _BackgroundMap extends StatelessWidget {
 }
 
 class _SyncStatusRow extends StatelessWidget {
-  const _SyncStatusRow({
-    required this.online,
-    required this.onRefresh,
-  });
+  const _SyncStatusRow({required this.online, required this.onRefresh});
 
   final bool online;
   final VoidCallback? onRefresh;
@@ -583,16 +655,18 @@ class _SyncStatusRow extends StatelessWidget {
         Text(
           online ? 'Online Mode' : 'Offline Mode',
           style: Theme.of(context).textTheme.labelLarge?.copyWith(
-                color: Colors.white.withValues(alpha: 0.9),
-                fontWeight: FontWeight.w800,
-              ),
+            color: Colors.white.withValues(alpha: 0.9),
+            fontWeight: FontWeight.w800,
+          ),
         ),
         IconButton(
           tooltip: 'Refresh',
           onPressed: onRefresh,
           icon: Icon(
             Icons.refresh,
-            color: Colors.white.withValues(alpha: onRefresh == null ? 0.5 : 0.9),
+            color: Colors.white.withValues(
+              alpha: onRefresh == null ? 0.5 : 0.9,
+            ),
             size: 18,
           ),
         ),
@@ -636,7 +710,9 @@ class _PassengerCard extends StatelessWidget {
                 decoration: BoxDecoration(
                   shape: BoxShape.circle,
                   color: Colors.black.withValues(alpha: 0.06),
-                  border: Border.all(color: Colors.black.withValues(alpha: 0.08)),
+                  border: Border.all(
+                    color: Colors.black.withValues(alpha: 0.08),
+                  ),
                 ),
                 child: Center(
                   child: Text(
@@ -674,7 +750,11 @@ class _PassengerCard extends StatelessWidget {
                     fontWeight: FontWeight.w600,
                   ),
                 ),
-                Icon(Icons.call, size: 18, color: Colors.black.withValues(alpha: 0.55)),
+                Icon(
+                  Icons.call,
+                  size: 18,
+                  color: Colors.black.withValues(alpha: 0.55),
+                ),
               ],
             ),
             const SizedBox(height: 14),
@@ -684,15 +764,23 @@ class _PassengerCard extends StatelessWidget {
                 style: FilledButton.styleFrom(
                   backgroundColor: UnirideTheme.splashGold,
                   foregroundColor: Colors.black,
-                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
-                  textStyle: const TextStyle(fontWeight: FontWeight.w900, letterSpacing: 0.8),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(18),
+                  ),
+                  textStyle: const TextStyle(
+                    fontWeight: FontWeight.w900,
+                    letterSpacing: 0.8,
+                  ),
                 ),
                 onPressed: onCall,
                 icon: calling
                     ? const SizedBox(
                         width: 18,
                         height: 18,
-                        child: CircularProgressIndicator(strokeWidth: 2, color: Colors.black),
+                        child: CircularProgressIndicator(
+                          strokeWidth: 2,
+                          color: Colors.black,
+                        ),
                       )
                     : const Icon(Icons.call),
                 label: const Text('CALL STUDENT'),
@@ -705,9 +793,15 @@ class _PassengerCard extends StatelessWidget {
   }
 
   static String _initials(String name) {
-    final parts = name.trim().split(RegExp(r'\\s+')).where((p) => p.isNotEmpty).toList();
+    final parts = name
+        .trim()
+        .split(RegExp(r'\\s+'))
+        .where((p) => p.isNotEmpty)
+        .toList();
     if (parts.isEmpty || parts.first == '—') return '';
-    if (parts.length == 1) return parts.first.characters.take(2).toString().toUpperCase();
+    if (parts.length == 1) {
+      return parts.first.characters.take(2).toString().toUpperCase();
+    }
     final first = parts.first.characters.first.toString();
     final last = parts.last.characters.first.toString();
     return (first + last).toUpperCase();
@@ -736,11 +830,13 @@ class _FareCard extends StatelessWidget {
     final pickupToDestinationMeters = _legacyMetersOrNull();
     String? breakdown;
 
-    final fareText = fareNaira == null ? 'Calculatingâ€¦' : formatNaira(fareNaira!);
+    final fareText = fareNaira == null
+        ? 'Calculatingâ€¦'
+        : formatNaira(fareNaira!);
 
     if (DateTime.now().microsecondsSinceEpoch < 0) {
       breakdown = null;
-          'To pickup: ${formatKmFromMeters(driverToPickupMeters!)}  â€¢  Trip: ${formatKmFromMeters(pickupToDestinationMeters!)}';
+      'To pickup: ${formatKmFromMeters(driverToPickupMeters!)}  â€¢  Trip: ${formatKmFromMeters(pickupToDestinationMeters!)}';
     } else if (DateTime.now().microsecondsSinceEpoch < 0) {
       breakdown = 'Distance: ${formatKmFromMeters(totalMeters!)}';
     }
@@ -757,12 +853,16 @@ class _FareCard extends StatelessWidget {
           children: [
             Text(
               'Fare',
-              style: base.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w900),
+              style: base.textTheme.titleMedium?.copyWith(
+                fontWeight: FontWeight.w900,
+              ),
             ),
             const SizedBox(height: 6),
             Text(
               fareText,
-              style: base.textTheme.headlineSmall?.copyWith(fontWeight: FontWeight.w900),
+              style: base.textTheme.headlineSmall?.copyWith(
+                fontWeight: FontWeight.w900,
+              ),
             ),
             if (breakdown != null) ...[
               const SizedBox(height: 6),
@@ -826,9 +926,7 @@ double? _legacyMetersOrNull() {
 }
 
 class _ScheduleCard extends StatelessWidget {
-  const _ScheduleCard({
-    required this.scheduledTimeLabel,
-  });
+  const _ScheduleCard({required this.scheduledTimeLabel});
 
   final String scheduledTimeLabel;
 
@@ -850,15 +948,17 @@ class _ScheduleCard extends StatelessWidget {
             Expanded(
               child: Text(
                 'Scheduled Ride',
-                style: base.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w900),
+                style: base.textTheme.titleMedium?.copyWith(
+                  fontWeight: FontWeight.w900,
+                ),
               ),
             ),
             Text(
               scheduledTimeLabel,
               style: base.textTheme.titleMedium?.copyWith(
-                    fontWeight: FontWeight.w900,
-                    color: const Color(0xFF0B3F80),
-                  ),
+                fontWeight: FontWeight.w900,
+                color: const Color(0xFF0B3F80),
+              ),
             ),
           ],
         ),
@@ -868,10 +968,7 @@ class _ScheduleCard extends StatelessWidget {
 }
 
 class _PickupCard extends StatelessWidget {
-  const _PickupCard({
-    required this.pickupName,
-    required this.pickupDetail,
-  });
+  const _PickupCard({required this.pickupName, required this.pickupDetail});
 
   final String pickupName;
   final String pickupDetail;

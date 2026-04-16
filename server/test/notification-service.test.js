@@ -8,6 +8,7 @@ const {
 } = require("../test-support/helpers");
 
 const ORIGINAL_ENV = {
+  DRIVER_STALE_MS: process.env.DRIVER_STALE_MS,
   MATCH_STEP_METERS: process.env.MATCH_STEP_METERS,
   MATCH_MAX_METERS: process.env.MATCH_MAX_METERS,
   MATCH_STEP_INTERVAL_MS: process.env.MATCH_STEP_INTERVAL_MS,
@@ -16,6 +17,7 @@ const ORIGINAL_ENV = {
 };
 
 function setMatchingEnv() {
+  process.env.DRIVER_STALE_MS = "60000";
   process.env.MATCH_STEP_METERS = "1000";
   process.env.MATCH_MAX_METERS = "13000";
   process.env.MATCH_STEP_INTERVAL_MS = "25000";
@@ -208,6 +210,53 @@ test("driver availability catch-up notifies newly online drivers inside the curr
 
     assert.equal(result.notifiedCount, 1);
     assert.deepEqual(sentToDrivers, ["driver_late"]);
+  } finally {
+    ctx.cleanup();
+  }
+});
+
+test("notification sweep excludes drivers whose server ack is older than 60 seconds", async () => {
+  setMatchingEnv();
+  const ctx = createTempSqliteStores();
+  const sentToDrivers = [];
+  const now = Date.now();
+  try {
+    await ctx.stores.driverLocations.upsertLocation({
+      driverId: "driver_fresh",
+      lat: 11.85 + metersToLatDegrees(400),
+      lng: 13.16,
+      sampledAt: now - 5000,
+      updatedAt: now - 5000,
+      available: true,
+    });
+    await ctx.stores.driverLocations.upsertLocation({
+      driverId: "driver_stale",
+      lat: 11.85 + metersToLatDegrees(450),
+      lng: 13.16,
+      sampledAt: now - 65000,
+      updatedAt: now - 65000,
+      available: true,
+    });
+
+    const result = await notificationService.notifyNearbyRidersNewRequest({
+      logger: createTestLogger(),
+      driverLocations: ctx.stores.driverLocations,
+      rideNotifications: ctx.stores.rideNotifications,
+      fcmTokens: ctx.stores.fcmTokens,
+      pickupLat: 11.85,
+      pickupLng: 13.16,
+      pickupName: "Female Hostel",
+      destinationName: "Library",
+      rideId: "ride_freshness",
+      createdAt: now,
+      sendRideRequestNotification: async ({ driverId }) => {
+        sentToDrivers.push(driverId);
+        return { ok: true, sent: 1 };
+      },
+    });
+
+    assert.equal(result.notifiedCount, 1);
+    assert.deepEqual(sentToDrivers, ["driver_fresh"]);
   } finally {
     ctx.cleanup();
   }

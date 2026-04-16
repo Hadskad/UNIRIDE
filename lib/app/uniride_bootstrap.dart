@@ -60,21 +60,53 @@ class _UnirideBootstrapState extends State<UnirideBootstrap> {
 
     final firebase = await _initFirebase();
     _setProgress(0.38);
-    final authService = firebase == null ? null : AuthService(auth: firebase.auth, firestore: firebase.firestore);
+    final authService = firebase == null
+        ? null
+        : AuthService(auth: firebase.auth, firestore: firebase.firestore);
 
     final apiBase = const String.fromEnvironment('UNIRIDE_API_BASE_URL');
-    final apiBaseUri = apiBase.trim().isEmpty ? null : Uri.tryParse(apiBase.trim());
-    final uploadService = UploadService(apiBaseUri: apiBaseUri, auth: firebase?.auth);
-    final rideService = RideService(apiBaseUri: apiBaseUri, auth: firebase?.auth);
-    final driverLocationService = DriverLocationService(apiBaseUri: apiBaseUri, auth: firebase?.auth);
-    final driverRequestService = DriverRequestService(apiBaseUri: apiBaseUri, auth: firebase?.auth);
-    final rideActionService = RideActionService(apiBaseUri: apiBaseUri, auth: firebase?.auth);
-    final rideEntitlementService = RideEntitlementService(apiBaseUri: apiBaseUri, auth: firebase?.auth);
-    final billingService = BillingService(apiBaseUri: apiBaseUri, auth: firebase?.auth);
-    final accountService = AccountService(apiBaseUri: apiBaseUri, auth: firebase?.auth);
+    final apiBaseUri = apiBase.trim().isEmpty
+        ? null
+        : Uri.tryParse(apiBase.trim());
+    final uploadService = UploadService(
+      apiBaseUri: apiBaseUri,
+      auth: firebase?.auth,
+    );
+    final rideService = RideService(
+      apiBaseUri: apiBaseUri,
+      auth: firebase?.auth,
+    );
+    final driverLocationService = DriverLocationService(
+      apiBaseUri: apiBaseUri,
+      storage: storage,
+      auth: firebase?.auth,
+    );
+    final driverRequestService = DriverRequestService(
+      apiBaseUri: apiBaseUri,
+      auth: firebase?.auth,
+    );
+    final rideActionService = RideActionService(
+      apiBaseUri: apiBaseUri,
+      auth: firebase?.auth,
+    );
+    final rideEntitlementService = RideEntitlementService(
+      apiBaseUri: apiBaseUri,
+      auth: firebase?.auth,
+    );
+    final billingService = BillingService(
+      apiBaseUri: apiBaseUri,
+      auth: firebase?.auth,
+    );
+    final accountService = AccountService(
+      apiBaseUri: apiBaseUri,
+      auth: firebase?.auth,
+    );
     final rideSessionService = RideSessionService(storage: storage);
     final rideRecoveryService = RideRecoveryService();
-    final fcmRegistrationService = FcmRegistrationService(apiBaseUri: apiBaseUri, auth: firebase?.auth);
+    final fcmRegistrationService = FcmRegistrationService(
+      apiBaseUri: apiBaseUri,
+      auth: firebase?.auth,
+    );
     final pickupService = PickupService(
       connectivity: connectivity,
       uploadService: uploadService,
@@ -90,6 +122,7 @@ class _UnirideBootstrapState extends State<UnirideBootstrap> {
     await Future.wait([
       pickupService.init(),
       syncService.init(),
+      driverLocationService.init(),
       rideSessionService.init(),
       localNotificationService.init(),
     ]);
@@ -166,25 +199,45 @@ class _UnirideBootstrapState extends State<UnirideBootstrap> {
         return MultiProvider(
           providers: [
             Provider.value(value: boot.storage),
-            ChangeNotifierProvider<ConnectivityService>.value(value: boot.connectivity),
+            ChangeNotifierProvider<ConnectivityService>.value(
+              value: boot.connectivity,
+            ),
             ChangeNotifierProvider<AppController>.value(value: boot.controller),
-            ChangeNotifierProvider<PickupService>.value(value: boot.pickupService),
+            ChangeNotifierProvider<PickupService>.value(
+              value: boot.pickupService,
+            ),
             Provider<RideService>.value(value: boot.rideService),
-            ChangeNotifierProvider<DriverLocationService>.value(value: boot.driverLocationService),
-            Provider<DriverRequestService>.value(value: boot.driverRequestService),
+            ChangeNotifierProvider<DriverLocationService>.value(
+              value: boot.driverLocationService,
+            ),
+            Provider<DriverRequestService>.value(
+              value: boot.driverRequestService,
+            ),
             Provider<RideActionService>.value(value: boot.rideActionService),
-            ChangeNotifierProvider<RideEntitlementService>.value(value: boot.rideEntitlementService),
+            ChangeNotifierProvider<RideEntitlementService>.value(
+              value: boot.rideEntitlementService,
+            ),
             Provider<BillingService>.value(value: boot.billingService),
             Provider<AccountService>.value(value: boot.accountService),
-            ChangeNotifierProvider<RideSessionService>.value(value: boot.rideSessionService),
-            Provider<RideRecoveryService>.value(value: boot.rideRecoveryService),
+            ChangeNotifierProvider<RideSessionService>.value(
+              value: boot.rideSessionService,
+            ),
+            Provider<RideRecoveryService>.value(
+              value: boot.rideRecoveryService,
+            ),
             ChangeNotifierProvider<SyncService>.value(value: boot.syncService),
             Provider<FirebaseServices?>.value(value: boot.firebase),
             Provider<AuthService?>.value(value: boot.authService),
             Provider<FcmService?>.value(value: boot.fcmService),
-            Provider<FcmRegistrationService>.value(value: boot.fcmRegistrationService),
-            Provider<LocalNotificationService>.value(value: boot.localNotificationService),
-            Provider<NotificationSettingsService>.value(value: boot.notificationSettingsService),
+            Provider<FcmRegistrationService>.value(
+              value: boot.fcmRegistrationService,
+            ),
+            Provider<LocalNotificationService>.value(
+              value: boot.localNotificationService,
+            ),
+            Provider<NotificationSettingsService>.value(
+              value: boot.notificationSettingsService,
+            ),
           ],
           child: MaterialApp(
             title: 'Uniride',

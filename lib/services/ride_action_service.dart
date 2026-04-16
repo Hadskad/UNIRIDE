@@ -4,11 +4,9 @@ import 'dart:io';
 import 'package:firebase_auth/firebase_auth.dart';
 
 class RideActionService {
-  RideActionService({
-    required Uri? apiBaseUri,
-    FirebaseAuth? auth,
-  })  : _apiBaseUri = apiBaseUri,
-        _auth = auth;
+  RideActionService({required Uri? apiBaseUri, FirebaseAuth? auth})
+    : _apiBaseUri = apiBaseUri,
+      _auth = auth;
 
   final Uri? _apiBaseUri;
   final FirebaseAuth? _auth;
@@ -23,6 +21,7 @@ class RideActionService {
     String? vehicleInfo,
     double? driverLat,
     double? driverLng,
+    int? driverSampledAtMs,
   }) async {
     final base = _apiBaseUri;
     if (base == null) return const AcceptRideResult(accepted: false);
@@ -30,29 +29,47 @@ class RideActionService {
     final endpoint = _acceptRideEndpoint(base);
     final client = HttpClient();
     try {
-      final request = await client.postUrl(endpoint).timeout(const Duration(seconds: 8));
+      final request = await client
+          .postUrl(endpoint)
+          .timeout(const Duration(seconds: 8));
       request.headers.contentType = ContentType.json;
       await _attachAuth(request);
-      request.add(utf8.encode(jsonEncode({
-        'rideId': rideId,
-        'driverId': driverId,
-        'driverName': driverName,
-        'driverPhone': driverPhone,
-        if (vehicleInfo != null) 'vehicleInfo': vehicleInfo,
-        if (driverLat != null) 'driverLat': driverLat,
-        if (driverLng != null) 'driverLng': driverLng,
-      })));
+      request.add(
+        utf8.encode(
+          jsonEncode({
+            'rideId': rideId,
+            'driverId': driverId,
+            'driverName': driverName,
+            'driverPhone': driverPhone,
+            if (vehicleInfo != null) 'vehicleInfo': vehicleInfo,
+            if (driverLat != null) 'driverLat': driverLat,
+            if (driverLng != null) 'driverLng': driverLng,
+            if (driverSampledAtMs != null)
+              'driverSampledAtMs': driverSampledAtMs,
+          }),
+        ),
+      );
 
-      final response = await request.close().timeout(const Duration(seconds: 12));
-      final bodyBytes = await response.fold<List<int>>(<int>[], (acc, e) => acc..addAll(e));
+      final response = await request.close().timeout(
+        const Duration(seconds: 12),
+      );
+      final bodyBytes = await response.fold<List<int>>(
+        <int>[],
+        (acc, e) => acc..addAll(e),
+      );
       if (response.statusCode < 200 || response.statusCode >= 300) {
         return const AcceptRideResult(accepted: false);
       }
 
       try {
-        final decoded = jsonDecode(utf8.decode(bodyBytes, allowMalformed: true));
+        final decoded = jsonDecode(
+          utf8.decode(bodyBytes, allowMalformed: true),
+        );
         if (decoded is Map) {
-          final status = (decoded['status'] ?? '').toString().trim().toLowerCase();
+          final status = (decoded['status'] ?? '')
+              .toString()
+              .trim()
+              .toLowerCase();
           final accepted = status == 'accepted';
           final studentName = (decoded['studentName'] as String?)?.trim();
           final studentPhone = (decoded['studentPhone'] as String?)?.trim();
@@ -70,11 +87,17 @@ class RideActionService {
 
           return AcceptRideResult(
             accepted: accepted,
-            studentName: studentName == null || studentName.isEmpty ? null : studentName,
-            studentPhone: studentPhone == null || studentPhone.isEmpty ? null : studentPhone,
+            studentName: studentName == null || studentName.isEmpty
+                ? null
+                : studentName,
+            studentPhone: studentPhone == null || studentPhone.isEmpty
+                ? null
+                : studentPhone,
             driverToPickupMeters: asDouble(decoded['driverToPickupMeters']),
             routeBaseFareNaira: asInt(decoded['routeBaseFareNaira']),
-            driverPickupSurchargeNaira: asInt(decoded['driverPickupSurchargeNaira']),
+            driverPickupSurchargeNaira: asInt(
+              decoded['driverPickupSurchargeNaira'],
+            ),
             fareNaira: asInt(decoded['fareNaira']),
             fareMessage: (decoded['fareMessage'] as String?)?.trim(),
             fareCalculatedAt: asInt(decoded['fareCalculatedAt']),
@@ -102,16 +125,24 @@ class RideActionService {
     final endpoint = _rideStatusUpdateEndpoint(base);
     final client = HttpClient();
     try {
-      final request = await client.postUrl(endpoint).timeout(const Duration(seconds: 8));
+      final request = await client
+          .postUrl(endpoint)
+          .timeout(const Duration(seconds: 8));
       request.headers.contentType = ContentType.json;
       await _attachAuth(request);
-      request.add(utf8.encode(jsonEncode({
-        'rideId': rideId,
-        'status': status,
-        if (driverId != null) 'driverId': driverId,
-      })));
+      request.add(
+        utf8.encode(
+          jsonEncode({
+            'rideId': rideId,
+            'status': status,
+            if (driverId != null) 'driverId': driverId,
+          }),
+        ),
+      );
 
-      final response = await request.close().timeout(const Duration(seconds: 12));
+      final response = await request.close().timeout(
+        const Duration(seconds: 12),
+      );
       await response.drain<void>();
       return response.statusCode >= 200 && response.statusCode < 300;
     } catch (_) {
@@ -133,12 +164,16 @@ class RideActionService {
   }
 
   Uri _acceptRideEndpoint(Uri base) {
-    final path = base.path.endsWith('/') ? '${base.path}accept-ride' : '${base.path}/accept-ride';
+    final path = base.path.endsWith('/')
+        ? '${base.path}accept-ride'
+        : '${base.path}/accept-ride';
     return base.replace(path: path);
   }
 
   Uri _rideStatusUpdateEndpoint(Uri base) {
-    final path = base.path.endsWith('/') ? '${base.path}ride-status-update' : '${base.path}/ride-status-update';
+    final path = base.path.endsWith('/')
+        ? '${base.path}ride-status-update'
+        : '${base.path}/ride-status-update';
     return base.replace(path: path);
   }
 }

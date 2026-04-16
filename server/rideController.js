@@ -17,6 +17,13 @@ function asNumber(value) {
   return Number.isFinite(parsed) ? parsed : null;
 }
 
+function asPositiveInt(value) {
+  const parsed = asNumber(value);
+  if (parsed == null) return null;
+  const normalized = Math.trunc(parsed);
+  return normalized > 0 ? normalized : null;
+}
+
 function asNonEmptyString(value) {
   if (typeof value !== "string") return null;
   const trimmed = value.trim();
@@ -332,6 +339,7 @@ function acceptRide({ rides, routeFares, driverLocations, logger, notificationSe
     const vehicleInfo = typeof body.vehicleInfo === "string" ? body.vehicleInfo.trim() : null;
     const driverLatFromClient = asNumber(body.driverLat);
     const driverLngFromClient = asNumber(body.driverLng);
+    const driverSampledAtMsFromClient = asPositiveInt(body.driverSampledAtMs);
 
     if (rideId == null || driverId == null || driverName == null || driverPhone == null) {
       return res
@@ -379,8 +387,27 @@ function acceptRide({ rides, routeFares, driverLocations, logger, notificationSe
     let fareDetails = null;
     try {
       const driverLoc = await driverLocations?.getByDriverId?.(driverId);
-      const driverLat = asNumber(driverLoc?.lat) ?? driverLatFromClient;
-      const driverLng = asNumber(driverLoc?.lng) ?? driverLngFromClient;
+      const storedDriverLat = asNumber(driverLoc?.lat);
+      const storedDriverLng = asNumber(driverLoc?.lng);
+      const storedDriverSampledAt =
+        asPositiveInt(driverLoc?.sampledAt) ??
+        asPositiveInt(driverLoc?.updatedAt);
+
+      const shouldPreferClientLocation =
+        driverLatFromClient != null &&
+        driverLngFromClient != null &&
+        (storedDriverLat == null ||
+          storedDriverLng == null ||
+          storedDriverSampledAt == null ||
+          (driverSampledAtMsFromClient != null &&
+            driverSampledAtMsFromClient >= storedDriverSampledAt));
+
+      const driverLat = shouldPreferClientLocation
+        ? driverLatFromClient
+        : (storedDriverLat ?? driverLatFromClient);
+      const driverLng = shouldPreferClientLocation
+        ? driverLngFromClient
+        : (storedDriverLng ?? driverLngFromClient);
       const driverToPickupMeters =
         driverLat == null || driverLng == null
           ? null

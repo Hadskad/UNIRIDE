@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'driver_tracking_host.dart';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import 'package:firebase_auth/firebase_auth.dart';
@@ -29,7 +30,8 @@ class UnirideShell extends StatelessWidget {
       return StreamBuilder<User?>(
         stream: authService.authStateChanges(),
         builder: (context, snapshot) {
-          if (snapshot.connectionState == ConnectionState.waiting && !snapshot.hasData) {
+          if (snapshot.connectionState == ConnectionState.waiting &&
+              !snapshot.hasData) {
             return const _AuthLoading();
           }
           final user = snapshot.data;
@@ -44,7 +46,8 @@ class UnirideShell extends StatelessWidget {
           return StreamBuilder<UserDoc?>(
             stream: authService.watchUserDoc(user.uid),
             builder: (context, userDocSnapshot) {
-              if (userDocSnapshot.connectionState == ConnectionState.waiting && !userDocSnapshot.hasData) {
+              if (userDocSnapshot.connectionState == ConnectionState.waiting &&
+                  !userDocSnapshot.hasData) {
                 return const _AuthLoading();
               }
               final userDoc = userDocSnapshot.data;
@@ -56,7 +59,9 @@ class UnirideShell extends StatelessWidget {
                 );
               }
 
-              final nextType = userDoc.role == AppRole.student ? UserType.student : UserType.rider;
+              final nextType = userDoc.role == AppRole.student
+                  ? UserType.student
+                  : UserType.rider;
               if (controller.userType != nextType ||
                   controller.profile?.id != user.uid ||
                   controller.profile?.name != userDoc.name ||
@@ -84,8 +89,10 @@ class UnirideShell extends StatelessWidget {
                 }
               });
 
-              return RideRecoveryHost(
-                child: _AuthedShell(controller: controller),
+              return DriverTrackingHost(
+                child: RideRecoveryHost(
+                  child: _AuthedShell(controller: controller),
+                ),
               );
             },
           );
@@ -98,8 +105,8 @@ class UnirideShell extends StatelessWidget {
       unawaited(clearRideRecoveryState(context));
     });
 
-    return RideRecoveryHost(
-      child: _AuthedShell(controller: controller),
+    return DriverTrackingHost(
+      child: RideRecoveryHost(child: _AuthedShell(controller: controller)),
     );
   }
 }
@@ -141,7 +148,9 @@ class _AuthLoading extends StatelessWidget {
                         decoration: BoxDecoration(
                           color: Colors.white.withValues(alpha: 0.12),
                           borderRadius: BorderRadius.circular(18),
-                          border: Border.all(color: Colors.white.withValues(alpha: 0.18)),
+                          border: Border.all(
+                            color: Colors.white.withValues(alpha: 0.18),
+                          ),
                         ),
                         child: const Icon(
                           Icons.electric_rickshaw,
@@ -154,9 +163,9 @@ class _AuthLoading extends StatelessWidget {
                         'Loading…',
                         textAlign: TextAlign.center,
                         style: Theme.of(context).textTheme.titleLarge?.copyWith(
-                              color: Colors.white,
-                              fontWeight: FontWeight.w900,
-                            ),
+                          color: Colors.white,
+                          fontWeight: FontWeight.w900,
+                        ),
                       ),
                       const SizedBox(height: 10),
                       const SizedBox(
@@ -172,9 +181,9 @@ class _AuthLoading extends StatelessWidget {
                         '',
                         textAlign: TextAlign.center,
                         style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                              color: Colors.white.withValues(alpha: 0.85),
-                              fontWeight: FontWeight.w600,
-                            ),
+                          color: Colors.white.withValues(alpha: 0.85),
+                          fontWeight: FontWeight.w600,
+                        ),
                       ),
                     ],
                   ),

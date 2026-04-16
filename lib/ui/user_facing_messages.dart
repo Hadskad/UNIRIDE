@@ -20,6 +20,15 @@ class UserFacingMessages {
   static const String locationServicesDisabled =
       'Location services are off. Turn on location to use driver mode.';
 
+  static const String locationBackgroundLimited =
+      'Background location is not allowed yet. Allow "All the time" access to keep driver mode live when the app is minimized.';
+
+  static const String locationAuthExpired =
+      'Your session expired, so live driver location is paused. Sign in again to go live.';
+
+  static const String locationPostingDelayed =
+      'Location found, but the server cannot be reached. Riders may stop seeing you soon.';
+
   static const String mapMissing =
       'Offline map file is missing. Please reinstall the app or contact support.';
 

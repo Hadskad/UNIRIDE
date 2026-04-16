@@ -244,6 +244,102 @@ test("acceptRide falls back to manual pricing when route fare is missing", async
   }
 });
 
+test("acceptRide prefers fresher client coordinates over older stored driver location", async () => {
+  const ctx = createTempSqliteStores();
+  try {
+    const handlers = createRideHandlers(ctx.stores);
+    const now = Date.now();
+    await ctx.stores.routeFares.upsertRouteFare({
+      pickupId: "female_hostel",
+      destinationId: "library",
+      baseFareNaira: 1800,
+      updatedAt: now,
+    });
+    await ctx.stores.driverLocations.upsertLocation({
+      driverId: "driver_1",
+      lat: 11.90,
+      lng: 13.20,
+      sampledAt: now - 15000,
+      updatedAt: now - 14000,
+      available: true,
+    });
+
+    const created = await invokeHandler(handlers.createRideRequest, {
+      body: buildRideBody({ id: "ride_fresh_client" }),
+      user: { uid: "student_1" },
+    });
+    assert.equal(created.statusCode, 201);
+
+    const accepted = await invokeHandler(handlers.acceptRide, {
+      body: {
+        rideId: "ride_fresh_client",
+        driverId: "driver_1",
+        driverName: "Driver One",
+        driverPhone: "+2348011111111",
+        vehicleInfo: "ABC-123",
+        driverLat: 11.851,
+        driverLng: 13.161,
+        driverSampledAtMs: now,
+      },
+      user: { uid: "driver_1" },
+    });
+
+    assert.equal(accepted.statusCode, 200);
+    assert.equal(accepted.body?.driverPickupSurchargeNaira, 0);
+    assert.equal(accepted.body?.fareNaira, 1800);
+  } finally {
+    ctx.cleanup();
+  }
+});
+
+test("acceptRide keeps newer stored coordinates when client coordinates are older", async () => {
+  const ctx = createTempSqliteStores();
+  try {
+    const handlers = createRideHandlers(ctx.stores);
+    const now = Date.now();
+    await ctx.stores.routeFares.upsertRouteFare({
+      pickupId: "female_hostel",
+      destinationId: "library",
+      baseFareNaira: 1800,
+      updatedAt: now,
+    });
+    await ctx.stores.driverLocations.upsertLocation({
+      driverId: "driver_1",
+      lat: 11.851,
+      lng: 13.161,
+      sampledAt: now,
+      updatedAt: now,
+      available: true,
+    });
+
+    const created = await invokeHandler(handlers.createRideRequest, {
+      body: buildRideBody({ id: "ride_fresh_server" }),
+      user: { uid: "student_1" },
+    });
+    assert.equal(created.statusCode, 201);
+
+    const accepted = await invokeHandler(handlers.acceptRide, {
+      body: {
+        rideId: "ride_fresh_server",
+        driverId: "driver_1",
+        driverName: "Driver One",
+        driverPhone: "+2348011111111",
+        vehicleInfo: "ABC-123",
+        driverLat: 11.90,
+        driverLng: 13.20,
+        driverSampledAtMs: now - 20000,
+      },
+      user: { uid: "driver_1" },
+    });
+
+    assert.equal(accepted.statusCode, 200);
+    assert.equal(accepted.body?.driverPickupSurchargeNaira, 0);
+    assert.equal(accepted.body?.fareNaira, 1800);
+  } finally {
+    ctx.cleanup();
+  }
+});
+
 test("getRideStatus hides fare while waiting and reveals manual pricing after acceptance", async () => {
   const ctx = createTempSqliteStores();
   try {

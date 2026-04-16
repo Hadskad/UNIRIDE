@@ -17,7 +17,7 @@ flutter run --release --dart-define=UNIRIDE_API_BASE_URL=https://uniride-backend
 
 flutter build appbundle --release --dart-define=UNIRIDE_API_BASE_URL=https://uniride-backend-uoad.onrender.com
 
-To update locations, update data/pickup_hubs.json
+
 
 
 Upadating or adding price fare:
@@ -49,14 +49,14 @@ Setting locations example:
 insert into public.managed_locations (
   id, name, lat, lng, enabled, pickup_enabled, destination_enabled, sort_order, updated_at
 ) values (
-  'park',
-  'Park',
-  11.799671521952714,
-  13.19489448208298,
+  'arid',
+  'Arid Zone',
+  11.803810062914136, 
+  13.19999371133784,
   true,
   true,
   true,
-  20,
+  22,
   extract(epoch from now())::bigint * 1000
 );
 

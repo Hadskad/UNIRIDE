@@ -160,6 +160,7 @@ function driverLocationToDb(item) {
     driver_id: item.driverId,
     lat: item.lat,
     lng: item.lng,
+    sampled_at: item.sampledAt ?? null,
     updated_at: item.updatedAt,
     available: toBool(item.available, true),
   };
@@ -171,7 +172,9 @@ function driverLocationFromDb(row) {
     driverId: row.driver_id,
     lat: row.lat,
     lng: row.lng,
+    sampledAt: row.sampled_at ?? null,
     updatedAt: row.updated_at,
+    available: toBool(row.available, true),
   };
 }
 
@@ -498,11 +501,11 @@ async function createSupabaseStores({ supabaseUrl, serviceKey, logger } = {}) {
   };
 
   const driverLocations = {
-    async upsertLocation({ driverId, lat, lng, updatedAt, available }) {
+    async upsertLocation({ driverId, lat, lng, sampledAt, updatedAt, available }) {
       const { error } = await supabase
         .from("driver_locations")
         .upsert(
-          [driverLocationToDb({ driverId, lat, lng, updatedAt, available })],
+          [driverLocationToDb({ driverId, lat, lng, sampledAt, updatedAt, available })],
           { onConflict: "driver_id" }
         );
       if (error) throw error;
@@ -514,7 +517,7 @@ async function createSupabaseStores({ supabaseUrl, serviceKey, logger } = {}) {
 
       const { data, error } = await supabase
         .from("driver_locations")
-        .select("driver_id,lat,lng,updated_at")
+        .select("driver_id,lat,lng,sampled_at,updated_at,available")
         .eq("driver_id", id)
         .maybeSingle();
       if (error) throw error;
@@ -537,7 +540,7 @@ async function createSupabaseStores({ supabaseUrl, serviceKey, logger } = {}) {
 
       const { data, error } = await supabase
         .from("driver_locations")
-        .select("driver_id,lat,lng,updated_at")
+        .select("driver_id,lat,lng,sampled_at,updated_at,available")
         .eq("available", true)
         .gte("updated_at", safeSince)
         .gte("lat", minLat)

@@ -149,12 +149,14 @@ function createDb() {
       driverId TEXT PRIMARY KEY,
       lat REAL NOT NULL,
       lng REAL NOT NULL,
+      sampledAt INTEGER,
       updatedAt INTEGER NOT NULL,
       available INTEGER NOT NULL DEFAULT 1
     );
 
     CREATE INDEX IF NOT EXISTS driver_locations_updatedAt_idx ON driver_locations(updatedAt);
     CREATE INDEX IF NOT EXISTS driver_locations_available_idx ON driver_locations(available);
+    CREATE INDEX IF NOT EXISTS driver_locations_sampledAt_idx ON driver_locations(sampledAt);
 
     CREATE TABLE IF NOT EXISTS app_config (
       key TEXT PRIMARY KEY,
@@ -237,6 +239,7 @@ function createDb() {
   alterIfMissing("ALTER TABLE rides ADD COLUMN scheduledTimeLabel TEXT;");
   alterIfMissing("ALTER TABLE rides ADD COLUMN completedAt INTEGER;");
   alterIfMissing("ALTER TABLE rides ADD COLUMN cancelledAt INTEGER;");
+  alterIfMissing("ALTER TABLE driver_locations ADD COLUMN sampledAt INTEGER;");
 
   db.prepare(`
     INSERT INTO app_config (key, valueInt, updatedAt)
@@ -552,16 +555,17 @@ function createSqliteStores({ logger } = {}) {
   `);
 
   const driverUpsert = db.prepare(`
-    INSERT INTO driver_locations (driverId, lat, lng, updatedAt, available)
-    VALUES (?, ?, ?, ?, ?)
+    INSERT INTO driver_locations (driverId, lat, lng, sampledAt, updatedAt, available)
+    VALUES (?, ?, ?, ?, ?, ?)
     ON CONFLICT(driverId) DO UPDATE SET
       lat = excluded.lat,
       lng = excluded.lng,
+      sampledAt = excluded.sampledAt,
       updatedAt = excluded.updatedAt,
       available = excluded.available
   `);
   const driversSinceInBounds = db.prepare(`
-    SELECT driverId, lat, lng, updatedAt
+    SELECT driverId, lat, lng, sampledAt, updatedAt, available
     FROM driver_locations
     WHERE available = 1
       AND updatedAt >= ?
@@ -570,7 +574,7 @@ function createSqliteStores({ logger } = {}) {
     LIMIT ?
   `);
   const driverById = db.prepare(`
-    SELECT driverId, lat, lng, updatedAt
+    SELECT driverId, lat, lng, sampledAt, updatedAt, available
     FROM driver_locations
     WHERE driverId = ?
     LIMIT 1
@@ -885,8 +889,8 @@ function createSqliteStores({ logger } = {}) {
   };
 
   const driverLocations = {
-    async upsertLocation({ driverId, lat, lng, updatedAt, available }) {
-      driverUpsert.run(driverId, lat, lng, updatedAt, available ? 1 : 0);
+    async upsertLocation({ driverId, lat, lng, sampledAt, updatedAt, available }) {
+      driverUpsert.run(driverId, lat, lng, sampledAt ?? null, updatedAt, available ? 1 : 0);
       return true;
     },
     async getByDriverId(driverId) {

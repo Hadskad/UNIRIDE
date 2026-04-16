@@ -101,12 +101,14 @@ create table if not exists public.driver_locations (
   driver_id text primary key,
   lat double precision not null,
   lng double precision not null,
+  sampled_at bigint,
   updated_at bigint not null,
   available boolean not null default true
 );
 
 create index if not exists driver_locations_updated_at_idx on public.driver_locations(updated_at);
 create index if not exists driver_locations_available_idx on public.driver_locations(available);
+create index if not exists driver_locations_sampled_at_idx on public.driver_locations(sampled_at);
 
 create table if not exists public.app_config (
   key text primary key,

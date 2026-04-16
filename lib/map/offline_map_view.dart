@@ -29,6 +29,10 @@ class OfflineMapView extends StatefulWidget {
     this.onSelectPickup,
     this.draftPickupPoint,
     this.onLongPressMap,
+    this.enableInternalUserTracking = true,
+    this.externalUserPoint,
+    this.externalUserAccuracyMeters,
+    this.externalLocationError,
   });
 
   final String assetMbtilesPath;
@@ -44,6 +48,10 @@ class OfflineMapView extends StatefulWidget {
   final ValueChanged<MapLocation>? onSelectPickup;
   final LatLng? draftPickupPoint;
   final ValueChanged<LatLng>? onLongPressMap;
+  final bool enableInternalUserTracking;
+  final LatLng? externalUserPoint;
+  final double? externalUserAccuracyMeters;
+  final String? externalLocationError;
 
   @override
   State<OfflineMapView> createState() => _OfflineMapViewState();
@@ -61,15 +69,18 @@ class _OfflineMapViewState extends State<OfflineMapView> {
   bool _centeredOnUserOnce = false;
   bool _permissionPrompted = false;
   String? _locationError;
-  late final String _locateHeroTag = 'offlineMapLocateMe_${identityHashCode(this)}';
+  late final String _locateHeroTag =
+      'offlineMapLocateMe_${identityHashCode(this)}';
 
   @override
   void initState() {
     super.initState();
     _resetController();
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      unawaited(_initUserLocationTracking());
-    });
+    if (widget.enableInternalUserTracking) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        unawaited(_initUserLocationTracking());
+      });
+    }
   }
 
   @override
@@ -80,11 +91,25 @@ class _OfflineMapViewState extends State<OfflineMapView> {
         oldWidget.maxZoom != widget.maxZoom) {
       _resetController();
     }
+    if (oldWidget.enableInternalUserTracking &&
+        !widget.enableInternalUserTracking) {
+      unawaited(_positionSub?.cancel());
+      _positionSub = null;
+      _locationError = null;
+    }
+    if (!oldWidget.enableInternalUserTracking &&
+        widget.enableInternalUserTracking) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        unawaited(_initUserLocationTracking());
+      });
+    }
   }
 
   void _resetController() {
     _controller?.dispose();
-    final controller = OfflineMapController(assetMbtilesPath: widget.assetMbtilesPath);
+    final controller = OfflineMapController(
+      assetMbtilesPath: widget.assetMbtilesPath,
+    );
     _controller = controller;
     _tileConfigFuture = controller.initTileConfig(
       requestedMinZoom: widget.minZoom,
@@ -104,7 +129,8 @@ class _OfflineMapViewState extends State<OfflineMapView> {
           return StatePanel(
             icon: Icons.map_outlined,
             title: 'Offline map unavailable',
-            message: '${UserFacingMessages.mapMissing}\n\nMissing: ${widget.assetMbtilesPath}',
+            message:
+                '${UserFacingMessages.mapMissing}\n\nMissing: ${widget.assetMbtilesPath}',
             action: TextButton.icon(
               onPressed: () => setState(_resetController),
               icon: const Icon(Icons.refresh),
@@ -116,11 +142,15 @@ class _OfflineMapViewState extends State<OfflineMapView> {
         final config = snapshot.data!;
         final tileProvider = config.tileProvider;
 
-        final initialZoom = widget.initialZoom.clamp(config.minZoom, config.maxZoom);
+        final initialZoom = widget.initialZoom.clamp(
+          config.minZoom,
+          config.maxZoom,
+        );
         final desiredCenter = _desiredInitialCenter(widget.hubLocations);
         final hubsHash = _hashHubs(widget.hubLocations);
 
-        if (widget.hubLocations.isNotEmpty && _autoCenteredHubsHash != hubsHash) {
+        if (widget.hubLocations.isNotEmpty &&
+            _autoCenteredHubsHash != hubsHash) {
           _autoCenteredHubsHash = hubsHash;
           WidgetsBinding.instance.addPostFrameCallback((_) {
             if (!mounted) return;
@@ -176,8 +206,15 @@ class _OfflineMapViewState extends State<OfflineMapView> {
                 ),
               ];
 
-        final userPoint = _userPoint;
-        final userAccuracy = _userAccuracyMeters;
+        final userPoint = widget.enableInternalUserTracking
+            ? _userPoint
+            : widget.externalUserPoint;
+        final userAccuracy = widget.enableInternalUserTracking
+            ? _userAccuracyMeters
+            : widget.externalUserAccuracyMeters;
+        final locationError = widget.enableInternalUserTracking
+            ? _locationError
+            : widget.externalLocationError;
 
         return Stack(
           children: [
@@ -188,7 +225,8 @@ class _OfflineMapViewState extends State<OfflineMapView> {
                 initialZoom: initialZoom,
                 minZoom: config.minZoom,
                 maxZoom: config.maxZoom,
-                onLongPress: (tapPosition, point) => widget.onLongPressMap?.call(point),
+                onLongPress: (tapPosition, point) =>
+                    widget.onLongPressMap?.call(point),
               ),
               children: [
                 TileLayer(
@@ -211,9 +249,13 @@ class _OfflineMapViewState extends State<OfflineMapView> {
                           point: userPoint,
                           radius: _clampAccuracyMeters(userAccuracy),
                           useRadiusInMeter: true,
-                          color: const Color(0xFF1E88E5).withValues(alpha: 0.12),
+                          color: const Color(
+                            0xFF1E88E5,
+                          ).withValues(alpha: 0.12),
                           borderStrokeWidth: 1,
-                          borderColor: const Color(0xFF1E88E5).withValues(alpha: 0.30),
+                          borderColor: const Color(
+                            0xFF1E88E5,
+                          ).withValues(alpha: 0.30),
                         ),
                       CircleMarker(
                         point: userPoint,
@@ -235,14 +277,18 @@ class _OfflineMapViewState extends State<OfflineMapView> {
                 child: const Icon(Icons.location_on),
               ),
             ),
-            if (_locationError != null)
+            if (locationError != null)
               Positioned(
                 left: 12,
                 right: 12,
                 top: 12,
                 child: _LocationMessageBanner(
-                  message: _locationError!,
-                  onRetry: () => unawaited(_initUserLocationTracking(forcePrompt: true)),
+                  message: locationError,
+                  onRetry: widget.enableInternalUserTracking
+                      ? () => unawaited(
+                          _initUserLocationTracking(forcePrompt: true),
+                        )
+                      : null,
                 ),
               ),
           ],
@@ -278,6 +324,14 @@ class _OfflineMapViewState extends State<OfflineMapView> {
   }
 
   Future<void> _onLocateMePressed() async {
+    if (!widget.enableInternalUserTracking) {
+      final externalPoint = widget.externalUserPoint;
+      if (externalPoint != null) {
+        _centerMapOnUser(externalPoint);
+      }
+      return;
+    }
+
     final allowed = await _ensureLocationPermission(forcePrompt: true);
     if (!allowed) return;
 
@@ -336,7 +390,8 @@ class _OfflineMapViewState extends State<OfflineMapView> {
     } catch (_) {
       if (!mounted) return;
       setState(() {
-        _locationError = 'Could not get your location. Please enable location and try again.';
+        _locationError =
+            'Could not get your location. Please enable location and try again.';
       });
     }
   }
@@ -360,7 +415,8 @@ class _OfflineMapViewState extends State<OfflineMapView> {
       onError: (_) {
         if (!mounted) return;
         setState(() {
-          _locationError = 'Could not get your location. Please enable location and try again.';
+          _locationError =
+              'Could not get your location. Please enable location and try again.';
         });
       },
     );
@@ -371,18 +427,18 @@ class _OfflineMapViewState extends State<OfflineMapView> {
     // - ~2 meters distance OR ~2 seconds interval (Android supports intervalDuration).
     return switch (defaultTargetPlatform) {
       TargetPlatform.android => AndroidSettings(
-          accuracy: LocationAccuracy.high,
-          distanceFilter: 2,
-          intervalDuration: const Duration(seconds: 2),
-        ),
+        accuracy: LocationAccuracy.high,
+        distanceFilter: 2,
+        intervalDuration: const Duration(seconds: 2),
+      ),
       TargetPlatform.iOS => AppleSettings(
-          accuracy: LocationAccuracy.high,
-          distanceFilter: 2,
-        ),
+        accuracy: LocationAccuracy.high,
+        distanceFilter: 2,
+      ),
       _ => const LocationSettings(
-          accuracy: LocationAccuracy.high,
-          distanceFilter: 2,
-        ),
+        accuracy: LocationAccuracy.high,
+        distanceFilter: 2,
+      ),
     };
   }
 
@@ -405,10 +461,12 @@ class _OfflineMapViewState extends State<OfflineMapView> {
       }
     }
 
-    if (permission == LocationPermission.denied || permission == LocationPermission.deniedForever) {
+    if (permission == LocationPermission.denied ||
+        permission == LocationPermission.deniedForever) {
       if (mounted) {
         setState(() {
-          _locationError = 'Location permission required to show your position on the map.';
+          _locationError =
+              'Location permission required to show your position on the map.';
           _userPoint = null;
           _userAccuracyMeters = null;
         });
@@ -430,7 +488,9 @@ class _OfflineMapViewState extends State<OfflineMapView> {
   }
 
   LatLng _desiredInitialCenter(List<MapLocation> hubs) {
-    if (hubs.isEmpty) return LatLng(widget.initialLatitude, widget.initialLongitude);
+    if (hubs.isEmpty) {
+      return LatLng(widget.initialLatitude, widget.initialLongitude);
+    }
 
     var minLat = hubs.first.latitude;
     var maxLat = hubs.first.latitude;
@@ -444,10 +504,7 @@ class _OfflineMapViewState extends State<OfflineMapView> {
       if (h.longitude > maxLng) maxLng = h.longitude;
     }
 
-    return LatLng(
-      (minLat + maxLat) / 2,
-      (minLng + maxLng) / 2,
-    );
+    return LatLng((minLat + maxLat) / 2, (minLng + maxLng) / 2);
   }
 
   int _hashHubs(List<MapLocation> hubs) {
@@ -460,13 +517,10 @@ class _OfflineMapViewState extends State<OfflineMapView> {
 }
 
 class _LocationMessageBanner extends StatelessWidget {
-  const _LocationMessageBanner({
-    required this.message,
-    required this.onRetry,
-  });
+  const _LocationMessageBanner({required this.message, this.onRetry});
 
   final String message;
-  final VoidCallback onRetry;
+  final VoidCallback? onRetry;
 
   @override
   Widget build(BuildContext context) {
@@ -484,16 +538,15 @@ class _LocationMessageBanner extends StatelessWidget {
               child: Text(
                 message,
                 style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                      color: Colors.black.withValues(alpha: 0.85),
-                      fontWeight: FontWeight.w700,
-                    ),
+                  color: Colors.black.withValues(alpha: 0.85),
+                  fontWeight: FontWeight.w700,
+                ),
               ),
             ),
-            const SizedBox(width: 8),
-            TextButton(
-              onPressed: onRetry,
-              child: const Text('Enable'),
-            ),
+            if (onRetry != null) ...[
+              const SizedBox(width: 8),
+              TextButton(onPressed: onRetry, child: const Text('Enable')),
+            ],
           ],
         ),
       ),

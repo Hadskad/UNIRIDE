@@ -27,8 +27,6 @@ class PickupService extends ChangeNotifier {
   static const _boxCustomPickups = 'pickups.custom';
   static const _boxRemotePickups = 'pickups.remote';
   static const _boxManagedHubs = 'pickups.managed_hubs';
-  static const _boxManagedMeta = 'pickups.managed_meta';
-  static const _managedSnapshotReadyKey = 'snapshot_ready';
 
   final ConnectivityService _connectivity;
   final UploadService _uploadService;
@@ -41,25 +39,23 @@ class PickupService extends ChangeNotifier {
   Box<Map>? _customBox;
   Box<Map>? _remoteBox;
   Box<Map>? _managedHubBox;
-  Box<dynamic>? _managedMetaBox;
 
   bool _initialized = false;
   bool _uploading = false;
   bool _syncingManagedHubs = false;
-  bool _hasManagedHubSnapshot = false;
 
-  Iterable<PickupHub> get _activeHubs => _hasManagedHubSnapshot ? _managedHubs : _bundledHubs;
+  List<PickupHub> get _effectiveHubs => _mergeHubs(_bundledHubs, _managedHubs);
 
   List<MapLocation> get hubLocations => List.unmodifiable(
-        _activeHubs.where((hub) => hub.enabled).map(_hubToLocation),
+        _effectiveHubs.where((hub) => hub.enabled).map(_hubToLocation),
       );
 
   List<MapLocation> get hubPickupLocations => List.unmodifiable(
-        _activeHubs.where((hub) => hub.enabled && hub.pickupEnabled).map(_hubToLocation),
+        _effectiveHubs.where((hub) => hub.enabled && hub.pickupEnabled).map(_hubToLocation),
       );
 
   List<MapLocation> get hubDestinationLocations => List.unmodifiable(
-        _activeHubs.where((hub) => hub.enabled && hub.destinationEnabled).map(_hubToLocation),
+        _effectiveHubs.where((hub) => hub.enabled && hub.destinationEnabled).map(_hubToLocation),
       );
 
   List<MapLocation> get remoteLocations => List.unmodifiable(_remotePickups.map(_remoteToLocation));
@@ -67,7 +63,7 @@ class PickupService extends ChangeNotifier {
   List<MapLocation> get customLocations => List.unmodifiable(_customPickups.map(_customToLocation));
 
   List<MapLocation> get allLocations => List.unmodifiable([
-        ..._activeHubs.map(_hubToLocation),
+        ..._effectiveHubs.map(_hubToLocation),
         ..._remotePickups.map(_remoteToLocation),
         ..._customPickups.map(_customToLocation),
       ]);
@@ -79,7 +75,6 @@ class PickupService extends ChangeNotifier {
     _customBox = await Hive.openBox<Map>(_boxCustomPickups);
     _remoteBox = await Hive.openBox<Map>(_boxRemotePickups);
     _managedHubBox = await Hive.openBox<Map>(_boxManagedHubs);
-    _managedMetaBox = await Hive.openBox<dynamic>(_boxManagedMeta);
     await _loadBundledHubs();
     _loadManagedHubs();
     _loadCustomPickups();
@@ -182,24 +177,20 @@ class PickupService extends ChangeNotifier {
 
     _syncingManagedHubs = true;
     try {
+      final before = _effectiveHubs;
       final fetched = await _uploadService.fetchManagedLocations();
       if (fetched == null) return;
 
       final normalized = _sortedHubs(
         fetched.where((hub) => hub.id.trim().isNotEmpty && hub.name.trim().isNotEmpty).toList(),
       );
-      final changed =
-          !_hasManagedHubSnapshot || !_sameHubSnapshot(_managedHubs, normalized);
-
       _managedHubs
         ..clear()
         ..addAll(normalized);
-      _hasManagedHubSnapshot = true;
 
       await _replaceManagedHubCache(normalized);
-      await _managedMetaBox?.put(_managedSnapshotReadyKey, true);
 
-      if (changed) {
+      if (!_sameHubSnapshot(before, _mergeHubs(_bundledHubs, normalized))) {
         notifyListeners();
       }
     } catch (_) {
@@ -231,7 +222,6 @@ class PickupService extends ChangeNotifier {
   }
 
   void _loadManagedHubs() {
-    final snapshotReady = _managedMetaBox?.get(_managedSnapshotReadyKey) == true;
     final items = (_managedHubBox?.values ?? const <Map>[])
         .whereType<Map>()
         .map((m) => PickupHub.fromJson(m.cast<String, dynamic>()))
@@ -241,7 +231,6 @@ class PickupService extends ChangeNotifier {
     _managedHubs
       ..clear()
       ..addAll(_sortedHubs(items));
-    _hasManagedHubSnapshot = snapshotReady;
   }
 
   void _loadCustomPickups() {
@@ -312,6 +301,17 @@ class PickupService extends ChangeNotifier {
       return a.name.toLowerCase().compareTo(b.name.toLowerCase());
     });
     return sorted;
+  }
+
+  List<PickupHub> _mergeHubs(List<PickupHub> bundled, List<PickupHub> managed) {
+    final mergedById = <String, PickupHub>{};
+    for (final hub in bundled) {
+      mergedById[hub.id] = hub;
+    }
+    for (final hub in managed) {
+      mergedById[hub.id] = hub;
+    }
+    return _sortedHubs(mergedById.values.toList());
   }
 
   bool _sameHubSnapshot(List<PickupHub> current, List<PickupHub> next) {

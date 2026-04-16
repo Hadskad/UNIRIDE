@@ -1,146 +1,668 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:ui' show Color;
 
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/foundation.dart';
 import 'package:geolocator/geolocator.dart';
+import 'package:latlong2/latlong.dart';
 
 import '../models/driver_location.dart';
+import 'local_storage.dart';
+import '../ui/user_facing_messages.dart';
+
+enum DriverTrackingMode { onlineIdle, activeRide }
+
+enum DriverLocationPermissionState {
+  unknown,
+  servicesDisabled,
+  denied,
+  deniedForever,
+  whileInUse,
+  always,
+}
+
+enum DriverLocationPostingState {
+  idle,
+  posting,
+  discoverable,
+  networkError,
+  authError,
+  serverError,
+  unavailable,
+}
+
+enum DriverTrackingSummaryTone { inactive, progress, live, warning, error }
+
+class DriverTrackingSummary {
+  const DriverTrackingSummary({
+    required this.headline,
+    required this.detail,
+    required this.tone,
+    this.showBackgroundNotice = false,
+  });
+
+  final String headline;
+  final String detail;
+  final DriverTrackingSummaryTone tone;
+  final bool showBackgroundNotice;
+}
 
 class DriverLocationService extends ChangeNotifier {
   DriverLocationService({
     required Uri? apiBaseUri,
+    required LocalStorage storage,
     FirebaseAuth? auth,
-  })  : _apiBaseUri = apiBaseUri,
-        _auth = auth;
+  }) : _apiBaseUri = apiBaseUri,
+       _storage = storage,
+       _auth = auth;
+
+  static const _pendingPostKey = 'driver.location.pendingPost';
+  static const _uiWarningThresholdMs = 30 * 1000;
+  static const _matchingCutoffMs = 60 * 1000;
 
   final Uri? _apiBaseUri;
+  final LocalStorage _storage;
   final FirebaseAuth? _auth;
 
   DriverLocation? _location;
-  Timer? _timer;
+  DriverLocation? _lastAckedLocation;
+  DriverLocation? _pendingPost;
+  StreamSubscription<Position>? _positionSub;
+  StreamSubscription<ServiceStatus>? _serviceStatusSub;
+  Timer? _retryTimer;
+  Timer? _freshnessTimer;
+  bool _postInFlight = false;
   bool _running = false;
-  String? _error;
-  bool _postingEnabled = true;
-  bool _available = true;
+  bool _onlineDesired = false;
+  bool _backgroundTrackingRequested = false;
   String? _driverId;
+  String? _permissionMessage;
+  String? _postingMessage;
+  DriverTrackingMode _trackingMode = DriverTrackingMode.onlineIdle;
+  DriverLocationPermissionState _permissionState =
+      DriverLocationPermissionState.unknown;
+  DriverLocationPostingState _postingState = DriverLocationPostingState.idle;
+  int? _lastFixAtMs;
+  int? _lastPostAttemptAtMs;
+  int? _lastSuccessfulPostAtMs;
+  int _consecutiveFailureCount = 0;
+  int? _streamGeneration;
 
   DriverLocation? get location => _location;
+  DriverLocation? get lastAckedLocation => _lastAckedLocation;
   bool get isRunning => _running;
-  String? get error => _error;
   bool get isConfigured => _apiBaseUri != null;
-  bool get isPostingEnabled => _postingEnabled;
-
-  void setPostingEnabled(bool enabled) {
-    if (_postingEnabled == enabled) return;
-    _postingEnabled = enabled;
-    _available = enabled;
-
-    final location = _location;
-    final driverId = _driverId;
-    if (location != null && driverId != null) {
-      final snapshot = DriverLocation(
-        driverId: driverId,
-        lat: location.lat,
-        lng: location.lng,
-        available: _available,
-      );
-      unawaited(_postLocation(snapshot, force: true));
-    }
-
-    notifyListeners();
+  DriverTrackingMode get trackingMode => _trackingMode;
+  DriverLocationPermissionState get permissionState => _permissionState;
+  DriverLocationPostingState get postingState => _postingState;
+  int? get lastFixAtMs => _lastFixAtMs;
+  int? get lastPostAttemptAtMs => _lastPostAttemptAtMs;
+  int? get lastSuccessfulPostAtMs => _lastSuccessfulPostAtMs;
+  int get consecutiveFailureCount => _consecutiveFailureCount;
+  bool get isDiscoverable =>
+      _onlineDesired &&
+      _lastAckedLocation?.available == true &&
+      _isAckFreshForMatching;
+  bool get hasStaleLocationWarning =>
+      _onlineDesired &&
+      _lastAckedLocation?.available == true &&
+      _ackAgeMs != null &&
+      _ackAgeMs! > _uiWarningThresholdMs &&
+      _ackAgeMs! <= _matchingCutoffMs;
+  bool get requiresBackgroundUpgrade =>
+      !kIsWeb &&
+      defaultTargetPlatform == TargetPlatform.android &&
+      _onlineDesired &&
+      _backgroundTrackingRequested &&
+      _permissionState == DriverLocationPermissionState.whileInUse;
+  LatLng? get userPoint {
+    final current = _location;
+    if (current == null) return null;
+    return LatLng(current.lat, current.lng);
   }
 
-  Future<void> start({
-    required String driverId,
-  }) async {
-    if (_running) return;
-    _running = true;
-    _error = null;
-    _driverId = driverId;
-    notifyListeners();
+  double? get userAccuracyMeters => _location?.accuracyMeters;
+  int? get lastAckReceivedAtMs => _lastSuccessfulPostAtMs;
 
-    final allowed = await _ensureLocationPermission();
+  DriverTrackingSummary get driverSummary {
+    final showBackgroundNotice =
+        _onlineDesired &&
+        !kIsWeb &&
+        defaultTargetPlatform == TargetPlatform.android &&
+        _permissionState == DriverLocationPermissionState.always;
+
+    if (!_onlineDesired) {
+      return const DriverTrackingSummary(
+        headline: 'Driver mode is offline',
+        detail: 'Turn ONLINE to start sharing your live location with riders.',
+        tone: DriverTrackingSummaryTone.inactive,
+      );
+    }
+
+    if (requiresBackgroundUpgrade) {
+      return const DriverTrackingSummary(
+        headline: 'Background sharing is limited',
+        detail: UserFacingMessages.locationBackgroundLimited,
+        tone: DriverTrackingSummaryTone.warning,
+      );
+    }
+
+    final permission = _permissionMessage?.trim();
+    if (permission != null && permission.isNotEmpty) {
+      return DriverTrackingSummary(
+        headline: 'Location access is required',
+        detail: permission,
+        tone: DriverTrackingSummaryTone.error,
+      );
+    }
+
+    final posting = _postingMessage?.trim();
+    if (_postingState == DriverLocationPostingState.authError &&
+        posting != null &&
+        posting.isNotEmpty) {
+      return DriverTrackingSummary(
+        headline: 'Live location is paused',
+        detail: posting,
+        tone: DriverTrackingSummaryTone.error,
+      );
+    }
+
+    if (_ackAgeMs != null && _ackAgeMs! > _matchingCutoffMs) {
+      return DriverTrackingSummary(
+        headline: 'Riders cannot see you right now',
+        detail:
+            'Live location expired after 60 seconds without a fresh server acknowledgement.',
+        tone: DriverTrackingSummaryTone.error,
+      );
+    }
+
+    if (posting != null &&
+        posting.isNotEmpty &&
+        (_postingState == DriverLocationPostingState.networkError ||
+            _postingState == DriverLocationPostingState.serverError)) {
+      return DriverTrackingSummary(
+        headline: hasStaleLocationWarning
+            ? 'Live location is delayed'
+            : 'Live location is retrying',
+        detail: posting,
+        tone: hasStaleLocationWarning
+            ? DriverTrackingSummaryTone.warning
+            : DriverTrackingSummaryTone.progress,
+        showBackgroundNotice: showBackgroundNotice,
+      );
+    }
+
+    final freshnessWarning = freshnessWarningMessage;
+    if (freshnessWarning != null) {
+      return DriverTrackingSummary(
+        headline: 'Live location is delayed',
+        detail: freshnessWarning,
+        tone: DriverTrackingSummaryTone.warning,
+        showBackgroundNotice: showBackgroundNotice,
+      );
+    }
+
+    if (isDiscoverable) {
+      return DriverTrackingSummary(
+        headline: 'Live and visible to riders',
+        detail:
+            'Your server-backed location sharing is active and riders can discover you now.',
+        tone: DriverTrackingSummaryTone.live,
+        showBackgroundNotice: showBackgroundNotice,
+      );
+    }
+
+    if (_location != null) {
+      return DriverTrackingSummary(
+        headline: 'Connecting live location sharing',
+        detail:
+            'GPS is ready. Waiting for the server to confirm that riders can see you.',
+        tone: DriverTrackingSummaryTone.progress,
+        showBackgroundNotice: showBackgroundNotice,
+      );
+    }
+
+    return DriverTrackingSummary(
+      headline: 'Getting your live location',
+      detail: 'Stay ONLINE until Uniride gets your first location fix.',
+      tone: DriverTrackingSummaryTone.progress,
+      showBackgroundNotice: showBackgroundNotice,
+    );
+  }
+
+  bool get _isAckFreshForMatching =>
+      _ackAgeMs != null && _ackAgeMs! <= _matchingCutoffMs;
+
+  int? get _ackAgeMs {
+    final lastAck = _lastSuccessfulPostAtMs;
+    if (lastAck == null) return null;
+    return DateTime.now().millisecondsSinceEpoch - lastAck;
+  }
+
+  String? get error {
+    final permission = _permissionMessage?.trim();
+    if (permission != null && permission.isNotEmpty) return permission;
+    final posting = _postingMessage?.trim();
+    if (posting != null && posting.isNotEmpty) return posting;
+    final freshnessWarning = freshnessWarningMessage;
+    if (freshnessWarning != null) return freshnessWarning;
+    return null;
+  }
+
+  String? get mapErrorMessage {
+    final permission = _permissionMessage?.trim();
+    if (permission != null && permission.isNotEmpty) return permission;
+    if (_location == null &&
+        _postingState == DriverLocationPostingState.unavailable) {
+      final posting = _postingMessage?.trim();
+      if (posting != null && posting.isNotEmpty) return posting;
+    }
+    return null;
+  }
+
+  String? get freshnessWarningMessage {
+    final ackAgeMs = _ackAgeMs;
+    if (!_onlineDesired || ackAgeMs == null) return null;
+    if (ackAgeMs > _matchingCutoffMs) {
+      return 'Live location expired. Riders cannot see you until posting resumes.';
+    }
+    if (ackAgeMs > _uiWarningThresholdMs) {
+      return 'Live location is delayed. Riders may stop seeing you soon.';
+    }
+    return null;
+  }
+
+  Future<void> init() async {
+    final raw = _storage.getJsonMap(_pendingPostKey);
+    if (raw == null) return;
+    try {
+      _pendingPost = DriverLocation.fromJson(raw);
+    } catch (_) {
+      await _storage.remove(_pendingPostKey);
+      _pendingPost = null;
+    }
+  }
+
+  Future<void> syncTracking({
+    required String? driverId,
+    required bool online,
+    required bool interactive,
+  }) async {
+    _onlineDesired = online;
+    _backgroundTrackingRequested = online;
+
+    final normalizedDriverId = driverId?.trim();
+    _driverId = normalizedDriverId == null || normalizedDriverId.isEmpty
+        ? null
+        : normalizedDriverId;
+
+    final pending = _pendingPost;
+    if (_driverId != null &&
+        pending != null &&
+        pending.driverId.trim() != _driverId!.trim()) {
+      _pendingPost = null;
+      await _clearPersistedPendingPost();
+    }
+
+    if (!online || _driverId == null) {
+      await _stopTracking(reportOffline: true);
+      return;
+    }
+
+    await _ensureServiceStatusStream();
+    final allowed = await _ensureLocationPermission(interactive: interactive);
     if (!allowed) {
+      await _cancelPositionStream();
       _running = false;
       notifyListeners();
       return;
     }
 
-    await _tick(driverId);
-    _timer = Timer.periodic(const Duration(seconds: 5), (_) => _tick(driverId));
+    _running = true;
+    _permissionMessage = requiresBackgroundUpgrade
+        ? UserFacingMessages.locationBackgroundLimited
+        : null;
+
+    await _startOrRestartPositionStreamIfNeeded();
+    _ensureFreshnessTimer();
+    await retryPendingPost();
+    notifyListeners();
   }
 
-  Future<void> _tick(String driverId) async {
-    try {
-      final position = await Geolocator.getCurrentPosition(
-        locationSettings: const LocationSettings(
-          accuracy: LocationAccuracy.high,
-          timeLimit: Duration(seconds: 20),
-        ),
-      );
-
-      final next = DriverLocation(
-        driverId: driverId,
-        lat: position.latitude,
-        lng: position.longitude,
-        available: _available,
-      );
-      _location = next;
-      _error = null;
-      notifyListeners();
-
-      await _postLocation(next);
-    } catch (e) {
-      _error = 'Could not get your location. Please enable location and try again.';
-      notifyListeners();
+  Future<void> setTrackingMode(DriverTrackingMode mode) async {
+    if (_trackingMode == mode) return;
+    _trackingMode = mode;
+    if (_running) {
+      await _startOrRestartPositionStreamIfNeeded(forceRestart: true);
     }
+    notifyListeners();
   }
 
-  Future<bool> _ensureLocationPermission() async {
+  Future<void> handleAppResumed() async {
+    if (!_onlineDesired || _driverId == null) return;
+    await _ensureServiceStatusStream();
+    final allowed = await _ensureLocationPermission(interactive: false);
+    if (!allowed) {
+      await _cancelPositionStream();
+      _running = false;
+      notifyListeners();
+      return;
+    }
+    await _startOrRestartPositionStreamIfNeeded();
+    await retryPendingPost();
+  }
+
+  Future<void> retryPendingPost() async {
+    final pending = _pendingPost;
+    if (pending == null) return;
+    _retryTimer?.cancel();
+    _retryTimer = null;
+    await _postLocation(pending, force: true);
+  }
+
+  Future<void> stop() => _stopTracking(reportOffline: false);
+
+  Future<void> _ensureServiceStatusStream() async {
+    if (_serviceStatusSub != null) return;
+    _serviceStatusSub = Geolocator.getServiceStatusStream().listen((status) {
+      if (status == ServiceStatus.disabled) {
+        _permissionState = DriverLocationPermissionState.servicesDisabled;
+        _permissionMessage =
+            'Location services are off. Turn on location to use driver mode.';
+        unawaited(_cancelPositionStream());
+        _running = false;
+        notifyListeners();
+        return;
+      }
+
+      if (_onlineDesired && _driverId != null) {
+        unawaited(handleAppResumed());
+      }
+    });
+  }
+
+  Future<void> _startOrRestartPositionStreamIfNeeded({
+    bool forceRestart = false,
+  }) async {
+    final generation = _trackingMode.index;
+    if (!forceRestart &&
+        _positionSub != null &&
+        _streamGeneration == generation) {
+      return;
+    }
+
+    await _cancelPositionStream();
+    _streamGeneration = generation;
+    _positionSub =
+        Geolocator.getPositionStream(
+          locationSettings: _streamLocationSettings(),
+        ).listen(
+          (position) => unawaited(_handlePosition(position)),
+          onError: (Object error) {
+            _running = false;
+            _permissionMessage = _mapPositionError(error);
+            notifyListeners();
+          },
+        );
+  }
+
+  Future<void> _handlePosition(Position position) async {
+    final driverId = _driverId;
+    if (!_onlineDesired || driverId == null) return;
+
+    final sampledAtMs = position.timestamp.millisecondsSinceEpoch;
+    final next = DriverLocation(
+      driverId: driverId,
+      lat: position.latitude,
+      lng: position.longitude,
+      available: true,
+      sampledAtMs: sampledAtMs,
+      accuracyMeters: position.accuracy.isFinite ? position.accuracy : null,
+    );
+
+    _location = next;
+    _lastFixAtMs = sampledAtMs;
+    _running = true;
+    _ensureFreshnessTimer();
+    if (!requiresBackgroundUpgrade) {
+      _permissionMessage = null;
+    }
+    notifyListeners();
+
+    await _postLocation(next);
+  }
+
+  Future<bool> _ensureLocationPermission({required bool interactive}) async {
     final serviceEnabled = await Geolocator.isLocationServiceEnabled();
     if (!serviceEnabled) {
-      _error = 'Location services are disabled.';
+      _permissionState = DriverLocationPermissionState.servicesDisabled;
+      _permissionMessage = UserFacingMessages.locationServicesDisabled;
       return false;
     }
 
     var permission = await Geolocator.checkPermission();
-    if (permission == LocationPermission.denied) {
+    if (permission == LocationPermission.denied && interactive) {
       permission = await Geolocator.requestPermission();
     }
 
-    if (permission == LocationPermission.denied) {
-      _error = 'Location permission denied.';
-      return false;
+    switch (permission) {
+      case LocationPermission.denied:
+        _permissionState = DriverLocationPermissionState.denied;
+        _permissionMessage = UserFacingMessages.locationPermissionDenied;
+        return false;
+      case LocationPermission.deniedForever:
+        _permissionState = DriverLocationPermissionState.deniedForever;
+        _permissionMessage =
+            'Location permission is blocked. Enable it in Settings to use driver mode.';
+        return false;
+      case LocationPermission.always:
+        _permissionState = DriverLocationPermissionState.always;
+        _permissionMessage = null;
+        return true;
+      case LocationPermission.whileInUse:
+        _permissionState = DriverLocationPermissionState.whileInUse;
+        _permissionMessage = requiresBackgroundUpgrade
+            ? UserFacingMessages.locationBackgroundLimited
+            : null;
+        return true;
+      case LocationPermission.unableToDetermine:
+        _permissionState = DriverLocationPermissionState.denied;
+        _permissionMessage =
+            'Could not determine location permission. Please try again.';
+        return false;
     }
-    if (permission == LocationPermission.deniedForever) {
-      _error = 'Location permission permanently denied. Enable it in Settings.';
-      return false;
-    }
-
-    return true;
   }
 
-  Future<void> _postLocation(DriverLocation location, {bool force = false}) async {
-    if (!force && !_postingEnabled) return;
+  Future<void> _postLocation(
+    DriverLocation location, {
+    bool force = false,
+  }) async {
     final base = _apiBaseUri;
-    if (base == null) return;
+    if (base == null) {
+      _postingState = DriverLocationPostingState.unavailable;
+      _postingMessage = 'Driver networking is not configured on this build.';
+      notifyListeners();
+      return;
+    }
+
+    if (!force && (!_onlineDesired || location.available != true)) {
+      return;
+    }
+
+    if (_postInFlight) {
+      _pendingPost = location;
+      unawaited(_persistPendingPost(location));
+      return;
+    }
+
+    _retryTimer?.cancel();
+    _retryTimer = null;
+    _postInFlight = true;
+    _pendingPost = null;
+    _postingState = DriverLocationPostingState.posting;
+    _postingMessage = null;
+    _lastPostAttemptAtMs = DateTime.now().millisecondsSinceEpoch;
+    notifyListeners();
 
     final endpoint = _driverLocationEndpoint(base);
     final client = HttpClient();
     try {
-      final request = await client.postUrl(endpoint).timeout(const Duration(seconds: 8));
+      final request = await client
+          .postUrl(endpoint)
+          .timeout(const Duration(seconds: 8));
       request.headers.contentType = ContentType.json;
       await _attachAuth(request);
       request.add(utf8.encode(jsonEncode(location.toJson())));
-      final response = await request.close().timeout(const Duration(seconds: 12));
-      await response.drain<void>();
+
+      final response = await request.close().timeout(
+        const Duration(seconds: 12),
+      );
+      final bodyBytes = await response.fold<List<int>>(
+        <int>[],
+        (acc, e) => acc..addAll(e),
+      );
+      final body = utf8.decode(bodyBytes, allowMalformed: true);
+
+      if (response.statusCode < 200 || response.statusCode >= 300) {
+        _pendingPost = location;
+        unawaited(_persistPendingPost(location));
+        _handlePostFailure(statusCode: response.statusCode, responseBody: body);
+        return;
+      }
+
+      final ack = _DriverLocationAck.tryParse(body);
+      if (ack == null) {
+        _pendingPost = location;
+        unawaited(_persistPendingPost(location));
+        _handlePostFailure(statusCode: response.statusCode, responseBody: body);
+        return;
+      }
+
+      _lastSuccessfulPostAtMs = ack.effectiveReceivedAtMs;
+      _lastAckedLocation = ack.effectiveLocation;
+      _consecutiveFailureCount = 0;
+      _postingState = ack.effectiveLocation.available == true
+          ? DriverLocationPostingState.discoverable
+          : DriverLocationPostingState.idle;
+      _postingMessage = null;
+      await _clearPersistedPendingPost();
+      notifyListeners();
+    } on SocketException {
+      _pendingPost = location;
+      unawaited(_persistPendingPost(location));
+      _handleTransientPostFailure(UserFacingMessages.locationPostingDelayed);
+    } on TimeoutException {
+      _pendingPost = location;
+      unawaited(_persistPendingPost(location));
+      _handleTransientPostFailure(UserFacingMessages.locationPostingDelayed);
     } catch (_) {
-      // Ignore network errors for MVP.
+      _pendingPost = location;
+      unawaited(_persistPendingPost(location));
+      _handleTransientPostFailure(
+        'Could not update your live location right now. We will keep retrying.',
+      );
     } finally {
+      _postInFlight = false;
       client.close(force: true);
     }
+
+    final next = _pendingPost;
+    if (next != null && next != location) {
+      unawaited(_postLocation(next, force: true));
+    }
+  }
+
+  void _handlePostFailure({
+    required int statusCode,
+    required String responseBody,
+  }) {
+    _consecutiveFailureCount += 1;
+    if (statusCode == 401 || statusCode == 403) {
+      _postingState = DriverLocationPostingState.authError;
+      _postingMessage = UserFacingMessages.locationAuthExpired;
+    } else {
+      _postingState = DriverLocationPostingState.serverError;
+      _postingMessage =
+          'Live driver location was rejected by the server. Riders may not see you yet.';
+    }
+    _scheduleRetry();
+    notifyListeners();
+  }
+
+  void _handleTransientPostFailure(String message) {
+    _consecutiveFailureCount += 1;
+    _postingState = DriverLocationPostingState.networkError;
+    _postingMessage = message;
+    _scheduleRetry();
+    notifyListeners();
+  }
+
+  void _scheduleRetry() {
+    if (_retryTimer != null || _pendingPost == null || !_onlineDesired) {
+      return;
+    }
+
+    final exponent = _consecutiveFailureCount.clamp(1, 5);
+    final seconds = switch (exponent) {
+      1 => 3,
+      2 => 6,
+      3 => 12,
+      4 => 24,
+      _ => 45,
+    };
+    _retryTimer = Timer(Duration(seconds: seconds), () {
+      _retryTimer = null;
+      unawaited(retryPendingPost());
+    });
+  }
+
+  String _mapPositionError(Object error) {
+    if (error is LocationServiceDisabledException) {
+      _permissionState = DriverLocationPermissionState.servicesDisabled;
+      return UserFacingMessages.locationServicesDisabled;
+    }
+    final message = error.toString().toLowerCase();
+    if (message.contains('permission')) {
+      if (message.contains('forever')) {
+        _permissionState = DriverLocationPermissionState.deniedForever;
+        return 'Location permission is blocked. Enable it in Settings to use driver mode.';
+      }
+      _permissionState = DriverLocationPermissionState.denied;
+      return UserFacingMessages.locationPermissionDenied;
+    }
+    return 'Could not get your location. Please enable location and try again.';
+  }
+
+  LocationSettings _streamLocationSettings() {
+    return switch (defaultTargetPlatform) {
+      TargetPlatform.android => AndroidSettings(
+        accuracy: LocationAccuracy.high,
+        distanceFilter: _trackingMode == DriverTrackingMode.activeRide ? 8 : 15,
+        intervalDuration: Duration(
+          seconds: _trackingMode == DriverTrackingMode.activeRide ? 6 : 12,
+        ),
+        foregroundNotificationConfig: const ForegroundNotificationConfig(
+          notificationTitle: 'Driver location sharing is active',
+          notificationText:
+              'Uniride is updating your location while you are online.',
+          notificationChannelName: 'Driver location sharing',
+          enableWakeLock: true,
+          setOngoing: true,
+          color: Color(0xFF0B4F9B),
+        ),
+      ),
+      TargetPlatform.iOS => AppleSettings(
+        accuracy: LocationAccuracy.high,
+        distanceFilter: _trackingMode == DriverTrackingMode.activeRide ? 8 : 15,
+        pauseLocationUpdatesAutomatically: false,
+      ),
+      _ => LocationSettings(
+        accuracy: LocationAccuracy.high,
+        distanceFilter: _trackingMode == DriverTrackingMode.activeRide ? 8 : 15,
+      ),
+    };
   }
 
   Future<void> _attachAuth(HttpClientRequest request) async {
@@ -155,21 +677,137 @@ class DriverLocationService extends ChangeNotifier {
   }
 
   Uri _driverLocationEndpoint(Uri base) {
-    final path = base.path.endsWith('/') ? '${base.path}driver-location' : '${base.path}/driver-location';
+    final path = base.path.endsWith('/')
+        ? '${base.path}driver-location'
+        : '${base.path}/driver-location';
     return base.replace(path: path);
   }
 
-  void stop() {
-    _timer?.cancel();
-    _timer = null;
+  Future<void> _cancelPositionStream() async {
+    await _positionSub?.cancel();
+    _positionSub = null;
+    _streamGeneration = null;
+  }
+
+  Future<void> _stopTracking({required bool reportOffline}) async {
+    final current = _location;
+    final driverId = _driverId;
+
+    _onlineDesired = false;
+    _backgroundTrackingRequested = false;
+    _retryTimer?.cancel();
+    _retryTimer = null;
+    _freshnessTimer?.cancel();
+    _freshnessTimer = null;
+    _pendingPost = null;
+    await _cancelPositionStream();
     _running = false;
-    _driverId = null;
+
+    if (reportOffline &&
+        current != null &&
+        driverId != null &&
+        _apiBaseUri != null) {
+      final offlineSnapshot = current.copyWith(
+        driverId: driverId,
+        available: false,
+        sampledAtMs: DateTime.now().millisecondsSinceEpoch,
+      );
+      await _postLocation(offlineSnapshot, force: true);
+    }
+
+    await _clearPersistedPendingPost();
+    _postingState = DriverLocationPostingState.idle;
+    _postingMessage = null;
+    _permissionMessage = null;
     notifyListeners();
   }
 
   @override
   void dispose() {
-    stop();
+    _retryTimer?.cancel();
+    _freshnessTimer?.cancel();
+    unawaited(_positionSub?.cancel());
+    unawaited(_serviceStatusSub?.cancel());
     super.dispose();
+  }
+
+  void _ensureFreshnessTimer() {
+    if (_freshnessTimer != null) return;
+    _freshnessTimer = Timer.periodic(const Duration(seconds: 5), (_) {
+      if (!_onlineDesired) return;
+      notifyListeners();
+    });
+  }
+
+  Future<void> _persistPendingPost(DriverLocation location) async {
+    await _storage.setJsonMap(_pendingPostKey, location.toStorageJson());
+  }
+
+  Future<void> _clearPersistedPendingPost() async {
+    await _storage.remove(_pendingPostKey);
+  }
+}
+
+class _DriverLocationAck {
+  const _DriverLocationAck({
+    required this.effectiveLocation,
+    required this.effectiveReceivedAtMs,
+  });
+
+  final DriverLocation effectiveLocation;
+  final int effectiveReceivedAtMs;
+
+  static _DriverLocationAck? tryParse(String rawBody) {
+    try {
+      final decoded = jsonDecode(rawBody);
+      if (decoded is! Map) return null;
+      final map = decoded.cast<Object?, Object?>();
+
+      int? asInt(Object? value) {
+        if (value is int) return value;
+        if (value is num) return value.toInt();
+        return int.tryParse((value ?? '').toString());
+      }
+
+      double? asDouble(Object? value) {
+        if (value is num) return value.toDouble();
+        return double.tryParse((value ?? '').toString());
+      }
+
+      final driverId = (map['driverId'] ?? '').toString().trim();
+      final effectiveReceivedAtMs =
+          asInt(map['effectiveReceivedAt']) ?? asInt(map['receivedAt']);
+      final effectiveSampledAtMs =
+          asInt(map['effectiveSampledAtMs']) ?? asInt(map['sampledAtMs']);
+      final effectiveLat = asDouble(map['effectiveLat']);
+      final effectiveLng = asDouble(map['effectiveLng']);
+      final effectiveAvailable = switch (map['effectiveAvailable']) {
+        bool value => value,
+        String value => value.trim().toLowerCase() == 'true',
+        num value => value != 0,
+        _ => null,
+      };
+
+      if (driverId.isEmpty ||
+          effectiveReceivedAtMs == null ||
+          effectiveLat == null ||
+          effectiveLng == null) {
+        return null;
+      }
+
+      return _DriverLocationAck(
+        effectiveLocation: DriverLocation(
+          driverId: driverId,
+          lat: effectiveLat,
+          lng: effectiveLng,
+          available: effectiveAvailable,
+          sampledAtMs: effectiveSampledAtMs,
+          receivedAtMs: effectiveReceivedAtMs,
+        ),
+        effectiveReceivedAtMs: effectiveReceivedAtMs,
+      );
+    } catch (_) {
+      return null;
+    }
   }
 }
