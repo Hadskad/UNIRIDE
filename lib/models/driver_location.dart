@@ -7,6 +7,8 @@ class DriverLocation {
     this.sampledAtMs,
     this.accuracyMeters,
     this.receivedAtMs,
+    this.isKeepalive,
+    this.heartbeatAtMs,
   });
 
   final String driverId;
@@ -16,6 +18,8 @@ class DriverLocation {
   final int? sampledAtMs;
   final double? accuracyMeters;
   final int? receivedAtMs;
+  final bool? isKeepalive;
+  final int? heartbeatAtMs;
 
   DriverLocation copyWith({
     String? driverId,
@@ -25,6 +29,8 @@ class DriverLocation {
     int? sampledAtMs,
     double? accuracyMeters,
     int? receivedAtMs,
+    bool? isKeepalive,
+    int? heartbeatAtMs,
   }) {
     return DriverLocation(
       driverId: driverId ?? this.driverId,
@@ -34,6 +40,8 @@ class DriverLocation {
       sampledAtMs: sampledAtMs ?? this.sampledAtMs,
       accuracyMeters: accuracyMeters ?? this.accuracyMeters,
       receivedAtMs: receivedAtMs ?? this.receivedAtMs,
+      isKeepalive: isKeepalive ?? this.isKeepalive,
+      heartbeatAtMs: heartbeatAtMs ?? this.heartbeatAtMs,
     );
   }
 
@@ -45,6 +53,10 @@ class DriverLocation {
     if (sampledAt != null) map['sampledAtMs'] = sampledAt;
     final accuracy = accuracyMeters;
     if (accuracy != null && accuracy.isFinite) map['accuracyMeters'] = accuracy;
+    final keepalive = isKeepalive;
+    if (keepalive != null) map['isKeepalive'] = keepalive;
+    final heartbeatAt = heartbeatAtMs;
+    if (heartbeatAt != null) map['heartbeatAtMs'] = heartbeatAt;
     return map;
   }
 
@@ -57,6 +69,8 @@ class DriverLocation {
       'sampledAtMs': sampledAtMs,
       'accuracyMeters': accuracyMeters,
       'receivedAtMs': receivedAtMs,
+      'isKeepalive': isKeepalive,
+      'heartbeatAtMs': heartbeatAtMs,
     };
   }
 
@@ -95,6 +109,13 @@ class DriverLocation {
       sampledAtMs: asInt(json['sampledAtMs']),
       accuracyMeters: asDouble(json['accuracyMeters']),
       receivedAtMs: asInt(json['receivedAtMs']),
+      isKeepalive: switch (json['isKeepalive']) {
+        bool value => value,
+        String value => value.trim().toLowerCase() == 'true',
+        num value => value != 0,
+        _ => null,
+      },
+      heartbeatAtMs: asInt(json['heartbeatAtMs']),
     );
   }
 }

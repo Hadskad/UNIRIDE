@@ -62,6 +62,8 @@ class DriverLocationService extends ChangeNotifier {
   static const _uiWarningThresholdMs = 45 * 1000;
   static const _matchingCutoffMs = 90 * 1000;
   static const _recoveryFollowUpDelay = Duration(seconds: 5);
+  static const _keepAliveCheckInterval = Duration(seconds: 15);
+  static const _keepAlivePostAgeMs = 30 * 1000;
 
   final Uri? _apiBaseUri;
   final LocalStorage _storage;
@@ -75,6 +77,7 @@ class DriverLocationService extends ChangeNotifier {
   Timer? _retryTimer;
   Timer? _recoveryTimer;
   Timer? _freshnessTimer;
+  Timer? _keepAliveTimer;
   bool _postInFlight = false;
   bool _running = false;
   bool _onlineDesired = false;
@@ -329,6 +332,7 @@ class DriverLocationService extends ChangeNotifier {
 
     await _startOrRestartPositionStreamIfNeeded();
     _ensureFreshnessTimer();
+    _ensureKeepAliveTimer();
     await _recoverDiscoverability();
     notifyListeners();
   }
@@ -349,10 +353,13 @@ class DriverLocationService extends ChangeNotifier {
     if (!allowed) {
       await _cancelPositionStream();
       _running = false;
+      _keepAliveTimer?.cancel();
+      _keepAliveTimer = null;
       notifyListeners();
       return;
     }
     await _startOrRestartPositionStreamIfNeeded();
+    _ensureKeepAliveTimer();
     await _recoverDiscoverability();
   }
 
@@ -375,6 +382,8 @@ class DriverLocationService extends ChangeNotifier {
             'Location services are off. Turn on location to use driver mode.';
         unawaited(_cancelPositionStream());
         _running = false;
+        _keepAliveTimer?.cancel();
+        _keepAliveTimer = null;
         notifyListeners();
         return;
       }
@@ -701,6 +710,8 @@ class DriverLocationService extends ChangeNotifier {
     _recoveryTimer = null;
     _freshnessTimer?.cancel();
     _freshnessTimer = null;
+    _keepAliveTimer?.cancel();
+    _keepAliveTimer = null;
     _pendingPost = null;
     await _cancelPositionStream();
     _running = false;
@@ -729,6 +740,7 @@ class DriverLocationService extends ChangeNotifier {
     _retryTimer?.cancel();
     _recoveryTimer?.cancel();
     _freshnessTimer?.cancel();
+    _keepAliveTimer?.cancel();
     unawaited(_positionSub?.cancel());
     unawaited(_serviceStatusSub?.cancel());
     super.dispose();
@@ -739,6 +751,13 @@ class DriverLocationService extends ChangeNotifier {
     _freshnessTimer = Timer.periodic(const Duration(seconds: 5), (_) {
       if (!_onlineDesired) return;
       notifyListeners();
+    });
+  }
+
+  void _ensureKeepAliveTimer() {
+    if (_keepAliveTimer != null) return;
+    _keepAliveTimer = Timer.periodic(_keepAliveCheckInterval, (_) {
+      unawaited(_maybeSendKeepAlive());
     });
   }
 
@@ -777,6 +796,43 @@ class DriverLocationService extends ChangeNotifier {
     return _tryLoadPlatformLastKnownLocation();
   }
 
+  Future<void> _maybeSendKeepAlive() async {
+    if (!_onlineDesired || _driverId == null) return;
+    if (_postInFlight || _retryTimer != null || _pendingPost != null) return;
+    if (_postingState == DriverLocationPostingState.authError) return;
+    if (_permissionState == DriverLocationPermissionState.denied ||
+        _permissionState == DriverLocationPermissionState.deniedForever ||
+        _permissionState == DriverLocationPermissionState.servicesDisabled) {
+      return;
+    }
+
+    final nowMs = DateTime.now().millisecondsSinceEpoch;
+    final lastPostedAt = _lastSuccessfulPostAtMs ?? _lastPostAttemptAtMs;
+    if (lastPostedAt != null && nowMs - lastPostedAt < _keepAlivePostAgeMs) {
+      return;
+    }
+
+    final candidate = await _candidateForKeepAlive();
+    if (candidate == null) return;
+
+    final keepalive = candidate.copyWith(
+      available: true,
+      isKeepalive: true,
+      heartbeatAtMs: nowMs,
+    );
+    await _postLocation(keepalive, force: true);
+  }
+
+  Future<DriverLocation?> _candidateForKeepAlive() async {
+    final current = _location;
+    if (current != null) return current;
+
+    final acked = _lastAckedLocation;
+    if (acked != null) return acked;
+
+    return _tryLoadPlatformLastKnownLocation();
+  }
+
   Future<DriverLocation?> _tryLoadPlatformLastKnownLocation() async {
     final driverId = _driverId;
     if (!_onlineDesired || driverId == null || kIsWeb) return null;
@@ -808,8 +864,7 @@ class DriverLocationService extends ChangeNotifier {
     required String driverId,
     required bool available,
   }) {
-    final sampledAtMs =
-        position.timestamp.millisecondsSinceEpoch;
+    final sampledAtMs = position.timestamp.millisecondsSinceEpoch;
     return DriverLocation(
       driverId: driverId,
       lat: position.latitude,
@@ -817,6 +872,7 @@ class DriverLocationService extends ChangeNotifier {
       available: available,
       sampledAtMs: sampledAtMs,
       accuracyMeters: position.accuracy.isFinite ? position.accuracy : null,
+      isKeepalive: false,
     );
   }
 }
@@ -880,6 +936,23 @@ class _DriverLocationAck {
             },
           } ??
           fallbackLocation.available;
+      final effectiveIsKeepalive =
+          switch (map['effectiveIsKeepalive']) {
+            bool value => value,
+            String value => value.trim().toLowerCase() == 'true',
+            num value => value != 0,
+            _ => switch (map['isKeepalive']) {
+              bool value => value,
+              String value => value.trim().toLowerCase() == 'true',
+              num value => value != 0,
+              _ => fallbackLocation.isKeepalive,
+            },
+          } ??
+          fallbackLocation.isKeepalive;
+      final effectiveHeartbeatAtMs =
+          asInt(map['effectiveHeartbeatAtMs']) ??
+          asInt(map['heartbeatAtMs']) ??
+          fallbackLocation.heartbeatAtMs;
 
       if (driverId.isEmpty || effectiveReceivedAtMs == null) {
         return null;
@@ -893,6 +966,8 @@ class _DriverLocationAck {
           available: effectiveAvailable,
           sampledAtMs: effectiveSampledAtMs,
           receivedAtMs: effectiveReceivedAtMs,
+          isKeepalive: effectiveIsKeepalive,
+          heartbeatAtMs: effectiveHeartbeatAtMs,
         ),
         effectiveReceivedAtMs: effectiveReceivedAtMs,
       );

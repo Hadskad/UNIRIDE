@@ -33,6 +33,8 @@ function postDriverLocation({ driverLocations, rides, rideNotifications, logger,
     const lat = asNumber(body.lat);
     const lng = asNumber(body.lng);
     const sampledAtMs = asPositiveInt(body.sampledAtMs);
+    const isKeepalive = asBooleanOrDefault(body.isKeepalive, false);
+    const heartbeatAtMs = asPositiveInt(body.heartbeatAtMs);
     const available = asBooleanOrDefault(body.available, true);
 
     if (driverId == null || lat == null || lng == null) {
@@ -86,16 +88,36 @@ function postDriverLocation({ driverLocations, rides, rideNotifications, logger,
     const existingLng = asNumber(existing?.lng);
     const applied =
       existingSampledAt == null || effectiveSampledAtMs >= existingSampledAt;
+    const keepaliveAccepted =
+      isKeepalive &&
+      (existingLat != null || lat != null) &&
+      (existingLng != null || lng != null);
+    const persistedLat =
+      applied ? lat : keepaliveAccepted ? (existingLat ?? lat) : existingLat;
+    const persistedLng =
+      applied ? lng : keepaliveAccepted ? (existingLng ?? lng) : existingLng;
+    const persistedSampledAt =
+      applied
+        ? effectiveSampledAtMs
+        : keepaliveAccepted
+          ? (existingSampledAt ?? effectiveSampledAtMs)
+          : existingSampledAt;
+    const persistedAvailable =
+      applied || keepaliveAccepted ? available : existingAvailable;
+    const freshnessUpdated =
+      (applied || keepaliveAccepted) &&
+      persistedLat != null &&
+      persistedLng != null;
 
     try {
-      if (applied) {
+      if (freshnessUpdated) {
         await driverLocations.upsertLocation({
           driverId,
-          lat,
-          lng,
-          sampledAt: effectiveSampledAtMs,
+          lat: persistedLat,
+          lng: persistedLng,
+          sampledAt: persistedSampledAt,
           updatedAt: receivedAt,
-          available,
+          available: persistedAvailable,
         });
       }
     } catch (e) {
@@ -104,19 +126,30 @@ function postDriverLocation({ driverLocations, rides, rideNotifications, logger,
     }
 
     logger?.info?.({
-      event: applied ? "driver_location_updated" : "driver_location_ignored_stale",
+      event: applied
+        ? "driver_location_updated"
+        : keepaliveAccepted
+          ? "driver_location_keepalive_refreshed"
+          : "driver_location_ignored_stale",
       driverId,
       sampledAtMs: effectiveSampledAtMs,
+      keepalive: isKeepalive,
     });
 
-    const effectiveLat = applied ? lat : existingLat;
-    const effectiveLng = applied ? lng : existingLng;
-    const effectiveAvailable = applied ? available : existingAvailable;
-    const effectiveReceivedAt = applied ? receivedAt : existingReceivedAt;
+    const effectiveLat = freshnessUpdated ? persistedLat : existingLat;
+    const effectiveLng = freshnessUpdated ? persistedLng : existingLng;
+    const effectiveAvailable = freshnessUpdated ? persistedAvailable : existingAvailable;
+    const effectiveReceivedAt = freshnessUpdated ? receivedAt : existingReceivedAt;
+    const effectiveSampledAt =
+      applied
+        ? effectiveSampledAtMs
+        : keepaliveAccepted
+          ? persistedSampledAt
+          : (existingSampledAt ?? effectiveSampledAtMs);
     const catchUpLat = effectiveLat;
     const catchUpLng = effectiveLng;
 
-    if (effectiveAvailable && catchUpLat != null && catchUpLng != null) {
+    if (effectiveAvailable && catchUpLat != null && catchUpLng != null && freshnessUpdated) {
       Promise.resolve(
         notificationService?.notifyDriverAvailabilityCatchUp?.({
           logger,
@@ -140,8 +173,12 @@ function postDriverLocation({ driverLocations, rides, rideNotifications, logger,
       ok: true,
       driverId,
       applied,
+      keepaliveAccepted,
+      freshnessUpdated,
       available,
       receivedAt,
+      heartbeatAtMs: heartbeatAtMs ?? receivedAt,
+      isKeepalive,
       sampledAtMs: effectiveSampledAtMs,
       lat: effectiveLat,
       lng: effectiveLng,
@@ -149,9 +186,9 @@ function postDriverLocation({ driverLocations, rides, rideNotifications, logger,
       effectiveLng,
       effectiveAvailable,
       effectiveReceivedAt,
-      effectiveSampledAtMs: applied
-        ? effectiveSampledAtMs
-        : (existingSampledAt ?? effectiveSampledAtMs),
+      effectiveSampledAtMs: effectiveSampledAt,
+      effectiveIsKeepalive: isKeepalive,
+      effectiveHeartbeatAtMs: heartbeatAtMs ?? receivedAt,
     });
   };
 }

@@ -261,3 +261,42 @@ test("notification sweep excludes drivers whose server ack is older than 90 seco
     ctx.cleanup();
   }
 });
+
+test("fresh keepalive updatedAt keeps a stationary driver discoverable even when sampledAt is older", async () => {
+  setMatchingEnv();
+  const ctx = createTempSqliteStores();
+  const sentToDrivers = [];
+  const now = Date.now();
+  try {
+    await ctx.stores.driverLocations.upsertLocation({
+      driverId: "driver_keepalive",
+      lat: 11.85 + metersToLatDegrees(350),
+      lng: 13.16,
+      sampledAt: now - 120000,
+      updatedAt: now - 5000,
+      available: true,
+    });
+
+    const result = await notificationService.notifyNearbyRidersNewRequest({
+      logger: createTestLogger(),
+      driverLocations: ctx.stores.driverLocations,
+      rideNotifications: ctx.stores.rideNotifications,
+      fcmTokens: ctx.stores.fcmTokens,
+      pickupLat: 11.85,
+      pickupLng: 13.16,
+      pickupName: "Female Hostel",
+      destinationName: "Library",
+      rideId: "ride_keepalive_freshness",
+      createdAt: now,
+      sendRideRequestNotification: async ({ driverId }) => {
+        sentToDrivers.push(driverId);
+        return { ok: true, sent: 1 };
+      },
+    });
+
+    assert.equal(result.notifiedCount, 1);
+    assert.deepEqual(sentToDrivers, ["driver_keepalive"]);
+  } finally {
+    ctx.cleanup();
+  }
+});
