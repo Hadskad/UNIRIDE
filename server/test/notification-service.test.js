@@ -17,7 +17,7 @@ const ORIGINAL_ENV = {
 };
 
 function setMatchingEnv() {
-  process.env.DRIVER_STALE_MS = "60000";
+  process.env.DRIVER_STALE_MS = "90000";
   process.env.MATCH_STEP_METERS = "1000";
   process.env.MATCH_MAX_METERS = "13000";
   process.env.MATCH_STEP_INTERVAL_MS = "25000";
@@ -215,7 +215,7 @@ test("driver availability catch-up notifies newly online drivers inside the curr
   }
 });
 
-test("notification sweep excludes drivers whose server ack is older than 60 seconds", async () => {
+test("notification sweep excludes drivers whose server ack is older than 90 seconds", async () => {
   setMatchingEnv();
   const ctx = createTempSqliteStores();
   const sentToDrivers = [];
@@ -233,8 +233,8 @@ test("notification sweep excludes drivers whose server ack is older than 60 seco
       driverId: "driver_stale",
       lat: 11.85 + metersToLatDegrees(450),
       lng: 13.16,
-      sampledAt: now - 65000,
-      updatedAt: now - 65000,
+      sampledAt: now - 95000,
+      updatedAt: now - 95000,
       available: true,
     });
 

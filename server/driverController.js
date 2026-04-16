@@ -36,16 +36,33 @@ function postDriverLocation({ driverLocations, rides, rideNotifications, logger,
     const available = asBooleanOrDefault(body.available, true);
 
     if (driverId == null || lat == null || lng == null) {
+      logger?.warn?.({
+        event: "driver_location_invalid_payload",
+        driverId,
+        lat,
+        lng,
+      });
       return res
         .status(400)
         .json({ error: "Expected driverId, lat, lng." });
     }
     if (lat < -90 || lat > 90 || lng < -180 || lng > 180) {
+      logger?.warn?.({
+        event: "driver_location_invalid_coordinates",
+        driverId,
+        lat,
+        lng,
+      });
       return res.status(400).json({ error: "Invalid lat/lng coordinates." });
     }
 
     const tokenUid = req.user?.uid;
     if (tokenUid && tokenUid !== driverId) {
+      logger?.warn?.({
+        event: "driver_location_auth_mismatch",
+        driverId,
+        tokenUid,
+      });
       return res.status(403).json({ error: "driverId must match your auth user." });
     }
 
@@ -126,6 +143,8 @@ function postDriverLocation({ driverLocations, rides, rideNotifications, logger,
       available,
       receivedAt,
       sampledAtMs: effectiveSampledAtMs,
+      lat: effectiveLat,
+      lng: effectiveLng,
       effectiveLat,
       effectiveLng,
       effectiveAvailable,

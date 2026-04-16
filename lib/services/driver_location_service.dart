@@ -59,8 +59,9 @@ class DriverLocationService extends ChangeNotifier {
        _auth = auth;
 
   static const _pendingPostKey = 'driver.location.pendingPost';
-  static const _uiWarningThresholdMs = 30 * 1000;
-  static const _matchingCutoffMs = 60 * 1000;
+  static const _uiWarningThresholdMs = 45 * 1000;
+  static const _matchingCutoffMs = 90 * 1000;
+  static const _recoveryFollowUpDelay = Duration(seconds: 5);
 
   final Uri? _apiBaseUri;
   final LocalStorage _storage;
@@ -72,6 +73,7 @@ class DriverLocationService extends ChangeNotifier {
   StreamSubscription<Position>? _positionSub;
   StreamSubscription<ServiceStatus>? _serviceStatusSub;
   Timer? _retryTimer;
+  Timer? _recoveryTimer;
   Timer? _freshnessTimer;
   bool _postInFlight = false;
   bool _running = false;
@@ -173,7 +175,7 @@ class DriverLocationService extends ChangeNotifier {
       return DriverTrackingSummary(
         headline: 'Riders cannot see you right now',
         detail:
-            'Live location expired after 60 seconds without a fresh server acknowledgement.',
+            'Live location expired after 90 seconds without a fresh server acknowledgement.',
         tone: DriverTrackingSummaryTone.error,
       );
     }
@@ -327,7 +329,7 @@ class DriverLocationService extends ChangeNotifier {
 
     await _startOrRestartPositionStreamIfNeeded();
     _ensureFreshnessTimer();
-    await retryPendingPost();
+    await _recoverDiscoverability();
     notifyListeners();
   }
 
@@ -351,11 +353,11 @@ class DriverLocationService extends ChangeNotifier {
       return;
     }
     await _startOrRestartPositionStreamIfNeeded();
-    await retryPendingPost();
+    await _recoverDiscoverability();
   }
 
   Future<void> retryPendingPost() async {
-    final pending = _pendingPost;
+    final pending = await _candidateForRecoveryPost();
     if (pending == null) return;
     _retryTimer?.cancel();
     _retryTimer = null;
@@ -412,18 +414,14 @@ class DriverLocationService extends ChangeNotifier {
     final driverId = _driverId;
     if (!_onlineDesired || driverId == null) return;
 
-    final sampledAtMs = position.timestamp.millisecondsSinceEpoch;
-    final next = DriverLocation(
+    final next = _driverLocationFromPosition(
+      position,
       driverId: driverId,
-      lat: position.latitude,
-      lng: position.longitude,
       available: true,
-      sampledAtMs: sampledAtMs,
-      accuracyMeters: position.accuracy.isFinite ? position.accuracy : null,
     );
 
     _location = next;
-    _lastFixAtMs = sampledAtMs;
+    _lastFixAtMs = next.sampledAtMs;
     _running = true;
     _ensureFreshnessTimer();
     if (!requiresBackgroundUpgrade) {
@@ -532,7 +530,7 @@ class DriverLocationService extends ChangeNotifier {
         return;
       }
 
-      final ack = _DriverLocationAck.tryParse(body);
+      final ack = _DriverLocationAck.tryParse(body, fallbackLocation: location);
       if (ack == null) {
         _pendingPost = location;
         unawaited(_persistPendingPost(location));
@@ -547,6 +545,8 @@ class DriverLocationService extends ChangeNotifier {
           ? DriverLocationPostingState.discoverable
           : DriverLocationPostingState.idle;
       _postingMessage = null;
+      _recoveryTimer?.cancel();
+      _recoveryTimer = null;
       await _clearPersistedPendingPost();
       notifyListeners();
     } on SocketException {
@@ -697,6 +697,8 @@ class DriverLocationService extends ChangeNotifier {
     _backgroundTrackingRequested = false;
     _retryTimer?.cancel();
     _retryTimer = null;
+    _recoveryTimer?.cancel();
+    _recoveryTimer = null;
     _freshnessTimer?.cancel();
     _freshnessTimer = null;
     _pendingPost = null;
@@ -725,6 +727,7 @@ class DriverLocationService extends ChangeNotifier {
   @override
   void dispose() {
     _retryTimer?.cancel();
+    _recoveryTimer?.cancel();
     _freshnessTimer?.cancel();
     unawaited(_positionSub?.cancel());
     unawaited(_serviceStatusSub?.cancel());
@@ -746,6 +749,76 @@ class DriverLocationService extends ChangeNotifier {
   Future<void> _clearPersistedPendingPost() async {
     await _storage.remove(_pendingPostKey);
   }
+
+  Future<void> _recoverDiscoverability() async {
+    if (!_onlineDesired || _driverId == null) return;
+    await retryPendingPost();
+    _scheduleRecoveryFollowUp();
+  }
+
+  void _scheduleRecoveryFollowUp() {
+    if (!_onlineDesired || isDiscoverable || _recoveryTimer != null) {
+      return;
+    }
+    _recoveryTimer = Timer(_recoveryFollowUpDelay, () {
+      _recoveryTimer = null;
+      if (!_onlineDesired || isDiscoverable) return;
+      unawaited(retryPendingPost());
+    });
+  }
+
+  Future<DriverLocation?> _candidateForRecoveryPost() async {
+    final pending = _pendingPost;
+    if (pending != null) return pending;
+
+    final current = _location;
+    if (current != null) return current;
+
+    return _tryLoadPlatformLastKnownLocation();
+  }
+
+  Future<DriverLocation?> _tryLoadPlatformLastKnownLocation() async {
+    final driverId = _driverId;
+    if (!_onlineDesired || driverId == null || kIsWeb) return null;
+
+    try {
+      final position = await Geolocator.getLastKnownPosition();
+      if (position == null) return null;
+
+      final next = _driverLocationFromPosition(
+        position,
+        driverId: driverId,
+        available: true,
+      );
+      _location = next;
+      _lastFixAtMs = next.sampledAtMs;
+      _running = true;
+      if (!requiresBackgroundUpgrade) {
+        _permissionMessage = null;
+      }
+      notifyListeners();
+      return next;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  DriverLocation _driverLocationFromPosition(
+    Position position, {
+    required String driverId,
+    required bool available,
+  }) {
+    final sampledAtMs =
+        position.timestamp.millisecondsSinceEpoch;
+    return DriverLocation(
+      driverId: driverId,
+      lat: position.latitude,
+      lng: position.longitude,
+      available: available,
+      sampledAtMs: sampledAtMs,
+      accuracyMeters: position.accuracy.isFinite ? position.accuracy : null,
+    );
+  }
 }
 
 class _DriverLocationAck {
@@ -757,7 +830,10 @@ class _DriverLocationAck {
   final DriverLocation effectiveLocation;
   final int effectiveReceivedAtMs;
 
-  static _DriverLocationAck? tryParse(String rawBody) {
+  static _DriverLocationAck? tryParse(
+    String rawBody, {
+    required DriverLocation fallbackLocation,
+  }) {
     try {
       final decoded = jsonDecode(rawBody);
       if (decoded is! Map) return null;
@@ -774,24 +850,38 @@ class _DriverLocationAck {
         return double.tryParse((value ?? '').toString());
       }
 
-      final driverId = (map['driverId'] ?? '').toString().trim();
+      final driverId = (map['driverId'] ?? fallbackLocation.driverId)
+          .toString()
+          .trim();
       final effectiveReceivedAtMs =
           asInt(map['effectiveReceivedAt']) ?? asInt(map['receivedAt']);
       final effectiveSampledAtMs =
-          asInt(map['effectiveSampledAtMs']) ?? asInt(map['sampledAtMs']);
-      final effectiveLat = asDouble(map['effectiveLat']);
-      final effectiveLng = asDouble(map['effectiveLng']);
-      final effectiveAvailable = switch (map['effectiveAvailable']) {
-        bool value => value,
-        String value => value.trim().toLowerCase() == 'true',
-        num value => value != 0,
-        _ => null,
-      };
+          asInt(map['effectiveSampledAtMs']) ??
+          asInt(map['sampledAtMs']) ??
+          fallbackLocation.sampledAtMs;
+      final effectiveLat =
+          asDouble(map['effectiveLat']) ??
+          asDouble(map['lat']) ??
+          fallbackLocation.lat;
+      final effectiveLng =
+          asDouble(map['effectiveLng']) ??
+          asDouble(map['lng']) ??
+          fallbackLocation.lng;
+      final effectiveAvailable =
+          switch (map['effectiveAvailable']) {
+            bool value => value,
+            String value => value.trim().toLowerCase() == 'true',
+            num value => value != 0,
+            _ => switch (map['available']) {
+              bool value => value,
+              String value => value.trim().toLowerCase() == 'true',
+              num value => value != 0,
+              _ => fallbackLocation.available,
+            },
+          } ??
+          fallbackLocation.available;
 
-      if (driverId.isEmpty ||
-          effectiveReceivedAtMs == null ||
-          effectiveLat == null ||
-          effectiveLng == null) {
+      if (driverId.isEmpty || effectiveReceivedAtMs == null) {
         return null;
       }
 
