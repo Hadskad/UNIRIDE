@@ -1,4 +1,9 @@
 const { randomUUID } = require("crypto");
+const {
+  readMatchingConfigFromEnv,
+  radiusForRideAgeMs,
+  radiusStepForRideAgeMs,
+} = require("./matchingService");
 
 const ALLOWED_STATUSES = new Set([
   "waiting",
@@ -266,7 +271,7 @@ function getRideEntitlement({ rides, entitlements, subscriptions }) {
   };
 }
 
-function getRideStatus({ rides }) {
+function getRideStatus({ rides, rideNotifications }) {
   return async (req, res) => {
     const rideId = (req.params.rideId ?? "").toString().trim();
     const userId = req.user?.uid ?? null;
@@ -285,7 +290,19 @@ function getRideStatus({ rides }) {
       return res.status(404).json({ error: "Ride not found." });
     }
 
-    return res.status(200).json(toRideStatusResponse(ride));
+    let searchProgress = null;
+    if (ride.status === "waiting") {
+      try {
+        searchProgress = await buildRideSearchProgress({
+          ride,
+          rideNotifications,
+        });
+      } catch (_) {
+        searchProgress = null;
+      }
+    }
+
+    return res.status(200).json(toRideStatusResponse(ride, { searchProgress }));
   };
 }
 
@@ -523,7 +540,58 @@ function calculateDriverPickupSurchargeNaira({ driverToPickupMeters }) {
   return 1000;
 }
 
-function toRideStatusResponse(ride) {
+async function buildRideSearchProgress({ ride, rideNotifications }) {
+  if (!ride || ride.status !== "waiting") return null;
+
+  const now = Date.now();
+  const {
+    stepMeters,
+    maxMeters,
+    stepIntervalMs,
+  } = readMatchingConfigFromEnv();
+  const createdAt = asPositiveInt(ride.createdAt) ?? now;
+  const ageMs = Math.max(0, now - createdAt);
+  const currentRadiusMeters = radiusForRideAgeMs({
+    rideAgeMs: ageMs,
+    stepMeters,
+    maxMeters,
+    stepIntervalMs,
+  });
+  const currentStep = radiusStepForRideAgeMs({
+    rideAgeMs: ageMs,
+    stepMeters,
+    maxMeters,
+    stepIntervalMs,
+  });
+  const maxStep = Math.max(1, Math.ceil(maxMeters / stepMeters));
+
+  const notificationRows = await rideNotifications?.listByRideId?.(ride.id) ?? [];
+  const notifiedDriversCount = notificationRows.length;
+  function intMax(value, fallback) {
+    const normalized = asPositiveInt(value);
+    if (normalized == null) return fallback;
+    return fallback == null ? normalized : Math.max(fallback, normalized);
+  }
+
+  let lastNotifiedAt = null;
+  let lastNotifiedStep = null;
+  for (const row of notificationRows) {
+    lastNotifiedAt = intMax(row?.lastNotifiedAt, lastNotifiedAt);
+    lastNotifiedStep = intMax(row?.lastNotifiedStep, lastNotifiedStep);
+  }
+
+  return {
+    notifiedDriversCount,
+    currentStep,
+    maxStep,
+    currentRadiusMeters,
+    maxRadiusMeters: maxMeters,
+    lastNotifiedAt,
+    lastNotifiedStep,
+  };
+}
+
+function toRideStatusResponse(ride, { searchProgress = null } = {}) {
   const revealStudent = ride.status !== "waiting";
   const revealFare = ride.status !== "waiting";
 
@@ -552,6 +620,7 @@ function toRideStatusResponse(ride) {
     fareCalculatedAt: revealFare ? (ride.fareCalculatedAt ?? null) : null,
     createdAt: ride.createdAt ?? null,
     updatedAt: ride.updatedAt ?? null,
+    searchProgress: ride.status === "waiting" ? searchProgress : null,
   };
 }
 

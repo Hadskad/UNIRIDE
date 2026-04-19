@@ -4,9 +4,16 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
+import androidx.lifecycle.lifecycleScope
+import com.neurax.uniride.drivertracking.DriverTrackingContract
+import com.neurax.uniride.drivertracking.DriverTrackingDiagnosticsStore
+import com.neurax.uniride.drivertracking.DriverTrackingMode
+import com.neurax.uniride.drivertracking.DriverTrackingService
+import com.neurax.uniride.drivertracking.DriverTrackingStateStore
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.plugin.common.MethodChannel
+import kotlinx.coroutines.launch
 
 class MainActivity : FlutterActivity() {
     companion object {
@@ -33,6 +40,86 @@ class MainActivity : FlutterActivity() {
 
                 "openAppNotificationSettings" -> {
                     result.success(openAppNotificationSettings())
+                }
+
+                else -> result.notImplemented()
+            }
+        }
+
+        MethodChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            DriverTrackingContract.methodChannelName,
+        ).setMethodCallHandler { call, result ->
+            when (call.method) {
+                DriverTrackingContract.methodStartTracking -> {
+                    val driverId = call.argument<String>("driverId")?.trim()
+                    if (driverId.isNullOrEmpty()) {
+                        result.success(false)
+                    } else {
+                        val mode =
+                            DriverTrackingMode.fromWireValue(
+                                call.argument<String>("mode"),
+                            )
+                        @Suppress("UNCHECKED_CAST")
+                        val authContext =
+                            call.argument<Map<String, Any?>>("authContext")
+                        DriverTrackingService.start(
+                            context = applicationContext,
+                            driverId = driverId,
+                            mode = mode,
+                            authContext = authContext,
+                        )
+                        result.success(true)
+                    }
+                }
+
+                DriverTrackingContract.methodStopTracking -> {
+                    DriverTrackingService.stop(applicationContext)
+                    result.success(true)
+                }
+
+                DriverTrackingContract.methodSetTrackingMode -> {
+                    val mode =
+                        DriverTrackingMode.fromWireValue(
+                            call.argument<String>("mode"),
+                        )
+                    DriverTrackingService.setTrackingMode(
+                        context = applicationContext,
+                        mode = mode,
+                    )
+                    result.success(true)
+                }
+
+                DriverTrackingContract.methodGetTrackingSnapshot -> {
+                    lifecycleScope.launch {
+                        runCatching {
+                            DriverTrackingStateStore(applicationContext).readSnapshot().toMap()
+                        }.onSuccess { snapshot ->
+                            result.success(snapshot)
+                        }.onFailure { error ->
+                            result.error(
+                                "driver_tracking_snapshot_unavailable",
+                                error.message,
+                                null,
+                            )
+                        }
+                    }
+                }
+
+                DriverTrackingContract.methodGetTrackingDiagnostics -> {
+                    lifecycleScope.launch {
+                        runCatching {
+                            DriverTrackingDiagnosticsStore(applicationContext).readSnapshot().toMap()
+                        }.onSuccess { snapshot ->
+                            result.success(snapshot)
+                        }.onFailure { error ->
+                            result.error(
+                                "driver_tracking_diagnostics_unavailable",
+                                error.message,
+                                null,
+                            )
+                        }
+                    }
                 }
 
                 else -> result.notImplemented()

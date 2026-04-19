@@ -14,8 +14,8 @@ class SyncService extends ChangeNotifier {
   SyncService({
     required ConnectivityService connectivity,
     required RideService rideService,
-  })  : _connectivity = connectivity,
-        _rideService = rideService {
+  }) : _connectivity = connectivity,
+       _rideService = rideService {
     _connectivity.addListener(_onConnectivityChanged);
   }
 
@@ -60,7 +60,9 @@ class SyncService extends ChangeNotifier {
 
     final existing = await _db.getById(rideId);
     final createdAtMs = snapshot.createdAt;
-    final createdAt = createdAtMs == null ? existing?.createdAt ?? DateTime.now() : DateTime.fromMillisecondsSinceEpoch(createdAtMs);
+    final createdAt = createdAtMs == null
+        ? existing?.createdAt ?? DateTime.now()
+        : DateTime.fromMillisecondsSinceEpoch(createdAtMs);
 
     final next = RideRequest(
       id: rideId,
@@ -71,7 +73,10 @@ class SyncService extends ChangeNotifier {
       destLat: snapshot.destLat ?? existing?.destLat ?? 0,
       destLng: snapshot.destLng ?? existing?.destLng ?? 0,
       pickupName: snapshot.pickupName ?? existing?.pickupName ?? 'Pickup',
-      destinationName: snapshot.destinationName ?? existing?.destinationName ?? 'Destination',
+      destinationName:
+          snapshot.destinationName ??
+          existing?.destinationName ??
+          'Destination',
       createdAt: createdAt,
       status: snapshot.status,
       synced: true,
@@ -82,17 +87,37 @@ class SyncService extends ChangeNotifier {
       driverName: snapshot.driverName ?? existing?.driverName,
       driverPhone: snapshot.driverPhone ?? existing?.driverPhone,
       vehicleInfo: snapshot.vehicleInfo ?? existing?.vehicleInfo,
-      scheduledTimeLabel: snapshot.scheduledTimeLabel ?? existing?.scheduledTimeLabel,
-      driverToPickupMeters: snapshot.driverToPickupMeters ?? existing?.driverToPickupMeters,
+      scheduledTimeLabel:
+          snapshot.scheduledTimeLabel ?? existing?.scheduledTimeLabel,
+      driverToPickupMeters:
+          snapshot.driverToPickupMeters ?? existing?.driverToPickupMeters,
       pickupToDestinationMeters:
-          snapshot.pickupToDestinationMeters ?? existing?.pickupToDestinationMeters,
+          snapshot.pickupToDestinationMeters ??
+          existing?.pickupToDestinationMeters,
       totalMeters: snapshot.totalMeters ?? existing?.totalMeters,
-      routeBaseFareNaira: snapshot.routeBaseFareNaira ?? existing?.routeBaseFareNaira,
+      routeBaseFareNaira:
+          snapshot.routeBaseFareNaira ?? existing?.routeBaseFareNaira,
       driverPickupSurchargeNaira:
-          snapshot.driverPickupSurchargeNaira ?? existing?.driverPickupSurchargeNaira,
+          snapshot.driverPickupSurchargeNaira ??
+          existing?.driverPickupSurchargeNaira,
       fareNaira: snapshot.fareNaira ?? existing?.fareNaira,
       fareMessage: snapshot.fareMessage ?? existing?.fareMessage,
-      fareCalculatedAtMs: snapshot.fareCalculatedAt ?? existing?.fareCalculatedAtMs,
+      fareCalculatedAtMs:
+          snapshot.fareCalculatedAt ?? existing?.fareCalculatedAtMs,
+      searchNotifiedDriversCount:
+          snapshot.searchNotifiedDriversCount ??
+          existing?.searchNotifiedDriversCount,
+      searchCurrentStep:
+          snapshot.searchCurrentStep ?? existing?.searchCurrentStep,
+      searchMaxStep: snapshot.searchMaxStep ?? existing?.searchMaxStep,
+      searchRadiusMeters:
+          snapshot.searchRadiusMeters ?? existing?.searchRadiusMeters,
+      searchMaxRadiusMeters:
+          snapshot.searchMaxRadiusMeters ?? existing?.searchMaxRadiusMeters,
+      searchLastNotifiedAtMs:
+          snapshot.searchLastNotifiedAt ?? existing?.searchLastNotifiedAtMs,
+      searchLastNotifiedStep:
+          snapshot.searchLastNotifiedStep ?? existing?.searchLastNotifiedStep,
     );
 
     await _db.upsert(next);
@@ -126,9 +151,15 @@ class SyncService extends ChangeNotifier {
       status: RideRequest.statusWaiting,
       synced: false,
       statusSynced: true,
-      studentName: trimmedName == null || trimmedName.isEmpty ? null : trimmedName,
-      studentPhone: trimmedPhone == null || trimmedPhone.isEmpty ? null : trimmedPhone,
-      scheduledTimeLabel: scheduledTimeLabel?.trim().isEmpty ?? true ? null : scheduledTimeLabel?.trim(),
+      studentName: trimmedName == null || trimmedName.isEmpty
+          ? null
+          : trimmedName,
+      studentPhone: trimmedPhone == null || trimmedPhone.isEmpty
+          ? null
+          : trimmedPhone,
+      scheduledTimeLabel: scheduledTimeLabel?.trim().isEmpty ?? true
+          ? null
+          : scheduledTimeLabel?.trim(),
     );
 
     await _db.upsert(request);
@@ -150,10 +181,7 @@ class SyncService extends ChangeNotifier {
   }) async {
     final current = await _db.getById(requestId);
     if (current == null) return;
-    final next = current.copyWith(
-      status: status,
-      statusSynced: false,
-    );
+    final next = current.copyWith(status: status, statusSynced: false);
     await _db.upsert(next);
     _cache[requestId] = next;
     await _refreshPendingCounts();
@@ -224,10 +252,7 @@ class SyncService extends ChangeNotifier {
     for (final r in pendingStatus) {
       if (!r.synced) continue;
       try {
-        await _rideService.updateRideStatus(
-          rideId: r.id,
-          status: r.status,
-        );
+        await _rideService.updateRideStatus(rideId: r.id, status: r.status);
       } catch (e) {
         _setSyncMessage(UserFacingMessages.forNetworkException(e));
         continue;
@@ -243,7 +268,9 @@ class SyncService extends ChangeNotifier {
   }
 
   Future<RideRequest?> pollStatus(String requestId) async {
-    if (!_connectivity.isOnline) return _cache[requestId] ?? await load(requestId);
+    if (!_connectivity.isOnline) {
+      return _cache[requestId] ?? await load(requestId);
+    }
 
     RideStatusSnapshot snapshot;
     try {
@@ -274,42 +301,90 @@ class SyncService extends ChangeNotifier {
     final vehicleInfo = snapshot.vehicleInfo?.trim();
     final scheduledTimeLabel = snapshot.scheduledTimeLabel?.trim();
 
-    final shouldUpdateStatus = current.statusSynced || current.status == snapshot.status;
+    final shouldUpdateStatus =
+        current.statusSynced || current.status == snapshot.status;
 
     final nextStatus = shouldUpdateStatus ? snapshot.status : current.status;
     final nextStatusSynced = shouldUpdateStatus ? true : current.statusSynced;
 
-    final revertedToWaiting = shouldUpdateStatus && snapshot.status == RideRequest.statusWaiting;
+    final revertedToWaiting =
+        shouldUpdateStatus && snapshot.status == RideRequest.statusWaiting;
 
-    final nextDriverId = revertedToWaiting ? null : ((driverId == null || driverId.isEmpty) ? current.driverId : driverId);
-    final nextDriverName =
-        revertedToWaiting ? null : ((driverName == null || driverName.isEmpty) ? current.driverName : driverName);
-    final nextDriverPhone =
-        revertedToWaiting ? null : ((driverPhone == null || driverPhone.isEmpty) ? current.driverPhone : driverPhone);
-    final nextVehicleInfo =
-        revertedToWaiting ? null : ((vehicleInfo == null || vehicleInfo.isEmpty) ? current.vehicleInfo : vehicleInfo);
+    final nextDriverId = revertedToWaiting
+        ? null
+        : ((driverId == null || driverId.isEmpty)
+              ? current.driverId
+              : driverId);
+    final nextDriverName = revertedToWaiting
+        ? null
+        : ((driverName == null || driverName.isEmpty)
+              ? current.driverName
+              : driverName);
+    final nextDriverPhone = revertedToWaiting
+        ? null
+        : ((driverPhone == null || driverPhone.isEmpty)
+              ? current.driverPhone
+              : driverPhone);
+    final nextVehicleInfo = revertedToWaiting
+        ? null
+        : ((vehicleInfo == null || vehicleInfo.isEmpty)
+              ? current.vehicleInfo
+              : vehicleInfo);
 
-    final nextStudentName = (studentName == null || studentName.isEmpty) ? current.studentName : studentName;
-    final nextStudentPhone = (studentPhone == null || studentPhone.isEmpty) ? current.studentPhone : studentPhone;
+    final nextStudentName = (studentName == null || studentName.isEmpty)
+        ? current.studentName
+        : studentName;
+    final nextStudentPhone = (studentPhone == null || studentPhone.isEmpty)
+        ? current.studentPhone
+        : studentPhone;
     final nextScheduledTimeLabel =
-        (scheduledTimeLabel == null || scheduledTimeLabel.isEmpty) ? current.scheduledTimeLabel : scheduledTimeLabel;
+        (scheduledTimeLabel == null || scheduledTimeLabel.isEmpty)
+        ? current.scheduledTimeLabel
+        : scheduledTimeLabel;
 
-    final nextDriverToPickupMeters =
-        revertedToWaiting ? null : (snapshot.driverToPickupMeters ?? current.driverToPickupMeters);
-    final nextPickupToDestinationMeters =
-        revertedToWaiting ? null : (snapshot.pickupToDestinationMeters ?? current.pickupToDestinationMeters);
-    final nextTotalMeters = revertedToWaiting ? null : (snapshot.totalMeters ?? current.totalMeters);
-    final nextRouteBaseFareNaira =
-        revertedToWaiting ? null : (snapshot.routeBaseFareNaira ?? current.routeBaseFareNaira);
+    final nextDriverToPickupMeters = revertedToWaiting
+        ? null
+        : (snapshot.driverToPickupMeters ?? current.driverToPickupMeters);
+    final nextPickupToDestinationMeters = revertedToWaiting
+        ? null
+        : (snapshot.pickupToDestinationMeters ??
+              current.pickupToDestinationMeters);
+    final nextTotalMeters = revertedToWaiting
+        ? null
+        : (snapshot.totalMeters ?? current.totalMeters);
+    final nextRouteBaseFareNaira = revertedToWaiting
+        ? null
+        : (snapshot.routeBaseFareNaira ?? current.routeBaseFareNaira);
     final nextDriverPickupSurchargeNaira = revertedToWaiting
         ? null
-        : (snapshot.driverPickupSurchargeNaira ?? current.driverPickupSurchargeNaira);
-    final nextFareNaira = revertedToWaiting ? null : (snapshot.fareNaira ?? current.fareNaira);
-    final nextFareMessage = revertedToWaiting ? null : (snapshot.fareMessage ?? current.fareMessage);
-    final nextFareCalculatedAtMs =
-        revertedToWaiting ? null : (snapshot.fareCalculatedAt ?? current.fareCalculatedAtMs);
+        : (snapshot.driverPickupSurchargeNaira ??
+              current.driverPickupSurchargeNaira);
+    final nextFareNaira = revertedToWaiting
+        ? null
+        : (snapshot.fareNaira ?? current.fareNaira);
+    final nextFareMessage = revertedToWaiting
+        ? null
+        : (snapshot.fareMessage ?? current.fareMessage);
+    final nextFareCalculatedAtMs = revertedToWaiting
+        ? null
+        : (snapshot.fareCalculatedAt ?? current.fareCalculatedAtMs);
+    final nextSearchNotifiedDriversCount =
+        snapshot.searchNotifiedDriversCount ??
+        current.searchNotifiedDriversCount;
+    final nextSearchCurrentStep =
+        snapshot.searchCurrentStep ?? current.searchCurrentStep;
+    final nextSearchMaxStep = snapshot.searchMaxStep ?? current.searchMaxStep;
+    final nextSearchRadiusMeters =
+        snapshot.searchRadiusMeters ?? current.searchRadiusMeters;
+    final nextSearchMaxRadiusMeters =
+        snapshot.searchMaxRadiusMeters ?? current.searchMaxRadiusMeters;
+    final nextSearchLastNotifiedAtMs =
+        snapshot.searchLastNotifiedAt ?? current.searchLastNotifiedAtMs;
+    final nextSearchLastNotifiedStep =
+        snapshot.searchLastNotifiedStep ?? current.searchLastNotifiedStep;
 
-    final unchanged = current.status == nextStatus &&
+    final unchanged =
+        current.status == nextStatus &&
         current.statusSynced == nextStatusSynced &&
         current.studentName == nextStudentName &&
         current.studentPhone == nextStudentPhone &&
@@ -325,7 +400,14 @@ class SyncService extends ChangeNotifier {
         current.driverPickupSurchargeNaira == nextDriverPickupSurchargeNaira &&
         current.fareNaira == nextFareNaira &&
         current.fareMessage == nextFareMessage &&
-        current.fareCalculatedAtMs == nextFareCalculatedAtMs;
+        current.fareCalculatedAtMs == nextFareCalculatedAtMs &&
+        current.searchNotifiedDriversCount == nextSearchNotifiedDriversCount &&
+        current.searchCurrentStep == nextSearchCurrentStep &&
+        current.searchMaxStep == nextSearchMaxStep &&
+        current.searchRadiusMeters == nextSearchRadiusMeters &&
+        current.searchMaxRadiusMeters == nextSearchMaxRadiusMeters &&
+        current.searchLastNotifiedAtMs == nextSearchLastNotifiedAtMs &&
+        current.searchLastNotifiedStep == nextSearchLastNotifiedStep;
 
     if (unchanged) return current;
 
@@ -347,6 +429,13 @@ class SyncService extends ChangeNotifier {
       fareNaira: nextFareNaira,
       fareMessage: nextFareMessage,
       fareCalculatedAtMs: nextFareCalculatedAtMs,
+      searchNotifiedDriversCount: nextSearchNotifiedDriversCount,
+      searchCurrentStep: nextSearchCurrentStep,
+      searchMaxStep: nextSearchMaxStep,
+      searchRadiusMeters: nextSearchRadiusMeters,
+      searchMaxRadiusMeters: nextSearchMaxRadiusMeters,
+      searchLastNotifiedAtMs: nextSearchLastNotifiedAtMs,
+      searchLastNotifiedStep: nextSearchLastNotifiedStep,
     );
   }
 
@@ -363,7 +452,8 @@ class SyncService extends ChangeNotifier {
   Future<void> _refreshPendingCounts() async {
     final nextNew = await _db.countUnsynced();
     final nextStatus = await _db.countPendingStatusUpdates();
-    final changed = nextNew != _pendingNewRequests || nextStatus != _pendingStatusUpdates;
+    final changed =
+        nextNew != _pendingNewRequests || nextStatus != _pendingStatusUpdates;
     _pendingNewRequests = nextNew;
     _pendingStatusUpdates = nextStatus;
     if (changed) notifyListeners();
@@ -390,9 +480,9 @@ class _RideRequestsDb {
     if (_db != null) return;
     final dbRoot = await getDatabasesPath();
     final dbPath = p.join(dbRoot, 'uniride.db');
-      _db = await openDatabase(
+    _db = await openDatabase(
       dbPath,
-      version: 6,
+      version: 7,
       onCreate: (db, _) async {
         await db.execute('''
           CREATE TABLE ride_requests (
@@ -423,38 +513,104 @@ class _RideRequestsDb {
             driverPickupSurchargeNaira INTEGER,
             fareNaira INTEGER,
             fareMessage TEXT,
-            fareCalculatedAtMs INTEGER
+            fareCalculatedAtMs INTEGER,
+            searchNotifiedDriversCount INTEGER,
+            searchCurrentStep INTEGER,
+            searchMaxStep INTEGER,
+            searchRadiusMeters REAL,
+            searchMaxRadiusMeters REAL,
+            searchLastNotifiedAtMs INTEGER,
+            searchLastNotifiedStep INTEGER
           )
         ''');
       },
       onUpgrade: (db, oldVersion, newVersion) async {
         if (oldVersion < 2) {
-          await db.execute('ALTER TABLE ride_requests ADD COLUMN statusSynced INTEGER NOT NULL DEFAULT 1');
-          await db.execute('ALTER TABLE ride_requests ADD COLUMN driverId TEXT');
-          await db.execute('ALTER TABLE ride_requests ADD COLUMN driverName TEXT');
-          await db.execute('ALTER TABLE ride_requests ADD COLUMN driverPhone TEXT');
-          await db.execute('ALTER TABLE ride_requests ADD COLUMN vehicleInfo TEXT');
+          await db.execute(
+            'ALTER TABLE ride_requests ADD COLUMN statusSynced INTEGER NOT NULL DEFAULT 1',
+          );
+          await db.execute(
+            'ALTER TABLE ride_requests ADD COLUMN driverId TEXT',
+          );
+          await db.execute(
+            'ALTER TABLE ride_requests ADD COLUMN driverName TEXT',
+          );
+          await db.execute(
+            'ALTER TABLE ride_requests ADD COLUMN driverPhone TEXT',
+          );
+          await db.execute(
+            'ALTER TABLE ride_requests ADD COLUMN vehicleInfo TEXT',
+          );
         }
         if (oldVersion < 3) {
-          await db.execute('ALTER TABLE ride_requests ADD COLUMN studentName TEXT');
-          await db.execute('ALTER TABLE ride_requests ADD COLUMN studentPhone TEXT');
+          await db.execute(
+            'ALTER TABLE ride_requests ADD COLUMN studentName TEXT',
+          );
+          await db.execute(
+            'ALTER TABLE ride_requests ADD COLUMN studentPhone TEXT',
+          );
         }
         if (oldVersion < 4) {
-          await db.execute('ALTER TABLE ride_requests ADD COLUMN driverToPickupMeters REAL');
-          await db.execute('ALTER TABLE ride_requests ADD COLUMN pickupToDestinationMeters REAL');
-          await db.execute('ALTER TABLE ride_requests ADD COLUMN totalMeters REAL');
-          await db.execute('ALTER TABLE ride_requests ADD COLUMN fareNaira INTEGER');
-          await db.execute('ALTER TABLE ride_requests ADD COLUMN fareCalculatedAtMs INTEGER');
+          await db.execute(
+            'ALTER TABLE ride_requests ADD COLUMN driverToPickupMeters REAL',
+          );
+          await db.execute(
+            'ALTER TABLE ride_requests ADD COLUMN pickupToDestinationMeters REAL',
+          );
+          await db.execute(
+            'ALTER TABLE ride_requests ADD COLUMN totalMeters REAL',
+          );
+          await db.execute(
+            'ALTER TABLE ride_requests ADD COLUMN fareNaira INTEGER',
+          );
+          await db.execute(
+            'ALTER TABLE ride_requests ADD COLUMN fareCalculatedAtMs INTEGER',
+          );
         }
         if (oldVersion < 5) {
-          await db.execute('ALTER TABLE ride_requests ADD COLUMN scheduledTimeLabel TEXT');
+          await db.execute(
+            'ALTER TABLE ride_requests ADD COLUMN scheduledTimeLabel TEXT',
+          );
         }
         if (oldVersion < 6) {
-          await db.execute('ALTER TABLE ride_requests ADD COLUMN pickupId TEXT');
-          await db.execute('ALTER TABLE ride_requests ADD COLUMN destinationId TEXT');
-          await db.execute('ALTER TABLE ride_requests ADD COLUMN routeBaseFareNaira INTEGER');
-          await db.execute('ALTER TABLE ride_requests ADD COLUMN driverPickupSurchargeNaira INTEGER');
-          await db.execute('ALTER TABLE ride_requests ADD COLUMN fareMessage TEXT');
+          await db.execute(
+            'ALTER TABLE ride_requests ADD COLUMN pickupId TEXT',
+          );
+          await db.execute(
+            'ALTER TABLE ride_requests ADD COLUMN destinationId TEXT',
+          );
+          await db.execute(
+            'ALTER TABLE ride_requests ADD COLUMN routeBaseFareNaira INTEGER',
+          );
+          await db.execute(
+            'ALTER TABLE ride_requests ADD COLUMN driverPickupSurchargeNaira INTEGER',
+          );
+          await db.execute(
+            'ALTER TABLE ride_requests ADD COLUMN fareMessage TEXT',
+          );
+        }
+        if (oldVersion < 7) {
+          await db.execute(
+            'ALTER TABLE ride_requests ADD COLUMN searchNotifiedDriversCount INTEGER',
+          );
+          await db.execute(
+            'ALTER TABLE ride_requests ADD COLUMN searchCurrentStep INTEGER',
+          );
+          await db.execute(
+            'ALTER TABLE ride_requests ADD COLUMN searchMaxStep INTEGER',
+          );
+          await db.execute(
+            'ALTER TABLE ride_requests ADD COLUMN searchRadiusMeters REAL',
+          );
+          await db.execute(
+            'ALTER TABLE ride_requests ADD COLUMN searchMaxRadiusMeters REAL',
+          );
+          await db.execute(
+            'ALTER TABLE ride_requests ADD COLUMN searchLastNotifiedAtMs INTEGER',
+          );
+          await db.execute(
+            'ALTER TABLE ride_requests ADD COLUMN searchLastNotifiedStep INTEGER',
+          );
         }
       },
     );
@@ -489,11 +645,7 @@ class _RideRequestsDb {
 
   Future<void> deleteById(String id) async {
     final db = _requireDb();
-    await db.delete(
-      'ride_requests',
-      where: 'id = ?',
-      whereArgs: [id],
-    );
+    await db.delete('ride_requests', where: 'id = ?', whereArgs: [id]);
   }
 
   Future<List<RideRequest>> unsynced() async {
@@ -520,54 +672,67 @@ class _RideRequestsDb {
 
   Future<int> countUnsynced() async {
     final db = _requireDb();
-    final rows = await db.rawQuery('SELECT COUNT(*) AS c FROM ride_requests WHERE synced = 0');
+    final rows = await db.rawQuery(
+      'SELECT COUNT(*) AS c FROM ride_requests WHERE synced = 0',
+    );
     return Sqflite.firstIntValue(rows) ?? 0;
   }
 
   Future<int> countPendingStatusUpdates() async {
     final db = _requireDb();
-    final rows = await db.rawQuery('SELECT COUNT(*) AS c FROM ride_requests WHERE synced = 1 AND statusSynced = 0');
+    final rows = await db.rawQuery(
+      'SELECT COUNT(*) AS c FROM ride_requests WHERE synced = 1 AND statusSynced = 0',
+    );
     return Sqflite.firstIntValue(rows) ?? 0;
   }
 
   Database _requireDb() {
     final db = _db;
     if (db == null) {
-      throw StateError('Ride requests database not initialized. Call SyncService.init() first.');
+      throw StateError(
+        'Ride requests database not initialized. Call SyncService.init() first.',
+      );
     }
     return db;
   }
 
   Map<String, Object?> _toRow(RideRequest r) => {
-        'id': r.id,
-        'pickupId': r.pickupId,
-        'pickupLat': r.pickupLat,
-        'pickupLng': r.pickupLng,
-        'destinationId': r.destinationId,
-        'destLat': r.destLat,
-        'destLng': r.destLng,
-        'pickupName': r.pickupName,
-        'destinationName': r.destinationName,
-        'createdAtMs': r.createdAt.millisecondsSinceEpoch,
-        'status': r.status,
-        'synced': r.synced ? 1 : 0,
-        'statusSynced': r.statusSynced ? 1 : 0,
-        'studentName': r.studentName,
-        'studentPhone': r.studentPhone,
-        'driverId': r.driverId,
-        'driverName': r.driverName,
-        'driverPhone': r.driverPhone,
-        'vehicleInfo': r.vehicleInfo,
-        'scheduledTimeLabel': r.scheduledTimeLabel,
-        'driverToPickupMeters': r.driverToPickupMeters,
-        'pickupToDestinationMeters': r.pickupToDestinationMeters,
-        'totalMeters': r.totalMeters,
-        'routeBaseFareNaira': r.routeBaseFareNaira,
-        'driverPickupSurchargeNaira': r.driverPickupSurchargeNaira,
-        'fareNaira': r.fareNaira,
-        'fareMessage': r.fareMessage,
-        'fareCalculatedAtMs': r.fareCalculatedAtMs,
-      };
+    'id': r.id,
+    'pickupId': r.pickupId,
+    'pickupLat': r.pickupLat,
+    'pickupLng': r.pickupLng,
+    'destinationId': r.destinationId,
+    'destLat': r.destLat,
+    'destLng': r.destLng,
+    'pickupName': r.pickupName,
+    'destinationName': r.destinationName,
+    'createdAtMs': r.createdAt.millisecondsSinceEpoch,
+    'status': r.status,
+    'synced': r.synced ? 1 : 0,
+    'statusSynced': r.statusSynced ? 1 : 0,
+    'studentName': r.studentName,
+    'studentPhone': r.studentPhone,
+    'driverId': r.driverId,
+    'driverName': r.driverName,
+    'driverPhone': r.driverPhone,
+    'vehicleInfo': r.vehicleInfo,
+    'scheduledTimeLabel': r.scheduledTimeLabel,
+    'driverToPickupMeters': r.driverToPickupMeters,
+    'pickupToDestinationMeters': r.pickupToDestinationMeters,
+    'totalMeters': r.totalMeters,
+    'routeBaseFareNaira': r.routeBaseFareNaira,
+    'driverPickupSurchargeNaira': r.driverPickupSurchargeNaira,
+    'fareNaira': r.fareNaira,
+    'fareMessage': r.fareMessage,
+    'fareCalculatedAtMs': r.fareCalculatedAtMs,
+    'searchNotifiedDriversCount': r.searchNotifiedDriversCount,
+    'searchCurrentStep': r.searchCurrentStep,
+    'searchMaxStep': r.searchMaxStep,
+    'searchRadiusMeters': r.searchRadiusMeters,
+    'searchMaxRadiusMeters': r.searchMaxRadiusMeters,
+    'searchLastNotifiedAtMs': r.searchLastNotifiedAtMs,
+    'searchLastNotifiedStep': r.searchLastNotifiedStep,
+  };
 
   RideRequest _fromRow(Map<String, Object?> row) {
     return RideRequest(
@@ -580,7 +745,9 @@ class _RideRequestsDb {
       destLng: (row['destLng'] as num?)?.toDouble() ?? 0,
       pickupName: (row['pickupName'] ?? '').toString(),
       destinationName: (row['destinationName'] ?? '').toString(),
-      createdAt: DateTime.fromMillisecondsSinceEpoch((row['createdAtMs'] as num?)?.toInt() ?? 0),
+      createdAt: DateTime.fromMillisecondsSinceEpoch(
+        (row['createdAtMs'] as num?)?.toInt() ?? 0,
+      ),
       status: (row['status'] ?? '').toString(),
       synced: (row['synced'] as num?)?.toInt() == 1,
       statusSynced: (row['statusSynced'] as num?)?.toInt() == 1,
@@ -592,13 +759,23 @@ class _RideRequestsDb {
       vehicleInfo: (row['vehicleInfo'] as String?)?.trim(),
       scheduledTimeLabel: (row['scheduledTimeLabel'] as String?)?.trim(),
       driverToPickupMeters: (row['driverToPickupMeters'] as num?)?.toDouble(),
-      pickupToDestinationMeters: (row['pickupToDestinationMeters'] as num?)?.toDouble(),
+      pickupToDestinationMeters: (row['pickupToDestinationMeters'] as num?)
+          ?.toDouble(),
       totalMeters: (row['totalMeters'] as num?)?.toDouble(),
       routeBaseFareNaira: (row['routeBaseFareNaira'] as num?)?.toInt(),
-      driverPickupSurchargeNaira: (row['driverPickupSurchargeNaira'] as num?)?.toInt(),
+      driverPickupSurchargeNaira: (row['driverPickupSurchargeNaira'] as num?)
+          ?.toInt(),
       fareNaira: (row['fareNaira'] as num?)?.toInt(),
       fareMessage: (row['fareMessage'] as String?)?.trim(),
       fareCalculatedAtMs: (row['fareCalculatedAtMs'] as num?)?.toInt(),
+      searchNotifiedDriversCount: (row['searchNotifiedDriversCount'] as num?)
+          ?.toInt(),
+      searchCurrentStep: (row['searchCurrentStep'] as num?)?.toInt(),
+      searchMaxStep: (row['searchMaxStep'] as num?)?.toInt(),
+      searchRadiusMeters: (row['searchRadiusMeters'] as num?)?.toDouble(),
+      searchMaxRadiusMeters: (row['searchMaxRadiusMeters'] as num?)?.toDouble(),
+      searchLastNotifiedAtMs: (row['searchLastNotifiedAtMs'] as num?)?.toInt(),
+      searchLastNotifiedStep: (row['searchLastNotifiedStep'] as num?)?.toInt(),
     );
   }
 }

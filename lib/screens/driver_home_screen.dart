@@ -7,6 +7,7 @@ import 'package:provider/provider.dart';
 import '../app/uniride_theme.dart';
 import '../map/offline_map_view.dart';
 import '../models/ride_offer.dart';
+import '../services/android_driver_tracking_snapshot_service.dart';
 import '../services/driver_request_service.dart';
 import '../services/driver_location_service.dart';
 import '../services/pickup_service.dart';
@@ -74,12 +75,17 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
     final networkOnline = controller.isOnline;
     final available = controller.driverAvailable;
     final locationService = context.watch<DriverLocationService>();
+    final nativeTrackingSnapshotService = context
+        .watch<AndroidDriverTrackingSnapshotService>();
     final pickupService = context.watch<PickupService>();
 
     final requestCount = _offers.length;
     final nearbyText = _nearbySummary(_offers);
     final location = locationService.location;
     final trackingSummary = locationService.driverSummary;
+    final nativeTrackingPreview = nativeTrackingSnapshotService.previewText;
+    final nativeDiagnosticsPreview =
+        nativeTrackingSnapshotService.diagnosticsPreviewText;
     final userPoint = location == null
         ? null
         : LatLng(location.lat, location.lng);
@@ -135,6 +141,8 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
               bottom: 14,
               child: _BottomCard(
                 trackingSummary: trackingSummary,
+                nativeTrackingPreview: nativeTrackingPreview,
+                nativeDiagnosticsPreview: nativeDiagnosticsPreview,
                 nearbyText: nearbyText,
                 errorText: _composeError(
                   offersError: _offersError,
@@ -445,6 +453,8 @@ class _RequestsBadge extends StatelessWidget {
 class _BottomCard extends StatelessWidget {
   const _BottomCard({
     required this.trackingSummary,
+    required this.nativeTrackingPreview,
+    required this.nativeDiagnosticsPreview,
     required this.nearbyText,
     required this.errorText,
     required this.onViewRequests,
@@ -452,6 +462,8 @@ class _BottomCard extends StatelessWidget {
   });
 
   final DriverTrackingSummary trackingSummary;
+  final String? nativeTrackingPreview;
+  final String? nativeDiagnosticsPreview;
   final String nearbyText;
   final String? errorText;
   final VoidCallback onViewRequests;
@@ -481,6 +493,26 @@ class _BottomCard extends StatelessWidget {
             ),
             const SizedBox(height: 8),
             DriverTrackingPanel(summary: trackingSummary, compact: true),
+            if (nativeTrackingPreview != null) ...[
+              const SizedBox(height: 10),
+              Text(
+                nativeTrackingPreview!,
+                style: base.textTheme.bodySmall?.copyWith(
+                  color: Colors.black.withValues(alpha: 0.62),
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ],
+            if (nativeDiagnosticsPreview != null) ...[
+              const SizedBox(height: 10),
+              Text(
+                nativeDiagnosticsPreview!,
+                style: base.textTheme.bodySmall?.copyWith(
+                  color: Colors.black.withValues(alpha: 0.66),
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ],
             const SizedBox(height: 10),
             Text(
               nearbyText,

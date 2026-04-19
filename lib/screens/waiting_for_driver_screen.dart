@@ -13,10 +13,7 @@ import '../state/app_controller.dart';
 import 'ride_matched_screen.dart';
 
 class WaitingForDriverScreen extends StatefulWidget {
-  const WaitingForDriverScreen({
-    super.key,
-    required this.requestId,
-  });
+  const WaitingForDriverScreen({super.key, required this.requestId});
 
   final String requestId;
 
@@ -72,28 +69,19 @@ class _WaitingForDriverScreenState extends State<WaitingForDriverScreen> {
       );
     }
 
-    final header = switch (request.status) {
-      RideRequest.statusWaiting => 'Searching for Keke…',
-      RideRequest.statusAccepted => 'Driver accepted',
-      RideRequest.statusArriving => 'Driver arriving',
-      RideRequest.statusPickedUp => 'Picked up',
-      RideRequest.statusInProgress => 'Ride in progress',
-      RideRequest.statusCompleted => 'Ride completed',
-      RideRequest.statusCancelled => 'Request cancelled',
-      _ => 'Ride status',
-    };
-
+    final presentation = _buildPresentation(
+      request: request,
+      isOnline: isOnline,
+    );
     final canCancel =
-        request.status != RideRequest.statusCompleted && request.status != RideRequest.statusCancelled;
-
-    final elapsed = DateTime.now().difference(request.createdAt);
-    final showSearchHint = request.status == RideRequest.statusWaiting && request.synced && elapsed.inSeconds >= 90;
-
-    final showSyncMessage = sync.lastSyncMessage != null &&
+        request.status != RideRequest.statusCompleted &&
+        request.status != RideRequest.statusCancelled;
+    final showSyncMessage =
+        sync.lastSyncMessage != null &&
         sync.lastSyncMessageAt != null &&
         DateTime.now().difference(sync.lastSyncMessageAt!).inMinutes <= 3;
-
-    final hasDriverInfo = (request.driverName?.trim().isNotEmpty ?? false) &&
+    final hasDriverInfo =
+        (request.driverName?.trim().isNotEmpty ?? false) &&
         (request.driverPhone?.trim().isNotEmpty ?? false);
 
     if (!_handledCompletion && request.status == RideRequest.statusCompleted) {
@@ -115,7 +103,8 @@ class _WaitingForDriverScreenState extends State<WaitingForDriverScreen> {
       });
     }
 
-    if (!_clearedCancelledSession && request.status == RideRequest.statusCancelled) {
+    if (!_clearedCancelledSession &&
+        request.status == RideRequest.statusCancelled) {
       _clearedCancelledSession = true;
       WidgetsBinding.instance.addPostFrameCallback((_) async {
         if (!mounted) return;
@@ -124,7 +113,9 @@ class _WaitingForDriverScreenState extends State<WaitingForDriverScreen> {
       });
     }
 
-    if (!_pushedMatched && request.status == RideRequest.statusAccepted && hasDriverInfo) {
+    if (!_pushedMatched &&
+        request.status == RideRequest.statusAccepted &&
+        hasDriverInfo) {
       _pushedMatched = true;
       WidgetsBinding.instance.addPostFrameCallback((_) async {
         if (!mounted) return;
@@ -160,84 +151,52 @@ class _WaitingForDriverScreenState extends State<WaitingForDriverScreen> {
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
                   Text(
-                    header,
+                    presentation.headline,
                     style: Theme.of(context).textTheme.headlineSmall?.copyWith(
                       color: Colors.white,
                       fontWeight: FontWeight.w900,
                     ),
                   ),
-                  const SizedBox(height: 12),
+                  const SizedBox(height: 8),
+                  Text(
+                    presentation.subtitle,
+                    style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                      color: Colors.white.withValues(alpha: 0.92),
+                      fontWeight: FontWeight.w700,
+                      height: 1.35,
+                    ),
+                  ),
+                  const SizedBox(height: 14),
                   _MetaChips(
                     online: isOnline,
                     queued: !request.synced,
                     pendingStatusSync: !request.statusSynced,
                     checkedAt: _lastCheckedAt,
                   ),
-                  const SizedBox(height: 12),
-                  if (showSyncMessage) ...[
-                    Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-                      decoration: BoxDecoration(
-                        color: Colors.white.withValues(alpha: 0.10),
-                        borderRadius: BorderRadius.circular(14),
-                        border: Border.all(color: Colors.white.withValues(alpha: 0.14)),
-                      ),
-                      child: Row(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Icon(Icons.info_outline, color: Colors.white.withValues(alpha: 0.9), size: 18),
-                          const SizedBox(width: 10),
-                          Expanded(
-                            child: Text(
-                              sync.lastSyncMessage!,
-                              style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                                color: Colors.white.withValues(alpha: 0.9),
-                                fontWeight: FontWeight.w700,
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                    const SizedBox(height: 12),
-                  ],
-                  _StatusRow(
+                  const SizedBox(height: 14),
+                  _StatusBanner(
                     status: request.status,
-                    message: request.status == RideRequest.statusWaiting
-                        ? (!request.synced
-                            ? (isOnline
-                                ? 'Sending your request to the server…'
-                                : 'Offline. Your request will send when you’re back online.')
-                            : (isOnline
-                                ? (showSearchHint
-                                    ? 'No riders nearby yet. Keep waiting…'
-                                    : 'Waiting for a driver to accept your request…')
-                                : 'Offline. Your request will send when you’re back online.'))
-                        : 'Status: ${request.status}',
+                    message: presentation.statusLine,
                   ),
-                  const SizedBox(height: 16),
-                  _InfoTile(
-                    label: 'Request ID',
-                    value: _shortId(request.id),
-                  ),
-                  const SizedBox(height: 10),
-                  _InfoTile(
-                    label: 'Created',
-                    value: _formatCreatedAt(context, request.createdAt),
-                  ),
-                  const SizedBox(height: 10),
-                  _InfoTile(
-                    label: 'Driver',
-                    value: hasDriverInfo ? '${request.driverName} • ${request.driverPhone}' : 'Not assigned yet',
-                  ),
-                  if (request.vehicleInfo?.trim().isNotEmpty ?? false) ...[
-                    const SizedBox(height: 10),
-                    _InfoTile(label: 'Plate number', value: request.vehicleInfo!.trim()),
+                  if (showSyncMessage) ...[
+                    const SizedBox(height: 12),
+                    _InfoBanner(message: sync.lastSyncMessage!),
+                  ],
+                  if (request.status == RideRequest.statusWaiting) ...[
+                    const SizedBox(height: 14),
+                    _SearchActivityCard(
+                      request: request,
+                      isOnline: isOnline,
+                      checkedAt: _lastCheckedAt,
+                    ),
                   ],
                   const SizedBox(height: 14),
-                  _InfoTile(label: 'Pickup', value: request.pickupName),
-                  const SizedBox(height: 10),
-                  _InfoTile(label: 'Destination', value: request.destinationName),
+                  _RouteSummaryCard(request: request),
+                  const SizedBox(height: 14),
+                  _RequestMetaSection(
+                    request: request,
+                    hasDriverInfo: hasDriverInfo,
+                  ),
                   if (canCancel) ...[
                     const SizedBox(height: 18),
                     SizedBox(
@@ -245,10 +204,16 @@ class _WaitingForDriverScreenState extends State<WaitingForDriverScreen> {
                       child: OutlinedButton(
                         style: OutlinedButton.styleFrom(
                           foregroundColor: Colors.white,
-                          side: BorderSide(color: Colors.white.withValues(alpha: 0.35)),
+                          side: BorderSide(
+                            color: Colors.white.withValues(alpha: 0.35),
+                          ),
                           backgroundColor: Colors.white.withValues(alpha: 0.06),
-                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-                          textStyle: const TextStyle(fontWeight: FontWeight.w800),
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(16),
+                          ),
+                          textStyle: const TextStyle(
+                            fontWeight: FontWeight.w800,
+                          ),
                         ),
                         onPressed: () => _confirmCancel(sync, request.id),
                         child: const Text('Cancel Request'),
@@ -267,7 +232,8 @@ class _WaitingForDriverScreenState extends State<WaitingForDriverScreen> {
   Future<void> _refreshNow() async {
     final sync = context.read<SyncService>();
     await sync.syncPending();
-    final request = sync.cached(widget.requestId) ?? await sync.load(widget.requestId);
+    final request =
+        sync.cached(widget.requestId) ?? await sync.load(widget.requestId);
     if (request == null || !request.synced) return;
     await sync.pollStatus(widget.requestId);
     if (!mounted) return;
@@ -280,7 +246,9 @@ class _WaitingForDriverScreenState extends State<WaitingForDriverScreen> {
       builder: (context) {
         return AlertDialog(
           title: const Text('Cancel request?'),
-          content: const Text('This will cancel the ride request. You can request again anytime.'),
+          content: const Text(
+            'This will cancel the ride request. You can request again anytime.',
+          ),
           actions: [
             TextButton(
               onPressed: () => Navigator.of(context).pop(false),
@@ -306,26 +274,111 @@ class _WaitingForDriverScreenState extends State<WaitingForDriverScreen> {
     await sessions.clear();
   }
 
-  static String _shortId(String id) {
-    final trimmed = id.trim();
-    if (trimmed.length <= 8) return trimmed;
-    return '${trimmed.substring(0, 4)}…${trimmed.substring(trimmed.length - 3)}';
-  }
+  static _WaitingPresentation _buildPresentation({
+    required RideRequest request,
+    required bool isOnline,
+  }) {
+    final pickupName = request.pickupName.trim().isEmpty
+        ? 'your pickup point'
+        : request.pickupName;
+    final isQueued = !request.synced;
 
-  static String _formatCreatedAt(BuildContext context, DateTime createdAt) {
-    final time = TimeOfDay.fromDateTime(createdAt).format(context);
-    final date = '${createdAt.year.toString().padLeft(4, '0')}-'
-        '${createdAt.month.toString().padLeft(2, '0')}-'
-        '${createdAt.day.toString().padLeft(2, '0')}';
-    return '$date • $time';
+    switch (request.status) {
+      case RideRequest.statusWaiting:
+        if (isQueued) {
+          return _WaitingPresentation(
+            headline: 'Sending your ride request',
+            subtitle: isOnline
+                ? 'We are sending this request to the server now.'
+                : 'Your request is saved on this phone and will send once you are back online.',
+            statusLine: isOnline
+                ? 'Request is still being sent.'
+                : 'Offline. Waiting to reconnect before sending.',
+          );
+        }
+        final notifiedCount = request.searchNotifiedDriversCount;
+        final searchRadiusMeters = request.searchRadiusMeters;
+        final maxRadiusMeters = request.searchMaxRadiusMeters;
+        final currentStep = request.searchCurrentStep;
+        final maxStep = request.searchMaxStep;
+        final hasSearchSummary =
+            notifiedCount != null ||
+            searchRadiusMeters != null ||
+            maxRadiusMeters != null ||
+            currentStep != null ||
+            maxStep != null;
+
+        final subtitle = hasSearchSummary
+            ? 'Your request is live. We are notifying available drivers near $pickupName and checking for updates every 10 seconds.'
+            : 'Your request is live on the server. We are checking for updates every 10 seconds.';
+        final statusLine = notifiedCount != null && notifiedCount > 0
+            ? '$notifiedCount driver${notifiedCount == 1 ? '' : 's'} notified so far.'
+            : 'Looking for an available driver.';
+        return _WaitingPresentation(
+          headline: 'Finding your Keke',
+          subtitle: subtitle,
+          statusLine: statusLine,
+        );
+      case RideRequest.statusAccepted:
+        return const _WaitingPresentation(
+          headline: 'Driver accepted',
+          subtitle: 'A driver has accepted your ride request.',
+          statusLine: 'Preparing your ride details.',
+        );
+      case RideRequest.statusArriving:
+        return const _WaitingPresentation(
+          headline: 'Driver arriving',
+          subtitle: 'Your driver is on the way to your pickup point.',
+          statusLine: 'Tracking active driver status.',
+        );
+      case RideRequest.statusPickedUp:
+        return const _WaitingPresentation(
+          headline: 'Picked up',
+          subtitle: 'Your trip has started.',
+          statusLine: 'Ride is in progress.',
+        );
+      case RideRequest.statusInProgress:
+        return const _WaitingPresentation(
+          headline: 'Ride in progress',
+          subtitle: 'You are on your way.',
+          statusLine: 'Tracking active ride.',
+        );
+      case RideRequest.statusCompleted:
+        return const _WaitingPresentation(
+          headline: 'Ride completed',
+          subtitle: 'This trip has been marked as completed.',
+          statusLine: 'Ride completed successfully.',
+        );
+      case RideRequest.statusCancelled:
+        return const _WaitingPresentation(
+          headline: 'Request cancelled',
+          subtitle: 'This ride request is no longer active.',
+          statusLine: 'Ride request cancelled.',
+        );
+      default:
+        return _WaitingPresentation(
+          headline: 'Ride status',
+          subtitle: 'Current ride status: ${request.status}',
+          statusLine: 'Waiting for the latest update.',
+        );
+    }
   }
 }
 
-class _RideRequestScaffold extends StatelessWidget {
-  const _RideRequestScaffold({
-    required this.title,
-    required this.child,
+class _WaitingPresentation {
+  const _WaitingPresentation({
+    required this.headline,
+    required this.subtitle,
+    required this.statusLine,
   });
+
+  final String headline;
+  final String subtitle;
+  final String statusLine;
+}
+
+class _RideRequestScaffold extends StatelessWidget {
+  const _RideRequestScaffold({required this.title, required this.child});
 
   final String title;
   final Widget child;
@@ -339,10 +392,7 @@ class _RideRequestScaffold extends StatelessWidget {
         foregroundColor: Colors.white,
         surfaceTintColor: Colors.transparent,
         elevation: 0,
-        title: Text(
-          title,
-          style: const TextStyle(fontWeight: FontWeight.w900),
-        ),
+        title: Text(title, style: const TextStyle(fontWeight: FontWeight.w900)),
       ),
       body: Stack(
         fit: StackFit.expand,
@@ -359,21 +409,15 @@ class _RideRequestScaffold extends StatelessWidget {
               ),
             ),
           ),
-          SafeArea(
-            top: false,
-            child: Center(child: child),
-          ),
+          SafeArea(top: false, child: Center(child: child)),
         ],
       ),
     );
   }
 }
 
-class _StatusRow extends StatelessWidget {
-  const _StatusRow({
-    required this.status,
-    required this.message,
-  });
+class _StatusBanner extends StatelessWidget {
+  const _StatusBanner({required this.status, required this.message});
 
   final String status;
   final String message;
@@ -395,33 +439,469 @@ class _StatusRow extends StatelessWidget {
       RideRequest.statusWaiting ||
       RideRequest.statusArriving ||
       RideRequest.statusPickedUp ||
-      RideRequest.statusInProgress =>
-        CircularProgressIndicator(strokeWidth: 2.2, color: indicatorColor),
-      RideRequest.statusAccepted => Icon(Icons.check_circle, color: indicatorColor, size: 20),
-      RideRequest.statusCompleted => const Icon(Icons.verified, color: Colors.white, size: 20),
-      RideRequest.statusCancelled => const Icon(Icons.cancel, color: Colors.white, size: 20),
+      RideRequest.statusInProgress => CircularProgressIndicator(
+        strokeWidth: 2.2,
+        color: indicatorColor,
+      ),
+      RideRequest.statusAccepted => Icon(
+        Icons.check_circle,
+        color: indicatorColor,
+        size: 20,
+      ),
+      RideRequest.statusCompleted => const Icon(
+        Icons.verified,
+        color: Colors.white,
+        size: 20,
+      ),
+      RideRequest.statusCancelled => const Icon(
+        Icons.cancel,
+        color: Colors.white,
+        size: 20,
+      ),
       _ => CircularProgressIndicator(strokeWidth: 2.2, color: indicatorColor),
     };
 
-    return Row(
-      children: [
-        SizedBox(
-          width: 18,
-          height: 18,
-          child: Center(child: indicator),
-        ),
-        const SizedBox(width: 10),
-        Expanded(
-          child: Text(
-            message,
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+      decoration: BoxDecoration(
+        color: Colors.white.withValues(alpha: 0.08),
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: Colors.white.withValues(alpha: 0.14)),
+      ),
+      child: Row(
+        children: [
+          SizedBox(width: 18, height: 18, child: Center(child: indicator)),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Text(
+              message,
+              style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                color: Colors.white.withValues(alpha: 0.94),
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _InfoBanner extends StatelessWidget {
+  const _InfoBanner({required this.message});
+
+  final String message;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+      decoration: BoxDecoration(
+        color: Colors.white.withValues(alpha: 0.1),
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: Colors.white.withValues(alpha: 0.14)),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Icon(
+            Icons.info_outline,
+            color: Colors.white.withValues(alpha: 0.9),
+            size: 18,
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Text(
+              message,
+              style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                color: Colors.white.withValues(alpha: 0.9),
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _SearchActivityCard extends StatelessWidget {
+  const _SearchActivityCard({
+    required this.request,
+    required this.isOnline,
+    required this.checkedAt,
+  });
+
+  final RideRequest request;
+  final bool isOnline;
+  final DateTime? checkedAt;
+
+  @override
+  Widget build(BuildContext context) {
+    final notifiedCount = request.searchNotifiedDriversCount;
+    final currentStep = request.searchCurrentStep;
+    final maxStep = request.searchMaxStep;
+    final radiusMeters = request.searchRadiusMeters;
+    final maxRadiusMeters = request.searchMaxRadiusMeters;
+    final lastNotifiedAtMs = request.searchLastNotifiedAtMs;
+    final lastNotifiedAt = lastNotifiedAtMs == null
+        ? null
+        : DateTime.fromMillisecondsSinceEpoch(lastNotifiedAtMs);
+
+    final progressValue =
+        radiusMeters != null && maxRadiusMeters != null && maxRadiusMeters > 0
+        ? (radiusMeters / maxRadiusMeters).clamp(0.0, 1.0)
+        : null;
+    final phaseLabel = _buildPhaseLabel(
+      currentStep: currentStep,
+      maxStep: maxStep,
+      radiusMeters: radiusMeters,
+      maxRadiusMeters: maxRadiusMeters,
+    );
+    final activityLabel = !request.synced
+        ? 'Waiting to send this request'
+        : (!isOnline
+              ? 'Request is live. Local updates pause while you are offline.'
+              : (notifiedCount != null && notifiedCount > 0
+                    ? 'Nearby drivers are being notified as the search expands.'
+                    : 'Search is active and checking for available drivers.'));
+
+    return Container(
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: Colors.white.withValues(alpha: 0.08),
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(color: Colors.white.withValues(alpha: 0.14)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Container(
+                width: 12,
+                height: 12,
+                decoration: BoxDecoration(
+                  color: request.synced
+                      ? UnirideTheme.splashGold
+                      : Colors.white54,
+                  shape: BoxShape.circle,
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Text(
+                  'Live search activity',
+                  style: Theme.of(context).textTheme.titleMedium?.copyWith(
+                    color: Colors.white,
+                    fontWeight: FontWeight.w900,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          Text(
+            activityLabel,
             style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-              color: Colors.white.withValues(alpha: 0.92),
+              color: Colors.white.withValues(alpha: 0.9),
+              fontWeight: FontWeight.w700,
+              height: 1.35,
+            ),
+          ),
+          if (phaseLabel != null) ...[
+            const SizedBox(height: 12),
+            Text(
+              phaseLabel,
+              style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                color: Colors.white.withValues(alpha: 0.82),
+                fontWeight: FontWeight.w800,
+              ),
+            ),
+          ],
+          if (progressValue != null) ...[
+            const SizedBox(height: 10),
+            ClipRRect(
+              borderRadius: BorderRadius.circular(999),
+              child: LinearProgressIndicator(
+                value: progressValue,
+                minHeight: 8,
+                color: UnirideTheme.splashGold,
+                backgroundColor: Colors.white.withValues(alpha: 0.14),
+              ),
+            ),
+          ],
+          const SizedBox(height: 14),
+          Wrap(
+            spacing: 10,
+            runSpacing: 10,
+            children: [
+              _FactTile(
+                label: 'Request',
+                value: request.synced ? 'Sent' : 'Queued',
+              ),
+              _FactTile(
+                label: 'Drivers notified',
+                value: notifiedCount?.toString() ?? 'Checking',
+              ),
+              _FactTile(
+                label: 'Search radius',
+                value: radiusMeters == null
+                    ? 'Checking'
+                    : _formatDistance(radiusMeters),
+              ),
+              _FactTile(
+                label: 'Last driver alert',
+                value: lastNotifiedAt == null
+                    ? 'None yet'
+                    : _formatRelativeTime(lastNotifiedAt),
+              ),
+              _FactTile(
+                label: 'Last refresh',
+                value: checkedAt == null
+                    ? 'Waiting'
+                    : TimeOfDay.fromDateTime(checkedAt!).format(context),
+              ),
+            ],
+          ),
+          const SizedBox(height: 12),
+          Text(
+            'This screen refreshes every 10 seconds while you are online.',
+            style: Theme.of(context).textTheme.bodySmall?.copyWith(
+              color: Colors.white.withValues(alpha: 0.76),
               fontWeight: FontWeight.w700,
             ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  static String? _buildPhaseLabel({
+    required int? currentStep,
+    required int? maxStep,
+    required double? radiusMeters,
+    required double? maxRadiusMeters,
+  }) {
+    if (currentStep != null && maxStep != null) {
+      final suffix = radiusMeters == null || maxRadiusMeters == null
+          ? ''
+          : ' within ${_formatDistance(radiusMeters)} of ${_formatDistance(maxRadiusMeters)}';
+      return 'Search step $currentStep of $maxStep$suffix';
+    }
+    if (radiusMeters != null) {
+      return 'Current search area: ${_formatDistance(radiusMeters)}';
+    }
+    return null;
+  }
+
+  static String _formatDistance(double meters) {
+    if (meters >= 1000) {
+      final km = meters / 1000;
+      return '${km.toStringAsFixed(km >= 10 ? 0 : 1)} km';
+    }
+    return '${meters.round()} m';
+  }
+
+  static String _formatRelativeTime(DateTime time) {
+    final diff = DateTime.now().difference(time);
+    if (diff.inSeconds < 5) return 'Just now';
+    if (diff.inSeconds < 60) return '${diff.inSeconds}s ago';
+    if (diff.inMinutes < 60) return '${diff.inMinutes}m ago';
+    return '${diff.inHours}h ago';
+  }
+}
+
+class _FactTile extends StatelessWidget {
+  const _FactTile({required this.label, required this.value});
+
+  final String label;
+  final String value;
+
+  @override
+  Widget build(BuildContext context) {
+    return SizedBox(
+      width: 142,
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+        decoration: BoxDecoration(
+          color: Colors.white.withValues(alpha: 0.06),
+          borderRadius: BorderRadius.circular(14),
+          border: Border.all(color: Colors.white.withValues(alpha: 0.12)),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              label,
+              style: Theme.of(context).textTheme.labelMedium?.copyWith(
+                color: Colors.white.withValues(alpha: 0.72),
+                fontWeight: FontWeight.w900,
+              ),
+            ),
+            const SizedBox(height: 6),
+            Text(
+              value,
+              style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                color: Colors.white,
+                fontWeight: FontWeight.w800,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _RouteSummaryCard extends StatelessWidget {
+  const _RouteSummaryCard({required this.request});
+
+  final RideRequest request;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: Colors.white.withValues(alpha: 0.08),
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(color: Colors.white.withValues(alpha: 0.14)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            'Trip details',
+            style: Theme.of(context).textTheme.titleMedium?.copyWith(
+              color: Colors.white,
+              fontWeight: FontWeight.w900,
+            ),
+          ),
+          const SizedBox(height: 12),
+          _RouteLine(
+            icon: Icons.radio_button_checked,
+            iconColor: UnirideTheme.splashGold,
+            label: 'Pickup',
+            value: request.pickupName,
+          ),
+          const SizedBox(height: 12),
+          Container(
+            margin: const EdgeInsets.only(left: 7),
+            width: 2,
+            height: 18,
+            color: Colors.white.withValues(alpha: 0.25),
+          ),
+          const SizedBox(height: 12),
+          _RouteLine(
+            icon: Icons.location_on,
+            iconColor: Colors.white,
+            label: 'Destination',
+            value: request.destinationName,
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _RouteLine extends StatelessWidget {
+  const _RouteLine({
+    required this.icon,
+    required this.iconColor,
+    required this.label,
+    required this.value,
+  });
+
+  final IconData icon;
+  final Color iconColor;
+  final String label;
+  final String value;
+
+  @override
+  Widget build(BuildContext context) {
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Padding(
+          padding: const EdgeInsets.only(top: 2),
+          child: Icon(icon, color: iconColor, size: 16),
+        ),
+        const SizedBox(width: 12),
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                label,
+                style: Theme.of(context).textTheme.labelMedium?.copyWith(
+                  color: Colors.white.withValues(alpha: 0.74),
+                  fontWeight: FontWeight.w900,
+                ),
+              ),
+              const SizedBox(height: 4),
+              Text(
+                value,
+                style: Theme.of(context).textTheme.bodyLarge?.copyWith(
+                  color: Colors.white,
+                  fontWeight: FontWeight.w800,
+                ),
+              ),
+            ],
           ),
         ),
       ],
     );
+  }
+}
+
+class _RequestMetaSection extends StatelessWidget {
+  const _RequestMetaSection({
+    required this.request,
+    required this.hasDriverInfo,
+  });
+
+  final RideRequest request;
+  final bool hasDriverInfo;
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      children: [
+        _InfoTile(
+          label: 'Requested',
+          value: _formatCreatedAt(context, request.createdAt),
+        ),
+        if (hasDriverInfo) ...[
+          const SizedBox(height: 10),
+          _InfoTile(
+            label: 'Driver',
+            value: '${request.driverName} - ${request.driverPhone}',
+          ),
+        ],
+        if (request.vehicleInfo?.trim().isNotEmpty ?? false) ...[
+          const SizedBox(height: 10),
+          _InfoTile(label: 'Plate number', value: request.vehicleInfo!.trim()),
+        ],
+        const SizedBox(height: 10),
+        _InfoTile(label: 'Request ID', value: _shortId(request.id)),
+      ],
+    );
+  }
+
+  static String _shortId(String id) {
+    final trimmed = id.trim();
+    if (trimmed.length <= 8) return trimmed;
+    return '${trimmed.substring(0, 4)}...${trimmed.substring(trimmed.length - 3)}';
+  }
+
+  static String _formatCreatedAt(BuildContext context, DateTime createdAt) {
+    final time = TimeOfDay.fromDateTime(createdAt).format(context);
+    final date =
+        '${createdAt.year.toString().padLeft(4, '0')}-'
+        '${createdAt.month.toString().padLeft(2, '0')}-'
+        '${createdAt.day.toString().padLeft(2, '0')}';
+    return '$date - $time';
   }
 }
 
@@ -487,7 +967,9 @@ class _MetaChips extends StatelessWidget {
       fontWeight: FontWeight.w800,
     );
 
-    final checkedText = checkedAt == null ? null : 'Checked ${TimeOfDay.fromDateTime(checkedAt!).format(context)}';
+    final checkedText = checkedAt == null
+        ? null
+        : 'Checked ${TimeOfDay.fromDateTime(checkedAt!).format(context)}';
 
     return Wrap(
       spacing: 8,
@@ -504,28 +986,16 @@ class _MetaChips extends StatelessWidget {
           style: chipStyle,
         ),
         if (pendingStatusSync)
-          _Chip(
-            text: 'Pending update',
-            icon: Icons.sync,
-            style: chipStyle,
-          ),
+          _Chip(text: 'Pending update', icon: Icons.sync, style: chipStyle),
         if (checkedText != null)
-          _Chip(
-            text: checkedText,
-            icon: Icons.access_time,
-            style: chipStyle,
-          ),
+          _Chip(text: checkedText, icon: Icons.access_time, style: chipStyle),
       ],
     );
   }
 }
 
 class _Chip extends StatelessWidget {
-  const _Chip({
-    required this.text,
-    required this.icon,
-    required this.style,
-  });
+  const _Chip({required this.text, required this.icon, required this.style});
 
   final String text;
   final IconData icon;

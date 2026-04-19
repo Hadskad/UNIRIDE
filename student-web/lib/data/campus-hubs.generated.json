@@ -50,6 +50,16 @@
     "sortOrder": 50
   },
   {
+    "id": "pharmacy",
+    "name": "Faculty of Pharmacy",
+    "lat": 11.811524992880011,
+    "lng": 13.201390975427405,
+    "enabled": true,
+    "pickupEnabled": true,
+    "destinationEnabled": true,
+    "sortOrder": 55
+  },
+  {
     "id": "new_male_a",
     "name": "New Male A Hostel",
     "lat": 11.80037770327665,
@@ -58,6 +68,16 @@
     "pickupEnabled": true,
     "destinationEnabled": true,
     "sortOrder": 70
+  },
+  {
+    "id": "agric",
+    "name": "Faculty of Agric",
+    "lat": 11.811650698511842,
+    "lng": 13.206972310193887,
+    "enabled": true,
+    "pickupEnabled": true,
+    "destinationEnabled": true,
+    "sortOrder": 75
   },
   {
     "id": "aisha_buhari",
@@ -78,6 +98,16 @@
     "pickupEnabled": true,
     "destinationEnabled": true,
     "sortOrder": 85
+  },
+  {
+    "id": "etf_09",
+    "name": "ETF 09",
+    "lat": 11.813869455265738,
+    "lng": 13.202192879197563,
+    "enabled": true,
+    "pickupEnabled": true,
+    "destinationEnabled": true,
+    "sortOrder": 90
   },
   {
     "id": "unimaid_garden",
@@ -138,5 +168,25 @@
     "pickupEnabled": true,
     "destinationEnabled": true,
     "sortOrder": 140
+  },
+  {
+    "id": "c_block",
+    "name": "C Block Male hostel",
+    "lat": 11.802433647617464,
+    "lng": 13.20564942812383,
+    "enabled": true,
+    "pickupEnabled": true,
+    "destinationEnabled": true,
+    "sortOrder": 150
+  },
+  {
+    "id": "ssth",
+    "name": "SSTH Quarters",
+    "lat": 11.808408545717517,
+    "lng": 13.188325728509342,
+    "enabled": true,
+    "pickupEnabled": true,
+    "destinationEnabled": true,
+    "sortOrder": 160
   }
 ]

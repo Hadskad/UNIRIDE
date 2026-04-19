@@ -55,6 +55,13 @@ class RideStatusSnapshot {
     this.fareCalculatedAt,
     this.createdAt,
     this.updatedAt,
+    this.searchNotifiedDriversCount,
+    this.searchCurrentStep,
+    this.searchMaxStep,
+    this.searchRadiusMeters,
+    this.searchMaxRadiusMeters,
+    this.searchLastNotifiedAt,
+    this.searchLastNotifiedStep,
   });
 
   final String rideId;
@@ -85,14 +92,19 @@ class RideStatusSnapshot {
   final int? fareCalculatedAt;
   final int? createdAt;
   final int? updatedAt;
+  final int? searchNotifiedDriversCount;
+  final int? searchCurrentStep;
+  final int? searchMaxStep;
+  final double? searchRadiusMeters;
+  final double? searchMaxRadiusMeters;
+  final int? searchLastNotifiedAt;
+  final int? searchLastNotifiedStep;
 }
 
 class RideService {
-  RideService({
-    required Uri? apiBaseUri,
-    FirebaseAuth? auth,
-  })  : _apiBaseUri = apiBaseUri,
-        _auth = auth;
+  RideService({required Uri? apiBaseUri, FirebaseAuth? auth})
+    : _apiBaseUri = apiBaseUri,
+      _auth = auth;
 
   final Uri? _apiBaseUri;
   final FirebaseAuth? _auth;
@@ -119,27 +131,41 @@ class RideService {
     final endpoint = _rideRequestsEndpoint(base);
     final client = HttpClient();
     try {
-      final httpRequest = await client.postUrl(endpoint).timeout(const Duration(seconds: 8));
+      final httpRequest = await client
+          .postUrl(endpoint)
+          .timeout(const Duration(seconds: 8));
       httpRequest.headers.contentType = ContentType.json;
       await _attachAuth(httpRequest);
-      httpRequest.add(utf8.encode(jsonEncode({
-        'id': request.id,
-        if (request.pickupId != null) 'pickupId': request.pickupId,
-        'pickupLat': request.pickupLat,
-        'pickupLng': request.pickupLng,
-        'pickupName': request.pickupName,
-        if (request.destinationId != null) 'destinationId': request.destinationId,
-        'destLat': request.destLat,
-        'destLng': request.destLng,
-        'destinationName': request.destinationName,
-        if (request.studentName != null) 'studentName': request.studentName,
-        if (request.studentPhone != null) 'studentPhone': request.studentPhone,
-        if (request.scheduledTimeLabel != null) 'scheduledTimeLabel': request.scheduledTimeLabel,
-      })));
+      httpRequest.add(
+        utf8.encode(
+          jsonEncode({
+            'id': request.id,
+            if (request.pickupId != null) 'pickupId': request.pickupId,
+            'pickupLat': request.pickupLat,
+            'pickupLng': request.pickupLng,
+            'pickupName': request.pickupName,
+            if (request.destinationId != null)
+              'destinationId': request.destinationId,
+            'destLat': request.destLat,
+            'destLng': request.destLng,
+            'destinationName': request.destinationName,
+            if (request.studentName != null) 'studentName': request.studentName,
+            if (request.studentPhone != null)
+              'studentPhone': request.studentPhone,
+            if (request.scheduledTimeLabel != null)
+              'scheduledTimeLabel': request.scheduledTimeLabel,
+          }),
+        ),
+      );
 
-      final response = await httpRequest.close().timeout(const Duration(seconds: 12));
+      final response = await httpRequest.close().timeout(
+        const Duration(seconds: 12),
+      );
       if (response.statusCode < 200 || response.statusCode >= 300) {
-        final bodyBytes = await response.fold<List<int>>(<int>[], (acc, e) => acc..addAll(e));
+        final bodyBytes = await response.fold<List<int>>(
+          <int>[],
+          (acc, e) => acc..addAll(e),
+        );
         throw _parseBackendException(response.statusCode, bodyBytes);
       }
       await response.drain<void>();
@@ -158,9 +184,7 @@ class RideService {
     }
   }
 
-  Future<RideStatusSnapshot> fetchRideStatus({
-    required String rideId,
-  }) async {
+  Future<RideStatusSnapshot> fetchRideStatus({required String rideId}) async {
     final base = _apiBaseUri;
     if (base == null) {
       throw StateError('RideService is not configured.');
@@ -169,10 +193,17 @@ class RideService {
     final endpoint = _rideStatusEndpoint(base, rideId);
     final client = HttpClient();
     try {
-      final httpRequest = await client.getUrl(endpoint).timeout(const Duration(seconds: 8));
+      final httpRequest = await client
+          .getUrl(endpoint)
+          .timeout(const Duration(seconds: 8));
       await _attachAuth(httpRequest);
-      final response = await httpRequest.close().timeout(const Duration(seconds: 12));
-      final bodyBytes = await response.fold<List<int>>(<int>[], (acc, e) => acc..addAll(e));
+      final response = await httpRequest.close().timeout(
+        const Duration(seconds: 12),
+      );
+      final bodyBytes = await response.fold<List<int>>(
+        <int>[],
+        (acc, e) => acc..addAll(e),
+      );
       final body = utf8.decode(bodyBytes, allowMalformed: true).trim();
 
       if (response.statusCode < 200 || response.statusCode >= 300) {
@@ -185,7 +216,10 @@ class RideService {
       try {
         final decoded = jsonDecode(body);
         if (decoded is Map) {
-          return _rideStatusSnapshotFromDecoded(decoded, fallbackRideId: rideId);
+          return _rideStatusSnapshotFromDecoded(
+            decoded,
+            fallbackRideId: rideId,
+          );
         }
       } catch (_) {
         // Allow plain-text status bodies (back-compat).
@@ -241,15 +275,18 @@ class RideService {
     final endpoint = _rideStatusUpdateEndpoint(base);
     final client = HttpClient();
     try {
-      final request = await client.postUrl(endpoint).timeout(const Duration(seconds: 8));
+      final request = await client
+          .postUrl(endpoint)
+          .timeout(const Duration(seconds: 8));
       request.headers.contentType = ContentType.json;
       await _attachAuth(request);
-      request.add(utf8.encode(jsonEncode({
-        'rideId': rideId,
-        'status': status,
-      })));
+      request.add(
+        utf8.encode(jsonEncode({'rideId': rideId, 'status': status})),
+      );
 
-      final response = await request.close().timeout(const Duration(seconds: 12));
+      final response = await request.close().timeout(
+        const Duration(seconds: 12),
+      );
       await response.drain<void>();
       if (response.statusCode < 200 || response.statusCode >= 300) {
         throw HttpException('Backend returned ${response.statusCode}.');
@@ -270,23 +307,31 @@ class RideService {
   }
 
   Uri _rideRequestsEndpoint(Uri base) {
-    final path = base.path.endsWith('/') ? '${base.path}ride-requests' : '${base.path}/ride-requests';
+    final path = base.path.endsWith('/')
+        ? '${base.path}ride-requests'
+        : '${base.path}/ride-requests';
     return base.replace(path: path);
   }
 
   Uri _rideStatusEndpoint(Uri base, String rideId) {
     final encoded = Uri.encodeComponent(rideId);
-    final path = base.path.endsWith('/') ? '${base.path}ride-status/$encoded' : '${base.path}/ride-status/$encoded';
+    final path = base.path.endsWith('/')
+        ? '${base.path}ride-status/$encoded'
+        : '${base.path}/ride-status/$encoded';
     return base.replace(path: path);
   }
 
   Uri _rideStatusUpdateEndpoint(Uri base) {
-    final path = base.path.endsWith('/') ? '${base.path}ride-status-update' : '${base.path}/ride-status-update';
+    final path = base.path.endsWith('/')
+        ? '${base.path}ride-status-update'
+        : '${base.path}/ride-status-update';
     return base.replace(path: path);
   }
 
   Uri _currentRideEndpoint(Uri base) {
-    final path = base.path.endsWith('/') ? '${base.path}rides/current' : '${base.path}/rides/current';
+    final path = base.path.endsWith('/')
+        ? '${base.path}rides/current'
+        : '${base.path}/rides/current';
     return base.replace(path: path);
   }
 
@@ -300,10 +345,17 @@ class RideService {
   Future<RideStatusSnapshot?> _fetchCurrentRideEndpoint(Uri endpoint) async {
     final client = HttpClient();
     try {
-      final httpRequest = await client.getUrl(endpoint).timeout(const Duration(seconds: 8));
+      final httpRequest = await client
+          .getUrl(endpoint)
+          .timeout(const Duration(seconds: 8));
       await _attachAuth(httpRequest);
-      final response = await httpRequest.close().timeout(const Duration(seconds: 12));
-      final bodyBytes = await response.fold<List<int>>(<int>[], (acc, e) => acc..addAll(e));
+      final response = await httpRequest.close().timeout(
+        const Duration(seconds: 12),
+      );
+      final bodyBytes = await response.fold<List<int>>(
+        <int>[],
+        (acc, e) => acc..addAll(e),
+      );
       final decoded = _decodeJsonResponse(response.statusCode, bodyBytes);
       final ride = decoded['ride'];
       if (ride == null) return null;
@@ -336,7 +388,9 @@ class RideService {
     Map<Object?, Object?> decoded, {
     String? fallbackRideId,
   }) {
-    final rideId = (decoded['rideId'] ?? decoded['id'] ?? fallbackRideId ?? '').toString().trim();
+    final rideId = (decoded['rideId'] ?? decoded['id'] ?? fallbackRideId ?? '')
+        .toString()
+        .trim();
     final status = (decoded['status'] ?? '').toString().trim();
     if (rideId.isEmpty || status.isEmpty) {
       throw const FormatException('Missing ride details.');
@@ -357,6 +411,9 @@ class RideService {
       final trimmed = (value ?? '').toString().trim();
       return trimmed.isEmpty ? null : trimmed;
     }
+
+    final searchProgressRaw = decoded['searchProgress'];
+    final searchProgress = searchProgressRaw is Map ? searchProgressRaw : null;
 
     return RideStatusSnapshot(
       rideId: rideId,
@@ -386,10 +443,22 @@ class RideService {
       fareCalculatedAt: asInt(decoded['fareCalculatedAt']),
       createdAt: asInt(decoded['createdAt']),
       updatedAt: asInt(decoded['updatedAt']),
+      searchNotifiedDriversCount: asInt(
+        searchProgress?['notifiedDriversCount'],
+      ),
+      searchCurrentStep: asInt(searchProgress?['currentStep']),
+      searchMaxStep: asInt(searchProgress?['maxStep']),
+      searchRadiusMeters: asDouble(searchProgress?['currentRadiusMeters']),
+      searchMaxRadiusMeters: asDouble(searchProgress?['maxRadiusMeters']),
+      searchLastNotifiedAt: asInt(searchProgress?['lastNotifiedAt']),
+      searchLastNotifiedStep: asInt(searchProgress?['lastNotifiedStep']),
     );
   }
 
-  RideServiceException _parseBackendException(int statusCode, List<int> bodyBytes) {
+  RideServiceException _parseBackendException(
+    int statusCode,
+    List<int> bodyBytes,
+  ) {
     try {
       final decoded = jsonDecode(utf8.decode(bodyBytes, allowMalformed: true));
       if (decoded is Map) {
@@ -397,13 +466,16 @@ class RideService {
         final ridePayload = decoded['ride'];
         if (ridePayload is Map) {
           try {
-            existingRide = _rideStatusSnapshotFromDecoded(ridePayload.cast<Object?, Object?>());
+            existingRide = _rideStatusSnapshotFromDecoded(
+              ridePayload.cast<Object?, Object?>(),
+            );
           } catch (_) {
             existingRide = null;
           }
         }
         return RideServiceException(
-          message: (decoded['error'] ?? 'Backend returned $statusCode.').toString(),
+          message: (decoded['error'] ?? 'Backend returned $statusCode.')
+              .toString(),
           code: (decoded['code'] as String?)?.trim(),
           statusCode: statusCode,
           existingRide: existingRide,

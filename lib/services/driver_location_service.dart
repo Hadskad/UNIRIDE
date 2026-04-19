@@ -9,6 +9,8 @@ import 'package:geolocator/geolocator.dart';
 import 'package:latlong2/latlong.dart';
 
 import '../models/driver_location.dart';
+import 'android_driver_tracking_bridge.dart';
+import 'android_driver_tracking_snapshot_service.dart';
 import 'local_storage.dart';
 import '../ui/user_facing_messages.dart';
 
@@ -54,9 +56,13 @@ class DriverLocationService extends ChangeNotifier {
     required Uri? apiBaseUri,
     required LocalStorage storage,
     FirebaseAuth? auth,
+    AndroidDriverTrackingBridge? androidBridge,
+    AndroidDriverTrackingSnapshotService? androidSnapshotService,
   }) : _apiBaseUri = apiBaseUri,
        _storage = storage,
-       _auth = auth;
+       _auth = auth,
+       _androidBridge = androidBridge,
+       _androidSnapshotService = androidSnapshotService;
 
   static const _pendingPostKey = 'driver.location.pendingPost';
   static const _uiWarningThresholdMs = 45 * 1000;
@@ -68,6 +74,8 @@ class DriverLocationService extends ChangeNotifier {
   final Uri? _apiBaseUri;
   final LocalStorage _storage;
   final FirebaseAuth? _auth;
+  final AndroidDriverTrackingBridge? _androidBridge;
+  final AndroidDriverTrackingSnapshotService? _androidSnapshotService;
 
   DriverLocation? _location;
   DriverLocation? _lastAckedLocation;
@@ -94,11 +102,13 @@ class DriverLocationService extends ChangeNotifier {
   int? _lastSuccessfulPostAtMs;
   int _consecutiveFailureCount = 0;
   int? _streamGeneration;
+  bool _nativeSnapshotListenerAttached = false;
 
   DriverLocation? get location => _location;
   DriverLocation? get lastAckedLocation => _lastAckedLocation;
   bool get isRunning => _running;
   bool get isConfigured => _apiBaseUri != null;
+  bool get usesNativeAndroidTracking => _useNativeAndroidTracking;
   DriverTrackingMode get trackingMode => _trackingMode;
   DriverLocationPermissionState get permissionState => _permissionState;
   DriverLocationPostingState get postingState => _postingState;
@@ -246,6 +256,11 @@ class DriverLocationService extends ChangeNotifier {
     return DateTime.now().millisecondsSinceEpoch - lastAck;
   }
 
+  bool get _useNativeAndroidTracking {
+    final bridge = _androidBridge;
+    return bridge != null && bridge.isAvailable;
+  }
+
   String? get error {
     final permission = _permissionMessage?.trim();
     if (permission != null && permission.isNotEmpty) return permission;
@@ -288,6 +303,11 @@ class DriverLocationService extends ChangeNotifier {
       await _storage.remove(_pendingPostKey);
       _pendingPost = null;
     }
+
+    if (_useNativeAndroidTracking) {
+      _attachNativeSnapshotListener();
+      _applyNativeSnapshot(_androidSnapshotService?.snapshot);
+    }
   }
 
   Future<void> syncTracking({
@@ -309,6 +329,15 @@ class DriverLocationService extends ChangeNotifier {
         pending.driverId.trim() != _driverId!.trim()) {
       _pendingPost = null;
       await _clearPersistedPendingPost();
+    }
+
+    if (_useNativeAndroidTracking) {
+      await _syncNativeTracking(
+        driverId: _driverId,
+        online: online,
+        interactive: interactive,
+      );
+      return;
     }
 
     if (!online || _driverId == null) {
@@ -340,6 +369,12 @@ class DriverLocationService extends ChangeNotifier {
   Future<void> setTrackingMode(DriverTrackingMode mode) async {
     if (_trackingMode == mode) return;
     _trackingMode = mode;
+    if (_useNativeAndroidTracking) {
+      await _androidBridge?.setTrackingMode(_wireMode(mode));
+      await _androidSnapshotService?.refreshSnapshot();
+      notifyListeners();
+      return;
+    }
     if (_running) {
       await _startOrRestartPositionStreamIfNeeded(forceRestart: true);
     }
@@ -347,6 +382,12 @@ class DriverLocationService extends ChangeNotifier {
   }
 
   Future<void> handleAppResumed() async {
+    if (_useNativeAndroidTracking) {
+      await _androidSnapshotService?.refreshSnapshot();
+      _applyNativeSnapshot(_androidSnapshotService?.snapshot);
+      notifyListeners();
+      return;
+    }
     if (!_onlineDesired || _driverId == null) return;
     await _ensureServiceStatusStream();
     final allowed = await _ensureLocationPermission(interactive: false);
@@ -364,6 +405,12 @@ class DriverLocationService extends ChangeNotifier {
   }
 
   Future<void> retryPendingPost() async {
+    if (_useNativeAndroidTracking) {
+      await _androidSnapshotService?.refreshSnapshot();
+      _applyNativeSnapshot(_androidSnapshotService?.snapshot);
+      notifyListeners();
+      return;
+    }
     final pending = await _candidateForRecoveryPost();
     if (pending == null) return;
     _retryTimer?.cancel();
@@ -371,7 +418,12 @@ class DriverLocationService extends ChangeNotifier {
     await _postLocation(pending, force: true);
   }
 
-  Future<void> stop() => _stopTracking(reportOffline: false);
+  Future<void> stop() {
+    if (_useNativeAndroidTracking) {
+      return _stopNativeTracking(reportOffline: false);
+    }
+    return _stopTracking(reportOffline: false);
+  }
 
   Future<void> _ensureServiceStatusStream() async {
     if (_serviceStatusSub != null) return;
@@ -735,12 +787,206 @@ class DriverLocationService extends ChangeNotifier {
     notifyListeners();
   }
 
+  Future<void> _syncNativeTracking({
+    required String? driverId,
+    required bool online,
+    required bool interactive,
+  }) async {
+    _attachNativeSnapshotListener();
+
+    if (!online || driverId == null) {
+      await _stopNativeTracking(reportOffline: true);
+      return;
+    }
+
+    final allowed = await _ensureLocationPermission(interactive: interactive);
+    if (!allowed) {
+      _running = false;
+      _applyNativeSnapshot(_androidSnapshotService?.snapshot);
+      notifyListeners();
+      return;
+    }
+
+    _running = true;
+    _permissionMessage = requiresBackgroundUpgrade
+        ? UserFacingMessages.locationBackgroundLimited
+        : null;
+    _ensureFreshnessTimer();
+
+    final authContext = <String, Object?>{
+      if (_apiBaseUri != null) 'apiBaseUrl': _apiBaseUri.toString(),
+    };
+    await _androidBridge?.startTracking(
+      driverId: driverId,
+      mode: _wireMode(_trackingMode),
+      authContext: authContext,
+    );
+    await _androidSnapshotService?.refreshSnapshot();
+    _applyNativeSnapshot(_androidSnapshotService?.snapshot);
+    notifyListeners();
+  }
+
+  Future<void> _stopNativeTracking({required bool reportOffline}) async {
+    _onlineDesired = false;
+    _backgroundTrackingRequested = false;
+    _retryTimer?.cancel();
+    _retryTimer = null;
+    _recoveryTimer?.cancel();
+    _recoveryTimer = null;
+    _freshnessTimer?.cancel();
+    _freshnessTimer = null;
+    _keepAliveTimer?.cancel();
+    _keepAliveTimer = null;
+    _pendingPost = null;
+    _running = false;
+
+    await _androidBridge?.stopTracking();
+    await _androidSnapshotService?.refreshSnapshot();
+
+    await _clearPersistedPendingPost();
+    _postingState = DriverLocationPostingState.idle;
+    _postingMessage = null;
+    _permissionMessage = null;
+    _location = null;
+    _lastAckedLocation = null;
+    _lastFixAtMs = null;
+    _lastPostAttemptAtMs = null;
+    _lastSuccessfulPostAtMs = null;
+    _consecutiveFailureCount = 0;
+    notifyListeners();
+  }
+
+  void _attachNativeSnapshotListener() {
+    if (_nativeSnapshotListenerAttached) return;
+    final snapshotService = _androidSnapshotService;
+    if (snapshotService == null) return;
+    snapshotService.addListener(_handleNativeSnapshotChanged);
+    _nativeSnapshotListenerAttached = true;
+  }
+
+  void _handleNativeSnapshotChanged() {
+    _applyNativeSnapshot(_androidSnapshotService?.snapshot);
+    notifyListeners();
+  }
+
+  void _applyNativeSnapshot(AndroidDriverTrackingSnapshot? snapshot) {
+    if (!_useNativeAndroidTracking) return;
+    final next = snapshot ?? const AndroidDriverTrackingSnapshot.offline();
+
+    _onlineDesired = next.driverOnline;
+    _backgroundTrackingRequested = next.driverOnline;
+    _driverId = next.driverId;
+    _running = next.serviceRunning && next.driverOnline;
+    _lastFixAtMs = next.lastSampledAtMs;
+    _lastPostAttemptAtMs = next.lastPostAttemptAtMs;
+    _lastSuccessfulPostAtMs = next.lastAckAtMs;
+    _consecutiveFailureCount = next.failureCount;
+
+    if (next.lastKnownLat != null &&
+        next.lastKnownLng != null &&
+        next.driverId != null) {
+      _location = DriverLocation(
+        driverId: next.driverId!,
+        lat: next.lastKnownLat!,
+        lng: next.lastKnownLng!,
+        available: next.driverOnline,
+        sampledAtMs: next.lastSampledAtMs,
+      );
+    } else if (!next.driverOnline) {
+      _location = null;
+    }
+
+    if (next.lastAckAtMs != null &&
+        next.lastKnownLat != null &&
+        next.lastKnownLng != null &&
+        next.driverId != null) {
+      _lastAckedLocation = DriverLocation(
+        driverId: next.driverId!,
+        lat: next.lastKnownLat!,
+        lng: next.lastKnownLng!,
+        available: next.driverOnline,
+        sampledAtMs: next.lastSampledAtMs,
+        receivedAtMs: next.lastAckAtMs,
+      );
+    } else if (!next.driverOnline) {
+      _lastAckedLocation = null;
+    }
+
+    if (next.pendingPayloadJson == null) {
+      _pendingPost = null;
+    } else {
+      try {
+        _pendingPost = DriverLocation.fromJson(
+          jsonDecode(next.pendingPayloadJson!) as Map<String, dynamic>,
+        );
+      } catch (_) {
+        _pendingPost = null;
+      }
+    }
+
+    switch (next.status) {
+      case 'permissionDenied':
+        _permissionState = DriverLocationPermissionState.denied;
+        _permissionMessage = UserFacingMessages.locationPermissionDenied;
+        _postingState = DriverLocationPostingState.idle;
+        _postingMessage = null;
+      case 'servicesOff':
+        _permissionState = DriverLocationPermissionState.servicesDisabled;
+        _permissionMessage = UserFacingMessages.locationServicesDisabled;
+        _postingState = DriverLocationPostingState.idle;
+        _postingMessage = null;
+      case 'foregroundOnly':
+        _permissionState = DriverLocationPermissionState.whileInUse;
+        _permissionMessage = UserFacingMessages.locationBackgroundLimited;
+        _postingState = DriverLocationPostingState.idle;
+        _postingMessage = null;
+      case 'authFailed':
+        _permissionState = DriverLocationPermissionState.always;
+        _permissionMessage = null;
+        _postingState = DriverLocationPostingState.authError;
+        _postingMessage = UserFacingMessages.locationAuthExpired;
+      case 'delayed':
+        _permissionState = DriverLocationPermissionState.always;
+        _permissionMessage = null;
+        _postingState = DriverLocationPostingState.networkError;
+        _postingMessage = UserFacingMessages.locationPostingDelayed;
+      case 'discoverable':
+        _permissionState = DriverLocationPermissionState.always;
+        _permissionMessage = null;
+        _postingState = DriverLocationPostingState.discoverable;
+        _postingMessage = null;
+      case 'locating':
+        _permissionState = DriverLocationPermissionState.always;
+        _permissionMessage = null;
+        _postingState = DriverLocationPostingState.posting;
+        _postingMessage = null;
+      default:
+        if (!next.driverOnline) {
+          _permissionState = DriverLocationPermissionState.unknown;
+          _permissionMessage = null;
+          _postingState = DriverLocationPostingState.idle;
+          _postingMessage = null;
+        }
+    }
+  }
+
+  String _wireMode(DriverTrackingMode mode) {
+    return switch (mode) {
+      DriverTrackingMode.onlineIdle => 'onlineIdle',
+      DriverTrackingMode.activeRide => 'activeRide',
+    };
+  }
+
   @override
   void dispose() {
     _retryTimer?.cancel();
     _recoveryTimer?.cancel();
     _freshnessTimer?.cancel();
     _keepAliveTimer?.cancel();
+    if (_nativeSnapshotListenerAttached) {
+      _androidSnapshotService?.removeListener(_handleNativeSnapshotChanged);
+      _nativeSnapshotListenerAttached = false;
+    }
     unawaited(_positionSub?.cancel());
     unawaited(_serviceStatusSub?.cancel());
     super.dispose();

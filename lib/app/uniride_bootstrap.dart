@@ -7,6 +7,8 @@ import 'package:hive_ce_flutter/hive_ce_flutter.dart';
 
 import '../services/connectivity_service.dart';
 import '../services/account_service.dart';
+import '../services/android_driver_tracking_bridge.dart';
+import '../services/android_driver_tracking_snapshot_service.dart';
 import '../services/billing_service.dart';
 import '../features/auth/auth_service.dart';
 import '../services/driver_location_service.dart';
@@ -76,10 +78,17 @@ class _UnirideBootstrapState extends State<UnirideBootstrap> {
       apiBaseUri: apiBaseUri,
       auth: firebase?.auth,
     );
+    final androidDriverTrackingBridge = AndroidDriverTrackingBridge();
+    final androidDriverTrackingSnapshotService =
+        AndroidDriverTrackingSnapshotService(
+          bridge: androidDriverTrackingBridge,
+        );
     final driverLocationService = DriverLocationService(
       apiBaseUri: apiBaseUri,
       storage: storage,
       auth: firebase?.auth,
+      androidBridge: androidDriverTrackingBridge,
+      androidSnapshotService: androidDriverTrackingSnapshotService,
     );
     final driverRequestService = DriverRequestService(
       apiBaseUri: apiBaseUri,
@@ -123,6 +132,7 @@ class _UnirideBootstrapState extends State<UnirideBootstrap> {
       pickupService.init(),
       syncService.init(),
       driverLocationService.init(),
+      androidDriverTrackingSnapshotService.init(),
       rideSessionService.init(),
       localNotificationService.init(),
     ]);
@@ -153,6 +163,9 @@ class _UnirideBootstrapState extends State<UnirideBootstrap> {
       rideEntitlementService: rideEntitlementService,
       billingService: billingService,
       accountService: accountService,
+      androidDriverTrackingBridge: androidDriverTrackingBridge,
+      androidDriverTrackingSnapshotService:
+          androidDriverTrackingSnapshotService,
       rideSessionService: rideSessionService,
       rideRecoveryService: rideRecoveryService,
       syncService: syncService,
@@ -219,6 +232,12 @@ class _UnirideBootstrapState extends State<UnirideBootstrap> {
             ),
             Provider<BillingService>.value(value: boot.billingService),
             Provider<AccountService>.value(value: boot.accountService),
+            Provider<AndroidDriverTrackingBridge>.value(
+              value: boot.androidDriverTrackingBridge,
+            ),
+            ChangeNotifierProvider<AndroidDriverTrackingSnapshotService>.value(
+              value: boot.androidDriverTrackingSnapshotService,
+            ),
             ChangeNotifierProvider<RideSessionService>.value(
               value: boot.rideSessionService,
             ),
@@ -283,6 +302,8 @@ class _Bootstrapped {
     required this.rideEntitlementService,
     required this.billingService,
     required this.accountService,
+    required this.androidDriverTrackingBridge,
+    required this.androidDriverTrackingSnapshotService,
     required this.rideSessionService,
     required this.rideRecoveryService,
     required this.syncService,
@@ -305,6 +326,9 @@ class _Bootstrapped {
   final RideEntitlementService rideEntitlementService;
   final BillingService billingService;
   final AccountService accountService;
+  final AndroidDriverTrackingBridge androidDriverTrackingBridge;
+  final AndroidDriverTrackingSnapshotService
+  androidDriverTrackingSnapshotService;
   final RideSessionService rideSessionService;
   final RideRecoveryService rideRecoveryService;
   final SyncService syncService;

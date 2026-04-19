@@ -96,12 +96,22 @@ export function RideStatusOverview({ rideId }: { rideId: string }) {
     status === RIDE_STATUS.waiting || status === RIDE_STATUS.accepted;
   const fareAvailable = ride?.fareNaira != null;
   const fareMessage = ride?.fareMessage?.trim() || null;
+  const waitingSearch = status === RIDE_STATUS.waiting ? ride?.searchProgress ?? null : null;
+  const statusHeading =
+    status === RIDE_STATUS.waiting ? "Finding your Keke" : rideStatusTitle(status);
+  const statusBody =
+    status === RIDE_STATUS.waiting
+      ? buildWaitingStatusMessage({
+          ride,
+          waitingSearch,
+        })
+      : rideStatusMessage(status);
 
   return (
     <div className="grid gap-5 xl:grid-cols-[1.1fr_0.9fr]">
       <Panel
         eyebrow="Searching"
-        title={rideStatusTitle(status)}
+        title={statusHeading}
         description=""
       >
         {loading ? (
@@ -115,30 +125,32 @@ export function RideStatusOverview({ rideId }: { rideId: string }) {
                 {status.replaceAll("_", " ")}
               </p>
               <h3 className="mt-3 text-2xl font-semibold tracking-[-0.04em] text-white">
-                {rideStatusTitle(status)}
+                {statusHeading}
               </h3>
               <p className="mt-3 max-w-2xl text-sm leading-7 text-white/70">
-                {rideStatusMessage(status)}
+                {statusBody}
               </p>
             </div>
 
+            {status === RIDE_STATUS.waiting ? (
+              <WaitingSearchPanel
+                lastCheckedAt={lastCheckedAt}
+                ride={ride}
+              />
+            ) : null}
+
             <div className="grid gap-4 md:grid-cols-2">
-              <Metric label="Request ID" value={rideId} />
               <Metric
                 label="Last checked"
                 value={lastCheckedAt ? lastCheckedAt.toLocaleTimeString("en-NG") : "Just now"}
               />
               <Metric
+                label="Requested"
+                value={formatTimestamp(ride.createdAt)}
+              />
+              <Metric
                 label="Scheduled time"
                 value={ride.scheduledTimeLabel ?? "Immediate ride"}
-              />
-              <Metric
-                label="Pickup"
-                value={ride.pickupName ?? "Not available"}
-              />
-              <Metric
-                label="Destination"
-                value={ride.destinationName ?? "Not available"}
               />
               <Metric
                 label="Fare"
@@ -148,6 +160,21 @@ export function RideStatusOverview({ rideId }: { rideId: string }) {
                     : fareMessage ?? "Not available yet"
                 }
               />
+              <Metric label="Request ID" value={rideId} />
+            </div>
+
+            <div className="grid gap-4 md:grid-cols-2">
+              <Metric
+                label="Pickup"
+                value={ride.pickupName ?? "Not available"}
+              />
+              <Metric
+                label="Destination"
+                value={ride.destinationName ?? "Not available"}
+              />
+            </div>
+
+            <div className="grid gap-4 md:grid-cols-2">
               <Metric
                 label="Route fare"
                 value={
@@ -302,6 +329,94 @@ function ErrorBanner({ message }: { message: string }) {
   );
 }
 
+function WaitingSearchPanel({
+  ride,
+  lastCheckedAt,
+}: {
+  ride: RideStatusSnapshot;
+  lastCheckedAt: Date | null;
+}) {
+  const search = ride.searchProgress ?? null;
+  const notifiedDriversCount = search?.notifiedDriversCount ?? null;
+  const currentStep = search?.currentStep ?? null;
+  const maxStep = search?.maxStep ?? null;
+  const currentRadiusMeters = search?.currentRadiusMeters ?? null;
+  const maxRadiusMeters = search?.maxRadiusMeters ?? null;
+  const lastNotifiedAt = search?.lastNotifiedAt ?? null;
+  const progressValue =
+    currentRadiusMeters != null &&
+    maxRadiusMeters != null &&
+    maxRadiusMeters > 0
+      ? Math.min(1, Math.max(0, currentRadiusMeters / maxRadiusMeters))
+      : null;
+
+  return (
+    <div className="rounded-[1.5rem] border border-white/10 bg-white/[0.04] p-5">
+      <div className="flex items-center gap-3">
+        <span className="h-3 w-3 rounded-full bg-[var(--accent)]" />
+        <h4 className="text-lg font-semibold text-white">Live search activity</h4>
+      </div>
+
+      <p className="mt-3 text-sm leading-7 text-white/70">
+        {buildWaitingActivityCopy({
+          ride,
+          search,
+        })}
+      </p>
+
+      {currentStep != null || currentRadiusMeters != null ? (
+        <p className="mt-4 font-mono text-[11px] uppercase tracking-[0.24em] text-white/60">
+          {buildSearchPhaseLabel({
+            currentStep,
+            maxStep,
+            currentRadiusMeters,
+            maxRadiusMeters,
+          })}
+        </p>
+      ) : null}
+
+      {progressValue != null ? (
+        <div className="mt-3 h-2 overflow-hidden rounded-full bg-white/10">
+          <div
+            aria-hidden
+            className="h-full rounded-full bg-[var(--accent)]"
+            style={{ width: `${progressValue * 100}%` }}
+          />
+        </div>
+      ) : null}
+
+      <div className="mt-5 grid gap-4 md:grid-cols-2 xl:grid-cols-3">
+        <Metric
+          label="Request"
+          value={ride.id || ride.rideId ? "Sent" : "Checking"}
+        />
+        <Metric
+          label="Drivers notified"
+          value={
+            notifiedDriversCount == null ? "Checking" : `${notifiedDriversCount}`
+          }
+        />
+        <Metric
+          label="Search radius"
+          value={formatSearchRadius(currentRadiusMeters)}
+        />
+        <Metric
+          label="Last driver alert"
+          value={formatRelativeTimestamp(lastNotifiedAt)}
+        />
+        <Metric
+          label="Last checked"
+          value={lastCheckedAt ? lastCheckedAt.toLocaleTimeString("en-NG") : "Waiting"}
+        />
+      </div>
+
+      <p className="mt-4 text-xs font-medium text-white/55">
+        This page refreshes every 10 seconds while it remains open.
+      </p>
+    </div>
+  );
+}
+
 function Metric({ label, value }: { label: string; value: string }) {
   return (
     <div className="rounded-[1.35rem] border border-white/10 bg-white/[0.04] p-4">
@@ -322,4 +437,103 @@ function GuideItem({ label, body }: { label: string; body: string }) {
       <p className="mt-2 text-sm leading-6 text-white/70">{body}</p>
     </div>
   );
+}
+
+function buildWaitingStatusMessage({
+  ride,
+  waitingSearch,
+}: {
+  ride: RideStatusSnapshot | null;
+  waitingSearch: RideStatusSnapshot["searchProgress"];
+}) {
+  const pickupName = ride?.pickupName?.trim() || "your pickup point";
+  const notifiedDriversCount = waitingSearch?.notifiedDriversCount ?? null;
+
+  if (notifiedDriversCount != null && notifiedDriversCount > 0) {
+    return `Your request is live. We are notifying available drivers near ${pickupName} and checking for updates every 10 seconds.`;
+  }
+
+  if (waitingSearch?.currentRadiusMeters != null || waitingSearch?.currentStep != null) {
+    return `Your request is live. We are actively searching for available drivers near ${pickupName}.`;
+  }
+
+  return "Your request is live on the server. We are checking for updates every 10 seconds.";
+}
+
+function buildWaitingActivityCopy({
+  ride,
+  search,
+}: {
+  ride: RideStatusSnapshot;
+  search: RideStatusSnapshot["searchProgress"];
+}) {
+  const notifiedDriversCount = search?.notifiedDriversCount ?? null;
+  const pickupName = ride.pickupName?.trim() || "your pickup point";
+
+  if (notifiedDriversCount != null && notifiedDriversCount > 0) {
+    return `${notifiedDriversCount} driver${notifiedDriversCount === 1 ? "" : "s"} notified so far around ${pickupName}. We will keep expanding the search when needed.`;
+  }
+
+  if (search?.currentRadiusMeters != null || search?.currentStep != null) {
+    return `The request is active and the system is searching around ${pickupName} for available drivers.`;
+  }
+
+  return "The request is active and the system is checking for available drivers.";
+}
+
+function buildSearchPhaseLabel({
+  currentStep,
+  maxStep,
+  currentRadiusMeters,
+  maxRadiusMeters,
+}: {
+  currentStep: number | null;
+  maxStep: number | null;
+  currentRadiusMeters: number | null;
+  maxRadiusMeters: number | null;
+}) {
+  if (currentStep != null && maxStep != null) {
+    const suffix =
+      currentRadiusMeters != null && maxRadiusMeters != null
+        ? ` within ${formatSearchRadius(currentRadiusMeters)} of ${formatSearchRadius(maxRadiusMeters)}`
+        : "";
+    return `Search step ${currentStep} of ${maxStep}${suffix}`;
+  }
+
+  if (currentRadiusMeters != null) {
+    return `Current search area ${formatSearchRadius(currentRadiusMeters)}`;
+  }
+
+  return "Search in progress";
+}
+
+function formatSearchRadius(distanceMeters: number | null | undefined) {
+  if (distanceMeters == null || !Number.isFinite(distanceMeters)) {
+    return "Checking";
+  }
+
+  if (distanceMeters < 1000) {
+    return `${Math.round(distanceMeters)} m`;
+  }
+
+  const kilometers = distanceMeters / 1000;
+  return `${kilometers.toFixed(kilometers >= 10 ? 0 : 1)} km`;
+}
+
+function formatRelativeTimestamp(timestampMs: number | null | undefined) {
+  if (timestampMs == null || !Number.isFinite(timestampMs)) {
+    return "None yet";
+  }
+
+  const diffMs = Date.now() - timestampMs;
+  if (diffMs < 5_000) return "Just now";
+
+  const diffSeconds = Math.floor(diffMs / 1000);
+  if (diffSeconds < 60) return `${diffSeconds}s ago`;
+
+  const diffMinutes = Math.floor(diffSeconds / 60);
+  if (diffMinutes < 60) return `${diffMinutes}m ago`;
+
+  const diffHours = Math.floor(diffMinutes / 60);
+  return `${diffHours}h ago`;
 }

@@ -45,6 +45,17 @@ export type RideStatusSnapshot = {
   fareNaira?: number | null;
   fareMessage?: string | null;
   fareCalculatedAt?: number | null;
+  createdAt?: number | null;
+  updatedAt?: number | null;
+  searchProgress?: {
+    notifiedDriversCount?: number | null;
+    currentStep?: number | null;
+    maxStep?: number | null;
+    currentRadiusMeters?: number | null;
+    maxRadiusMeters?: number | null;
+    lastNotifiedAt?: number | null;
+    lastNotifiedStep?: number | null;
+  } | null;
 };
 
 export type CurrentRideResponse = {

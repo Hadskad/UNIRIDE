@@ -196,7 +196,13 @@ async function main() {
       logger,
     })
   );
-  app.get("/ride-status/:rideId", rideController.getRideStatus({ rides: stores.rides }));
+  app.get(
+    "/ride-status/:rideId",
+    rideController.getRideStatus({
+      rides: stores.rides,
+      rideNotifications: stores.rideNotifications,
+    })
+  );
   app.post(
     "/accept-ride",
     rideController.acceptRide({

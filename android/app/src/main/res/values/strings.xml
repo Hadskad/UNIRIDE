@@ -1,4 +1,16 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="default_notification_channel_id">ride_updates</string>
+    <string name="driver_tracking_notification_channel_name">Driver location sharing</string>
+    <string name="driver_tracking_notification_channel_description">Foreground notification for UniRide native driver tracking.</string>
+    <string name="driver_tracking_notification_title">Driver location sharing is active</string>
+    <string name="driver_tracking_notification_action_go_offline">Go offline</string>
+    <string name="driver_tracking_notification_text_preparing">UniRide is preparing native driver tracking.</string>
+    <string name="driver_tracking_notification_text_active">UniRide is sharing your live driver location.</string>
+    <string name="driver_tracking_notification_text_delayed">UniRide is retrying live location sharing.</string>
+    <string name="driver_tracking_notification_text_auth_failed">UniRide needs you to sign in again before driver tracking can resume.</string>
+    <string name="driver_tracking_notification_text_permission_denied">UniRide needs location permission to keep driver tracking active.</string>
+    <string name="driver_tracking_notification_text_services_off">UniRide needs location services turned on to keep driver tracking active.</string>
+    <string name="driver_tracking_notification_text_foreground_only">UniRide is tracking in foreground-only mode until background access is granted.</string>
+    <string name="driver_tracking_notification_text_offline">UniRide native driver tracking is offline.</string>
 </resources>

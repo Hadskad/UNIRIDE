@@ -6,6 +6,7 @@ import 'package:provider/provider.dart';
 
 import '../features/auth/auth_service.dart';
 import '../models/ride_session.dart';
+import '../services/android_driver_tracking_snapshot_service.dart';
 import '../services/connectivity_service.dart';
 import '../services/driver_location_service.dart';
 import '../services/ride_session_service.dart';
@@ -66,7 +67,11 @@ class _DriverTrackingHostState extends State<DriverTrackingHost>
     _authSub?.cancel();
     final auth = context.read<AuthService?>();
     if (auth != null) {
-      _authSub = auth.authStateChanges().listen((_) {
+      _authSub = auth.authStateChanges().listen((user) {
+        if (user == null) {
+          unawaited(_handleSignedOut());
+          return;
+        }
         _scheduleReconcile(interactive: false);
       });
     } else {
@@ -83,6 +88,9 @@ class _DriverTrackingHostState extends State<DriverTrackingHost>
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
       unawaited(context.read<DriverLocationService>().handleAppResumed());
+      unawaited(
+        context.read<AndroidDriverTrackingSnapshotService>().refreshSnapshot(),
+      );
       _scheduleReconcile(interactive: false);
     }
   }
@@ -94,18 +102,28 @@ class _DriverTrackingHostState extends State<DriverTrackingHost>
     final current = controller.driverAvailable;
     _lastDriverAvailable = current;
     final interactive = previous != null && previous != current && current;
+    unawaited(
+      context.read<AndroidDriverTrackingSnapshotService>().refreshSnapshot(),
+    );
     _scheduleReconcile(interactive: interactive);
   }
 
   void _handleConnectivityChange() {
     final service = context.read<DriverLocationService>();
-    if (_connectivity?.isOnline ?? false) {
+    if ((_connectivity?.isOnline ?? false) &&
+        !service.usesNativeAndroidTracking) {
       unawaited(service.retryPendingPost());
     }
+    unawaited(
+      context.read<AndroidDriverTrackingSnapshotService>().refreshSnapshot(),
+    );
     _scheduleReconcile(interactive: false);
   }
 
   void _handleRideSessionChange() {
+    unawaited(
+      context.read<AndroidDriverTrackingSnapshotService>().refreshSnapshot(),
+    );
     _scheduleReconcile(interactive: false);
   }
 
@@ -149,6 +167,15 @@ class _DriverTrackingHostState extends State<DriverTrackingHost>
     final auth = context.read<AuthService?>();
     final rideSessions = context.read<RideSessionService>();
     final tracking = context.read<DriverLocationService>();
+    final nativeSnapshot = context
+        .read<AndroidDriverTrackingSnapshotService>()
+        .snapshot;
+
+    if (tracking.usesNativeAndroidTracking &&
+        nativeSnapshot.userRequestedOffline &&
+        controller.driverAvailable) {
+      await controller.setDriverAvailable(false);
+    }
 
     final user = auth?.currentUser;
     final profile = controller.profile;
@@ -176,6 +203,13 @@ class _DriverTrackingHostState extends State<DriverTrackingHost>
     if ((_connectivity?.isOnline ?? false) && shouldTrack) {
       await tracking.retryPendingPost();
     }
+  }
+
+  Future<void> _handleSignedOut() async {
+    if (!mounted) return;
+    final tracking = context.read<DriverLocationService>();
+    await tracking.stop();
+    _scheduleReconcile(interactive: false);
   }
 
   @override
