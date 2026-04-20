@@ -6,7 +6,7 @@ This document records the native Android driver-tracking engine added in phases 
 
 These phases still do **not** replace the existing Flutter tracking path by default. The native Android implementation runs behind the existing compile-time flag:
 
-- `UNIRIDE_ANDROID_NATIVE_DRIVER_TRACKING=false` by default
+- `UNIRIDE_ANDROID_NATIVE_DRIVER_TRACKING=true` by default
 
 ## Native location engine
 

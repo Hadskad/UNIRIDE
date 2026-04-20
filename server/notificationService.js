@@ -557,8 +557,10 @@ async function notifyStudentRideAccepted({ logger, studentId, rideId, fcmTokens 
     logger,
     fcmTokens,
     android: buildAndroidNotificationConfig({
-      channelId: "ride_updates",
+      channelId: "ride_updates_v2",
       notificationPriority: "default",
+      sound: "ride_request_alert",
+      useDefaultSound: false,
       tag: `ride_update_${rideId}_accepted`,
     }),
   });
@@ -586,8 +588,10 @@ async function notifyStudentRideStatus({ logger, studentId, rideId, status, fcmT
     logger,
     fcmTokens,
     android: buildAndroidNotificationConfig({
-      channelId: "ride_updates",
+      channelId: "ride_updates_v2",
       notificationPriority: "default",
+      sound: "ride_request_alert",
+      useDefaultSound: false,
       tag: `ride_update_${rideId}_${normalized}`,
     }),
   });

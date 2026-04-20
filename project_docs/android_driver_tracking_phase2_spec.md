@@ -6,7 +6,7 @@ This document records the production behavior introduced in phase 2 of the nativ
 
 Phase 2 still does **not** cut Android driver tracking over to the native path. Flutter remains the active production engine unless the compile-time flag below is enabled:
 
-- `UNIRIDE_ANDROID_NATIVE_DRIVER_TRACKING=false` by default
+- `UNIRIDE_ANDROID_NATIVE_DRIVER_TRACKING=true` by default
 
 ## Native persistence
 

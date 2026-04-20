@@ -4,7 +4,13 @@ import { useEffect, useMemo, useState } from "react";
 
 import { Button } from "@/components/ui/button";
 import { Panel } from "@/components/ui/panel";
-import type { AdminRide, AdminRideBucket, AdminRideListResponse } from "@/lib/admin/types";
+import type {
+  AdminDriver,
+  AdminDriverListResponse,
+  AdminRide,
+  AdminRideBucket,
+  AdminRideListResponse,
+} from "@/lib/admin/types";
 import { formatNaira, formatTimestamp } from "@/lib/formatters";
 
 const POLLING_INTERVAL_MS = 5_000;
@@ -18,6 +24,7 @@ export function AdminDashboard() {
     active: [],
     completed: [],
   });
+  const [drivers, setDrivers] = useState<AdminDriver[]>([]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -35,31 +42,38 @@ export function AdminDashboard() {
       setError(null);
 
       try {
-        const results = await Promise.all(
-          BUCKETS.map(async (bucket) => {
-            const response = await fetch(`/api/admin/rides?bucket=${bucket}`, {
-              method: "GET",
-              cache: "no-store",
-            });
-            const payload = (await response.json().catch(() => null)) as
-              | AdminRideListResponse
-              | { error?: string }
-              | null;
-            if (!response.ok) {
-              throw new Error(payload && "error" in payload && payload.error ? payload.error : `Failed to load ${bucket} rides.`);
-            }
-            return payload as AdminRideListResponse;
-          }),
-        );
+        const [ridesResult, driversResult] = await Promise.allSettled([
+          loadRideBuckets(),
+          loadDrivers(),
+        ]);
+
+        let nextError: string | null = null;
+        let didRefreshData = false;
 
         if (!active) return;
 
-        setRidesByBucket({
-          waiting: results.find((item) => item.bucket === "waiting")?.rides ?? [],
-          active: results.find((item) => item.bucket === "active")?.rides ?? [],
-          completed: results.find((item) => item.bucket === "completed")?.rides ?? [],
-        });
-        setLastUpdatedAt(Date.now());
+        if (ridesResult.status === "fulfilled") {
+          setRidesByBucket(ridesResult.value);
+          didRefreshData = true;
+        } else {
+          nextError = toErrorMessage(ridesResult.reason, "Could not load admin rides right now.");
+        }
+
+        if (driversResult.status === "fulfilled") {
+          setDrivers(driversResult.value);
+          didRefreshData = true;
+        } else if (nextError == null) {
+          nextError = toErrorMessage(
+            driversResult.reason,
+            "Could not load admin drivers right now.",
+          );
+        }
+
+        if (didRefreshData) {
+          setLastUpdatedAt(Date.now());
+        }
+
+        setError(nextError);
       } catch (nextError) {
         if (!active) return;
         setError(
@@ -90,8 +104,9 @@ export function AdminDashboard() {
       waiting: ridesByBucket.waiting.length,
       active: ridesByBucket.active.length,
       completed: ridesByBucket.completed.length,
+      driversOnline: drivers.filter((driver) => driver.status === "online").length,
     }),
-    [ridesByBucket],
+    [drivers, ridesByBucket],
   );
 
   return (
@@ -138,10 +153,11 @@ export function AdminDashboard() {
         </header>
 
         <section className="pt-5 md:pt-6">
-          <div className="grid gap-5 md:grid-cols-3">
+          <div className="grid gap-5 md:grid-cols-4">
             <CountCard label="Waiting requests" value={`${counts.waiting}`} />
             <CountCard label="Accepted / active" value={`${counts.active}`} />
             <CountCard label="Completed rides" value={`${counts.completed}`} />
+            <CountCard label="Drivers online" value={`${counts.driversOnline}`} />
           </div>
 
           {error ? (
@@ -176,10 +192,73 @@ export function AdminDashboard() {
               title="Completed rides"
             />
           </div>
+
+          <div className="mt-5">
+            <DriversPanel
+              drivers={drivers}
+              emptyState={loading ? "Loading drivers..." : "No registered drivers found."}
+              lastUpdatedAt={lastUpdatedAt}
+            />
+          </div>
         </section>
       </div>
     </main>
   );
+}
+
+async function loadRideBuckets() {
+  const results = await Promise.all(
+    BUCKETS.map(async (bucket) => {
+      const response = await fetch(`/api/admin/rides?bucket=${bucket}`, {
+        method: "GET",
+        cache: "no-store",
+      });
+      const payload = (await response.json().catch(() => null)) as
+        | AdminRideListResponse
+        | { error?: string }
+        | null;
+      if (!response.ok) {
+        throw new Error(
+          payload && "error" in payload && payload.error
+            ? payload.error
+            : `Failed to load ${bucket} rides.`,
+        );
+      }
+      return payload as AdminRideListResponse;
+    }),
+  );
+
+  return {
+    waiting: results.find((item) => item.bucket === "waiting")?.rides ?? [],
+    active: results.find((item) => item.bucket === "active")?.rides ?? [],
+    completed: results.find((item) => item.bucket === "completed")?.rides ?? [],
+  } satisfies DashboardState;
+}
+
+async function loadDrivers() {
+  const response = await fetch("/api/admin/drivers", {
+    method: "GET",
+    cache: "no-store",
+  });
+  const payload = (await response.json().catch(() => null)) as
+    | AdminDriverListResponse
+    | { error?: string }
+    | null;
+  if (!response.ok) {
+    throw new Error(
+      payload && "error" in payload && payload.error
+        ? payload.error
+        : "Failed to load admin drivers.",
+    );
+  }
+
+  return payload && "drivers" in payload && Array.isArray(payload.drivers)
+    ? payload.drivers
+    : [];
+}
+
+function toErrorMessage(reason: unknown, fallback: string) {
+  return reason instanceof Error ? reason.message : fallback;
 }
 
 function CountCard({ label, value }: { label: string; value: string }) {
@@ -190,6 +269,37 @@ function CountCard({ label, value }: { label: string; value: string }) {
       </p>
       <p className="mt-3 text-4xl font-semibold tracking-[-0.04em] text-white">{value}</p>
     </div>
+  );
+}
+
+function DriversPanel({
+  drivers,
+  emptyState,
+  lastUpdatedAt,
+}: {
+  drivers: AdminDriver[];
+  emptyState: string;
+  lastUpdatedAt: number | null;
+}) {
+  return (
+    <Panel
+      eyebrow="DRIVERS"
+      title="Driver availability"
+      description="All registered drivers with live online and offline status based on the last 90-second location heartbeat."
+    >
+      <div className="mb-4 text-xs text-white/50">
+        Last refresh: {formatTimestamp(lastUpdatedAt)}
+      </div>
+      <div className="space-y-4">
+        {drivers.length === 0 ? (
+          <p className="text-sm text-white/70">{emptyState}</p>
+        ) : (
+          drivers.map((driver) => (
+            <DriverCard key={driver.driverId} driver={driver} />
+          ))
+        )}
+      </div>
+    </Panel>
   );
 }
 
@@ -232,6 +342,42 @@ function RideBucketPanel({
         )}
       </div>
     </Panel>
+  );
+}
+
+function DriverCard({ driver }: { driver: AdminDriver }) {
+  const isOnline = driver.status === "online";
+
+  return (
+    <article className="rounded-[1.4rem] border border-white/10 bg-white/[0.04] p-4">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <p className="font-mono text-[11px] uppercase tracking-[0.24em] text-white/60">
+            Driver
+          </p>
+          <h3 className="mt-2 text-lg font-semibold text-white">
+            {driver.name ?? "Unnamed driver"}
+          </h3>
+        </div>
+        <span
+          className={[
+            "rounded-full border px-3 py-1 font-mono text-[11px] uppercase tracking-[0.2em]",
+            isOnline
+              ? "border-[rgba(65,179,73,0.32)] bg-[rgba(65,179,73,0.14)] text-[#8CFFA1]"
+              : "border-white/10 bg-white/[0.06] text-white/65",
+          ].join(" ")}
+        >
+          {isOnline ? "Online" : "Offline"}
+        </span>
+      </div>
+
+      <dl className="mt-4 grid gap-3 md:grid-cols-2">
+        <AdminField label="Phone" value={driver.phone ?? "Not available"} />
+        <AdminField label="Plate number" value={driver.plateNumber ?? "Not available"} />
+        <AdminField label="Driver ID" value={driver.driverId} />
+        <AdminField label="Last seen" value={formatLastSeen(driver.lastSeenAt)} />
+      </dl>
+    </article>
   );
 }
 
@@ -292,6 +438,29 @@ function RideCard({
       </dl>
     </article>
   );
+}
+
+function formatLastSeen(lastSeenAt: number | null) {
+  if (lastSeenAt == null) return "No heartbeat yet";
+
+  const diffMs = Date.now() - lastSeenAt;
+  if (!Number.isFinite(diffMs) || diffMs < 0) {
+    return formatTimestamp(lastSeenAt);
+  }
+
+  if (diffMs < 10_000) return "Just now";
+
+  const seconds = Math.floor(diffMs / 1_000);
+  if (seconds < 60) {
+    return `${seconds}s ago`;
+  }
+
+  const minutes = Math.floor(seconds / 60);
+  if (minutes < 60) {
+    return `${minutes}m ago`;
+  }
+
+  return formatTimestamp(lastSeenAt);
 }
 
 function AdminField({ label, value }: { label: string; value: string }) {

@@ -101,13 +101,21 @@ async function main() {
       logger,
     })
   );
+  app.get(
+    "/admin/drivers",
+    adminController.listAdminDrivers({
+      driverLocations: stores.driverLocations,
+      logger,
+    })
+  );
 
   app.use((req, res, next) => {
     if (
       req.path === "/health" ||
       req.path === "/billing/flutterwave-webhook" ||
       req.path === "/billing/flutterwave-return" ||
-      req.path === "/admin/rides"
+      req.path === "/admin/rides" ||
+      req.path === "/admin/drivers"
     ) {
       return next();
     }

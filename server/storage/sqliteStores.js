@@ -579,6 +579,11 @@ function createSqliteStores({ logger } = {}) {
     WHERE driverId = ?
     LIMIT 1
   `);
+  const driverAll = db.prepare(`
+    SELECT driverId, lat, lng, sampledAt, updatedAt, available
+    FROM driver_locations
+    ORDER BY updatedAt DESC, driverId ASC
+  `);
   const driverDeleteById = db.prepare(`
     DELETE FROM driver_locations
     WHERE driverId = ?
@@ -896,6 +901,9 @@ function createSqliteStores({ logger } = {}) {
     async getByDriverId(driverId) {
       if (!driverId) return null;
       return driverById.get(driverId) ?? null;
+    },
+    async listAll() {
+      return driverAll.all();
     },
     async deleteByDriverId(driverId) {
       if (!driverId) return true;

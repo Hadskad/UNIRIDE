@@ -523,6 +523,15 @@ async function createSupabaseStores({ supabaseUrl, serviceKey, logger } = {}) {
       if (error) throw error;
       return driverLocationFromDb(data);
     },
+    async listAll() {
+      const { data, error } = await supabase
+        .from("driver_locations")
+        .select("driver_id,lat,lng,sampled_at,updated_at,available")
+        .order("updated_at", { ascending: false })
+        .order("driver_id", { ascending: true });
+      if (error) throw error;
+      return (data ?? []).map(driverLocationFromDb).filter(Boolean);
+    },
     async deleteByDriverId(driverId) {
       const id = (driverId ?? "").toString().trim();
       if (!id) return true;

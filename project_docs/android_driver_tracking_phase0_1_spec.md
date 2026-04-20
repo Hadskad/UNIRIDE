@@ -6,7 +6,7 @@ This document freezes the contract and skeleton for the native Android driver tr
 
 This phase does **not** replace the existing Flutter-based driver location flow. The new native path is wired behind the compile-time flag:
 
-- `UNIRIDE_ANDROID_NATIVE_DRIVER_TRACKING=false` by default
+- `UNIRIDE_ANDROID_NATIVE_DRIVER_TRACKING=true` by default
 
 That keeps the current production behavior intact while the native Android foundation is added.
 

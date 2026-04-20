@@ -23,3 +23,19 @@ export type AdminRideListResponse = {
   bucket: AdminRideBucket;
   rides: AdminRide[];
 };
+
+export type AdminDriverStatus = "online" | "offline";
+
+export type AdminDriver = {
+  driverId: string;
+  name: string | null;
+  phone: string | null;
+  plateNumber: string | null;
+  status: AdminDriverStatus;
+  available: boolean;
+  lastSeenAt: number | null;
+};
+
+export type AdminDriverListResponse = {
+  drivers: AdminDriver[];
+};

@@ -229,7 +229,7 @@ class AndroidDriverTrackingBridge {
 
   static const bool _nativeTrackingEnabled = bool.fromEnvironment(
     'UNIRIDE_ANDROID_NATIVE_DRIVER_TRACKING',
-    defaultValue: false,
+    defaultValue: true,
   );
 
   bool get nativeTrackingEnabled => _nativeTrackingEnabled;

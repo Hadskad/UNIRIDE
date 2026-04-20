@@ -1,6 +1,9 @@
 const { createHash, timingSafeEqual } = require("crypto");
 
+const firebase = require("./firebase");
+
 const ADMIN_SECRET_HEADER = "x-uniride-admin-secret";
+const DRIVER_ONLINE_WINDOW_MS = 90 * 1000;
 const RIDE_BUCKETS = {
   waiting: ["waiting"],
   active: ["accepted", "picked_up", "in_progress"],
@@ -65,6 +68,50 @@ function toAdminRideResponse(ride) {
   };
 }
 
+function toAdminDriverResponse({ profile, location, nowMs }) {
+  const lastSeenAt =
+    typeof location?.updatedAt === "number" && Number.isFinite(location.updatedAt)
+      ? location.updatedAt
+      : null;
+  const online =
+    location?.available === true &&
+    lastSeenAt != null &&
+    nowMs - lastSeenAt <= DRIVER_ONLINE_WINDOW_MS;
+
+  return {
+    driverId: profile.driverId,
+    name: profile.name,
+    phone: profile.phone,
+    plateNumber: profile.plateNumber,
+    status: online ? "online" : "offline",
+    available: location?.available === true,
+    lastSeenAt,
+  };
+}
+
+async function listRiderProfiles() {
+  const firestore = firebase.firestore();
+  const snapshot = await firestore.collection("users").where("role", "==", "rider").get();
+
+  return snapshot.docs
+    .map((doc) => {
+      const data = doc.data() ?? {};
+      if (data.deleted === true) return null;
+
+      const name = asNonEmptyString(data.name) ?? null;
+      const phone = asNonEmptyString(data.phone) ?? null;
+      const plateNumber = asNonEmptyString(data.plateNumber) ?? null;
+
+      return {
+        driverId: doc.id,
+        name,
+        phone,
+        plateNumber,
+      };
+    })
+    .filter(Boolean);
+}
+
 function listAdminRides({ rides, logger }) {
   return async (req, res) => {
     const authError = requireAdminSecret(req, res);
@@ -102,6 +149,56 @@ function listAdminRides({ rides, logger }) {
   };
 }
 
+function listAdminDrivers({ driverLocations, logger }) {
+  return async (req, res) => {
+    const authError = requireAdminSecret(req, res);
+    if (authError) return authError;
+
+    let profiles;
+    let locationRows;
+    try {
+      [profiles, locationRows] = await Promise.all([
+        listRiderProfiles(),
+        driverLocations?.listAll?.() ?? [],
+      ]);
+    } catch (error) {
+      logger?.error?.({
+        event: "admin_drivers_list_failed",
+        err: String(error),
+      });
+      return res.status(500).json({ error: "Failed to load admin drivers." });
+    }
+
+    const nowMs = Date.now();
+    const locationsByDriverId = new Map(
+      (locationRows ?? [])
+        .filter((row) => row && asNonEmptyString(row.driverId))
+        .map((row) => [row.driverId, row]),
+    );
+
+    const drivers = (profiles ?? [])
+      .map((profile) =>
+        toAdminDriverResponse({
+          profile,
+          location: locationsByDriverId.get(profile.driverId) ?? null,
+          nowMs,
+        }),
+      )
+      .sort((left, right) => {
+        if (left.status !== right.status) {
+          return left.status === "online" ? -1 : 1;
+        }
+
+        const leftName = (left.name ?? "").toLocaleLowerCase();
+        const rightName = (right.name ?? "").toLocaleLowerCase();
+        return leftName.localeCompare(rightName);
+      });
+
+    return res.status(200).json({ drivers });
+  };
+}
+
 module.exports = {
+  listAdminDrivers,
   listAdminRides,
 };

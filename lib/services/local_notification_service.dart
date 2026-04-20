@@ -7,7 +7,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 
 const String kRideRequestsChannelId = 'ride_requests_v2';
-const String kRideUpdatesChannelId = 'ride_updates';
+const String kRideUpdatesChannelId = 'ride_updates_v2';
 const String kRideRequestAlertSoundResourceName = 'ride_request_alert';
 
 @immutable
@@ -81,6 +81,11 @@ class LocalNotificationService {
         'Ride updates',
         description: 'General ride updates and status notifications.',
         importance: Importance.defaultImportance,
+        playSound: true,
+        sound: RawResourceAndroidNotificationSound(
+          kRideRequestAlertSoundResourceName,
+        ),
+        audioAttributesUsage: AudioAttributesUsage.notification,
       );
 
   final FlutterLocalNotificationsPlugin _plugin =

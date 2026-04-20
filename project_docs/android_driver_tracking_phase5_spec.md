@@ -6,7 +6,7 @@ This document records the native Android recovery logic introduced in phase 5 of
 
 Phase 5 still keeps the native Android path behind the existing compile-time flag:
 
-- `UNIRIDE_ANDROID_NATIVE_DRIVER_TRACKING=false` by default
+- `UNIRIDE_ANDROID_NATIVE_DRIVER_TRACKING=true` by default
 
 ## Native reconnect recovery
 
