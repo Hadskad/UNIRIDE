@@ -10,10 +10,12 @@ import { Input } from "@/components/ui/input";
 import { Panel } from "@/components/ui/panel";
 import { Select } from "@/components/ui/select";
 import {
+  type ManagedLocation,
   type PickupPoint,
   type RideEntitlement,
   createRideRequest,
   getCurrentRide,
+  getManagedLocations,
   getPickupPoints,
   getRideEntitlement,
 } from "@/lib/api/student-api";
@@ -24,8 +26,9 @@ import {
   writeCachedActiveRide,
 } from "@/lib/active-ride";
 import {
-  DESTINATION_CAMPUS_HUBS,
-  PICKUP_CAMPUS_HUBS,
+  CAMPUS_HUBS,
+  type CampusHub,
+  mergeCampusHubs,
 } from "@/lib/data/campus-hubs";
 import { buildScheduleTimeOptions } from "@/lib/data/schedule-options";
 import { formatNaira } from "@/lib/formatters";
@@ -46,6 +49,7 @@ export function RequestOverview() {
   const { user, userDoc } = useAuth();
   const [entitlement, setEntitlement] = useState<RideEntitlement | null>(null);
   const [pickupPoints, setPickupPoints] = useState<PickupPoint[]>([]);
+  const [managedLocations, setManagedLocations] = useState<ManagedLocation[]>([]);
   const [loading, setLoading] = useState(true);
   const [loadingMessage, setLoadingMessage] = useState("Loading request data...");
   const [error, setError] = useState<string | null>(null);
@@ -71,9 +75,11 @@ export function RequestOverview() {
       setError(null);
 
       try {
-        const [nextEntitlement, nextPickups, currentRide] = await Promise.all([
+        const [nextEntitlement, nextPickups, nextManagedLocations, currentRide] =
+          await Promise.all([
           getRideEntitlement(),
           getPickupPoints(),
+          getManagedLocations().catch(() => null),
           getCurrentRide(),
         ]);
 
@@ -97,6 +103,7 @@ export function RequestOverview() {
 
         setEntitlement(nextEntitlement);
         setPickupPoints(nextPickups);
+        setManagedLocations(nextManagedLocations ?? []);
       } catch (nextError) {
         if (!active) return;
         setError(
@@ -118,6 +125,21 @@ export function RequestOverview() {
     };
   }, [router, user]);
 
+  const effectiveHubs = useMemo<CampusHub[]>(
+    () => mergeCampusHubs(CAMPUS_HUBS, managedLocations),
+    [managedLocations],
+  );
+
+  const pickupHubOptions = useMemo(
+    () => effectiveHubs.filter((hub) => hub.enabled && hub.pickupEnabled),
+    [effectiveHubs],
+  );
+
+  const destinationOptions = useMemo(
+    () => effectiveHubs.filter((hub) => hub.enabled && hub.destinationEnabled),
+    [effectiveHubs],
+  );
+
   const pickupOptions = useMemo<FormLocation[]>(() => {
     const remotePickups = pickupPoints
       .filter((item) => item.id.trim().length > 0 && item.name.trim().length > 0)
@@ -130,7 +152,7 @@ export function RequestOverview() {
         source: "remote",
       }));
 
-    const hubPickups = PICKUP_CAMPUS_HUBS.map<FormLocation>((hub) => ({
+    const hubPickups = pickupHubOptions.map<FormLocation>((hub) => ({
       id: `hub_${hub.id}`,
       backendId: hub.id,
       name: hub.name,
@@ -140,7 +162,7 @@ export function RequestOverview() {
     }));
 
     return [...remotePickups, ...hubPickups];
-  }, [pickupPoints]);
+  }, [pickupHubOptions, pickupPoints]);
 
   const filteredPickupOptions = useMemo(() => {
     const query = pickupQuery.trim().toLowerCase();
@@ -150,7 +172,6 @@ export function RequestOverview() {
     return pickupOptions.filter((item) => item.name.toLowerCase().includes(query));
   }, [pickupOptions, pickupQuery]);
 
-  const destinationOptions = DESTINATION_CAMPUS_HUBS;
   const selectedPickup = pickupOptions.find((item) => item.id === pickupId) ?? null;
   const selectedDestination =
     destinationOptions.find((item) => item.id === destinationId) ?? null;

@@ -49,14 +49,14 @@ Setting locations example:
 insert into public.managed_locations (
   id, name, lat, lng, enabled, pickup_enabled, destination_enabled, sort_order, updated_at
 ) values (
-  'gate_5',
-  'Gate 5',
-11.818391022192056, 
- 13.194838351647663
+  'unimaidguesthouse',
+  'Unimaid Guest House',
+11.802627630658266,
+  13.193096266994033,
   true,
   true,
   true,
-  27,
+  34,
   extract(epoch from now())::bigint * 1000
 );
 

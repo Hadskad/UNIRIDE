@@ -76,6 +76,18 @@ export type PickupPoint = {
   createdAt: number;
 };
 
+export type ManagedLocation = {
+  id: string;
+  name: string;
+  lat: number;
+  lng: number;
+  enabled: boolean;
+  pickupEnabled: boolean;
+  destinationEnabled: boolean;
+  sortOrder: number;
+  updatedAt?: number | null;
+};
+
 export type CreateRideRequestInput = {
   id?: string;
   pickupId?: string;
@@ -153,6 +165,10 @@ export async function getPickupPoints(sinceMs?: number) {
       ? `/pickup-points?sinceMs=${encodeURIComponent(`${sinceMs}`)}`
       : "/pickup-points";
   return apiRequest<PickupPoint[]>(query);
+}
+
+export async function getManagedLocations() {
+  return apiRequest<ManagedLocation[]>("/managed-locations");
 }
 
 export async function deleteAccount() {
