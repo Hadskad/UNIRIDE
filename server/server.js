@@ -108,6 +108,15 @@ async function main() {
       logger,
     })
   );
+  app.post(
+    "/admin/rides/:rideId/status",
+    adminController.updateAdminRideStatus({
+      rides: stores.rides,
+      logger,
+      notificationService,
+      fcmTokens: stores.fcmTokens,
+    })
+  );
 
   app.use((req, res, next) => {
     if (
@@ -115,7 +124,8 @@ async function main() {
       req.path === "/billing/flutterwave-webhook" ||
       req.path === "/billing/flutterwave-return" ||
       req.path === "/admin/rides" ||
-      req.path === "/admin/drivers"
+      req.path === "/admin/drivers" ||
+      req.path.startsWith("/admin/rides/")
     ) {
       return next();
     }

@@ -1,6 +1,7 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import type { Dispatch, SetStateAction } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { Button } from "@/components/ui/button";
 import { Panel } from "@/components/ui/panel";
@@ -17,8 +18,10 @@ const POLLING_INTERVAL_MS = 5_000;
 const BUCKETS: AdminRideBucket[] = ["waiting", "active", "completed"];
 
 type DashboardState = Record<AdminRideBucket, AdminRide[]>;
+type AdminRideAction = "cancelled" | "completed";
 
 export function AdminDashboard() {
+  const mountedRef = useRef(true);
   const [ridesByBucket, setRidesByBucket] = useState<DashboardState>({
     waiting: [],
     active: [],
@@ -29,11 +32,11 @@ export function AdminDashboard() {
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [lastUpdatedAt, setLastUpdatedAt] = useState<number | null>(null);
+  const [rideActionState, setRideActionState] = useState<Record<string, AdminRideAction | null>>(
+    {},
+  );
 
-  useEffect(() => {
-    let active = true;
-
-    async function load(mode: "initial" | "refresh") {
+  const refreshDashboard = useCallback(async (mode: "initial" | "refresh") => {
       if (mode === "initial") {
         setLoading(true);
       } else {
@@ -50,7 +53,7 @@ export function AdminDashboard() {
         let nextError: string | null = null;
         let didRefreshData = false;
 
-        if (!active) return;
+        if (!mountedRef.current) return;
 
         if (ridesResult.status === "fulfilled") {
           setRidesByBucket(ridesResult.value);
@@ -75,29 +78,32 @@ export function AdminDashboard() {
 
         setError(nextError);
       } catch (nextError) {
-        if (!active) return;
+        if (!mountedRef.current) return;
         setError(
           nextError instanceof Error
             ? nextError.message
             : "Could not load admin rides right now.",
         );
       } finally {
-        if (!active) return;
+        if (!mountedRef.current) return;
         setLoading(false);
         setRefreshing(false);
       }
-    }
+    }, []);
 
-    void load("initial");
+  useEffect(() => {
+    mountedRef.current = true;
+
+    void refreshDashboard("initial");
     const timer = window.setInterval(() => {
-      void load("refresh");
+      void refreshDashboard("refresh");
     }, POLLING_INTERVAL_MS);
 
     return () => {
-      active = false;
+      mountedRef.current = false;
       window.clearInterval(timer);
     };
-  }, []);
+  }, [refreshDashboard]);
 
   const counts = useMemo(
     () => ({
@@ -123,11 +129,11 @@ export function AdminDashboard() {
                   Live ride operations
                 </h1>
                 <span className="rounded-full border border-white/10 bg-white/[0.06] px-3 py-1 font-mono text-[11px] uppercase tracking-[0.2em] text-white/60">
-                  read-only
+                  limited actions
                 </span>
               </div>
               <p className="mt-3 text-sm leading-6 text-white/70">
-                Auto-refreshing every 5 seconds so you can spot new waiting rides quickly and call drivers when needed.
+                Auto-refreshing every 5 seconds so you can spot new waiting rides quickly, call drivers when needed, and intervene on ride state when necessary.
               </p>
             </div>
 
@@ -135,7 +141,7 @@ export function AdminDashboard() {
               <Button
                 disabled={refreshing}
                 variant="secondary"
-                onClick={() => window.location.reload()}
+                onClick={() => void refreshDashboard("refresh")}
               >
                 {refreshing ? "Refreshing..." : "Refresh now"}
               </Button>
@@ -172,6 +178,16 @@ export function AdminDashboard() {
               description="New requests appear here as soon as students create them."
               emptyState={loading ? "Loading waiting rides..." : "No waiting ride requests right now."}
               lastUpdatedAt={lastUpdatedAt}
+              onRideAction={async (rideId, action) => {
+                await handleRideAction({
+                  action,
+                  rideId,
+                  setError,
+                  setRideActionState,
+                  refreshDashboard,
+                });
+              }}
+              rideActionState={rideActionState}
               rides={ridesByBucket.waiting}
               title="Waiting requests"
             />
@@ -180,6 +196,16 @@ export function AdminDashboard() {
               description="Accepted, picked up, and in-progress rides stay here with driver details."
               emptyState={loading ? "Loading active rides..." : "No active rides right now."}
               lastUpdatedAt={lastUpdatedAt}
+              onRideAction={async (rideId, action) => {
+                await handleRideAction({
+                  action,
+                  rideId,
+                  setError,
+                  setRideActionState,
+                  refreshDashboard,
+                });
+              }}
+              rideActionState={rideActionState}
               rides={ridesByBucket.active}
               title="Accepted and active"
             />
@@ -188,6 +214,16 @@ export function AdminDashboard() {
               description="Completed rides stay visible here for quick operational review."
               emptyState={loading ? "Loading completed rides..." : "No completed rides yet."}
               lastUpdatedAt={lastUpdatedAt}
+              onRideAction={async (rideId, action) => {
+                await handleRideAction({
+                  action,
+                  rideId,
+                  setError,
+                  setRideActionState,
+                  refreshDashboard,
+                });
+              }}
+              rideActionState={rideActionState}
               rides={ridesByBucket.completed}
               title="Completed rides"
             />
@@ -310,6 +346,8 @@ function RideBucketPanel({
   rides,
   emptyState,
   lastUpdatedAt,
+  rideActionState,
+  onRideAction,
 }: {
   bucket: AdminRideBucket;
   title: string;
@@ -317,6 +355,8 @@ function RideBucketPanel({
   rides: AdminRide[];
   emptyState: string;
   lastUpdatedAt: number | null;
+  rideActionState: Record<string, AdminRideAction | null>;
+  onRideAction: (rideId: string, action: AdminRideAction) => Promise<void>;
 }) {
   return (
     <Panel
@@ -335,6 +375,8 @@ function RideBucketPanel({
             <RideCard
               bucket={bucket}
               key={ride.id}
+              onAdminAction={onRideAction}
+              pendingAction={rideActionState[ride.id] ?? null}
               referenceTime={lastUpdatedAt}
               ride={ride}
             />
@@ -383,10 +425,14 @@ function DriverCard({ driver }: { driver: AdminDriver }) {
 
 function RideCard({
   bucket,
+  onAdminAction,
+  pendingAction,
   ride,
   referenceTime,
 }: {
   bucket: AdminRideBucket;
+  onAdminAction: (rideId: string, action: AdminRideAction) => Promise<void>;
+  pendingAction: AdminRideAction | null;
   ride: AdminRide;
   referenceTime: number | null;
 }) {
@@ -395,6 +441,7 @@ function RideCard({
     typeof referenceTime === "number" &&
     typeof ride.createdAt === "number" &&
     referenceTime - ride.createdAt <= 60_000;
+  const actions = getRideAdminActions(ride.status);
 
   return (
     <article
@@ -436,6 +483,28 @@ function RideCard({
           <AdminField label="Completed" value={formatTimestamp(ride.completedAt)} />
         ) : null}
       </dl>
+
+      {actions.length > 0 ? (
+        <div className="mt-4 flex flex-col gap-3">
+          {actions.includes("cancelled") ? (
+            <Button
+              className="bg-[#D84F4F] text-white hover:brightness-105"
+              disabled={pendingAction != null}
+              onClick={() => void onAdminAction(ride.id, "cancelled")}
+            >
+              {pendingAction === "cancelled" ? "Cancelling..." : "Cancel request"}
+            </Button>
+          ) : null}
+          {actions.includes("completed") ? (
+            <Button
+              disabled={pendingAction != null}
+              onClick={() => void onAdminAction(ride.id, "completed")}
+            >
+              {pendingAction === "completed" ? "Completing..." : "Complete ride"}
+            </Button>
+          ) : null}
+        </div>
+      ) : null}
     </article>
   );
 }
@@ -472,4 +541,61 @@ function AdminField({ label, value }: { label: string; value: string }) {
       <dd className="mt-1 text-sm leading-6 text-white">{value}</dd>
     </div>
   );
+}
+
+function getRideAdminActions(status: string): AdminRideAction[] {
+  const normalized = status.trim().toLowerCase();
+  switch (normalized) {
+    case "waiting":
+      return ["cancelled"];
+    case "accepted":
+      return ["cancelled", "completed"];
+    case "picked_up":
+    case "in_progress":
+      return ["completed"];
+    default:
+      return [];
+  }
+}
+
+async function handleRideAction({
+  action,
+  rideId,
+  setError,
+  setRideActionState,
+  refreshDashboard,
+}: {
+  action: AdminRideAction;
+  rideId: string;
+  setError: (value: string | null) => void;
+  setRideActionState: Dispatch<SetStateAction<Record<string, AdminRideAction | null>>>;
+  refreshDashboard: (mode: "initial" | "refresh") => Promise<void>;
+}) {
+  setRideActionState((current) => ({ ...current, [rideId]: action }));
+  setError(null);
+
+  try {
+    const response = await fetch(`/api/admin/rides/${encodeURIComponent(rideId)}/status`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ status: action }),
+    });
+
+    const payload = (await response.json().catch(() => null)) as { error?: string } | null;
+    if (!response.ok) {
+      throw new Error(payload?.error || "Failed to update ride status.");
+    }
+
+    await refreshDashboard("refresh");
+  } catch (nextError) {
+    setError(
+      nextError instanceof Error
+        ? nextError.message
+        : "Failed to update ride status.",
+    );
+  } finally {
+    setRideActionState((current) => ({ ...current, [rideId]: null }));
+  }
 }

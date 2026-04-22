@@ -4,6 +4,7 @@ const firebase = require("./firebase");
 
 const ADMIN_SECRET_HEADER = "x-uniride-admin-secret";
 const DRIVER_ONLINE_WINDOW_MS = 90 * 1000;
+const ADMIN_MUTABLE_RIDE_STATUSES = new Set(["cancelled", "completed"]);
 const RIDE_BUCKETS = {
   waiting: ["waiting"],
   active: ["accepted", "picked_up", "in_progress"],
@@ -198,7 +199,119 @@ function listAdminDrivers({ driverLocations, logger }) {
   };
 }
 
+function updateAdminRideStatus({ rides, logger, notificationService, fcmTokens }) {
+  return async (req, res) => {
+    const authError = requireAdminSecret(req, res);
+    if (authError) return authError;
+
+    const rideId = asNonEmptyString(req.params.rideId);
+    const status = asNonEmptyString(req.body?.status)?.toLowerCase() ?? null;
+
+    if (rideId == null || status == null) {
+      return res.status(400).json({ error: "Expected rideId and status." });
+    }
+
+    if (!ADMIN_MUTABLE_RIDE_STATUSES.has(status)) {
+      return res.status(400).json({
+        error: "Invalid admin ride status.",
+        allowed: Array.from(ADMIN_MUTABLE_RIDE_STATUSES),
+      });
+    }
+
+    let ride;
+    try {
+      ride = await rides.getRideById(rideId);
+    } catch (error) {
+      logger?.error?.({
+        event: "admin_ride_status_lookup_failed",
+        rideId,
+        status,
+        err: String(error),
+      });
+      return res.status(500).json({ error: "Failed to load ride." });
+    }
+
+    if (!ride) {
+      return res.status(404).json({ error: "Ride not found." });
+    }
+
+    const currentStatus = asNonEmptyString(ride.status)?.toLowerCase() ?? "";
+    if (currentStatus === "completed" || currentStatus === "cancelled") {
+      return res.status(409).json({
+        error: "Ride is already terminal.",
+        status: currentStatus,
+      });
+    }
+
+    if (status === "cancelled" && currentStatus !== "waiting" && currentStatus !== "accepted") {
+      return res.status(409).json({
+        error: "Ride cannot be cancelled from this status.",
+        status: currentStatus,
+      });
+    }
+
+    if (
+      status === "completed" &&
+      currentStatus !== "accepted" &&
+      currentStatus !== "picked_up" &&
+      currentStatus !== "in_progress"
+    ) {
+      return res.status(409).json({
+        error: "Ride cannot be completed from this status.",
+        status: currentStatus,
+      });
+    }
+
+    const now = Date.now();
+    try {
+      await rides.updateRideStatus({
+        rideId,
+        status,
+        updatedAt: now,
+        completedAt: status === "completed" ? now : undefined,
+        cancelledAt: status === "cancelled" ? now : undefined,
+      });
+    } catch (error) {
+      logger?.error?.({
+        event: "admin_ride_status_update_failed",
+        rideId,
+        status,
+        err: String(error),
+      });
+      return res.status(500).json({ error: "Failed to update ride." });
+    }
+
+    let updatedRide = null;
+    try {
+      updatedRide = await rides.getRideById(rideId);
+    } catch (_) {}
+
+    logger?.info?.({
+      event: "admin_ride_status_updated",
+      rideId,
+      fromStatus: currentStatus,
+      toStatus: status,
+    });
+
+    try {
+      await notificationService?.notifyStudentRideStatus?.({
+        logger,
+        fcmTokens,
+        studentId: updatedRide?.studentId ?? null,
+        rideId,
+        status,
+      });
+    } catch (_) {}
+
+    return res.status(200).json({
+      ok: true,
+      ride: updatedRide ? toAdminRideResponse(updatedRide) : null,
+    });
+  };
+}
+
 module.exports = {
   listAdminDrivers,
   listAdminRides,
+  updateAdminRideStatus,
 };
