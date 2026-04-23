@@ -7,7 +7,6 @@ import '../map/offline_map_view.dart';
 import '../models/map_location.dart';
 import '../services/pickup_service.dart';
 import '../services/ride_entitlement_service.dart';
-import '../services/ride_service.dart';
 import '../services/ride_session_service.dart';
 import '../services/sync_service.dart';
 import '../state/app_controller.dart';
@@ -15,7 +14,6 @@ import '../ui/schedule_options.dart';
 import '../ui/user_facing_messages.dart';
 import '../features/paywall/paywall_placeholder_screen.dart';
 import '../widgets/ride_request_panel.dart';
-import 'ride_matched_screen.dart';
 import 'waiting_for_driver_screen.dart';
 
 class RequestRideScreen extends StatefulWidget {
@@ -59,7 +57,10 @@ class _RequestRideScreenState extends State<RequestRideScreen> {
         ),
         focusedBorder: OutlineInputBorder(
           borderRadius: BorderRadius.circular(14),
-          borderSide: const BorderSide(color: UnirideTheme.splashGold, width: 1.8),
+          borderSide: const BorderSide(
+            color: UnirideTheme.splashGold,
+            width: 1.8,
+          ),
         ),
       ),
       filledButtonTheme: FilledButtonThemeData(
@@ -67,7 +68,9 @@ class _RequestRideScreenState extends State<RequestRideScreen> {
           backgroundColor: UnirideTheme.splashGold,
           foregroundColor: Colors.black,
           padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(14),
+          ),
           textStyle: const TextStyle(fontWeight: FontWeight.w700),
         ),
       ),
@@ -79,7 +82,7 @@ class _RequestRideScreenState extends State<RequestRideScreen> {
       ),
     );
 
-        return Theme(
+    return Theme(
       data: themed,
       child: Column(
         children: [
@@ -99,7 +102,9 @@ class _RequestRideScreenState extends State<RequestRideScreen> {
               child: Container(
                 decoration: BoxDecoration(
                   borderRadius: BorderRadius.circular(18),
-                  border: Border.all(color: Colors.white.withValues(alpha: 0.14)),
+                  border: Border.all(
+                    color: Colors.white.withValues(alpha: 0.14),
+                  ),
                   color: Colors.white.withValues(alpha: 0.06),
                 ),
                 clipBehavior: Clip.antiAlias,
@@ -107,9 +112,11 @@ class _RequestRideScreenState extends State<RequestRideScreen> {
                   hubLocations: pickupService.hubLocations,
                   customLocations: pickupService.customLocations,
                   selectedLocation: _selectedPickup,
-                  onSelectPickup: (value) => setState(() => _selectedPickup = value),
+                  onSelectPickup: (value) =>
+                      setState(() => _selectedPickup = value),
                   draftPickupPoint: _draftPickupPoint,
-                  onLongPressMap: (point) => _createCustomPickup(context, point),
+                  onLongPressMap: (point) =>
+                      _createCustomPickup(context, point),
                 ),
               ),
             ),
@@ -121,7 +128,8 @@ class _RequestRideScreenState extends State<RequestRideScreen> {
             scheduleEnabled: _scheduleEnabled,
             scheduleOptions: _scheduleOptions,
             selectedScheduleTime: _selectedScheduleTime,
-            onChangePickup: () => _openPickupSearch(context, pickupService.hubPickupLocations),
+            onChangePickup: () =>
+                _openPickupSearch(context, pickupService.hubPickupLocations),
             onScheduleEnabledChanged: (enabled) {
               setState(() {
                 _scheduleEnabled = enabled;
@@ -132,8 +140,10 @@ class _RequestRideScreenState extends State<RequestRideScreen> {
                 }
               });
             },
-            onScheduleTimeChanged: (value) => setState(() => _selectedScheduleTime = value),
-            onSelectedDestination: (d) => setState(() => _selectedDestination = d),
+            onScheduleTimeChanged: (value) =>
+                setState(() => _selectedScheduleTime = value),
+            onSelectedDestination: (d) =>
+                setState(() => _selectedDestination = d),
             onRequestRide: _requesting ? null : () => _requestRide(context),
           ),
           const SizedBox(height: 12),
@@ -148,24 +158,25 @@ class _RequestRideScreenState extends State<RequestRideScreen> {
     final destination = _selectedDestination;
     if (pickup == null || destination == null) return;
     final scheduledTimeLabel = _scheduleEnabled ? _selectedScheduleTime : null;
-    if (_scheduleEnabled && (scheduledTimeLabel == null || scheduledTimeLabel.trim().isEmpty)) {
+    if (_scheduleEnabled &&
+        (scheduledTimeLabel == null || scheduledTimeLabel.trim().isEmpty)) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Select a schedule time before requesting the ride.')),
+        const SnackBar(
+          content: Text('Select a schedule time before requesting the ride.'),
+        ),
       );
       return;
     }
 
     final sync = context.read<SyncService>();
     final entitlement = context.read<RideEntitlementService>();
-    final rideService = context.read<RideService>();
     final rideSession = context.read<RideSessionService>();
     final app = context.read<AppController>();
     final profile = app.profile;
     final navigator = Navigator.of(context);
     setState(() => _requesting = true);
     try {
-      final latestEntitlement = await entitlement.refresh();
-      if ((latestEntitlement?.blocked ?? entitlement.isBlocked) && context.mounted) {
+      if (entitlement.isBlocked && context.mounted) {
         await navigator.pushReplacement(
           MaterialPageRoute(builder: (_) => const PaywallPlaceholderScreen()),
         );
@@ -180,42 +191,7 @@ class _RequestRideScreenState extends State<RequestRideScreen> {
       );
       await rideSession.saveStudentWaiting(request.id);
 
-      var requestIdToOpen = request.id;
-      if (app.isOnline) {
-        try {
-          await sync.syncPending();
-          await sync.load(request.id);
-        } catch (_) {
-          // SyncService tracks a user-facing message; avoid blocking navigation.
-        }
-
-        var refreshed = sync.cached(request.id);
-        if (refreshed == null) {
-          try {
-            final currentRide = await rideService.fetchCurrentRide();
-            if (currentRide != null) {
-              final resolved = await sync.upsertRemoteRide(currentRide);
-              if (resolved != null) {
-                requestIdToOpen = resolved.id;
-                refreshed = resolved;
-              }
-            }
-          } catch (_) {}
-        }
-
-        if (refreshed == null && context.mounted) {
-          final latestAfterSync = await entitlement.refresh();
-          if ((latestAfterSync?.blocked ?? entitlement.isBlocked) && context.mounted) {
-            await navigator.pushReplacement(
-              MaterialPageRoute(builder: (_) => const PaywallPlaceholderScreen()),
-            );
-            return;
-          }
-        }
-        if (refreshed == null && context.mounted) {
-          return;
-        }
-      } else {
+      if (!app.isOnline) {
         if (context.mounted) {
           ScaffoldMessenger.of(context).showSnackBar(
             const SnackBar(content: Text(UserFacingMessages.rideRequestQueued)),
@@ -223,19 +199,10 @@ class _RequestRideScreenState extends State<RequestRideScreen> {
         }
       }
 
-      final openedRequest = sync.cached(requestIdToOpen);
-      if (openedRequest?.status == 'accepted') {
-        await rideSession.saveStudentMatched(requestIdToOpen);
-      } else {
-        await rideSession.saveStudentWaiting(requestIdToOpen);
-      }
-
       if (!context.mounted) return;
       await navigator.push(
         MaterialPageRoute(
-          builder: (_) => openedRequest?.status == 'accepted'
-              ? RideMatchedScreen(requestId: requestIdToOpen)
-              : WaitingForDriverScreen(requestId: requestIdToOpen),
+          builder: (_) => WaitingForDriverScreen(requestId: request.id),
         ),
       );
     } finally {
@@ -247,7 +214,10 @@ class _RequestRideScreenState extends State<RequestRideScreen> {
     }
   }
 
-  Future<void> _openPickupSearch(BuildContext context, List<MapLocation> locations) async {
+  Future<void> _openPickupSearch(
+    BuildContext context,
+    List<MapLocation> locations,
+  ) async {
     final selected = await showModalBottomSheet<MapLocation>(
       context: context,
       showDragHandle: true,
@@ -298,17 +268,17 @@ class _RequestRideScreenState extends State<RequestRideScreen> {
     final trimmed = name?.trim();
     if (trimmed == null || trimmed.isEmpty) return;
 
-    final created = await pickupService.addCustomPickup(name: trimmed, point: point);
+    final created = await pickupService.addCustomPickup(
+      name: trimmed,
+      point: point,
+    );
     if (!mounted) return;
     setState(() => _selectedPickup = created);
   }
 }
 
 class _PickupSearchSheet extends StatefulWidget {
-  const _PickupSearchSheet({
-    required this.locations,
-    required this.selectedId,
-  });
+  const _PickupSearchSheet({required this.locations, required this.selectedId});
 
   final List<MapLocation> locations;
   final String? selectedId;
@@ -325,7 +295,9 @@ class _PickupSearchSheetState extends State<_PickupSearchSheet> {
     final query = _controller.text.trim().toLowerCase();
     final filtered = query.isEmpty
         ? widget.locations
-        : widget.locations.where((l) => l.name.toLowerCase().contains(query)).toList();
+        : widget.locations
+              .where((l) => l.name.toLowerCase().contains(query))
+              .toList();
 
     return SafeArea(
       child: Padding(
@@ -399,7 +371,8 @@ class _StatusBanner extends StatelessWidget {
 
     final pendingTotal = pendingNewRequests + pendingStatusUpdates;
     final showPending = pendingTotal > 0;
-    final showLastMessage = lastSyncMessage != null &&
+    final showLastMessage =
+        lastSyncMessage != null &&
         lastSyncMessageAt != null &&
         DateTime.now().difference(lastSyncMessageAt!).inMinutes <= 3;
 
@@ -420,7 +393,10 @@ class _StatusBanner extends StatelessWidget {
               children: [
                 Text(
                   text,
-                  style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w800),
+                  style: const TextStyle(
+                    color: Colors.white,
+                    fontWeight: FontWeight.w800,
+                  ),
                   overflow: TextOverflow.ellipsis,
                 ),
                 if (showPending) ...[

@@ -16,6 +16,77 @@ const ALLOWED_STATUSES = new Set([
 const ACTIVE_RIDE_STATUSES = ["waiting", "accepted", "picked_up", "in_progress"];
 const MANUAL_PRICING_MESSAGE = "Please call driver for pricing";
 
+function deferBackgroundTask(task) {
+  const run = () => {
+    Promise.resolve()
+      .then(task)
+      .catch(() => {
+        // Callers must log task-specific failures inside the task.
+      });
+  };
+
+  if (typeof setImmediate === "function") {
+    setImmediate(run);
+    return;
+  }
+  setTimeout(run, 0);
+}
+
+function scheduleInitialRideRequestNotifications({
+  logger,
+  notificationService,
+  driverLocations,
+  rideNotifications,
+  fcmTokens,
+  rideId,
+  pickupLat,
+  pickupLng,
+  pickupName,
+  destinationName,
+  createdAt,
+}) {
+  const notifyNearbyRiders = notificationService?.notifyNearbyRidersNewRequest;
+  if (typeof notifyNearbyRiders !== "function") {
+    logger?.warn?.({
+      event: "ride_initial_notification_skipped",
+      rideId,
+      reason: "notification_service_unavailable",
+    });
+    return;
+  }
+
+  deferBackgroundTask(async () => {
+    try {
+      const result = await notifyNearbyRiders({
+        logger,
+        driverLocations,
+        rideNotifications,
+        fcmTokens,
+        pickupLat,
+        pickupLng,
+        pickupName,
+        destinationName,
+        rideId,
+        createdAt,
+      });
+      logger?.info?.({
+        event: "ride_initial_notification_dispatched",
+        rideId,
+        notifiedCount: result?.notifiedCount ?? null,
+        eligibleCount: result?.eligibleCount ?? null,
+        step: result?.step ?? null,
+        radiusMeters: result?.radiusMeters ?? null,
+      });
+    } catch (e) {
+      logger?.error?.({
+        event: "ride_initial_notification_failed",
+        rideId,
+        err: String(e),
+      });
+    }
+  });
+}
+
 function asNumber(value) {
   if (typeof value === "number" && Number.isFinite(value)) return value;
   const parsed = Number(value);
@@ -234,22 +305,19 @@ function createRideRequest({
       created = await rides.getRideById(id);
     } catch (_) {}
 
-    try {
-      await notificationService?.notifyNearbyRidersNewRequest?.({
-        logger,
-        driverLocations,
-        rideNotifications,
-        fcmTokens,
-        pickupLat,
-        pickupLng,
-        pickupName,
-        destinationName,
-        rideId: id,
-        createdAt: created?.createdAt ?? now,
-      });
-    } catch (_) {
-      // Notification delivery should not block request creation.
-    }
+    scheduleInitialRideRequestNotifications({
+      logger,
+      notificationService,
+      driverLocations,
+      rideNotifications,
+      fcmTokens,
+      pickupLat,
+      pickupLng,
+      pickupName,
+      destinationName,
+      rideId: id,
+      createdAt: created?.createdAt ?? now,
+    });
 
     return res.status(201).json(created);
   };

@@ -113,6 +113,57 @@ test("createRideRequest rejects a second active ride for the same student", asyn
   }
 });
 
+test("createRideRequest does not wait for initial driver notifications", async () => {
+  const ctx = createTempSqliteStores();
+  let notifyStarted = false;
+  let notifyFinished = false;
+  let releaseNotification;
+  const notificationReleased = new Promise((resolve) => {
+    releaseNotification = resolve;
+  });
+
+  try {
+    const logger = createTestLogger();
+    const handler = rideController.createRideRequest({
+      rides: ctx.stores.rides,
+      entitlements: ctx.stores.entitlements,
+      subscriptions: ctx.stores.subscriptions,
+      logger,
+      notificationService: {
+        async notifyNearbyRidersNewRequest() {
+          notifyStarted = true;
+          await notificationReleased;
+          notifyFinished = true;
+          return { notifiedCount: 0, eligibleCount: 0 };
+        },
+      },
+      driverLocations: ctx.stores.driverLocations,
+      rideNotifications: ctx.stores.rideNotifications,
+      fcmTokens: ctx.stores.fcmTokens,
+    });
+
+    const response = await invokeHandler(handler, {
+      body: buildRideBody({ id: "ride_fire_forget" }),
+      user: { uid: "student_1" },
+    });
+
+    assert.equal(response.statusCode, 201);
+    assert.equal(response.body?.id, "ride_fire_forget");
+    assert.equal(notifyStarted, false);
+    assert.equal(notifyFinished, false);
+
+    releaseNotification();
+    await new Promise((resolve) => setImmediate(resolve));
+    await new Promise((resolve) => setImmediate(resolve));
+
+    assert.equal(notifyStarted, true);
+    assert.equal(notifyFinished, true);
+  } finally {
+    releaseNotification?.();
+    ctx.cleanup();
+  }
+});
+
 test("acceptRide yields exactly one winner when two drivers race for the same ride", async () => {
   const ctx = createTempSqliteStores();
   try {

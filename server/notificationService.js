@@ -10,6 +10,7 @@ const STALE_DRIVER_MS_DEFAULT = 90 * 1000;
 const NOTIFICATION_SWEEP_INTERVAL_MS_DEFAULT = 10000;
 const NOTIFICATION_SWEEP_RIDE_LIMIT_DEFAULT = 100;
 const NOTIFICATION_SWEEP_DRIVER_LIMIT_DEFAULT = 100;
+const NOTIFICATION_SEND_CONCURRENCY_DEFAULT = 20;
 
 function asNumber(value) {
   if (typeof value === "number" && Number.isFinite(value)) return value;
@@ -44,7 +45,36 @@ function buildNotificationSweepConfig(env = process.env) {
         )
       )
     ),
+    sendConcurrency: Math.max(
+      1,
+      Math.trunc(
+        asPositiveNumber(
+          env?.NOTIFICATION_SEND_CONCURRENCY,
+          NOTIFICATION_SEND_CONCURRENCY_DEFAULT
+        )
+      )
+    ),
   };
+}
+
+async function mapWithConcurrency(items, concurrency, mapper) {
+  const safeItems = Array.isArray(items) ? items : [];
+  const limit = Math.max(1, Math.trunc(asPositiveNumber(concurrency, 1)));
+  const results = new Array(safeItems.length);
+  let nextIndex = 0;
+
+  async function worker() {
+    while (true) {
+      const index = nextIndex;
+      nextIndex += 1;
+      if (index >= safeItems.length) return;
+      results[index] = await mapper(safeItems[index], index);
+    }
+  }
+
+  const workerCount = Math.min(limit, safeItems.length);
+  await Promise.all(Array.from({ length: workerCount }, () => worker()));
+  return results;
 }
 
 function degreesLatForMeters(meters) {
@@ -275,28 +305,43 @@ async function dispatchRideNotificationsForRide({
     return { notifiedCount: 0, eligibleCount: 0 };
   }
 
-  const deliveredMarks = [];
-  for (const driver of eligibleDrivers) {
+  const { sendConcurrency } = buildNotificationSweepConfig();
+  const deliveryResults = await mapWithConcurrency(eligibleDrivers, sendConcurrency, async (driver) => {
     const driverId = (driver.driverId ?? "").toString().trim();
-    if (!driverId) continue;
+    if (!driverId) return null;
 
-    const response = await sendRideRequestNotification({
-      driverId,
-      rideId: ride.id,
-      pickupName: ride.pickupName,
-      destinationName: ride.destinationName,
-      logger,
-      fcmTokens,
-    });
+    let response;
+    try {
+      response = await sendRideRequestNotification({
+        driverId,
+        rideId: ride.id,
+        pickupName: ride.pickupName,
+        destinationName: ride.destinationName,
+        logger,
+        fcmTokens,
+      });
+    } catch (e) {
+      logger?.error?.({
+        event: "ride_request_driver_notification_failed",
+        rideId: ride.id,
+        driverId,
+        err: String(e),
+      });
+      return null;
+    }
+
     if (response?.ok === true && (response?.sent ?? 0) > 0) {
-      deliveredMarks.push({
+      return {
         rideId: ride.id,
         driverId,
         lastNotifiedStep: currentStep,
         lastNotifiedAt: sentAt,
-      });
+      };
     }
-  }
+    return null;
+  });
+
+  const deliveredMarks = deliveryResults.filter(Boolean);
 
   if (deliveredMarks.length > 0) {
     await rideNotifications?.upsertMany?.(deliveredMarks);

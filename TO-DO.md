@@ -75,3 +75,12 @@ Delete location:
 
 delete from public.managed_locations
 where id = 'park';
+
+
+
+
+Navigate to WaitingForDriverScreen immediately after the local SyncService.createRideRequest(...) write, then let sync happen in the background.
+Move initial driver notification fan-out off the critical request-response path on the server.
+Parallelize driver notification sends instead of awaiting them sequentially.
+Make the waiting-screen loading state explicit: gold spinner, loading text, maybe request ID.
+Treat “network available” separately from “backend reachable”.

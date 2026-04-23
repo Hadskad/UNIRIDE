@@ -7,6 +7,7 @@ import '../app/uniride_theme.dart';
 import '../features/paywall/paywall_placeholder_screen.dart';
 import '../models/ride_request.dart';
 import '../services/ride_entitlement_service.dart';
+import '../services/ride_service.dart';
 import '../services/ride_session_service.dart';
 import '../services/sync_service.dart';
 import '../state/app_controller.dart';
@@ -26,7 +27,9 @@ class _WaitingForDriverScreenState extends State<WaitingForDriverScreen> {
   bool _pushedMatched = false;
   bool _handledCompletion = false;
   bool _clearedCancelledSession = false;
+  bool _resolvingMissingRequest = false;
   DateTime? _lastCheckedAt;
+  DateTime? _lastMissingResolveAt;
 
   @override
   void initState() {
@@ -57,14 +60,16 @@ class _WaitingForDriverScreenState extends State<WaitingForDriverScreen> {
     final isOnline = context.select((AppController c) => c.isOnline);
 
     if (request == null) {
-      return const _RideRequestScaffold(
+      _scheduleMissingRequestRecovery();
+      final showSyncMessage =
+          sync.lastSyncMessage != null &&
+          sync.lastSyncMessageAt != null &&
+          DateTime.now().difference(sync.lastSyncMessageAt!).inMinutes <= 3;
+      return _RideRequestScaffold(
         title: 'Ride Request',
-        child: Center(
-          child: SizedBox(
-            width: 32,
-            height: 32,
-            child: CircularProgressIndicator(),
-          ),
+        child: _MissingRequestView(
+          message: showSyncMessage ? sync.lastSyncMessage : null,
+          onBackToRequest: () => _returnToRequestScreen(),
         ),
       );
     }
@@ -240,6 +245,89 @@ class _WaitingForDriverScreenState extends State<WaitingForDriverScreen> {
     setState(() => _lastCheckedAt = DateTime.now());
   }
 
+  void _scheduleMissingRequestRecovery() {
+    if (_resolvingMissingRequest) return;
+    final last = _lastMissingResolveAt;
+    if (last != null && DateTime.now().difference(last).inSeconds < 5) {
+      return;
+    }
+    _lastMissingResolveAt = DateTime.now();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      unawaited(_resolveMissingRequest());
+    });
+  }
+
+  Future<void> _resolveMissingRequest() async {
+    if (_resolvingMissingRequest) return;
+    _resolvingMissingRequest = true;
+    try {
+      final sync = context.read<SyncService>();
+      final loaded = await sync.load(widget.requestId);
+      if (!mounted) return;
+      if (loaded != null) return;
+
+      await sync.syncPending();
+      if (!mounted) return;
+      final afterSync =
+          sync.cached(widget.requestId) ?? await sync.load(widget.requestId);
+      if (!mounted) return;
+      if (afterSync != null) return;
+
+      final isOnline = context.read<AppController>().isOnline;
+      if (!isOnline) return;
+
+      final rideService = context.read<RideService>();
+      RideStatusSnapshot? currentRide;
+      try {
+        currentRide = await rideService.fetchCurrentRide();
+      } catch (_) {
+        currentRide = null;
+      }
+      if (!mounted) return;
+
+      if (currentRide != null) {
+        final recovered = await sync.upsertRemoteRide(currentRide);
+        if (recovered == null || !mounted) return;
+        final sessions = context.read<RideSessionService>();
+        final navigator = Navigator.of(context);
+        if (recovered.status == RideRequest.statusWaiting) {
+          await sessions.saveStudentWaiting(recovered.id);
+        } else {
+          await sessions.saveStudentMatched(recovered.id);
+        }
+        if (!mounted) return;
+        await navigator.pushReplacement(
+          MaterialPageRoute(
+            builder: (_) => recovered.status == RideRequest.statusWaiting
+                ? WaitingForDriverScreen(requestId: recovered.id)
+                : RideMatchedScreen(requestId: recovered.id),
+          ),
+        );
+        return;
+      }
+
+      final entitlement = context.read<RideEntitlementService>();
+      final latest = await entitlement.refresh();
+      if (!mounted) return;
+      if (latest?.blocked ?? entitlement.isBlocked) {
+        await context.read<RideSessionService>().clear();
+        if (!mounted) return;
+        await Navigator.of(context).pushReplacement(
+          MaterialPageRoute(builder: (_) => const PaywallPlaceholderScreen()),
+        );
+      }
+    } finally {
+      _resolvingMissingRequest = false;
+    }
+  }
+
+  Future<void> _returnToRequestScreen() async {
+    await context.read<RideSessionService>().clear();
+    if (!mounted) return;
+    Navigator.of(context).maybePop();
+  }
+
   Future<void> _confirmCancel(SyncService sync, String requestId) async {
     final confirmed = await showDialog<bool>(
       context: context,
@@ -375,6 +463,95 @@ class _WaitingPresentation {
   final String headline;
   final String subtitle;
   final String statusLine;
+}
+
+class _MissingRequestView extends StatelessWidget {
+  const _MissingRequestView({
+    required this.message,
+    required this.onBackToRequest,
+  });
+
+  final String? message;
+  final VoidCallback onBackToRequest;
+
+  @override
+  Widget build(BuildContext context) {
+    final base = Theme.of(context);
+    final detail = message?.trim();
+
+    return Padding(
+      padding: const EdgeInsets.all(16),
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 520),
+        child: Card(
+          elevation: 12,
+          shadowColor: Colors.black.withValues(alpha: 0.22),
+          color: Colors.white.withValues(alpha: 0.1),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(22),
+            side: BorderSide(color: Colors.white.withValues(alpha: 0.14)),
+          ),
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(18, 20, 18, 18),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                const Center(
+                  child: SizedBox(
+                    width: 34,
+                    height: 34,
+                    child: CircularProgressIndicator(
+                      strokeWidth: 2.6,
+                      color: UnirideTheme.splashGold,
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 16),
+                Text(
+                  'Preparing your ride request',
+                  textAlign: TextAlign.center,
+                  style: base.textTheme.titleLarge?.copyWith(
+                    color: Colors.white,
+                    fontWeight: FontWeight.w900,
+                  ),
+                ),
+                const SizedBox(height: 8),
+                Text(
+                  detail == null || detail.isEmpty
+                      ? 'We are reconnecting this screen to your latest ride details.'
+                      : detail,
+                  textAlign: TextAlign.center,
+                  style: base.textTheme.bodyMedium?.copyWith(
+                    color: Colors.white.withValues(alpha: 0.9),
+                    fontWeight: FontWeight.w700,
+                    height: 1.35,
+                  ),
+                ),
+                if (detail != null && detail.isNotEmpty) ...[
+                  const SizedBox(height: 16),
+                  OutlinedButton(
+                    onPressed: onBackToRequest,
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: Colors.white,
+                      side: BorderSide(
+                        color: Colors.white.withValues(alpha: 0.35),
+                      ),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(16),
+                      ),
+                      textStyle: const TextStyle(fontWeight: FontWeight.w800),
+                    ),
+                    child: const Text('Back to request'),
+                  ),
+                ],
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
 }
 
 class _RideRequestScaffold extends StatelessWidget {
