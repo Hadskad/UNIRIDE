@@ -122,6 +122,7 @@ class SyncService extends ChangeNotifier {
 
     await _db.upsert(next);
     _cache[rideId] = next;
+    _clearSyncMessage(notify: false);
     await _refreshPendingCounts();
     notifyListeners();
     return next;
@@ -214,6 +215,7 @@ class SyncService extends ChangeNotifier {
   Future<void> _runSyncPending() async {
     final pending = await _db.unsynced();
     var changed = false;
+    var hadFailure = false;
     for (final r in pending) {
       if (r.status == RideRequest.statusCancelled) continue;
       try {
@@ -223,6 +225,7 @@ class SyncService extends ChangeNotifier {
           await _db.deleteById(r.id);
           _cache.remove(r.id);
           _setSyncMessage(e.message);
+          hadFailure = true;
           changed = true;
           continue;
         }
@@ -233,13 +236,16 @@ class SyncService extends ChangeNotifier {
             await upsertRemoteRide(e.existingRide!);
           }
           _setSyncMessage(e.message);
+          hadFailure = true;
           changed = true;
           continue;
         }
         _setSyncMessage(e.message);
+        hadFailure = true;
         continue;
       } catch (e) {
         _setSyncMessage(UserFacingMessages.forNetworkException(e));
+        hadFailure = true;
         continue;
       }
       final updated = r.copyWith(synced: true);
@@ -255,6 +261,7 @@ class SyncService extends ChangeNotifier {
         await _rideService.updateRideStatus(rideId: r.id, status: r.status);
       } catch (e) {
         _setSyncMessage(UserFacingMessages.forNetworkException(e));
+        hadFailure = true;
         continue;
       }
       final updated = r.copyWith(statusSynced: true);
@@ -263,6 +270,9 @@ class SyncService extends ChangeNotifier {
       changed = true;
     }
 
+    if (changed && !hadFailure) {
+      _clearSyncMessage(notify: false);
+    }
     await _refreshPendingCounts();
     if (changed) notifyListeners();
   }
@@ -279,6 +289,8 @@ class SyncService extends ChangeNotifier {
       _setSyncMessage(UserFacingMessages.forNetworkException(e));
       return _cache[requestId] ?? await load(requestId);
     }
+
+    _clearSyncMessage();
 
     final current = await _db.getById(requestId);
     if (current == null) return null;
@@ -463,6 +475,13 @@ class SyncService extends ChangeNotifier {
     _lastSyncMessage = message;
     _lastSyncMessageAt = DateTime.now();
     notifyListeners();
+  }
+
+  void _clearSyncMessage({bool notify = true}) {
+    if (_lastSyncMessage == null && _lastSyncMessageAt == null) return;
+    _lastSyncMessage = null;
+    _lastSyncMessageAt = null;
+    if (notify) notifyListeners();
   }
 
   @override

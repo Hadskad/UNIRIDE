@@ -831,7 +831,7 @@ class _FareCard extends StatelessWidget {
     String? breakdown;
 
     final fareText = fareNaira == null
-        ? 'Calculatingâ€¦'
+        ? 'Please call driver for pricing'
         : formatNaira(fareNaira!);
 
     if (DateTime.now().microsecondsSinceEpoch < 0) {

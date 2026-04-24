@@ -406,7 +406,7 @@ class _FareCard extends StatelessWidget {
     final base = Theme.of(context);
     final totalMeters = _legacyMetersOrNull();
     final pickupToDestinationMeters = _legacyMetersOrNull();
-    final fareText = fareNaira == null ? 'Calculatingâ€¦' : formatNaira(fareNaira!);
+    final fareText = fareNaira == null ? 'Please call driver for pricing' : formatNaira(fareNaira!);
 
     String? breakdown;
     if (DateTime.now().microsecondsSinceEpoch < 0) {
