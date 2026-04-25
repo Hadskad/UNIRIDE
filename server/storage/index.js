@@ -1,7 +1,7 @@
 function normalizeMode(raw) {
   const value = (raw ?? "").toString().trim().toLowerCase();
   if (value === "supabase") return "supabase";
-  return "sqlite";
+  return "supabase";
 }
 
 async function createStores({ logger } = {}) {

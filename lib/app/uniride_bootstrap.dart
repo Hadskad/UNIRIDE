@@ -12,6 +12,7 @@ import '../services/android_driver_tracking_snapshot_service.dart';
 import '../services/billing_service.dart';
 import '../features/auth/auth_service.dart';
 import '../services/driver_location_service.dart';
+import '../services/driver_offers_polling_service.dart';
 import '../services/driver_request_service.dart';
 import '../services/fcm_registration_service.dart';
 import '../services/fcm_service.dart';
@@ -143,6 +144,12 @@ class _UnirideBootstrapState extends State<UnirideBootstrap> {
       connectivity: connectivity,
     );
     await controller.init();
+    final driverOffersPollingService = DriverOffersPollingService(
+      controller: controller,
+      driverLocationService: driverLocationService,
+      driverRequestService: driverRequestService,
+      rideSessionService: rideSessionService,
+    );
     _setProgress(0.92);
 
     return _Bootstrapped(
@@ -158,6 +165,7 @@ class _UnirideBootstrapState extends State<UnirideBootstrap> {
       pickupService: pickupService,
       rideService: rideService,
       driverLocationService: driverLocationService,
+      driverOffersPollingService: driverOffersPollingService,
       driverRequestService: driverRequestService,
       rideActionService: rideActionService,
       rideEntitlementService: rideEntitlementService,
@@ -222,6 +230,9 @@ class _UnirideBootstrapState extends State<UnirideBootstrap> {
             Provider<RideService>.value(value: boot.rideService),
             ChangeNotifierProvider<DriverLocationService>.value(
               value: boot.driverLocationService,
+            ),
+            ChangeNotifierProvider<DriverOffersPollingService>.value(
+              value: boot.driverOffersPollingService,
             ),
             Provider<DriverRequestService>.value(
               value: boot.driverRequestService,
@@ -297,6 +308,7 @@ class _Bootstrapped {
     required this.pickupService,
     required this.rideService,
     required this.driverLocationService,
+    required this.driverOffersPollingService,
     required this.driverRequestService,
     required this.rideActionService,
     required this.rideEntitlementService,
@@ -321,6 +333,7 @@ class _Bootstrapped {
   final PickupService pickupService;
   final RideService rideService;
   final DriverLocationService driverLocationService;
+  final DriverOffersPollingService driverOffersPollingService;
   final DriverRequestService driverRequestService;
   final RideActionService rideActionService;
   final RideEntitlementService rideEntitlementService;

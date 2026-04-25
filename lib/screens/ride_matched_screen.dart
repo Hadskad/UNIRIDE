@@ -9,6 +9,7 @@ import '../features/paywall/paywall_placeholder_screen.dart';
 import '../models/ride_request.dart';
 import '../services/ride_entitlement_service.dart';
 import '../services/ride_session_service.dart';
+import '../services/student_ride_polling_policy.dart';
 import '../services/sync_service.dart';
 import '../ui/formatters.dart';
 import 'waiting_for_driver_screen.dart';
@@ -27,33 +28,43 @@ class RideMatchedScreen extends StatefulWidget {
   State<RideMatchedScreen> createState() => _RideMatchedScreenState();
 }
 
-class _RideMatchedScreenState extends State<RideMatchedScreen> {
-  Timer? _timer;
+class _RideMatchedScreenState extends State<RideMatchedScreen>
+    with WidgetsBindingObserver {
+  Timer? _pollTimer;
   bool _calling = false;
   bool _pushedBackToWaiting = false;
   bool _handledCompletion = false;
   bool _clearedCancelledSession = false;
+  bool _refreshInFlight = false;
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     final sync = context.read<SyncService>();
     unawaited(sync.load(widget.requestId));
     unawaited(sync.syncPending());
 
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      unawaited(_refreshNow());
-    });
-
-    _timer = Timer.periodic(const Duration(seconds: 10), (_) async {
-      await _refreshNow();
+      _restartPolling(immediate: true);
     });
   }
 
   @override
   void dispose() {
-    _timer?.cancel();
+    WidgetsBinding.instance.removeObserver(this);
+    _cancelScheduledPoll();
     super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (_isLifecycleActive(state)) {
+      _restartPolling(immediate: true);
+      return;
+    }
+
+    _cancelScheduledPoll();
   }
 
   @override
@@ -66,6 +77,10 @@ class _RideMatchedScreenState extends State<RideMatchedScreen> {
         backgroundColor: Colors.transparent,
         body: _RideMatchedLoading(),
       );
+    }
+
+    if (StudentRidePollingPolicy.isTerminalStatus(request.status)) {
+      _cancelScheduledPoll();
     }
 
     final riderName = (request.driverName?.trim().isNotEmpty ?? false) ? request.driverName!.trim() : 'Not available';
@@ -144,9 +159,72 @@ class _RideMatchedScreenState extends State<RideMatchedScreen> {
   }
 
   Future<void> _refreshNow() async {
+    if (_refreshInFlight) return;
+    _refreshInFlight = true;
     final sync = context.read<SyncService>();
-    await sync.syncPending();
-    await sync.pollStatus(widget.requestId);
+    try {
+      await sync.syncPending();
+      await sync.pollStatus(widget.requestId);
+    } finally {
+      _refreshInFlight = false;
+      if (mounted) {
+        _scheduleNextPoll();
+      }
+    }
+  }
+
+  Future<void> _runScheduledPoll() async {
+    _pollTimer = null;
+    if (!mounted || !_isLifecycleActive()) return;
+    final sync = context.read<SyncService>();
+    if (sync.wasRideRefreshedRecently(widget.requestId)) {
+      _scheduleNextPoll();
+      return;
+    }
+    await _refreshNow();
+  }
+
+  void _restartPolling({required bool immediate}) {
+    _cancelScheduledPoll();
+    if (!_isLifecycleActive()) return;
+    if (immediate) {
+      unawaited(_refreshNow());
+      return;
+    }
+    _scheduleNextPoll();
+  }
+
+  void _scheduleNextPoll() {
+    _cancelScheduledPoll();
+    if (!mounted || !_isLifecycleActive()) return;
+
+    final sync = context.read<SyncService>();
+    final request = sync.cached(widget.requestId);
+    if (request != null &&
+        StudentRidePollingPolicy.isTerminalStatus(request.status)) {
+      return;
+    }
+
+    final delay = StudentRidePollingPolicy.nextDelay(
+      request: request,
+      now: DateTime.now(),
+      unchangedSince: request == null
+          ? null
+          : sync.rideStatusObservedSince(widget.requestId, request),
+    );
+    _pollTimer = Timer(delay, () {
+      unawaited(_runScheduledPoll());
+    });
+  }
+
+  void _cancelScheduledPoll() {
+    _pollTimer?.cancel();
+    _pollTimer = null;
+  }
+
+  bool _isLifecycleActive([AppLifecycleState? state]) {
+    final current = state ?? WidgetsBinding.instance.lifecycleState;
+    return current == null || current == AppLifecycleState.resumed;
   }
 
   Future<void> _confirmCancelRide(SyncService sync, String requestId) async {

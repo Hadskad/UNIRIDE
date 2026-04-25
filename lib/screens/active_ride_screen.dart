@@ -65,6 +65,7 @@ class _ActiveRideScreenState extends State<ActiveRideScreen> {
   bool _updating = false;
   bool _calling = false;
   bool _refreshingDetails = false;
+  bool _allowExit = false;
   Timer? _statusTimer;
 
   String? _studentName;
@@ -126,162 +127,178 @@ class _ActiveRideScreenState extends State<ActiveRideScreen> {
         : 'Drop-off: ${offer.destinationName}';
     final scheduledTimeLabel = widget.scheduledTimeLabel?.trim();
 
-    return Scaffold(
-      backgroundColor: Colors.transparent,
-      appBar: AppBar(
-        backgroundColor: Colors.transparent,
-        foregroundColor: Colors.white,
-        surfaceTintColor: Colors.transparent,
-        elevation: 0,
-        title: const Text(
-          'ACTIVE RIDE',
-          style: TextStyle(fontWeight: FontWeight.w900, letterSpacing: 0.6),
-        ),
-      ),
-      body: Stack(
-        fit: StackFit.expand,
-        children: [
-          const DecoratedBox(
-            decoration: BoxDecoration(
-              gradient: LinearGradient(
-                begin: Alignment.topCenter,
-                end: Alignment.bottomCenter,
-                colors: [
-                  UnirideTheme.splashBlueTop,
-                  UnirideTheme.splashBlueBottom,
-                ],
-              ),
+    return PopScope<void>(
+      canPop: _allowExit,
+      onPopInvokedWithResult: (didPop, _) {
+        if (didPop || !mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text(
+              'Use Complete Ride or Cancel Ride to finish this trip.',
             ),
           ),
-          _BackgroundMap(
-            tileConfigFuture: _tileConfigFuture,
-            pickup: LatLng(offer.pickupLat, offer.pickupLng),
-            driver: driverLoc == null
-                ? null
-                : LatLng(driverLoc.lat, driverLoc.lng),
+        );
+      },
+      child: Scaffold(
+        backgroundColor: Colors.transparent,
+        appBar: AppBar(
+          automaticallyImplyLeading: false,
+          backgroundColor: Colors.transparent,
+          foregroundColor: Colors.white,
+          surfaceTintColor: Colors.transparent,
+          elevation: 0,
+          title: const Text(
+            'ACTIVE RIDE',
+            style: TextStyle(fontWeight: FontWeight.w900, letterSpacing: 0.6),
           ),
-          SafeArea(
-            top: false,
-            child: Center(
-              child: SingleChildScrollView(
-                padding: const EdgeInsets.fromLTRB(16, 10, 16, 18),
-                child: ConstrainedBox(
-                  constraints: const BoxConstraints(maxWidth: 520),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      _SyncStatusRow(
-                        online: controller.isOnline,
-                        onRefresh: controller.isOnline && !_refreshingDetails
-                            ? () => unawaited(
-                                _refreshStudentDetails(showError: true),
-                              )
-                            : null,
-                      ),
-                      const SizedBox(height: 10),
-                      DriverTrackingPanel(
-                        summary: trackingSummary,
-                        compact: true,
-                      ),
-                      const SizedBox(height: 10),
-                      _FareCard(
-                        fareNaira: _fareNaira,
-                        driverToPickupMeters: _driverToPickupMeters,
-                        routeBaseFareNaira: _routeBaseFareNaira,
-                        driverPickupSurchargeNaira: _driverPickupSurchargeNaira,
-                        fareMessage: _fareMessage,
-                      ),
-                      if (scheduledTimeLabel != null &&
-                          scheduledTimeLabel.isNotEmpty) ...[
-                        const SizedBox(height: 10),
-                        _ScheduleCard(scheduledTimeLabel: scheduledTimeLabel),
-                      ],
-                      const SizedBox(height: 10),
-                      _PassengerCard(
-                        passengerName: studentName,
-                        passengerPhone: studentPhone,
-                        calling: _calling,
-                        onCall: (!canCall || _calling)
-                            ? null
-                            : () => _callPhone(studentPhone),
-                      ),
-                      const SizedBox(height: 12),
-                      _PickupCard(
-                        pickupName: offer.pickupName,
-                        pickupDetail: pickupDetail,
-                      ),
-                      const SizedBox(height: 14),
-                      SizedBox(
-                        height: 56,
-                        child: FilledButton.icon(
-                          style: FilledButton.styleFrom(
-                            backgroundColor: const Color(0xFF0B3F80),
-                            foregroundColor: Colors.white,
-                            shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(18),
-                            ),
-                            textStyle: const TextStyle(
-                              fontWeight: FontWeight.w900,
-                              letterSpacing: 0.8,
-                            ),
-                            elevation: 8,
-                            shadowColor: Colors.black.withValues(alpha: 0.18),
-                          ),
-                          onPressed: _updating
-                              ? null
-                              : () => _setStatus(_statusCompleted),
-                          icon: _updating
-                              ? const SizedBox(
-                                  width: 18,
-                                  height: 18,
-                                  child: CircularProgressIndicator(
-                                    strokeWidth: 2,
-                                    color: Colors.white,
-                                  ),
+        ),
+        body: Stack(
+          fit: StackFit.expand,
+          children: [
+            const DecoratedBox(
+              decoration: BoxDecoration(
+                gradient: LinearGradient(
+                  begin: Alignment.topCenter,
+                  end: Alignment.bottomCenter,
+                  colors: [
+                    UnirideTheme.splashBlueTop,
+                    UnirideTheme.splashBlueBottom,
+                  ],
+                ),
+              ),
+            ),
+            _BackgroundMap(
+              tileConfigFuture: _tileConfigFuture,
+              pickup: LatLng(offer.pickupLat, offer.pickupLng),
+              driver: driverLoc == null
+                  ? null
+                  : LatLng(driverLoc.lat, driverLoc.lng),
+            ),
+            SafeArea(
+              top: false,
+              child: Center(
+                child: SingleChildScrollView(
+                  padding: const EdgeInsets.fromLTRB(16, 10, 16, 18),
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 520),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        _SyncStatusRow(
+                          online: controller.isOnline,
+                          onRefresh: controller.isOnline && !_refreshingDetails
+                              ? () => unawaited(
+                                  _refreshStudentDetails(showError: true),
                                 )
-                              : const Icon(Icons.check_circle_outline),
-                          label: const Text('COMPLETE RIDE'),
+                              : null,
                         ),
-                      ),
-                      const SizedBox(height: 10),
-                      SizedBox(
-                        height: 50,
-                        child: OutlinedButton(
-                          style: OutlinedButton.styleFrom(
-                            foregroundColor: Colors.white,
-                            side: BorderSide(
-                              color: Colors.white.withValues(alpha: 0.35),
+                        const SizedBox(height: 10),
+                        DriverTrackingPanel(
+                          summary: trackingSummary,
+                          compact: true,
+                        ),
+                        const SizedBox(height: 10),
+                        _FareCard(
+                          fareNaira: _fareNaira,
+                          driverToPickupMeters: _driverToPickupMeters,
+                          routeBaseFareNaira: _routeBaseFareNaira,
+                          driverPickupSurchargeNaira:
+                              _driverPickupSurchargeNaira,
+                          fareMessage: _fareMessage,
+                        ),
+                        if (scheduledTimeLabel != null &&
+                            scheduledTimeLabel.isNotEmpty) ...[
+                          const SizedBox(height: 10),
+                          _ScheduleCard(scheduledTimeLabel: scheduledTimeLabel),
+                        ],
+                        const SizedBox(height: 10),
+                        _PassengerCard(
+                          passengerName: studentName,
+                          passengerPhone: studentPhone,
+                          calling: _calling,
+                          onCall: (!canCall || _calling)
+                              ? null
+                              : () => _callPhone(studentPhone),
+                        ),
+                        const SizedBox(height: 12),
+                        _PickupCard(
+                          pickupName: offer.pickupName,
+                          pickupDetail: pickupDetail,
+                        ),
+                        const SizedBox(height: 14),
+                        SizedBox(
+                          height: 56,
+                          child: FilledButton.icon(
+                            style: FilledButton.styleFrom(
+                              backgroundColor: const Color(0xFF0B3F80),
+                              foregroundColor: Colors.white,
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(18),
+                              ),
+                              textStyle: const TextStyle(
+                                fontWeight: FontWeight.w900,
+                                letterSpacing: 0.8,
+                              ),
+                              elevation: 8,
+                              shadowColor: Colors.black.withValues(alpha: 0.18),
                             ),
-                            backgroundColor: Colors.white.withValues(
-                              alpha: 0.06,
-                            ),
-                            shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(16),
-                            ),
-                            textStyle: const TextStyle(
-                              fontWeight: FontWeight.w800,
-                            ),
+                            onPressed: _updating
+                                ? null
+                                : () => _setStatus(_statusCompleted),
+                            icon: _updating
+                                ? const SizedBox(
+                                    width: 18,
+                                    height: 18,
+                                    child: CircularProgressIndicator(
+                                      strokeWidth: 2,
+                                      color: Colors.white,
+                                    ),
+                                  )
+                                : const Icon(Icons.check_circle_outline),
+                            label: const Text('COMPLETE RIDE'),
                           ),
-                          onPressed: _updating ? null : _confirmCancelRide,
-                          child: const Text('Cancel Ride'),
                         ),
-                      ),
-                      const SizedBox(height: 10),
-                      Text(
-                        widget.versionText,
-                        textAlign: TextAlign.center,
-                        style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                          color: Colors.white.withValues(alpha: 0.7),
-                          fontWeight: FontWeight.w700,
+                        const SizedBox(height: 10),
+                        SizedBox(
+                          height: 50,
+                          child: OutlinedButton(
+                            style: OutlinedButton.styleFrom(
+                              foregroundColor: Colors.white,
+                              side: BorderSide(
+                                color: Colors.white.withValues(alpha: 0.35),
+                              ),
+                              backgroundColor: Colors.white.withValues(
+                                alpha: 0.06,
+                              ),
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(16),
+                              ),
+                              textStyle: const TextStyle(
+                                fontWeight: FontWeight.w800,
+                              ),
+                            ),
+                            onPressed: _updating ? null : _confirmCancelRide,
+                            child: const Text('Cancel Ride'),
+                          ),
                         ),
-                      ),
-                    ],
+                        const SizedBox(height: 10),
+                        Text(
+                          widget.versionText,
+                          textAlign: TextAlign.center,
+                          style: Theme.of(context).textTheme.labelSmall
+                              ?.copyWith(
+                                color: Colors.white.withValues(alpha: 0.7),
+                                fontWeight: FontWeight.w700,
+                              ),
+                        ),
+                      ],
+                    ),
                   ),
                 ),
               ),
             ),
-          ),
-        ],
+          ],
+        ),
       ),
     );
   }
@@ -313,7 +330,7 @@ class _ActiveRideScreenState extends State<ActiveRideScreen> {
 
     if (next == _statusCompleted) {
       await sessions.clear();
-      navigator.pop();
+      await _allowAndPop(navigator);
     }
   }
 
@@ -376,7 +393,7 @@ class _ActiveRideScreenState extends State<ActiveRideScreen> {
     }
 
     await sessions.clear();
-    navigator.pop();
+    await _allowAndPop(navigator);
   }
 
   Future<void> _pollRideStatus() async {
@@ -427,15 +444,24 @@ class _ActiveRideScreenState extends State<ActiveRideScreen> {
       messenger.showSnackBar(
         const SnackBar(content: Text('Ride was cancelled by the student.')),
       );
-      navigator.pop();
+      await _allowAndPop(navigator);
       return;
     }
 
     if (status == _statusWaiting) {
       // Request is no longer assigned to this driver (released back to pool).
       await sessions.clear();
-      navigator.pop();
+      await _allowAndPop(navigator);
     }
+  }
+
+  Future<void> _allowAndPop(NavigatorState navigator) async {
+    if (!_allowExit && mounted) {
+      setState(() => _allowExit = true);
+      await Future<void>.delayed(Duration.zero);
+    }
+    if (!mounted) return;
+    navigator.pop();
   }
 
   Future<void> _callPhone(String phone) async {

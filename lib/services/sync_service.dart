@@ -9,6 +9,7 @@ import '../models/ride_request.dart';
 import '../ui/user_facing_messages.dart';
 import 'connectivity_service.dart';
 import 'ride_service.dart';
+import 'student_ride_polling_policy.dart';
 
 class SyncService extends ChangeNotifier {
   SyncService({
@@ -23,6 +24,8 @@ class SyncService extends ChangeNotifier {
   final RideService _rideService;
   final _RideRequestsDb _db = _RideRequestsDb();
   final Map<String, RideRequest> _cache = {};
+  final Map<String, DateTime> _rideFreshAt = {};
+  final Map<String, _RideStatusObservation> _rideStatusObservedAt = {};
 
   bool _initialized = false;
   Future<void>? _activeSync;
@@ -35,6 +38,33 @@ class SyncService extends ChangeNotifier {
   int get pendingStatusUpdates => _pendingStatusUpdates;
   String? get lastSyncMessage => _lastSyncMessage;
   DateTime? get lastSyncMessageAt => _lastSyncMessageAt;
+  DateTime? lastRideRefreshAt(String requestId) => _rideFreshAt[requestId];
+
+  bool wasRideRefreshedRecently(
+    String requestId, {
+    Duration window = StudentRidePollingPolicy.freshnessWindow,
+  }) {
+    final last = lastRideRefreshAt(requestId);
+    if (last == null) return false;
+    return DateTime.now().difference(last) < window;
+  }
+
+  DateTime rideStatusObservedSince(String requestId, RideRequest request) {
+    final current = _rideStatusObservedAt[requestId];
+    if (current != null && current.status == request.status) {
+      return current.changedAt;
+    }
+
+    final fallback = StudentRidePollingPolicy.fallbackStatusChangedAt(
+      request,
+      DateTime.now(),
+    );
+    _rideStatusObservedAt[requestId] = _RideStatusObservation(
+      status: request.status,
+      changedAt: fallback,
+    );
+    return fallback;
+  }
 
   Future<void> init() async {
     if (_initialized) return;
@@ -49,6 +79,7 @@ class SyncService extends ChangeNotifier {
     final item = await _db.getById(requestId);
     if (item == null) return null;
     _cache[requestId] = item;
+    _rememberRideState(item);
     await _refreshPendingCounts();
     notifyListeners();
     return item;
@@ -122,6 +153,7 @@ class SyncService extends ChangeNotifier {
 
     await _db.upsert(next);
     _cache[rideId] = next;
+    _rememberRideState(next, previous: existing, markFresh: true);
     _clearSyncMessage(notify: false);
     await _refreshPendingCounts();
     notifyListeners();
@@ -165,6 +197,7 @@ class SyncService extends ChangeNotifier {
 
     await _db.upsert(request);
     _cache[request.id] = request;
+    _rememberRideState(request);
     await _refreshPendingCounts();
     notifyListeners();
 
@@ -185,6 +218,7 @@ class SyncService extends ChangeNotifier {
     final next = current.copyWith(status: status, statusSynced: false);
     await _db.upsert(next);
     _cache[requestId] = next;
+    _rememberRideState(next, previous: current);
     await _refreshPendingCounts();
     notifyListeners();
 
@@ -224,6 +258,7 @@ class SyncService extends ChangeNotifier {
         if (e.isFreeRideLimitReached) {
           await _db.deleteById(r.id);
           _cache.remove(r.id);
+          _forgetRideState(r.id);
           _setSyncMessage(e.message);
           hadFailure = true;
           changed = true;
@@ -232,6 +267,7 @@ class SyncService extends ChangeNotifier {
         if (e.isActiveRideExists) {
           await _db.deleteById(r.id);
           _cache.remove(r.id);
+          _forgetRideState(r.id);
           if (e.existingRide != null) {
             await upsertRemoteRide(e.existingRide!);
           }
@@ -251,6 +287,7 @@ class SyncService extends ChangeNotifier {
       final updated = r.copyWith(synced: true);
       await _db.upsert(updated);
       _cache[r.id] = updated;
+      _rememberRideState(updated, previous: r);
       changed = true;
     }
 
@@ -267,6 +304,7 @@ class SyncService extends ChangeNotifier {
       final updated = r.copyWith(statusSynced: true);
       await _db.upsert(updated);
       _cache[r.id] = updated;
+      _rememberRideState(updated, previous: r);
       changed = true;
     }
 
@@ -296,9 +334,13 @@ class SyncService extends ChangeNotifier {
     if (current == null) return null;
 
     final next = _mergeSnapshot(current, snapshot);
-    if (identical(next, current)) return current;
+    if (identical(next, current)) {
+      _rememberRideState(current, markFresh: true);
+      return current;
+    }
     await _db.upsert(next);
     _cache[requestId] = next;
+    _rememberRideState(next, previous: current, markFresh: true);
     await _refreshPendingCounts();
     notifyListeners();
     return next;
@@ -484,12 +526,51 @@ class SyncService extends ChangeNotifier {
     if (notify) notifyListeners();
   }
 
+  void _rememberRideState(
+    RideRequest request, {
+    RideRequest? previous,
+    bool markFresh = false,
+  }) {
+    final now = DateTime.now();
+    if (markFresh) {
+      _rideFreshAt[request.id] = now;
+    }
+
+    final current = _rideStatusObservedAt[request.id];
+    final changedAt = switch ((previous, current)) {
+      (final previous?, _) when previous.status != request.status => now,
+      (_, final current?) when current.status == request.status =>
+        current.changedAt,
+      _ => StudentRidePollingPolicy.fallbackStatusChangedAt(request, now),
+    };
+
+    _rideStatusObservedAt[request.id] = _RideStatusObservation(
+      status: request.status,
+      changedAt: changedAt,
+    );
+  }
+
+  void _forgetRideState(String requestId) {
+    _rideFreshAt.remove(requestId);
+    _rideStatusObservedAt.remove(requestId);
+  }
+
   @override
   void dispose() {
     _connectivity.removeListener(_onConnectivityChanged);
     unawaited(_db.close());
     super.dispose();
   }
+}
+
+class _RideStatusObservation {
+  const _RideStatusObservation({
+    required this.status,
+    required this.changedAt,
+  });
+
+  final String status;
+  final DateTime changedAt;
 }
 
 class _RideRequestsDb {

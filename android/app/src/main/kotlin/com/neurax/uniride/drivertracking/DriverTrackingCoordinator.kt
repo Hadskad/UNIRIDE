@@ -2,6 +2,7 @@ package com.neurax.uniride.drivertracking
 
 import android.Manifest
 import android.content.Context
+import android.location.Location
 import android.location.LocationManager
 import android.os.Build
 import android.os.Looper
@@ -44,6 +45,8 @@ internal class DriverTrackingCoordinator(
     private var keepAliveJob: Job? = null
     private var currentDriverId: String? = null
     private var currentMode: DriverTrackingMode = DriverTrackingMode.ONLINE_IDLE
+    private var movementAnchorSample: DriverTrackingLocationSample? = null
+    private var lastMovementAtMs: Long? = null
 
     suspend fun startTracking(
         driverId: String,
@@ -52,6 +55,8 @@ internal class DriverTrackingCoordinator(
     ): DriverTrackingSnapshot {
         currentDriverId = driverId
         currentMode = mode
+        movementAnchorSample = null
+        lastMovementAtMs = null
         locationPoster.updateAuthContext(authContext)
         val apiBaseUrl = locationPoster.currentAuthContext()["apiBaseUrl"]?.toString()?.trim()?.ifEmpty { null }
         ensureConnectivityMonitoring()
@@ -112,6 +117,8 @@ internal class DriverTrackingCoordinator(
         locationPoster.clearAuthContext()
         currentDriverId = null
         currentMode = DriverTrackingMode.ONLINE_IDLE
+        movementAnchorSample = null
+        lastMovementAtMs = null
         return updateSnapshot {
             it.copy(
                 driverOnline = false,
@@ -220,6 +227,8 @@ internal class DriverTrackingCoordinator(
         if (existingSampledAt != null && sample.sampledAtMs < existingSampledAt) {
             return
         }
+        val movementState = classifyMovement(sample)
+        val cadence = cadenceFor(currentMode, movementState)
 
         updateSnapshot {
             it.copy(
@@ -242,11 +251,16 @@ internal class DriverTrackingCoordinator(
                 buildMap {
                     put("mode", currentMode.wireValue)
                     put("sampledAtMs", sample.sampledAtMs.toString())
+                    put("movementState", movementState.wireValue)
+                    put("targetPostIntervalMs", cadence.postIntervalMs.toString())
                     sample.accuracyMeters?.let {
                         put("accuracyMeters", it.toString())
                     }
                 },
         )
+        if (!shouldPostPositionSample(sample, current, cadence)) {
+            return
+        }
         postSample(sample, allowRetry = true)
     }
 
@@ -501,16 +515,77 @@ internal class DriverTrackingCoordinator(
         return when (mode) {
             DriverTrackingMode.ONLINE_IDLE ->
                 TrackingProfile(
-                    intervalMillis = 12_000L,
+                    intervalMillis = 10_000L,
                     minDistanceMeters = 15f,
                 )
 
             DriverTrackingMode.ACTIVE_RIDE ->
                 TrackingProfile(
-                    intervalMillis = 6_000L,
+                    intervalMillis = 5_000L,
                     minDistanceMeters = 8f,
                 )
         }
+    }
+
+    private fun shouldPostPositionSample(
+        sample: DriverTrackingLocationSample,
+        snapshot: DriverTrackingSnapshot,
+        cadence: PostCadence,
+    ): Boolean {
+        if (!sample.available || sample.isKeepalive) return true
+        if (snapshot.lastPostAttemptAtMs == null) return true
+        return sample.sampledAtMs - snapshot.lastPostAttemptAtMs >= cadence.postIntervalMs
+    }
+
+    private fun classifyMovement(sample: DriverTrackingLocationSample): MovementState {
+        val anchor = movementAnchorSample
+        if (anchor == null) {
+            movementAnchorSample = sample
+            lastMovementAtMs = sample.sampledAtMs
+            return MovementState.MOVING
+        }
+
+        val distanceMeters = distanceMeters(anchor, sample)
+        if (distanceMeters >= MOVEMENT_DISTANCE_THRESHOLD_METERS) {
+            movementAnchorSample = sample
+            lastMovementAtMs = sample.sampledAtMs
+            return MovementState.MOVING
+        }
+
+        val stationaryDurationMs = sample.sampledAtMs - (lastMovementAtMs ?: sample.sampledAtMs)
+        return if (stationaryDurationMs >= STATIONARY_THRESHOLD_MS) {
+            MovementState.STATIONARY
+        } else {
+            MovementState.MOVING
+        }
+    }
+
+    private fun cadenceFor(
+        mode: DriverTrackingMode,
+        movementState: MovementState,
+    ): PostCadence {
+        return when (mode) {
+            DriverTrackingMode.ONLINE_IDLE ->
+                when (movementState) {
+                    MovementState.MOVING -> PostCadence(postIntervalMs = 10_000L)
+                    MovementState.STATIONARY -> PostCadence(postIntervalMs = 20_000L)
+                }
+
+            DriverTrackingMode.ACTIVE_RIDE ->
+                when (movementState) {
+                    MovementState.MOVING -> PostCadence(postIntervalMs = 5_000L)
+                    MovementState.STATIONARY -> PostCadence(postIntervalMs = 10_000L)
+                }
+        }
+    }
+
+    private fun distanceMeters(
+        left: DriverTrackingLocationSample,
+        right: DriverTrackingLocationSample,
+    ): Float {
+        val result = FloatArray(1)
+        Location.distanceBetween(left.lat, left.lng, right.lat, right.lng, result)
+        return result.firstOrNull() ?: 0f
     }
 
     private fun blockingStatus(): DriverTrackingStatus? {
@@ -637,6 +712,8 @@ internal class DriverTrackingCoordinator(
     private companion object {
         const val KEEP_ALIVE_CHECK_INTERVAL_MS = 15_000L
         const val KEEP_ALIVE_POST_AGE_MS = 30_000L
+        const val STATIONARY_THRESHOLD_MS = 60_000L
+        const val MOVEMENT_DISTANCE_THRESHOLD_METERS = 25f
     }
 
     private fun sampleKind(sample: DriverTrackingLocationSample): String {
@@ -651,4 +728,13 @@ internal class DriverTrackingCoordinator(
 private data class TrackingProfile(
     val intervalMillis: Long,
     val minDistanceMeters: Float,
+)
+
+private enum class MovementState(val wireValue: String) {
+    MOVING("moving"),
+    STATIONARY("stationary"),
+}
+
+private data class PostCadence(
+    val postIntervalMs: Long,
 )

@@ -1,0 +1,334 @@
+import 'dart:async';
+
+import 'package:flutter/widgets.dart';
+import 'package:latlong2/latlong.dart';
+
+import '../models/ride_offer.dart';
+import '../models/ride_session.dart';
+import '../state/app_controller.dart';
+import '../ui/user_facing_messages.dart';
+import 'driver_location_service.dart';
+import 'driver_offers_polling_policy.dart';
+import 'driver_request_service.dart';
+import 'ride_session_service.dart';
+
+class DriverOffersPollingService extends ChangeNotifier
+    with WidgetsBindingObserver {
+  DriverOffersPollingService({
+    required AppController controller,
+    required DriverLocationService driverLocationService,
+    required DriverRequestService driverRequestService,
+    required RideSessionService rideSessionService,
+  }) : _controller = controller,
+       _driverLocationService = driverLocationService,
+       _driverRequestService = driverRequestService,
+       _rideSessionService = rideSessionService {
+    WidgetsBinding.instance.addObserver(this);
+    _lastDriverAvailable = _controller.driverAvailable;
+    _lastOnline = _controller.isOnline;
+    _lastHasActiveRide = _hasActiveRide;
+
+    _controller.addListener(_handleControllerChanged);
+    _driverLocationService.addListener(_handleLocationChanged);
+    _rideSessionService.addListener(_handleRideSessionChanged);
+  }
+
+  final AppController _controller;
+  final DriverLocationService _driverLocationService;
+  final DriverRequestService _driverRequestService;
+  final RideSessionService _rideSessionService;
+  final Distance _distance = const Distance();
+
+  Timer? _pollTimer;
+  List<RideOffer> _offers = const [];
+  bool _loading = false;
+  String? _error;
+  bool _homeVisible = false;
+  bool _sheetVisible = false;
+  bool _refreshInFlight = false;
+  bool _refreshQueued = false;
+  bool _queuedResetBackoff = false;
+  int _emptyResponseStreak = 0;
+  double? _lastFetchLat;
+  double? _lastFetchLng;
+  bool _lastDriverAvailable = true;
+  bool _lastOnline = true;
+  bool _lastHasActiveRide = false;
+
+  List<RideOffer> get offers => _offers;
+  bool get loading => _loading;
+  String? get error => _error;
+  int get emptyResponseStreak => _emptyResponseStreak;
+  bool get sheetVisible => _sheetVisible;
+
+  void attachHomeView() {
+    if (_homeVisible) return;
+    _homeVisible = true;
+    _triggerImmediateRefresh(resetBackoff: true, showLoading: !_hasData);
+  }
+
+  void detachHomeView() {
+    if (!_homeVisible) return;
+    _homeVisible = false;
+    _reconcilePolling();
+  }
+
+  void attachSheetView() {
+    if (_sheetVisible) return;
+    _sheetVisible = true;
+    _triggerImmediateRefresh(resetBackoff: true, showLoading: !_hasData);
+  }
+
+  void detachSheetView() {
+    if (!_sheetVisible) return;
+    _sheetVisible = false;
+    _reconcilePolling();
+  }
+
+  Future<void> refreshNow({bool resetBackoff = true}) async {
+    _triggerImmediateRefresh(resetBackoff: resetBackoff, showLoading: true);
+    if (_refreshInFlight || _refreshQueued) {
+      return;
+    }
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (_isLifecycleActive(state)) {
+      _triggerImmediateRefresh(resetBackoff: true, showLoading: !_hasData);
+      return;
+    }
+
+    _cancelScheduledPoll();
+  }
+
+  void _handleControllerChanged() {
+    final becameAvailable =
+        !_lastDriverAvailable && _controller.driverAvailable;
+    final cameOnline = !_lastOnline && _controller.isOnline;
+    _lastDriverAvailable = _controller.driverAvailable;
+    _lastOnline = _controller.isOnline;
+
+    if (becameAvailable || cameOnline) {
+      _triggerImmediateRefresh(resetBackoff: true, showLoading: !_hasData);
+      return;
+    }
+
+    _reconcilePolling();
+  }
+
+  void _handleRideSessionChanged() {
+    final hasActiveRide = _hasActiveRide;
+    final endedActiveRide = _lastHasActiveRide && !hasActiveRide;
+    _lastHasActiveRide = hasActiveRide;
+
+    if (endedActiveRide) {
+      _triggerImmediateRefresh(resetBackoff: true, showLoading: !_hasData);
+      return;
+    }
+
+    _reconcilePolling();
+  }
+
+  void _handleLocationChanged() {
+    if (!_isLifecycleActive()) {
+      _cancelScheduledPoll();
+      return;
+    }
+
+    final location = _driverLocationService.location;
+    if (!_shouldPoll) {
+      _reconcilePolling();
+      return;
+    }
+    if (location == null) {
+      _reconcilePolling();
+      return;
+    }
+
+    final lastFetchLat = _lastFetchLat;
+    final lastFetchLng = _lastFetchLng;
+    if (lastFetchLat == null || lastFetchLng == null) {
+      _triggerImmediateRefresh(resetBackoff: true, showLoading: !_hasData);
+      return;
+    }
+
+    final movedMeters = _distance.as(
+      LengthUnit.Meter,
+      LatLng(lastFetchLat, lastFetchLng),
+      LatLng(location.lat, location.lng),
+    );
+    if (movedMeters < DriverOffersPollingPolicy.movementRefreshMeters) {
+      return;
+    }
+
+    _triggerImmediateRefresh(resetBackoff: true, showLoading: false);
+  }
+
+  void _reconcilePolling() {
+    if (!_isLifecycleActive()) {
+      _cancelScheduledPoll();
+      return;
+    }
+
+    if (!_hasVisibleConsumer) {
+      _cancelScheduledPoll();
+      return;
+    }
+
+    if (!_shouldPoll) {
+      _cancelScheduledPoll();
+      _clearOffersState();
+      return;
+    }
+
+    if (_refreshInFlight) return;
+    if (_pollTimer != null) return;
+    _scheduleNextPoll();
+  }
+
+  void _triggerImmediateRefresh({
+    required bool resetBackoff,
+    required bool showLoading,
+  }) {
+    if (!_shouldPoll) {
+      _cancelScheduledPoll();
+      _clearOffersState();
+      return;
+    }
+
+    if (resetBackoff) {
+      _emptyResponseStreak = 0;
+    }
+
+    _cancelScheduledPoll();
+    if (_refreshInFlight) {
+      _refreshQueued = true;
+      _queuedResetBackoff = _queuedResetBackoff || resetBackoff;
+      return;
+    }
+    unawaited(_fetchOffers(showLoading: showLoading));
+  }
+
+  Future<void> _fetchOffers({required bool showLoading}) async {
+    if (!_shouldPoll) {
+      _clearOffersState();
+      return;
+    }
+
+    final location = _driverLocationService.location;
+    if (location == null) {
+      _clearOffersState();
+      return;
+    }
+
+    _refreshInFlight = true;
+    _lastFetchLat = location.lat;
+    _lastFetchLng = location.lng;
+    if (showLoading && !_loading) {
+      _loading = true;
+      notifyListeners();
+    }
+
+    try {
+      final nextOffers = await _driverRequestService.fetchAvailableRides(
+        lat: location.lat,
+        lng: location.lng,
+      );
+      _offers = nextOffers;
+      _error = null;
+      _loading = false;
+      _emptyResponseStreak = nextOffers.isEmpty ? _emptyResponseStreak + 1 : 0;
+      notifyListeners();
+    } catch (e) {
+      _offers = const [];
+      _error = UserFacingMessages.forNetworkException(e);
+      _loading = false;
+      notifyListeners();
+    } finally {
+      _refreshInFlight = false;
+    }
+
+    if (_refreshQueued) {
+      final resetBackoff = _queuedResetBackoff;
+      _refreshQueued = false;
+      _queuedResetBackoff = false;
+      if (resetBackoff) {
+        _emptyResponseStreak = 0;
+      }
+      if (_shouldPoll) {
+        unawaited(_fetchOffers(showLoading: false));
+        return;
+      }
+    }
+
+    _scheduleNextPoll();
+  }
+
+  void _scheduleNextPoll() {
+    _cancelScheduledPoll();
+    if (!_shouldPoll) return;
+
+    final delay = DriverOffersPollingPolicy.nextDelayForEmptyStreak(
+      _emptyResponseStreak,
+    );
+    _pollTimer = Timer(delay, () {
+      _pollTimer = null;
+      if (!_shouldPoll) {
+        _clearOffersState();
+        return;
+      }
+      unawaited(_fetchOffers(showLoading: false));
+    });
+  }
+
+  void _cancelScheduledPoll() {
+    _pollTimer?.cancel();
+    _pollTimer = null;
+  }
+
+  void _clearOffersState() {
+    final changed = _offers.isNotEmpty || _loading || _error != null;
+    _offers = const [];
+    _loading = false;
+    _error = null;
+    if (changed) {
+      notifyListeners();
+    }
+  }
+
+  bool get _hasActiveRide {
+    final current = _rideSessionService.current;
+    return current?.role == RideSessionRole.rider &&
+        current?.phase == RideSessionPhase.active;
+  }
+
+  bool get _hasData => _offers.isNotEmpty || _error != null;
+
+  bool get _hasVisibleConsumer => _sheetVisible || _homeVisible;
+
+  bool get _shouldPoll {
+    return _hasVisibleConsumer &&
+        _isLifecycleActive() &&
+        _controller.driverAvailable &&
+        _controller.isOnline &&
+        !_hasActiveRide &&
+        _driverRequestService.isConfigured &&
+        _driverLocationService.location != null;
+  }
+
+  bool _isLifecycleActive([AppLifecycleState? state]) {
+    final current = state ?? WidgetsBinding.instance.lifecycleState;
+    return current == null || current == AppLifecycleState.resumed;
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _cancelScheduledPoll();
+    _controller.removeListener(_handleControllerChanged);
+    _driverLocationService.removeListener(_handleLocationChanged);
+    _rideSessionService.removeListener(_handleRideSessionChanged);
+    super.dispose();
+  }
+}

@@ -6,6 +6,7 @@ import 'package:provider/provider.dart';
 
 import '../models/ride_offer.dart';
 import '../services/driver_location_service.dart';
+import '../services/driver_offers_polling_service.dart';
 import '../services/driver_request_service.dart';
 import '../services/ride_action_service.dart';
 import '../services/ride_session_service.dart';
@@ -25,89 +26,24 @@ class DriverRequestsList extends StatefulWidget {
 class _DriverRequestsListState extends State<DriverRequestsList> {
   final _distance = const Distance();
 
-  Timer? _timer;
-  bool _loading = true;
-  String? _error;
-  List<RideOffer> _offers = const [];
+  DriverOffersPollingService? _offersPolling;
   String? _acceptingRideId;
 
   @override
   void initState() {
     super.initState();
-    _timer = Timer.periodic(const Duration(seconds: 8), (_) => _refresh());
-    WidgetsBinding.instance.addPostFrameCallback((_) => _refresh());
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      final offersPolling = context.read<DriverOffersPollingService>();
+      _offersPolling = offersPolling;
+      offersPolling.attachSheetView();
+    });
   }
 
   @override
   void dispose() {
-    _timer?.cancel();
-    _timer = null;
+    _offersPolling?.detachSheetView();
     super.dispose();
-  }
-
-  Future<void> _refresh() async {
-    final app = context.read<AppController>();
-    final online = app.isOnline;
-    final available = app.driverAvailable;
-    if (!online) {
-      if (!mounted) return;
-      setState(() {
-        _loading = false;
-        _error = UserFacingMessages.noInternet;
-        _offers = const [];
-      });
-      return;
-    }
-
-    if (!available) {
-      if (!mounted) return;
-      setState(() {
-        _loading = false;
-        _error = 'You are set to OFFLINE. Turn ONLINE to view nearby requests.';
-        _offers = const [];
-      });
-      return;
-    }
-
-    final locationService = context.read<DriverLocationService>();
-    final location = locationService.location;
-    if (location == null) {
-      if (mounted) {
-        final msg = locationService.driverSummary.detail;
-        setState(() {
-          _loading = false;
-          _error = msg;
-          _offers = const [];
-        });
-      }
-      return;
-    }
-
-    setState(() {
-      _loading = true;
-      _error = null;
-    });
-
-    try {
-      final service = context.read<DriverRequestService>();
-      final offers = await service.fetchAvailableRides(
-        lat: location.lat,
-        lng: location.lng,
-      );
-      if (!mounted) return;
-      setState(() {
-        _offers = offers;
-        _loading = false;
-        _error = null;
-      });
-    } catch (e) {
-      if (!mounted) return;
-      setState(() {
-        _offers = const [];
-        _loading = false;
-        _error = UserFacingMessages.forNetworkException(e);
-      });
-    }
   }
 
   @override
@@ -115,9 +51,10 @@ class _DriverRequestsListState extends State<DriverRequestsList> {
     final controller = context.watch<AppController>();
     final driverId = controller.profile?.id;
     final locationService = context.watch<DriverLocationService>();
+    final offersPolling = context.watch<DriverOffersPollingService>();
     final driverLoc = locationService.location;
     final trackingSummary = locationService.driverSummary;
-    final requestService = context.watch<DriverRequestService>();
+    final offers = offersPolling.offers;
 
     final header = Padding(
       padding: const EdgeInsets.fromLTRB(12, 12, 12, 6),
@@ -130,9 +67,9 @@ class _DriverRequestsListState extends State<DriverRequestsList> {
             ),
           ),
           TextButton.icon(
-            onPressed: (_loading || !controller.driverAvailable)
+            onPressed: (offersPolling.loading || !controller.driverAvailable)
                 ? null
-                : _refresh,
+                : () => unawaited(offersPolling.refreshNow()),
             icon: const Icon(Icons.refresh),
             label: const Text('Refresh'),
           ),
@@ -160,7 +97,7 @@ class _DriverRequestsListState extends State<DriverRequestsList> {
       );
     }
 
-    if (!requestService.isConfigured) {
+    if (!context.read<DriverRequestService>().isConfigured) {
       return Column(
         children: [
           header,
@@ -209,7 +146,23 @@ class _DriverRequestsListState extends State<DriverRequestsList> {
       );
     }
 
-    if (_loading) {
+    if (driverLoc == null) {
+      return Column(
+        children: [
+          header,
+          trackingPanel,
+          Expanded(
+            child: StatePanel(
+              icon: Icons.location_off,
+              title: 'Waiting for live location',
+              message: trackingSummary.detail,
+            ),
+          ),
+        ],
+      );
+    }
+
+    if (offersPolling.loading) {
       return Column(
         children: [
           header,
@@ -224,8 +177,8 @@ class _DriverRequestsListState extends State<DriverRequestsList> {
       );
     }
 
-    if (_error != null) {
-      final error = _error!;
+    if (offersPolling.error != null) {
+      final error = offersPolling.error!;
       return Column(
         children: [
           header,
@@ -236,7 +189,7 @@ class _DriverRequestsListState extends State<DriverRequestsList> {
               title: 'Could not load requests',
               message: error,
               action: TextButton.icon(
-                onPressed: _refresh,
+                onPressed: () => unawaited(offersPolling.refreshNow()),
                 icon: const Icon(Icons.refresh),
                 label: const Text('Retry'),
               ),
@@ -246,7 +199,7 @@ class _DriverRequestsListState extends State<DriverRequestsList> {
       );
     }
 
-    if (_offers.isEmpty) {
+    if (offers.isEmpty) {
       return Column(
         children: [
           header,
@@ -268,10 +221,10 @@ class _DriverRequestsListState extends State<DriverRequestsList> {
         trackingPanel,
         Expanded(
           child: ListView.separated(
-            itemCount: _offers.length,
+            itemCount: offers.length,
             separatorBuilder: (_, __) => const Divider(height: 1),
             itemBuilder: (context, index) {
-              final offer = _offers[index];
+              final offer = offers[index];
               final driverToPickupMeters = driverLoc == null
                   ? null
                   : _distance.as(
@@ -356,9 +309,6 @@ class _DriverRequestsListState extends State<DriverRequestsList> {
       return;
     }
 
-    _timer?.cancel();
-    _timer = null;
-
     await sessions.saveRiderActive(
       offer: offer,
       studentName: result.studentName,
@@ -386,10 +336,6 @@ class _DriverRequestsListState extends State<DriverRequestsList> {
         ),
       ),
     );
-
-    if (!mounted) return;
-    _timer = Timer.periodic(const Duration(seconds: 8), (_) => _refresh());
-    await _refresh();
   }
 
   static bool _validCoord(double lat, double lng) {

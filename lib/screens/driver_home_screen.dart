@@ -8,8 +8,9 @@ import '../app/uniride_theme.dart';
 import '../map/offline_map_view.dart';
 import '../models/ride_offer.dart';
 import '../services/android_driver_tracking_snapshot_service.dart';
-import '../services/driver_request_service.dart';
 import '../services/driver_location_service.dart';
+import '../services/driver_offers_polling_service.dart';
+import '../services/driver_request_service.dart';
 import '../services/pickup_service.dart';
 import '../state/app_controller.dart';
 import '../ui/user_facing_messages.dart';
@@ -42,30 +43,22 @@ class DriverHomeScreen extends StatefulWidget {
 }
 
 class _DriverHomeScreenState extends State<DriverHomeScreen> {
-  late final AppController _controller;
-
-  bool _loadingOffers = true;
-  String? _offersError;
-  List<RideOffer> _offers = const [];
-  Timer? _offersTimer;
+  DriverOffersPollingService? _offersPolling;
 
   @override
   void initState() {
     super.initState();
-    _controller = context.read<AppController>()
-      ..addListener(_onControllerChanged);
-    WidgetsBinding.instance.addPostFrameCallback((_) async {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
-      _applyAvailability(_controller.driverAvailable);
-      await _refreshOffers();
+      final offersPolling = context.read<DriverOffersPollingService>();
+      _offersPolling = offersPolling;
+      offersPolling.attachHomeView();
     });
   }
 
   @override
   void dispose() {
-    _controller.removeListener(_onControllerChanged);
-    _offersTimer?.cancel();
-    _offersTimer = null;
+    _offersPolling?.detachHomeView();
     super.dispose();
   }
 
@@ -75,12 +68,14 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
     final networkOnline = controller.isOnline;
     final available = controller.driverAvailable;
     final locationService = context.watch<DriverLocationService>();
+    final offersPolling = context.watch<DriverOffersPollingService>();
+    final requestService = context.watch<DriverRequestService>();
     final nativeTrackingSnapshotService = context
         .watch<AndroidDriverTrackingSnapshotService>();
     final pickupService = context.watch<PickupService>();
 
-    final requestCount = _offers.length;
-    final nearbyText = _nearbySummary(_offers);
+    final requestCount = offersPolling.offers.length;
+    final nearbyText = _nearbySummary(offersPolling.offers);
     final location = locationService.location;
     final trackingSummary = locationService.driverSummary;
     final nativeTrackingPreview = nativeTrackingSnapshotService.previewText;
@@ -126,12 +121,12 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
                 ),
               ),
             ),
-            if (available && (_loadingOffers || requestCount > 0))
+            if (available && (offersPolling.loading || requestCount > 0))
               Positioned(
                 top: 86,
                 right: 14,
                 child: _RequestsBadge(
-                  loading: _loadingOffers,
+                  loading: offersPolling.loading,
                   count: requestCount,
                 ),
               ),
@@ -145,12 +140,19 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
                 nativeDiagnosticsPreview: nativeDiagnosticsPreview,
                 nearbyText: nearbyText,
                 errorText: _composeError(
-                  offersError: _offersError,
+                  offersError: offersPolling.error,
                   networkOnline: networkOnline,
                   available: available,
+                  requestsConfigured: requestService.isConfigured,
+                  locationMessage: location == null
+                      ? trackingSummary.detail
+                      : null,
                 ),
                 onViewRequests: () => _openRequestsSheet(context),
-                canViewRequests: (location != null) && available,
+                canViewRequests:
+                    requestService.isConfigured &&
+                    (location != null) &&
+                    available,
               ),
             ),
           ],
@@ -161,79 +163,6 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
 
   Future<void> _openRequestsSheet(BuildContext context) async {
     await showDriverRequestsBottomSheet(context);
-  }
-
-  Future<void> _refreshOffers() async {
-    final available = context.read<AppController>().driverAvailable;
-    if (!available) {
-      if (!mounted) return;
-      setState(() {
-        _loadingOffers = false;
-        _offersError = null;
-        _offers = const [];
-      });
-      return;
-    }
-
-    if (!context.read<AppController>().isOnline) {
-      if (!mounted) return;
-      setState(() {
-        _loadingOffers = false;
-        _offersError = UserFacingMessages.noInternet;
-        _offers = const [];
-      });
-      return;
-    }
-
-    final requestService = context.read<DriverRequestService>();
-    if (!requestService.isConfigured) {
-      if (!mounted) return;
-      setState(() {
-        _loadingOffers = false;
-        _offersError = 'Requests are not configured on this build.';
-        _offers = const [];
-      });
-      return;
-    }
-
-    final locationService = context.read<DriverLocationService>();
-    final location = locationService.location;
-    if (location == null) {
-      if (!mounted) return;
-      setState(() {
-        _loadingOffers = false;
-        _offersError = locationService.driverSummary.detail;
-        _offers = const [];
-      });
-      return;
-    }
-
-    setState(() {
-      _loadingOffers = true;
-      _offersError = null;
-    });
-
-    try {
-      final offers = await requestService.fetchAvailableRides(
-        lat: location.lat,
-        lng: location.lng,
-      );
-      if (!mounted) return;
-      if (!context.read<AppController>().driverAvailable) return;
-      setState(() {
-        _offers = offers;
-        _loadingOffers = false;
-        _offersError = null;
-      });
-    } catch (e) {
-      if (!mounted) return;
-      if (!context.read<AppController>().driverAvailable) return;
-      setState(() {
-        _offers = const [];
-        _loadingOffers = false;
-        _offersError = UserFacingMessages.forNetworkException(e);
-      });
-    }
   }
 
   String _nearbySummary(List<RideOffer> offers) {
@@ -252,30 +181,6 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
     return names.isEmpty ? 'Nearby: none' : 'Nearby: ${names.join(', ')}';
   }
 
-  void _onControllerChanged() {
-    _applyAvailability(_controller.driverAvailable);
-  }
-
-  void _applyAvailability(bool available) {
-    if (!available) {
-      _offersTimer?.cancel();
-      _offersTimer = null;
-      if (!mounted) return;
-      setState(() {
-        _loadingOffers = false;
-        _offersError = null;
-        _offers = const [];
-      });
-      return;
-    }
-
-    _offersTimer ??= Timer.periodic(
-      const Duration(seconds: 8),
-      (_) => _refreshOffers(),
-    );
-    unawaited(_refreshOffers());
-  }
-
   Future<void> _handleAvailabilityToggle(bool next) async {
     if (next) {
       final locationService = context.read<DriverLocationService>();
@@ -286,7 +191,7 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
           : await _confirmBackgroundLocationRationale();
       if (!approved) return;
     }
-    await _controller.setDriverAvailable(next);
+    await context.read<AppController>().setDriverAvailable(next);
   }
 
   Future<bool> _confirmBackgroundLocationRationale() async {
@@ -316,10 +221,20 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
     required String? offersError,
     required bool networkOnline,
     required bool available,
+    required bool requestsConfigured,
+    required String? locationMessage,
   }) {
     final primary = offersError;
     if (primary != null && primary.trim().isNotEmpty) return primary;
+    if (!requestsConfigured) {
+      return 'Requests are not configured on this build.';
+    }
     if (available && !networkOnline) return UserFacingMessages.noInternet;
+    if (available &&
+        locationMessage != null &&
+        locationMessage.trim().isNotEmpty) {
+      return locationMessage;
+    }
     return null;
   }
 }

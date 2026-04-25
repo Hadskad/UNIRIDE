@@ -8,6 +8,7 @@ import '../features/paywall/paywall_placeholder_screen.dart';
 import '../models/ride_request.dart';
 import '../services/ride_entitlement_service.dart';
 import '../services/ride_service.dart';
+import '../services/student_ride_polling_policy.dart';
 import '../services/ride_session_service.dart';
 import '../services/sync_service.dart';
 import '../state/app_controller.dart';
@@ -22,35 +23,45 @@ class WaitingForDriverScreen extends StatefulWidget {
   State<WaitingForDriverScreen> createState() => _WaitingForDriverScreenState();
 }
 
-class _WaitingForDriverScreenState extends State<WaitingForDriverScreen> {
-  Timer? _timer;
+class _WaitingForDriverScreenState extends State<WaitingForDriverScreen>
+    with WidgetsBindingObserver {
+  Timer? _pollTimer;
   bool _pushedMatched = false;
   bool _handledCompletion = false;
   bool _clearedCancelledSession = false;
   bool _resolvingMissingRequest = false;
+  bool _refreshInFlight = false;
   DateTime? _lastCheckedAt;
   DateTime? _lastMissingResolveAt;
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     final sync = context.read<SyncService>();
     unawaited(sync.load(widget.requestId));
     unawaited(sync.syncPending());
 
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      unawaited(_refreshNow());
-    });
-
-    _timer = Timer.periodic(const Duration(seconds: 10), (_) async {
-      await _refreshNow();
+      _restartPolling(immediate: true);
     });
   }
 
   @override
   void dispose() {
-    _timer?.cancel();
+    WidgetsBinding.instance.removeObserver(this);
+    _cancelScheduledPoll();
     super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (_isLifecycleActive(state)) {
+      _restartPolling(immediate: true);
+      return;
+    }
+
+    _cancelScheduledPoll();
   }
 
   @override
@@ -58,6 +69,11 @@ class _WaitingForDriverScreenState extends State<WaitingForDriverScreen> {
     final sync = context.watch<SyncService>();
     final request = sync.cached(widget.requestId);
     final isOnline = context.select((AppController c) => c.isOnline);
+
+    if (request != null &&
+        StudentRidePollingPolicy.isTerminalStatus(request.status)) {
+      _cancelScheduledPoll();
+    }
 
     if (request == null) {
       _scheduleMissingRequestRecovery();
@@ -235,14 +251,77 @@ class _WaitingForDriverScreenState extends State<WaitingForDriverScreen> {
   }
 
   Future<void> _refreshNow() async {
+    if (_refreshInFlight) return;
+    _refreshInFlight = true;
     final sync = context.read<SyncService>();
-    await sync.syncPending();
-    final request =
-        sync.cached(widget.requestId) ?? await sync.load(widget.requestId);
-    if (request == null || !request.synced) return;
-    await sync.pollStatus(widget.requestId);
-    if (!mounted) return;
-    setState(() => _lastCheckedAt = DateTime.now());
+    try {
+      await sync.syncPending();
+      final request =
+          sync.cached(widget.requestId) ?? await sync.load(widget.requestId);
+      if (request == null || !request.synced) return;
+      await sync.pollStatus(widget.requestId);
+      if (!mounted) return;
+      setState(() => _lastCheckedAt = DateTime.now());
+    } finally {
+      _refreshInFlight = false;
+      if (mounted) {
+        _scheduleNextPoll();
+      }
+    }
+  }
+
+  Future<void> _runScheduledPoll() async {
+    _pollTimer = null;
+    if (!mounted || !_isLifecycleActive()) return;
+    final sync = context.read<SyncService>();
+    if (sync.wasRideRefreshedRecently(widget.requestId)) {
+      _scheduleNextPoll();
+      return;
+    }
+    await _refreshNow();
+  }
+
+  void _restartPolling({required bool immediate}) {
+    _cancelScheduledPoll();
+    if (!_isLifecycleActive()) return;
+    if (immediate) {
+      unawaited(_refreshNow());
+      return;
+    }
+    _scheduleNextPoll();
+  }
+
+  void _scheduleNextPoll() {
+    _cancelScheduledPoll();
+    if (!mounted || !_isLifecycleActive()) return;
+
+    final sync = context.read<SyncService>();
+    final request = sync.cached(widget.requestId);
+    if (request != null &&
+        StudentRidePollingPolicy.isTerminalStatus(request.status)) {
+      return;
+    }
+
+    final delay = StudentRidePollingPolicy.nextDelay(
+      request: request,
+      now: DateTime.now(),
+      unchangedSince: request == null
+          ? null
+          : sync.rideStatusObservedSince(widget.requestId, request),
+    );
+    _pollTimer = Timer(delay, () {
+      unawaited(_runScheduledPoll());
+    });
+  }
+
+  void _cancelScheduledPoll() {
+    _pollTimer?.cancel();
+    _pollTimer = null;
+  }
+
+  bool _isLifecycleActive([AppLifecycleState? state]) {
+    final current = state ?? WidgetsBinding.instance.lifecycleState;
+    return current == null || current == AppLifecycleState.resumed;
   }
 
   void _scheduleMissingRequestRecovery() {
@@ -397,8 +476,8 @@ class _WaitingForDriverScreenState extends State<WaitingForDriverScreen> {
             maxStep != null;
 
         final subtitle = hasSearchSummary
-            ? 'Your request is live. We are notifying available drivers near $pickupName and checking for updates every 10 seconds.'
-            : 'Your request is live on the server. We are checking for updates every 10 seconds.';
+            ? 'Your request is live. We are notifying available drivers near $pickupName and checking regularly for updates.'
+            : 'Your request is live on the server. We are checking regularly for updates.';
         final statusLine = notifiedCount != null && notifiedCount > 0
             ? '$notifiedCount driver${notifiedCount == 1 ? '' : 's'} notified so far.'
             : 'Looking for an available driver.';
@@ -843,7 +922,7 @@ class _SearchActivityCard extends StatelessWidget {
           ),
           const SizedBox(height: 12),
           Text(
-            'This screen refreshes every 10 seconds while you are online.',
+            'This screen checks often when your ride is new and slows down if nothing changes.',
             style: Theme.of(context).textTheme.bodySmall?.copyWith(
               color: Colors.white.withValues(alpha: 0.76),
               fontWeight: FontWeight.w700,

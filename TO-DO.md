@@ -1,16 +1,4 @@
-Add a Persistent Disk (SQLite durability)
-In the service → Disks → Add Disk
 
-Mount Path: /var/data
-Size: choose based on expected usage (start small if needed)
-Then add an environment variable:
-
-Key: UNIRIDE_DB_PATH
-Value: /var/data/uniride.db
-This makes SQLite persist across deploys/restarts (your code already reads UNIRIDE_DB_PATH in server/db.js).
-
-
-To add a persistent disk in Render, navigate to your service in the Render Dashboard, go to the Disks tab, and click Add Disk. Specify a unique absolute mount path (e.g., /var/data) and choose a size (minimum 1 GB). This enables file persistence across deploys and restarts, as the default filesystem is ephemeral.
 
 
 flutter run --release --dart-define=UNIRIDE_API_BASE_URL=https://uniride-backend-uoad.onrender.com
@@ -79,8 +67,88 @@ where id = 'park';
 
 
 
-Navigate to WaitingForDriverScreen immediately after the local SyncService.createRideRequest(...) write, then let sync happen in the background.
-Move initial driver notification fan-out off the critical request-response path on the server.
-Parallelize driver notification sends instead of awaiting them sequentially.
-Make the waiting-screen loading state explicit: gold spinner, loading text, maybe request ID.
-Treat “network available” separately from “backend reachable”.
+
+
+3. Driver Offers Polling
+For:
+
+driver_home_screen.dart (line 274)
+driver_requests_list.dart (line 36)
+backend hot path driverController.js (line 78)
+backend matching loop matchingService.js (line 73)
+Rules:
+
+Only one offers poller may run per driver session.
+If the requests sheet is open, suspend home-screen offer polling.
+If the driver has an active ride, stop offers polling completely.
+On becoming available or opening the requests UI: immediate refresh.
+If the last response had at least one offer: poll every 8s.
+After 3 consecutive empty responses: poll every 15s.
+After 10 consecutive empty responses: poll every 30s.
+If driver location changes by >= 150m since the last offers fetch: trigger an immediate refresh and reset to the fast interval.
+If app is backgrounded/inactive: pause polling.
+On resume: immediate refresh.
+This is the highest-value change because /available-rides is your most expensive polling endpoint.
+
+4. Driver Location Posting
+For:
+
+driver_location_service.dart (line 72)
+Rules:
+
+If driver is available and has no active ride:
+moving: post every 10s
+stationary for >= 60s: post every 20s
+If driver has an active ride:
+moving: post every 5s
+stationary for >= 60s: post every 10s
+“Moving” means location changed by >= 25m since the last successful post.
+If driver toggles offline/unavailable:
+send one immediate available=false
+stop periodic posting after that
+If app resumes and driver is available: do one immediate location post.
+This cuts idle location traffic significantly without hurting active-ride responsiveness.
+
+5. Student Web Ride Polling
+For:
+
+ride-status-overview.tsx (line 26)
+Rules:
+
+On page open: immediate refresh.
+While page is visible:
+unchanged for < 2 min: poll every 15s
+unchanged for > 2 min: poll every 30s
+If ride becomes terminal: stop polling.
+If browser tab is hidden: pause polling.
+On tab visible again: immediate refresh.
+Web can be slower than mobile because it is not your primary real-time experience.
+
+6. Admin Dashboard
+Optional, but I’d change it too.
+
+For:
+
+admin-dashboard.tsx (line 10)
+Rules:
+
+If tab visible: poll every 15s
+If tab hidden: pause
+Manual refresh remains available
+Current 5s is unnecessarily aggressive for admin.
+
+Expected Effect
+
+These rules should cut idle polling a lot:
+
+student status polling: roughly 33-66% fewer requests during long waits
+driver offer polling: much larger reduction when offers are usually empty
+driver location posts: roughly 40-60% reduction for idle available drivers
+Recommended First Implementation Order
+
+Driver offers polling
+Driver location posting
+Student mobile adaptive ride polling
+Web ride polling
+Admin dashboard polling
+If you want, I can now convert these exact rules into an implementation plan by file, or start coding the driver offers + driver location changes first.
