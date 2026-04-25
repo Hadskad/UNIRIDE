@@ -18,7 +18,10 @@ export class ApiError extends Error {
 type ApiRequestInit = {
   method?: "GET" | "POST";
   body?: unknown;
+  timeoutMs?: number;
 };
+
+const DEFAULT_API_TIMEOUT_MS = 10_000;
 
 export async function apiRequest<TResponse>(
   path: string,
@@ -32,32 +35,50 @@ export async function apiRequest<TResponse>(
 
   const token = await user.getIdToken();
   const url = `${getPublicEnv().apiBaseUrl}${path.startsWith("/") ? path : `/${path}`}`;
+  const controller = new AbortController();
+  const timeoutMs =
+    typeof init.timeoutMs === "number" && Number.isFinite(init.timeoutMs) && init.timeoutMs > 0
+      ? Math.trunc(init.timeoutMs)
+      : DEFAULT_API_TIMEOUT_MS;
+  const timeoutId = window.setTimeout(() => {
+    controller.abort(new DOMException("Request timed out.", "AbortError"));
+  }, timeoutMs);
 
-  const response = await fetch(url, {
-    method: init.method ?? "GET",
-    headers: {
-      Authorization: `Bearer ${token}`,
-      ...(init.body == null ? {} : { "Content-Type": "application/json" }),
-    },
-    body: init.body == null ? undefined : JSON.stringify(init.body),
-    cache: "no-store",
-  });
+  try {
+    const response = await fetch(url, {
+      method: init.method ?? "GET",
+      headers: {
+        Authorization: `Bearer ${token}`,
+        ...(init.body == null ? {} : { "Content-Type": "application/json" }),
+      },
+      body: init.body == null ? undefined : JSON.stringify(init.body),
+      cache: "no-store",
+      signal: controller.signal,
+    });
 
-  const text = await response.text();
-  const payload = text.length > 0 ? tryParseJson(text) : null;
+    const text = await response.text();
+    const payload = text.length > 0 ? tryParseJson(text) : null;
 
-  if (!response.ok) {
-    const message =
-      (payload && typeof payload.error === "string" && payload.error) ||
-      `Backend request failed with status ${response.status}.`;
-    throw new ApiError(message, response.status, payload);
+    if (!response.ok) {
+      const message =
+        (payload && typeof payload.error === "string" && payload.error) ||
+        `Backend request failed with status ${response.status}.`;
+      throw new ApiError(message, response.status, payload);
+    }
+
+    if (!text.length) {
+      return null as TResponse;
+    }
+
+    return (payload as TResponse) ?? (text as TResponse);
+  } catch (error) {
+    if (error instanceof DOMException && error.name === "AbortError") {
+      throw new ApiError("Backend request timed out.", 408, null);
+    }
+    throw error;
+  } finally {
+    window.clearTimeout(timeoutId);
   }
-
-  if (!text.length) {
-    return null as TResponse;
-  }
-
-  return (payload as TResponse) ?? (text as TResponse);
 }
 
 function tryParseJson(value: string): JsonRecord | null {

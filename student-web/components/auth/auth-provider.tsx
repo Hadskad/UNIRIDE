@@ -40,10 +40,28 @@ type AuthContextValue = {
 
 const AuthContext = createContext<AuthContextValue | null>(null);
 
+function logAuthEvent(event: string, data?: Record<string, unknown>) {
+  console.info("[student-web][auth]", {
+    event,
+    ...(data ?? {}),
+  });
+}
+
+function warnAuthEvent(event: string, data?: Record<string, unknown>) {
+  console.warn("[student-web][auth]", {
+    event,
+    ...(data ?? {}),
+  });
+}
+
 export function AuthProvider({ children }: { children: React.ReactNode }) {
   const initialAuth = getFirebaseAuth();
   const initialUser = initialAuth.currentUser;
   const initialUserDoc = initialUser ? readCachedStudentUserDoc(initialUser.uid) : null;
+  const initialBootstrapRef = useRef({
+    hasInitialUser: initialUser != null,
+    hasInitialCachedUserDoc: initialUserDoc != null,
+  });
 
   const [user, setUser] = useState<User | null>(initialUser);
   const [userDoc, setUserDoc] = useState<StudentUserDoc | null>(initialUserDoc);
@@ -59,6 +77,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     const auth = getFirebaseAuth();
     let alive = true;
 
+    logAuthEvent("bootstrap_started", {
+      hasInitialUser: initialBootstrapRef.current.hasInitialUser,
+      hasInitialCachedUserDoc: initialBootstrapRef.current.hasInitialCachedUserDoc,
+    });
+
     const attachUserDoc = (nextUser: User | null) => {
       unsubscribeDocRef.current?.();
       unsubscribeDocRef.current = null;
@@ -71,6 +94,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           clearCachedActiveRide(previousUid);
           clearCachedStudentUserDoc(previousUid);
         }
+        logAuthEvent("user_doc_detached", {
+          previousUid,
+          reason: "signed_out",
+        });
         setUser(null);
         setUserDoc(null);
         setIsUserDocLoading(false);
@@ -83,6 +110,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       }
 
       const cachedDoc = readCachedStudentUserDoc(nextUser.uid);
+      let didReceiveFirstSnapshot = false;
+
+      logAuthEvent("user_doc_listener_attached", {
+        uid: nextUser.uid,
+        hasCachedUserDoc: cachedDoc != null,
+      });
       setUser(nextUser);
       setUserDoc(cachedDoc);
       setIsUserDocLoading(cachedDoc == null);
@@ -91,6 +124,24 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         nextUser.uid,
         (nextDoc) => {
           if (!alive) return;
+          if (!didReceiveFirstSnapshot) {
+            didReceiveFirstSnapshot = true;
+            logAuthEvent("user_doc_loaded", {
+              uid: nextUser.uid,
+              hasUserDoc: nextDoc != null,
+              role: nextDoc?.role ?? null,
+              deleted: nextDoc?.deleted ?? false,
+              ready: isStudentUserDocReady(nextDoc),
+            });
+          } else {
+            logAuthEvent("user_doc_updated", {
+              uid: nextUser.uid,
+              hasUserDoc: nextDoc != null,
+              role: nextDoc?.role ?? null,
+              deleted: nextDoc?.deleted ?? false,
+              ready: isStudentUserDocReady(nextDoc),
+            });
+          }
           setUserDoc(nextDoc);
           setIsUserDocLoading(false);
           setAuthError(null);
@@ -102,15 +153,24 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
           writeCachedStudentUserDoc(nextDoc);
         },
-        () => {
+        (error) => {
           if (!alive) return;
+          warnAuthEvent("user_doc_error", {
+            uid: nextUser.uid,
+            code: error.code,
+            message: error.message,
+          });
           setIsUserDocLoading(false);
           setAuthError("We could not load your profile right now.");
         },
       );
     };
 
+    logAuthEvent("auth_listener_attached");
     const unsubscribeAuth = onAuthStateChanged(auth, (nextUser) => {
+      logAuthEvent("auth_state_changed", {
+        uid: nextUser?.uid ?? null,
+      });
       setAuthError(null);
       setIsAuthLoading(false);
       attachUserDoc(nextUser);
@@ -118,11 +178,15 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
     void auth.authStateReady().then(() => {
       if (!alive) return;
+      logAuthEvent("auth_state_ready_completed", {
+        currentUid: auth.currentUser?.uid ?? null,
+      });
       setIsAuthLoading(false);
     });
 
     return () => {
       alive = false;
+      logAuthEvent("bootstrap_disposed");
       unsubscribeAuth();
       unsubscribeDocRef.current?.();
     };

@@ -14,6 +14,41 @@ const notificationService = require("./notificationService");
 const { createStores } = require("./storage");
 const { createFlutterwaveClient } = require("./flutterwaveClient");
 
+const ONE_MINUTE_MS = 60 * 1000;
+
+function isPublicRoutePath(path) {
+  return (
+    path === "/health" ||
+    path === "/billing/flutterwave-webhook" ||
+    path === "/billing/flutterwave-return" ||
+    path === "/admin/rides" ||
+    path === "/admin/drivers" ||
+    path.startsWith("/admin/rides/")
+  );
+}
+
+function ipKeyGenerator(req) {
+  const ip = typeof req.ip === "string" ? req.ip.trim() : "";
+  return ip.length > 0 ? ip : "unknown";
+}
+
+function userOrIpKeyGenerator(req) {
+  const uid = typeof req.user?.uid === "string" ? req.user.uid.trim() : "";
+  if (uid.length > 0) return `uid:${uid}`;
+  return `ip:${ipKeyGenerator(req)}`;
+}
+
+function createRateLimiter({ max, keyGenerator }) {
+  return rateLimit({
+    windowMs: ONE_MINUTE_MS,
+    max,
+    standardHeaders: true,
+    legacyHeaders: false,
+    skip: (req) => req.method === "OPTIONS",
+    keyGenerator,
+  });
+}
+
 async function main() {
   const { mode, stores } = await createStores({ logger });
   const flutterwave =
@@ -34,6 +69,35 @@ async function main() {
   const app = express();
   app.set("trust proxy", true);
 
+  const publicReadLimiter = createRateLimiter({
+    max: 300,
+    keyGenerator: ipKeyGenerator,
+  });
+  const publicWriteLimiter = createRateLimiter({
+    max: 120,
+    keyGenerator: ipKeyGenerator,
+  });
+  const authReadLimiter = createRateLimiter({
+    max: 120,
+    keyGenerator: userOrIpKeyGenerator,
+  });
+  const authWriteLimiter = createRateLimiter({
+    max: 60,
+    keyGenerator: userOrIpKeyGenerator,
+  });
+  const rideStatusLimiter = createRateLimiter({
+    max: 120,
+    keyGenerator: userOrIpKeyGenerator,
+  });
+  const availableRidesLimiter = createRateLimiter({
+    max: 120,
+    keyGenerator: userOrIpKeyGenerator,
+  });
+  const driverLocationLimiter = createRateLimiter({
+    max: 240,
+    keyGenerator: userOrIpKeyGenerator,
+  });
+
   app.use(
     express.json({
       limit: "256kb",
@@ -42,14 +106,6 @@ async function main() {
       },
     })
   );
-
-  const limiter = rateLimit({
-    windowMs: 60 * 1000,
-    max: 120,
-    standardHeaders: true,
-    legacyHeaders: false,
-  });
-  app.use(limiter);
 
   app.use((req, res, next) => {
     res.header("Access-Control-Allow-Origin", "*");
@@ -74,12 +130,13 @@ async function main() {
     next();
   });
 
-  app.get("/health", (req, res) => {
+  app.get("/health", publicReadLimiter, (req, res) => {
     res.status(200).json({ status: "ok", storage: mode });
   });
 
   app.post(
     "/billing/flutterwave-webhook",
+    publicWriteLimiter,
     billingController.handleFlutterwaveWebhook({
       subscriptions: stores.subscriptions,
       billingEvents: stores.billingEvents,
@@ -90,12 +147,14 @@ async function main() {
   );
   app.get(
     "/billing/flutterwave-return",
+    publicReadLimiter,
     billingController.handleFlutterwaveReturn({
       entitlements: stores.entitlements,
     })
   );
   app.get(
     "/admin/rides",
+    publicReadLimiter,
     adminController.listAdminRides({
       rides: stores.rides,
       logger,
@@ -103,6 +162,7 @@ async function main() {
   );
   app.get(
     "/admin/drivers",
+    publicReadLimiter,
     adminController.listAdminDrivers({
       driverLocations: stores.driverLocations,
       logger,
@@ -110,6 +170,7 @@ async function main() {
   );
   app.post(
     "/admin/rides/:rideId/status",
+    publicWriteLimiter,
     adminController.updateAdminRideStatus({
       rides: stores.rides,
       logger,
@@ -119,14 +180,7 @@ async function main() {
   );
 
   app.use((req, res, next) => {
-    if (
-      req.path === "/health" ||
-      req.path === "/billing/flutterwave-webhook" ||
-      req.path === "/billing/flutterwave-return" ||
-      req.path === "/admin/rides" ||
-      req.path === "/admin/drivers" ||
-      req.path.startsWith("/admin/rides/")
-    ) {
+    if (isPublicRoutePath(req.path)) {
       return next();
     }
     return verifyToken(req, res, next);
@@ -134,11 +188,13 @@ async function main() {
 
   app.post(
     "/fcm-tokens",
+    authWriteLimiter,
     fcmTokenController.registerFcmToken({ fcmTokens: stores.fcmTokens, logger })
   );
 
   app.post(
     "/ride-requests",
+    authWriteLimiter,
     rideController.createRideRequest({
       rides: stores.rides,
       entitlements: stores.entitlements,
@@ -152,6 +208,7 @@ async function main() {
   );
   app.get(
     "/ride-entitlement",
+    authReadLimiter,
     rideController.getRideEntitlement({
       rides: stores.rides,
       entitlements: stores.entitlements,
@@ -160,18 +217,21 @@ async function main() {
   );
   app.get(
     "/rides/current",
+    rideStatusLimiter,
     rideController.getCurrentRide({
       rides: stores.rides,
     })
   );
   app.get(
     "/rides/current-driver",
+    rideStatusLimiter,
     rideController.getCurrentDriverRide({
       rides: stores.rides,
     })
   );
   app.post(
     "/billing/subscribe-session",
+    authWriteLimiter,
     billingController.createSubscribeSession({
       subscriptions: stores.subscriptions,
       entitlements: stores.entitlements,
@@ -181,6 +241,7 @@ async function main() {
   );
   app.post(
     "/billing/cancel",
+    authWriteLimiter,
     billingController.cancelSubscription({
       subscriptions: stores.subscriptions,
       entitlements: stores.entitlements,
@@ -190,6 +251,7 @@ async function main() {
   );
   app.post(
     "/billing/refresh",
+    authWriteLimiter,
     billingController.refreshSubscription({
       subscriptions: stores.subscriptions,
       entitlements: stores.entitlements,
@@ -199,6 +261,7 @@ async function main() {
   );
   app.get(
     "/billing/status",
+    authReadLimiter,
     billingController.getBillingStatus({
       subscriptions: stores.subscriptions,
       entitlements: stores.entitlements,
@@ -206,6 +269,7 @@ async function main() {
   );
   app.post(
     "/account/delete",
+    authWriteLimiter,
     accountController.deleteAccount({
       fcmTokens: stores.fcmTokens,
       driverLocations: stores.driverLocations,
@@ -216,6 +280,7 @@ async function main() {
   );
   app.get(
     "/ride-status/:rideId",
+    rideStatusLimiter,
     rideController.getRideStatus({
       rides: stores.rides,
       rideNotifications: stores.rideNotifications,
@@ -223,6 +288,7 @@ async function main() {
   );
   app.post(
     "/accept-ride",
+    authWriteLimiter,
     rideController.acceptRide({
       rides: stores.rides,
       routeFares: stores.routeFares,
@@ -234,6 +300,7 @@ async function main() {
   );
   app.post(
     "/ride-status-update",
+    authWriteLimiter,
     rideController.updateRideStatus({
       rides: stores.rides,
       logger,
@@ -244,6 +311,7 @@ async function main() {
 
   app.post(
     "/driver-location",
+    driverLocationLimiter,
     driverController.postDriverLocation({
       driverLocations: stores.driverLocations,
       rides: stores.rides,
@@ -253,15 +321,25 @@ async function main() {
       fcmTokens: stores.fcmTokens,
     })
   );
-  app.get("/available-rides", driverController.getAvailableRides({ rides: stores.rides }));
+  app.get(
+    "/available-rides",
+    availableRidesLimiter,
+    driverController.getAvailableRides({ rides: stores.rides })
+  );
 
   app.post(
     "/pickup-points",
+    authWriteLimiter,
     pickupController.postPickupPoint({ pickupPoints: stores.pickupPoints, logger })
   );
-  app.get("/pickup-points", pickupController.getPickupPoints({ pickupPoints: stores.pickupPoints }));
+  app.get(
+    "/pickup-points",
+    authReadLimiter,
+    pickupController.getPickupPoints({ pickupPoints: stores.pickupPoints })
+  );
   app.get(
     "/managed-locations",
+    authReadLimiter,
     pickupController.getManagedLocations({ managedLocations: stores.managedLocations })
   );
 

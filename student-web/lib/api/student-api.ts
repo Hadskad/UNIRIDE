@@ -149,7 +149,9 @@ export async function getRideStatus(rideId: string) {
 }
 
 export async function getCurrentRide() {
-  return apiRequest<CurrentRideResponse>("/rides/current");
+  return apiRequest<CurrentRideResponse>("/rides/current", {
+    timeoutMs: 8_000,
+  });
 }
 
 export async function updateRideStatus(payload: UpdateRideStatusInput) {
