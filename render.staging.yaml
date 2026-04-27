@@ -1,0 +1,124 @@
+services:
+  - name: uniride-api-staging
+    type: web
+    runtime: node
+    plan: starter
+    region: frankfurt
+    rootDir: server
+    buildCommand: npm ci
+    startCommand: npm start
+    healthCheckPath: /health
+    maxShutdownDelaySeconds: 30
+    autoDeployTrigger: off
+    envVars:
+      - key: NODE_ENV
+        value: "production"
+      - key: RELEASE_ENV
+        value: "staging"
+      - key: UNIRIDE_STORAGE
+        value: "supabase"
+      - key: LOG_LEVEL
+        value: "info"
+      - key: HYBRID_OUTBOX_WRITE_ENABLED
+        value: "false"
+      - key: HYBRID_WORKER_PROCESSING_ENABLED
+        value: "false"
+      - key: HYBRID_BROADCAST_PUBLISH_ENABLED
+        value: "false"
+      - key: HYBRID_DRIVER_OFFERS_REALTIME_SERVER_ENABLED
+        value: "false"
+      - key: HYBRID_RIDE_STATE_REALTIME_SERVER_ENABLED
+        value: "false"
+      - key: HYBRID_DRIVER_OFFERS_SNAPSHOT_SOURCE
+        value: "legacy"
+      - key: HYBRID_RIDE_PROGRESS_SOURCE
+        value: "legacy"
+      - key: SUPABASE_URL
+        sync: false
+      - key: SUPABASE_SERVICE_ROLE_KEY
+        sync: false
+      - key: FLW_SECRET_KEY
+        sync: false
+      - key: FLW_SECRET_HASH
+        sync: false
+      - key: UNIRIDE_PUBLIC_API_BASE_URL
+        sync: false
+      - key: UNIRIDE_STUDENT_WEB_BASE_URL
+        sync: false
+      - key: UNIRIDE_ADMIN_API_SECRET
+        sync: false
+
+  - name: uniride-worker-staging
+    type: worker
+    runtime: node
+    plan: starter
+    region: frankfurt
+    rootDir: server
+    buildCommand: npm ci
+    startCommand: npm run worker
+    maxShutdownDelaySeconds: 30
+    autoDeployTrigger: off
+    envVars:
+      - key: NODE_ENV
+        value: "production"
+      - key: RELEASE_ENV
+        value: "staging"
+      - key: UNIRIDE_STORAGE
+        value: "supabase"
+      - key: LOG_LEVEL
+        value: "info"
+      - key: WORKER_IDLE_SLEEP_MS
+        value: "30000"
+      - key: HYBRID_OUTBOX_WRITE_ENABLED
+        value: "false"
+      - key: HYBRID_WORKER_PROCESSING_ENABLED
+        value: "false"
+      - key: HYBRID_BROADCAST_PUBLISH_ENABLED
+        value: "false"
+      - key: HYBRID_DRIVER_OFFERS_REALTIME_SERVER_ENABLED
+        value: "false"
+      - key: HYBRID_RIDE_STATE_REALTIME_SERVER_ENABLED
+        value: "false"
+      - key: HYBRID_DRIVER_OFFERS_SNAPSHOT_SOURCE
+        value: "legacy"
+      - key: HYBRID_RIDE_PROGRESS_SOURCE
+        value: "legacy"
+      - key: SUPABASE_URL
+        sync: false
+      - key: SUPABASE_SERVICE_ROLE_KEY
+        sync: false
+
+  - name: uniride-student-web-staging
+    type: web
+    runtime: node
+    plan: starter
+    region: frankfurt
+    rootDir: student-web
+    buildCommand: npm ci && npm run build
+    startCommand: npm start
+    healthCheckPath: /api/health
+    maxShutdownDelaySeconds: 30
+    autoDeployTrigger: off
+    envVars:
+      - key: NODE_ENV
+        value: "production"
+      - key: NEXT_PUBLIC_API_BASE_URL
+        sync: false
+      - key: NEXT_PUBLIC_FIREBASE_API_KEY
+        sync: false
+      - key: NEXT_PUBLIC_FIREBASE_AUTH_DOMAIN
+        sync: false
+      - key: NEXT_PUBLIC_FIREBASE_PROJECT_ID
+        sync: false
+      - key: NEXT_PUBLIC_FIREBASE_STORAGE_BUCKET
+        sync: false
+      - key: NEXT_PUBLIC_FIREBASE_MESSAGING_SENDER_ID
+        sync: false
+      - key: NEXT_PUBLIC_FIREBASE_APP_ID
+        sync: false
+      - key: ADMIN_PANEL_PASSCODE
+        sync: false
+      - key: ADMIN_SESSION_SECRET
+        sync: false
+      - key: UNIRIDE_ADMIN_API_SECRET
+        sync: false

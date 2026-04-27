@@ -4,11 +4,12 @@ This document records the concrete Stage 1 foundation added to the repo.
 
 ## Scope Implemented
 
-- `render.yaml` now defines separate API and worker services for staging and production.
-- `server/worker.js` provides a deployable idle worker shell for staging.
+- `render.staging.yaml` now defines staging API, worker, and student-web services.
+- `render.production.yaml` now defines production API, worker, and student-web services.
+- `server/worker.js` provides a deployable idle worker shell for staging and production.
 - `supabase/` now exists as the source-controlled home for CLI config, migrations, and DB tests.
 - `.github/workflows/` now contains an initial CI skeleton for server, Flutter, student-web, and Supabase workspace checks.
-- rollout and kill-switch flags are defined with safe disabled defaults in the Render blueprint.
+- rollout and kill-switch flags are defined with safe disabled defaults in both Render Blueprints.
 
 ## Proposed Environment Boundaries
 
@@ -18,14 +19,16 @@ Recommended branch mapping, still requiring owner confirmation before the first 
 - `develop`: staging
 - `main`: production
 
-Recommended Render naming, already used in `render.yaml`:
+Recommended Render naming, already used in the split Blueprint files:
 
 - `uniride-api-staging`
 - `uniride-worker-staging`
+- `uniride-student-web-staging`
 - `uniride-api-production`
 - `uniride-worker-production`
+- `uniride-student-web-production`
 
-The blueprint currently leaves `autoDeployTrigger: off` for all services so the branch strategy can be confirmed before automatic deploys are enabled.
+Both Blueprint files currently leave `autoDeployTrigger: off` for all services so deploy wiring can be confirmed before automatic deploys are enabled.
 
 ## Environment Matrix
 
@@ -40,7 +43,7 @@ The blueprint currently leaves `autoDeployTrigger: off` for all services so the 
 
 ## Server And Worker Flag Plan
 
-These flags are now declared in `render.yaml` with safe defaults:
+These flags are now declared in the API and worker Blueprint service definitions with safe defaults:
 
 - `HYBRID_OUTBOX_WRITE_ENABLED=false`
 - `HYBRID_WORKER_PROCESSING_ENABLED=false`
@@ -58,7 +61,7 @@ Interpretation:
 
 ## Why Service-Level Secrets
 
-The Render blueprint stores secrets with `sync: false` at the service level instead of in environment groups.
+The Render Blueprints store secrets with `sync: false` at the service level instead of in environment groups.
 
 Reason:
 
@@ -72,9 +75,9 @@ You still need to do the following outside the repo:
 
 1. Create separate staging projects in Render, Supabase, and Firebase.
 2. Confirm the branch mapping you want to use before enabling auto-deploys.
-3. Confirm the Render region to use for all four services. `render.yaml` currently uses `oregon` as a safe placeholder.
+3. Confirm the Render region to use for all services. The split Blueprint files now use `frankfurt`.
 4. Provide values for every `sync: false` Render environment variable during Blueprint creation.
-5. Decide whether the service names in `render.yaml` should remain as-is or be renamed before first sync.
+5. Decide whether the service names in the split Blueprint files should remain as-is or be renamed before first sync.
 
 ## Stage 1 Limits
 
@@ -85,3 +88,10 @@ This foundation intentionally does **not** do any of the following yet:
 - add worker queue processing
 - change API runtime behavior
 - enable Realtime or client rollout flags
+
+## Which Blueprint To Use
+
+Use these exact combinations:
+
+- `develop` branch -> Blueprint path `render.staging.yaml`
+- `main` branch -> Blueprint path `render.production.yaml`
