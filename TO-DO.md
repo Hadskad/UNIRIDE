@@ -17,13 +17,13 @@ insert into public.route_fares (
   active,
   updated_at
 ) values
-  ('park', 'complex', 600, true, extract(epoch from now())::bigint * 1000),
-  ('park', 'quarters_nh', 1000, true, extract(epoch from now())::bigint * 1000),
-  ('park', 'aisha_buhari', 600, true, extract(epoch from now())::bigint * 1000),
-  ('park', 'aisha_hall', 600, true, extract(epoch from now())::bigint * 1000),
-  ('park', 'new_male_a', 600, true, extract(epoch from now())::bigint * 1000),
-  ('park', 'new_male_b', 600, true, extract(epoch from now())::bigint * 1000),
-  ('complex', 'gate_4', 900, true, extract(epoch from now())::bigint * 1000),
+  ('park', 'post_graduate', 800, true, extract(epoch from now())::bigint * 1000),
+  ('complex', 'gate_5', 600, true, extract(epoch from now())::bigint * 1000),
+  ('complex', 'gate_4', 1000, true, extract(epoch from now())::bigint * 1000),
+  ('complex', 'aisha_hall', 600, true, extract(epoch from now())::bigint * 1000),
+  ('complex', 'aisha_buhari', 500, true, extract(epoch from now())::bigint * 1000),
+  ('complex', 'new_male_b', 500, true, extract(epoch from now())::bigint * 1000),
+  ('complex', 'new_male_a', 600, true, extract(epoch from now())::bigint * 1000),
   
 on conflict (pickup_id, destination_id) do update set
   base_fare_naira = excluded.base_fare_naira,

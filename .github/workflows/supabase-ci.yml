@@ -1,0 +1,33 @@
+name: Supabase Workspace CI
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+      - develop
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Setup Supabase CLI
+        uses: supabase/setup-cli@v1
+        with:
+          version: latest
+
+      - name: Verify workspace layout
+        run: |
+          test -f supabase/config.toml
+          test -d supabase/migrations
+          test -d supabase/tests/database
+
+      - name: Verify CLI availability
+        run: supabase --version

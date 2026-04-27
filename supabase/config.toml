@@ -1,0 +1,4 @@
+# Stage 1 workspace skeleton.
+# Keep this intentionally minimal until Stage 2 captures the remote schema
+# baseline with `supabase link` and `supabase db pull`.
+project_id = "uniride"
