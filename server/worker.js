@@ -44,7 +44,6 @@ async function main() {
       workerProcessingEnabled,
     });
   }, idleSleepMs);
-  heartbeat.unref?.();
 
   let shuttingDown = false;
 
