@@ -194,6 +194,10 @@ Recommended environment flags:
 
 - `HYBRID_OUTBOX_WRITE_ENABLED`
 - `HYBRID_WORKER_PROCESSING_ENABLED`
+- `HYBRID_LEGACY_SIDE_EFFECTS_ENABLED`
+- `HYBRID_WORKER_FCM_ENABLED`
+- `HYBRID_WORKER_RIDE_REQUESTS_ENABLED`
+- `HYBRID_WORKER_RIDE_STATE_EFFECTS_ENABLED`
 - `HYBRID_BROADCAST_PUBLISH_ENABLED`
 - `HYBRID_DRIVER_OFFERS_REALTIME_SERVER_ENABLED`
 - `HYBRID_RIDE_STATE_REALTIME_SERVER_ENABLED`
@@ -206,6 +210,17 @@ Expected values should be simple booleans or tight enums, for example:
 - `hybrid`
 
 Do not use free-form strings for rollout-critical flags.
+
+Recommended backend posture for worker-primary cutover:
+
+- keep `HYBRID_OUTBOX_WRITE_ENABLED=true`
+- keep `HYBRID_WORKER_PROCESSING_ENABLED=true`
+- keep `HYBRID_WORKER_FCM_ENABLED=true`
+- keep `HYBRID_WORKER_RIDE_REQUESTS_ENABLED=true`
+- keep `HYBRID_WORKER_RIDE_STATE_EFFECTS_ENABLED=true`
+- keep `HYBRID_LEGACY_SIDE_EFFECTS_ENABLED=false` except during explicit rollback
+- keep `HYBRID_BROADCAST_PUBLISH_ENABLED=false` until the Realtime stages are ready
+- keep `HYBRID_DRIVER_OFFERS_SNAPSHOT_SOURCE=legacy` and `HYBRID_RIDE_PROGRESS_SOURCE=legacy` until client cutover
 
 ### Mobile rollout flags
 
@@ -472,6 +487,11 @@ Make rollout behavior measurable before exposing it to real users.
   - heartbeat logging
   - queue-lag monitoring
   - oldest-pending-event monitoring
+- persist worker runtime status in a dedicated table so health and rollout checks do not rely only on logs:
+  - `internal.worker_runtime_status`
+  - `api.upsert_worker_runtime_status(...)`
+  - `api.list_worker_runtime_status(...)`
+  - `api.get_outbox_runtime_metrics(...)`
 - add Crashlytics to Flutter
 - optionally add an in-app debug diagnostics surface for current realtime and fallback health
 - write runbooks for:
@@ -511,8 +531,10 @@ Expected files:
 
 - [server/logger.js](/C:/Users/HP/flutter_projects/uniride/server/logger.js)
 - [server/server.js](/C:/Users/HP/flutter_projects/uniride/server/server.js)
-- future `server/worker.js`
-- future worker modules
+- [server/healthService.js](/C:/Users/HP/flutter_projects/uniride/server/healthService.js)
+- [server/worker.js](/C:/Users/HP/flutter_projects/uniride/server/worker.js)
+- [server/services/workerRuntimeReporter.js](/C:/Users/HP/flutter_projects/uniride/server/services/workerRuntimeReporter.js)
+- [supabase/migrations/20260430170000_option2_worker_runtime.sql](/C:/Users/HP/flutter_projects/uniride/supabase/migrations/20260430170000_option2_worker_runtime.sql)
 - [pubspec.yaml](/C:/Users/HP/flutter_projects/uniride/pubspec.yaml)
 - future diagnostics UI or debug logging in realtime services
 
@@ -716,14 +738,16 @@ Recommended production order:
 
 1. deploy dormant code with rollout flags off
 2. apply production database migrations
-3. start the worker with processing disabled or shadow-safe
+3. start the worker with processing disabled
 4. enable backend outbox writes
-5. enable worker processing for internal traffic first if cohorting is available
-6. enable driver-offers realtime for a small internal rider cohort
-7. enable ride-state realtime for a small internal cohort
-8. expand to a small real-user cohort
-9. expand to wider production only after metrics remain healthy
-10. remove legacy paths only after the rollout has stabilized
+5. enable worker processing while keeping worker FCM disabled briefly to validate queue health and runtime signals
+6. enable worker FCM
+7. disable legacy backend side effects so the worker becomes the sole backend side-effect owner
+8. enable driver-offers realtime for a small internal rider cohort
+9. enable ride-state realtime for a small internal cohort
+10. expand to a small real-user cohort
+11. expand to wider production only after metrics remain healthy
+12. remove remaining legacy paths only after the rollout has stabilized
 
 ### Cohorting guidance
 
@@ -745,6 +769,8 @@ Production rollback must support:
 
 - disabling client realtime via Remote Config
 - disabling server Broadcast publish via env flag
+- re-enabling legacy backend side effects via env flag
+- disabling worker FCM via env flag
 - disabling worker processing via env flag
 - falling back to legacy snapshot and polling behavior
 

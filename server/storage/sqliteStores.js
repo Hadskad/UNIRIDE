@@ -1,6 +1,8 @@
+const { randomUUID } = require("crypto");
 const fs = require("fs");
 const path = require("path");
 const Database = require("better-sqlite3");
+const { normalizeMatchingConfig } = require("../matchingService");
 
 function outboxEventFromDb(row) {
   if (!row) return null;
@@ -27,6 +29,112 @@ function outboxEventFromDb(row) {
     lastError: row.lastError ?? null,
     createdAt: row.createdAt,
     processedAt: row.processedAt ?? null,
+  };
+}
+
+function driverOfferFromDb(row) {
+  if (!row) return null;
+  return {
+    id: row.id,
+    rideId: row.rideId,
+    driverId: row.driverId,
+    status: row.status,
+    searchStep: row.searchStep,
+    distanceMeters: row.distanceMeters,
+    pickupName: row.pickupName,
+    pickupLat: row.pickupLat,
+    pickupLng: row.pickupLng,
+    destinationName: row.destinationName,
+    destLat: row.destLat,
+    destLng: row.destLng,
+    scheduledTimeLabel: row.scheduledTimeLabel ?? null,
+    farePreviewNaira: row.farePreviewNaira ?? null,
+    farePreviewMessage: row.farePreviewMessage ?? null,
+    createdAt: row.createdAt,
+    updatedAt: row.updatedAt,
+    acceptedAt: row.acceptedAt ?? null,
+    dismissedAt: row.dismissedAt ?? null,
+    withdrawnAt: row.withdrawnAt ?? null,
+  };
+}
+
+function rideSearchStateFromDb(row) {
+  if (!row) return null;
+  return {
+    rideId: row.rideId,
+    status: row.status,
+    currentStep: row.currentStep,
+    maxStep: row.maxStep,
+    currentRadiusMeters: row.currentRadiusMeters,
+    maxRadiusMeters: row.maxRadiusMeters,
+    notifiedDriversCount: row.notifiedDriversCount ?? 0,
+    lastNotifiedAt: row.lastNotifiedAt ?? null,
+    lastNotifiedStep: row.lastNotifiedStep ?? null,
+    lastExpandedAt: row.lastExpandedAt ?? null,
+    nextExpansionAt: row.nextExpansionAt ?? null,
+    createdAt: row.createdAt,
+    updatedAt: row.updatedAt,
+  };
+}
+
+function workerRuntimeStatusFromDb(row) {
+  if (!row) return null;
+  return {
+    workerId: row.workerId,
+    releaseEnv: row.releaseEnv,
+    status: row.status,
+    processingEnabled: row.processingEnabled === 1,
+    startedAt: row.startedAt ?? null,
+    lastHeartbeatAt: row.lastHeartbeatAt ?? null,
+    lastClaimAt: row.lastClaimAt ?? null,
+    lastClaimedCount: row.lastClaimedCount ?? null,
+    lastProcessedEventAt: row.lastProcessedEventAt ?? null,
+    lastProcessedEventId: row.lastProcessedEventId ?? null,
+    lastProcessedEventType: row.lastProcessedEventType ?? null,
+    lastReconcileAt: row.lastReconcileAt ?? null,
+    lastReconcileDueCount: row.lastReconcileDueCount ?? null,
+    lastReconcileEnqueuedCount: row.lastReconcileEnqueuedCount ?? null,
+    lastErrorAt: row.lastErrorAt ?? null,
+    lastError: row.lastError ?? null,
+    stopRequestedAt: row.stopRequestedAt ?? null,
+    stoppedAt: row.stoppedAt ?? null,
+    updatedAt: row.updatedAt ?? null,
+  };
+}
+
+function asPositiveNumber(value, fallback) {
+  if (typeof value === "number" && Number.isFinite(value) && value > 0) return value;
+  const parsed = Number(value);
+  if (Number.isFinite(parsed) && parsed > 0) return parsed;
+  return fallback;
+}
+
+function computeSearchWindow({ createdAt, now, stepMeters, maxMeters, stepIntervalMs }) {
+  const matching = normalizeMatchingConfig({
+    stepMeters,
+    maxMeters,
+    stepIntervalMs,
+  });
+  const safeCreatedAt = Number.isFinite(createdAt) ? createdAt : now;
+  const safeNow = Number.isFinite(now) ? now : Date.now();
+  const elapsedMs = Math.max(0, safeNow - safeCreatedAt);
+  const maxStep = Math.max(1, Math.ceil(matching.maxMeters / matching.stepMeters));
+  const currentStep = Math.min(maxStep, 1 + Math.floor(elapsedMs / matching.stepIntervalMs));
+  const currentRadiusMeters = Math.min(
+    matching.maxMeters,
+    currentStep * matching.stepMeters
+  );
+  const nextExpansionAt =
+    currentStep < maxStep
+      ? safeCreatedAt + (currentStep * matching.stepIntervalMs)
+      : null;
+
+  return {
+    currentStep,
+    maxStep,
+    currentRadiusMeters,
+    maxRadiusMeters: matching.maxMeters,
+    nextExpansionAt,
   };
 }
 
@@ -245,6 +353,58 @@ function createDb() {
 
     CREATE INDEX IF NOT EXISTS ride_notifications_ride_id_idx ON ride_notifications(rideId);
 
+    CREATE TABLE IF NOT EXISTS driver_offers (
+      id TEXT PRIMARY KEY,
+      rideId TEXT NOT NULL,
+      driverId TEXT NOT NULL,
+      status TEXT NOT NULL,
+      searchStep INTEGER NOT NULL,
+      distanceMeters REAL NOT NULL,
+      pickupName TEXT NOT NULL,
+      pickupLat REAL NOT NULL,
+      pickupLng REAL NOT NULL,
+      destinationName TEXT NOT NULL,
+      destLat REAL NOT NULL,
+      destLng REAL NOT NULL,
+      scheduledTimeLabel TEXT,
+      farePreviewNaira INTEGER,
+      farePreviewMessage TEXT,
+      createdAt INTEGER NOT NULL,
+      updatedAt INTEGER NOT NULL,
+      acceptedAt INTEGER,
+      dismissedAt INTEGER,
+      withdrawnAt INTEGER
+    );
+
+    CREATE INDEX IF NOT EXISTS driver_offers_driver_status_created_idx
+      ON driver_offers(driverId, status, createdAt DESC);
+    CREATE INDEX IF NOT EXISTS driver_offers_ride_status_created_idx
+      ON driver_offers(rideId, status, createdAt DESC);
+    CREATE UNIQUE INDEX IF NOT EXISTS driver_offers_active_unique_idx
+      ON driver_offers(rideId, driverId)
+      WHERE status = 'pending';
+
+    CREATE TABLE IF NOT EXISTS ride_search_state (
+      rideId TEXT PRIMARY KEY,
+      status TEXT NOT NULL,
+      currentStep INTEGER NOT NULL,
+      maxStep INTEGER NOT NULL,
+      currentRadiusMeters REAL NOT NULL,
+      maxRadiusMeters REAL NOT NULL,
+      notifiedDriversCount INTEGER NOT NULL DEFAULT 0,
+      lastNotifiedAt INTEGER,
+      lastNotifiedStep INTEGER,
+      lastExpandedAt INTEGER,
+      nextExpansionAt INTEGER,
+      createdAt INTEGER NOT NULL,
+      updatedAt INTEGER NOT NULL
+    );
+
+    CREATE INDEX IF NOT EXISTS ride_search_state_status_next_expansion_idx
+      ON ride_search_state(status, nextExpansionAt);
+    CREATE INDEX IF NOT EXISTS ride_search_state_status_updated_idx
+      ON ride_search_state(status, updatedAt DESC);
+
     CREATE TABLE IF NOT EXISTS outbox_events (
       id TEXT PRIMARY KEY,
       aggregateType TEXT NOT NULL,
@@ -269,6 +429,33 @@ function createDb() {
     CREATE UNIQUE INDEX IF NOT EXISTS outbox_events_dedupe_key_unique_idx
       ON outbox_events(dedupeKey)
       WHERE dedupeKey IS NOT NULL;
+
+    CREATE TABLE IF NOT EXISTS worker_runtime_status (
+      workerId TEXT PRIMARY KEY,
+      releaseEnv TEXT NOT NULL,
+      status TEXT NOT NULL,
+      processingEnabled INTEGER NOT NULL DEFAULT 0,
+      startedAt INTEGER NOT NULL,
+      lastHeartbeatAt INTEGER,
+      lastClaimAt INTEGER,
+      lastClaimedCount INTEGER,
+      lastProcessedEventAt INTEGER,
+      lastProcessedEventId TEXT,
+      lastProcessedEventType TEXT,
+      lastReconcileAt INTEGER,
+      lastReconcileDueCount INTEGER,
+      lastReconcileEnqueuedCount INTEGER,
+      lastErrorAt INTEGER,
+      lastError TEXT,
+      stopRequestedAt INTEGER,
+      stoppedAt INTEGER,
+      updatedAt INTEGER NOT NULL
+    );
+
+    CREATE INDEX IF NOT EXISTS worker_runtime_status_updated_idx
+      ON worker_runtime_status(updatedAt DESC);
+    CREATE INDEX IF NOT EXISTS worker_runtime_status_heartbeat_idx
+      ON worker_runtime_status(lastHeartbeatAt DESC);
   `);
 
   // Forward-only migrations for existing SQLite databases.
@@ -654,6 +841,122 @@ function createSqliteStores({ logger } = {}) {
       lastNotifiedStep = excluded.lastNotifiedStep,
       lastNotifiedAt = excluded.lastNotifiedAt
   `);
+  const driverOffersByRideId = db.prepare(`
+    SELECT *
+    FROM driver_offers
+    WHERE rideId = ?
+    ORDER BY createdAt ASC, id ASC
+  `);
+  const driverOfferById = db.prepare(`
+    SELECT *
+    FROM driver_offers
+    WHERE id = ?
+    LIMIT 1
+  `);
+  const driverOfferPendingByRideDriver = db.prepare(`
+    SELECT *
+    FROM driver_offers
+    WHERE rideId = ? AND driverId = ? AND status = 'pending'
+    ORDER BY createdAt DESC, id DESC
+    LIMIT 1
+  `);
+  const driverOfferInsert = db.prepare(`
+    INSERT INTO driver_offers (
+      id,
+      rideId,
+      driverId,
+      status,
+      searchStep,
+      distanceMeters,
+      pickupName,
+      pickupLat,
+      pickupLng,
+      destinationName,
+      destLat,
+      destLng,
+      scheduledTimeLabel,
+      farePreviewNaira,
+      farePreviewMessage,
+      createdAt,
+      updatedAt,
+      acceptedAt,
+      dismissedAt,
+      withdrawnAt
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `);
+  const driverOfferAccept = db.prepare(`
+    UPDATE driver_offers
+    SET status = 'accepted',
+        updatedAt = ?,
+        acceptedAt = ?,
+        withdrawnAt = NULL,
+        dismissedAt = NULL
+    WHERE rideId = ?
+      AND driverId = ?
+      AND status = 'pending'
+  `);
+  const driverOfferWithdrawSiblings = db.prepare(`
+    UPDATE driver_offers
+    SET status = 'withdrawn',
+        updatedAt = ?,
+        withdrawnAt = ?
+    WHERE rideId = ?
+      AND driverId <> ?
+      AND status = 'pending'
+  `);
+  const driverOfferWithdrawPendingByRide = db.prepare(`
+    UPDATE driver_offers
+    SET status = 'withdrawn',
+        updatedAt = ?,
+        withdrawnAt = ?
+    WHERE rideId = ?
+      AND status = 'pending'
+  `);
+  const rideSearchStateByRideId = db.prepare(`
+    SELECT *
+    FROM ride_search_state
+    WHERE rideId = ?
+    LIMIT 1
+  `);
+  const rideSearchStateUpsert = db.prepare(`
+    INSERT INTO ride_search_state (
+      rideId,
+      status,
+      currentStep,
+      maxStep,
+      currentRadiusMeters,
+      maxRadiusMeters,
+      notifiedDriversCount,
+      lastNotifiedAt,
+      lastNotifiedStep,
+      lastExpandedAt,
+      nextExpansionAt,
+      createdAt,
+      updatedAt
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(rideId) DO UPDATE SET
+      status = excluded.status,
+      currentStep = excluded.currentStep,
+      maxStep = excluded.maxStep,
+      currentRadiusMeters = excluded.currentRadiusMeters,
+      maxRadiusMeters = excluded.maxRadiusMeters,
+      notifiedDriversCount = excluded.notifiedDriversCount,
+      lastNotifiedAt = excluded.lastNotifiedAt,
+      lastNotifiedStep = excluded.lastNotifiedStep,
+      lastExpandedAt = excluded.lastExpandedAt,
+      nextExpansionAt = excluded.nextExpansionAt,
+      createdAt = excluded.createdAt,
+      updatedAt = excluded.updatedAt
+  `);
+  const rideSearchStateDue = db.prepare(`
+    SELECT *
+    FROM ride_search_state
+    WHERE status = 'searching'
+      AND nextExpansionAt IS NOT NULL
+      AND nextExpansionAt <= ?
+    ORDER BY nextExpansionAt ASC, updatedAt ASC
+    LIMIT ?
+  `);
   const rideNotificationsUpsertMany = db.transaction((items) => {
     for (const item of items) {
       rideNotificationUpsert.run(
@@ -664,6 +967,31 @@ function createSqliteStores({ logger } = {}) {
       );
     }
   });
+  const outboxInsert = db.prepare(`
+    INSERT INTO outbox_events (
+      id,
+      aggregateType,
+      aggregateId,
+      eventType,
+      payloadJson,
+      dedupeKey,
+      status,
+      attemptCount,
+      availableAt,
+      lockedAt,
+      lockedBy,
+      lastError,
+      createdAt,
+      processedAt
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `);
+  const outboxByDedupeKey = db.prepare(`
+    SELECT *
+    FROM outbox_events
+    WHERE dedupeKey = ?
+    ORDER BY createdAt DESC, id DESC
+    LIMIT 1
+  `);
   const outboxClaimBatch = ({ workerId, now, limit }) => {
     const safeWorkerId = (workerId ?? "").toString().trim();
     const safeLimit = typeof limit === "number" && Number.isFinite(limit) ? Math.trunc(limit) : 0;
@@ -686,6 +1014,145 @@ function createSqliteStores({ logger } = {}) {
 
       db.exec("COMMIT");
       return claimed;
+    } catch (error) {
+      try {
+        db.exec("ROLLBACK");
+      } catch (_) {}
+      throw error;
+    }
+  };
+  const enqueueOutboxEvent = ({
+    aggregateType,
+    aggregateId,
+    eventType,
+    payloadJson,
+    dedupeKey,
+    availableAt,
+    createdAt,
+  }) => {
+    const eventId = randomUUID();
+    const payloadText = JSON.stringify(payloadJson ?? {});
+
+    try {
+      outboxInsert.run(
+        eventId,
+        aggregateType,
+        aggregateId,
+        eventType,
+        payloadText,
+        dedupeKey ?? null,
+        "pending",
+        0,
+        availableAt,
+        null,
+        null,
+        null,
+        createdAt,
+        null
+      );
+      return {
+        ok: true,
+        eventId,
+      };
+    } catch (error) {
+      if (
+        dedupeKey &&
+        typeof error?.message === "string" &&
+        error.message.toLowerCase().includes("unique")
+      ) {
+        const existing = outboxByDedupeKey.get(dedupeKey);
+        return {
+          ok: true,
+          eventId: existing?.id ?? null,
+        };
+      }
+      throw error;
+    }
+  };
+  const applySearchDispatch = ({
+    rideId,
+    searchStatus = "searching",
+    currentStep,
+    currentRadiusMeters,
+    nextExpansionAt,
+    updatedAt,
+    lastExpandedAt = null,
+    notificationStep = null,
+    notificationAt = null,
+    offers = [],
+  }) => {
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      const insertedOffers = [];
+
+      for (const offer of Array.isArray(offers) ? offers : []) {
+        const safeDriverId = (offer?.driverId ?? "").toString().trim();
+        if (!safeDriverId) continue;
+        const existing = driverOfferPendingByRideDriver.get(rideId, safeDriverId);
+        if (existing) continue;
+
+        const createdId = randomUUID();
+        driverOfferInsert.run(
+          createdId,
+          rideId,
+          safeDriverId,
+          "pending",
+          offer.searchStep,
+          offer.distanceMeters,
+          offer.pickupName,
+          offer.pickupLat,
+          offer.pickupLng,
+          offer.destinationName,
+          offer.destLat,
+          offer.destLng,
+          offer.scheduledTimeLabel ?? null,
+          offer.farePreviewNaira ?? null,
+          offer.farePreviewMessage ?? null,
+          updatedAt,
+          updatedAt,
+          null,
+          null,
+          null
+        );
+
+        insertedOffers.push(
+          driverOfferFromDb(driverOfferById.get(createdId))
+        );
+      }
+
+      const existingState = rideSearchStateByRideId.get(rideId);
+      if (!existingState) {
+        throw new Error(`Missing ride_search_state for ride ${rideId}.`);
+      }
+
+      const totalOfferCount =
+        db.prepare("SELECT COUNT(*) AS c FROM driver_offers WHERE rideId = ?").get(rideId)?.c ?? 0;
+
+      rideSearchStateUpsert.run(
+        rideId,
+        searchStatus,
+        currentStep,
+        existingState.maxStep,
+        currentRadiusMeters,
+        existingState.maxRadiusMeters,
+        totalOfferCount,
+        insertedOffers.length > 0 ? notificationAt : existingState.lastNotifiedAt,
+        insertedOffers.length > 0 ? notificationStep : existingState.lastNotifiedStep,
+        lastExpandedAt ?? existingState.lastExpandedAt ?? null,
+        nextExpansionAt ?? null,
+        existingState.createdAt,
+        updatedAt
+      );
+
+      const state = rideSearchStateFromDb(rideSearchStateByRideId.get(rideId));
+      db.exec("COMMIT");
+      return {
+        ok: true,
+        rideId,
+        insertedCount: insertedOffers.length,
+        insertedOffers,
+        searchState: state,
+      };
     } catch (error) {
       try {
         db.exec("ROLLBACK");
@@ -749,6 +1216,85 @@ function createSqliteStores({ logger } = {}) {
         processedAt = NULL
     WHERE id = ?
       AND lockedBy = ?
+  `);
+  const workerRuntimeStatusByWorkerId = db.prepare(`
+    SELECT *
+    FROM worker_runtime_status
+    WHERE workerId = ?
+    LIMIT 1
+  `);
+  const workerRuntimeStatusList = db.prepare(`
+    SELECT *
+    FROM worker_runtime_status
+    ORDER BY updatedAt DESC, workerId ASC
+    LIMIT ?
+  `);
+  const workerRuntimeStatusUpsert = db.prepare(`
+    INSERT INTO worker_runtime_status (
+      workerId,
+      releaseEnv,
+      status,
+      processingEnabled,
+      startedAt,
+      lastHeartbeatAt,
+      lastClaimAt,
+      lastClaimedCount,
+      lastProcessedEventAt,
+      lastProcessedEventId,
+      lastProcessedEventType,
+      lastReconcileAt,
+      lastReconcileDueCount,
+      lastReconcileEnqueuedCount,
+      lastErrorAt,
+      lastError,
+      stopRequestedAt,
+      stoppedAt,
+      updatedAt
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(workerId) DO UPDATE SET
+      releaseEnv = excluded.releaseEnv,
+      status = excluded.status,
+      processingEnabled = excluded.processingEnabled,
+      startedAt = excluded.startedAt,
+      lastHeartbeatAt = excluded.lastHeartbeatAt,
+      lastClaimAt = excluded.lastClaimAt,
+      lastClaimedCount = excluded.lastClaimedCount,
+      lastProcessedEventAt = excluded.lastProcessedEventAt,
+      lastProcessedEventId = excluded.lastProcessedEventId,
+      lastProcessedEventType = excluded.lastProcessedEventType,
+      lastReconcileAt = excluded.lastReconcileAt,
+      lastReconcileDueCount = excluded.lastReconcileDueCount,
+      lastReconcileEnqueuedCount = excluded.lastReconcileEnqueuedCount,
+      lastErrorAt = excluded.lastErrorAt,
+      lastError = excluded.lastError,
+      stopRequestedAt = excluded.stopRequestedAt,
+      stoppedAt = excluded.stoppedAt,
+      updatedAt = excluded.updatedAt
+  `);
+  const outboxMetricsSummary = db.prepare(`
+    SELECT
+      SUM(CASE WHEN status = 'pending' THEN 1 ELSE 0 END) AS pendingCount,
+      SUM(CASE WHEN status = 'failed' THEN 1 ELSE 0 END) AS failedCount,
+      SUM(CASE WHEN status = 'processing' THEN 1 ELSE 0 END) AS processingCount,
+      SUM(
+        CASE
+          WHEN status IN ('pending', 'failed') AND availableAt <= ? THEN 1
+          ELSE 0
+        END
+      ) AS readyCount,
+      MIN(
+        CASE
+          WHEN status IN ('pending', 'failed') AND availableAt <= ? THEN availableAt
+          ELSE NULL
+        END
+      ) AS oldestReadyAvailableAt,
+      MIN(
+        CASE
+          WHEN status IN ('pending', 'failed', 'processing') THEN createdAt
+          ELSE NULL
+        END
+      ) AS oldestUnprocessedCreatedAt
+    FROM outbox_events
   `);
   const routeFareByIds = db.prepare(`
     SELECT pickupId, destinationId, baseFareNaira, active, updatedAt
@@ -1084,8 +1630,518 @@ function createSqliteStores({ logger } = {}) {
     },
   };
 
+  const runtime = {
+    async ping() {
+      const row = db.prepare("SELECT 1 AS ok").get();
+      return {
+        ok: row?.ok === 1,
+        dbTimestamp: Date.now(),
+      };
+    },
+    async getOutboxMetrics({ now }) {
+      const currentNow = typeof now === "number" && Number.isFinite(now) ? now : Date.now();
+      const row = outboxMetricsSummary.get(currentNow, currentNow) ?? {};
+      const oldestReadyAvailableAt = row.oldestReadyAvailableAt ?? null;
+      const oldestUnprocessedCreatedAt = row.oldestUnprocessedCreatedAt ?? null;
+
+      return {
+        pendingCount: row.pendingCount ?? 0,
+        failedCount: row.failedCount ?? 0,
+        processingCount: row.processingCount ?? 0,
+        readyCount: row.readyCount ?? 0,
+        oldestReadyAvailableAt,
+        oldestReadyAgeMs:
+          oldestReadyAvailableAt == null ? null : Math.max(0, currentNow - oldestReadyAvailableAt),
+        oldestUnprocessedCreatedAt,
+        oldestUnprocessedAgeMs:
+          oldestUnprocessedCreatedAt == null
+            ? null
+            : Math.max(0, currentNow - oldestUnprocessedCreatedAt),
+      };
+    },
+    async listWorkerStatuses({ limit } = {}) {
+      const safeLimit =
+        typeof limit === "number" && Number.isFinite(limit) ? Math.max(1, Math.trunc(limit)) : 10;
+      return workerRuntimeStatusList.all(safeLimit).map(workerRuntimeStatusFromDb).filter(Boolean);
+    },
+    async upsertWorkerStatus(status) {
+      const existing = workerRuntimeStatusFromDb(workerRuntimeStatusByWorkerId.get(status.workerId));
+      const next = {
+        ...existing,
+        ...status,
+        processingEnabled: status.processingEnabled === true,
+        startedAt:
+          status.startedAt ??
+          existing?.startedAt ??
+          status.updatedAt ??
+          Date.now(),
+      };
+
+      workerRuntimeStatusUpsert.run(
+        next.workerId,
+        next.releaseEnv,
+        next.status,
+        next.processingEnabled ? 1 : 0,
+        next.startedAt,
+        next.lastHeartbeatAt ?? null,
+        next.lastClaimAt ?? null,
+        next.lastClaimedCount ?? null,
+        next.lastProcessedEventAt ?? null,
+        next.lastProcessedEventId ?? null,
+        next.lastProcessedEventType ?? null,
+        next.lastReconcileAt ?? null,
+        next.lastReconcileDueCount ?? null,
+        next.lastReconcileEnqueuedCount ?? null,
+        next.lastErrorAt ?? null,
+        next.lastError ?? null,
+        next.stopRequestedAt ?? null,
+        next.stoppedAt ?? null,
+        next.updatedAt ?? Date.now()
+      );
+
+      return { ok: true, workerId: next.workerId };
+    },
+  };
+
   const workflow = {
+    rides: {
+      async createRideRequest({
+        rideId,
+        pickupId,
+        pickupName,
+        pickupLat,
+        pickupLng,
+        destinationId,
+        destLat,
+        destLng,
+        destinationName,
+        studentId,
+        studentName,
+        studentPhone,
+        scheduledTimeLabel,
+        createdAt,
+        updatedAt,
+        stepMeters,
+        maxMeters,
+        stepIntervalMs,
+      }) {
+        if (studentId) {
+          const existingActiveRide = ridesLatestActiveByStudent.get(
+            studentId,
+            "waiting",
+            "accepted",
+            "picked_up",
+            "in_progress"
+          );
+          if (existingActiveRide) {
+            return {
+              ok: false,
+              reason: "active_ride_exists",
+              rideId: existingActiveRide.id,
+            };
+          }
+        }
+
+        if (ridesById.get(rideId)) {
+          return {
+            ok: false,
+            reason: "duplicate_ride_id",
+            rideId,
+          };
+        }
+
+        ridesInsert.run(
+          rideId,
+          pickupId ?? null,
+          pickupName,
+          pickupLat,
+          pickupLng,
+          destinationId ?? null,
+          destLat,
+          destLng,
+          destinationName,
+          "waiting",
+          studentId ?? null,
+          studentName ?? null,
+          studentPhone ?? null,
+          scheduledTimeLabel ?? null,
+          null,
+          null,
+          createdAt,
+          updatedAt
+        );
+
+        const searchWindow = computeSearchWindow({
+          createdAt,
+          now: createdAt,
+          stepMeters,
+          maxMeters,
+          stepIntervalMs,
+        });
+
+        rideSearchStateUpsert.run(
+          rideId,
+          "searching",
+          searchWindow.currentStep,
+          searchWindow.maxStep,
+          searchWindow.currentRadiusMeters,
+          searchWindow.maxRadiusMeters,
+          0,
+          null,
+          null,
+          null,
+          searchWindow.nextExpansionAt,
+          createdAt,
+          updatedAt
+        );
+
+        enqueueOutboxEvent({
+          aggregateType: "ride",
+          aggregateId: rideId,
+          eventType: "ride.requested",
+          payloadJson: {
+            rideId,
+            studentId: studentId ?? null,
+            pickupLat,
+            pickupLng,
+            pickupName,
+            destinationName,
+            destLat,
+            destLng,
+            scheduledTimeLabel: scheduledTimeLabel ?? null,
+            createdAt,
+            matching: {
+              stepMeters,
+              maxMeters,
+              stepIntervalMs,
+            },
+          },
+          dedupeKey: `ride.requested:${rideId}`,
+          availableAt: createdAt,
+          createdAt,
+        });
+
+        return {
+          ok: true,
+          rideId,
+          status: "waiting",
+        };
+      },
+      async claimRideAcceptance({
+        rideId,
+        driverId,
+        driverName,
+        driverPhone,
+        vehicleInfo,
+        updatedAt,
+      }) {
+        const result = ridesAccept.run(driverId, driverName, driverPhone, vehicleInfo, updatedAt, rideId);
+        if (result.changes < 1) {
+          return {
+            ok: false,
+            reason: "not_waiting",
+            rideId,
+          };
+        }
+
+        driverOfferAccept.run(updatedAt, updatedAt, rideId, driverId);
+        driverOfferWithdrawSiblings.run(updatedAt, updatedAt, rideId, driverId);
+
+        const existingState = rideSearchStateByRideId.get(rideId);
+        if (existingState) {
+          rideSearchStateUpsert.run(
+            rideId,
+            "matched",
+            existingState.currentStep,
+            existingState.maxStep,
+            existingState.currentRadiusMeters,
+            existingState.maxRadiusMeters,
+            existingState.notifiedDriversCount,
+            existingState.lastNotifiedAt ?? null,
+            existingState.lastNotifiedStep ?? null,
+            existingState.lastExpandedAt ?? null,
+            null,
+            existingState.createdAt,
+            updatedAt
+          );
+        }
+
+        enqueueOutboxEvent({
+          aggregateType: "ride",
+          aggregateId: rideId,
+          eventType: "ride.accepted",
+          payloadJson: {
+            rideId,
+            driverId,
+            acceptedAt: updatedAt,
+          },
+          dedupeKey: `ride.accepted:${rideId}:${driverId}`,
+          availableAt: updatedAt,
+          createdAt: updatedAt,
+        });
+
+        return {
+          ok: true,
+          rideId,
+          status: "accepted",
+          driverId,
+        };
+      },
+      async requeueAcceptedRide({
+        rideId,
+        driverId,
+        updatedAt,
+        stepMeters,
+        maxMeters,
+        stepIntervalMs,
+      }) {
+        const result = ridesRevertToWaiting.run(updatedAt, rideId, driverId);
+        if (result.changes < 1) {
+          return {
+            ok: false,
+            reason: "not_requeueable",
+            rideId,
+          };
+        }
+
+        const ride = ridesById.get(rideId);
+        const searchWindow = computeSearchWindow({
+          createdAt: ride?.createdAt ?? updatedAt,
+          now: updatedAt,
+          stepMeters,
+          maxMeters,
+          stepIntervalMs,
+        });
+
+        rideSearchStateUpsert.run(
+          rideId,
+          "searching",
+          searchWindow.currentStep,
+          searchWindow.maxStep,
+          searchWindow.currentRadiusMeters,
+          searchWindow.maxRadiusMeters,
+          0,
+          null,
+          null,
+          null,
+          searchWindow.nextExpansionAt,
+          ride?.createdAt ?? updatedAt,
+          updatedAt
+        );
+
+        enqueueOutboxEvent({
+          aggregateType: "ride",
+          aggregateId: rideId,
+          eventType: "ride.requeued",
+          payloadJson: {
+            rideId,
+            driverId,
+            requeuedAt: updatedAt,
+          },
+          dedupeKey: `ride.requeued:${rideId}:${updatedAt}`,
+          availableAt: updatedAt,
+          createdAt: updatedAt,
+        });
+
+        return {
+          ok: true,
+          rideId,
+          status: "waiting",
+        };
+      },
+      async cancelWaitingOrAcceptedRide({
+        rideId,
+        cancelledBy,
+        updatedAt,
+        cancelledAt,
+      }) {
+        const result = db.prepare(`
+          UPDATE rides
+          SET status = 'cancelled',
+              updatedAt = ?,
+              cancelledAt = ?
+          WHERE id = ?
+            AND status IN ('waiting', 'accepted')
+        `).run(updatedAt, cancelledAt, rideId);
+
+        if (result.changes < 1) {
+          return {
+            ok: false,
+            reason: "not_cancellable",
+            rideId,
+          };
+        }
+
+        const existingState = rideSearchStateByRideId.get(rideId);
+        if (existingState) {
+          rideSearchStateUpsert.run(
+            rideId,
+            "cancelled",
+            existingState.currentStep,
+            existingState.maxStep,
+            existingState.currentRadiusMeters,
+            existingState.maxRadiusMeters,
+            existingState.notifiedDriversCount,
+            existingState.lastNotifiedAt ?? null,
+            existingState.lastNotifiedStep ?? null,
+            existingState.lastExpandedAt ?? null,
+            null,
+            existingState.createdAt,
+            updatedAt
+          );
+        }
+
+        driverOfferWithdrawPendingByRide.run(updatedAt, cancelledAt, rideId);
+
+        enqueueOutboxEvent({
+          aggregateType: "ride",
+          aggregateId: rideId,
+          eventType: "ride.cancelled",
+          payloadJson: {
+            rideId,
+            cancelledBy,
+            cancelledAt,
+          },
+          dedupeKey: `ride.cancelled:${rideId}:${cancelledAt}`,
+          availableAt: updatedAt,
+          createdAt: updatedAt,
+        });
+
+        return {
+          ok: true,
+          rideId,
+          status: "cancelled",
+        };
+      },
+      async completeActiveRide({ rideId, driverId, updatedAt, completedAt }) {
+        const result = db.prepare(`
+          UPDATE rides
+          SET status = 'completed',
+              updatedAt = ?,
+              completedAt = ?
+          WHERE id = ?
+            AND driverId = ?
+            AND status IN ('accepted', 'picked_up', 'in_progress')
+        `).run(updatedAt, completedAt, rideId, driverId);
+
+        if (result.changes < 1) {
+          return {
+            ok: false,
+            reason: "not_completable",
+            rideId,
+          };
+        }
+
+        const existingState = rideSearchStateByRideId.get(rideId);
+        if (existingState) {
+          rideSearchStateUpsert.run(
+            rideId,
+            "completed",
+            existingState.currentStep,
+            existingState.maxStep,
+            existingState.currentRadiusMeters,
+            existingState.maxRadiusMeters,
+            existingState.notifiedDriversCount,
+            existingState.lastNotifiedAt ?? null,
+            existingState.lastNotifiedStep ?? null,
+            existingState.lastExpandedAt ?? null,
+            null,
+            existingState.createdAt,
+            updatedAt
+          );
+        }
+
+        driverOfferWithdrawPendingByRide.run(updatedAt, completedAt, rideId);
+
+        enqueueOutboxEvent({
+          aggregateType: "ride",
+          aggregateId: rideId,
+          eventType: "ride.completed",
+          payloadJson: {
+            rideId,
+            driverId,
+            completedAt,
+          },
+          dedupeKey: `ride.completed:${rideId}:${completedAt}`,
+          availableAt: updatedAt,
+          createdAt: updatedAt,
+        });
+
+        return {
+          ok: true,
+          rideId,
+          status: "completed",
+        };
+      },
+      async updateActiveRideProgress({ rideId, driverId, status, updatedAt }) {
+        if (status !== "picked_up" && status !== "in_progress") {
+          return {
+            ok: false,
+            reason: "invalid_status",
+            rideId,
+            status,
+          };
+        }
+
+        const result = db.prepare(`
+          UPDATE rides
+          SET status = ?,
+              updatedAt = ?
+          WHERE id = ?
+            AND driverId = ?
+            AND status IN ('accepted', 'picked_up', 'in_progress')
+        `).run(status, updatedAt, rideId, driverId);
+
+        if (result.changes < 1) {
+          return {
+            ok: false,
+            reason: "not_progressable",
+            rideId,
+          };
+        }
+
+        enqueueOutboxEvent({
+          aggregateType: "ride",
+          aggregateId: rideId,
+          eventType: "ride.status_changed",
+          payloadJson: {
+            rideId,
+            driverId,
+            status,
+            updatedAt,
+          },
+          dedupeKey: `ride.status_changed:${rideId}:${status}:${updatedAt}`,
+          availableAt: updatedAt,
+          createdAt: updatedAt,
+        });
+
+        return {
+          ok: true,
+          rideId,
+          status,
+        };
+      },
+    },
     outbox: {
+      async enqueueEvent({
+        aggregateType,
+        aggregateId,
+        eventType,
+        payloadJson,
+        dedupeKey,
+        availableAt,
+        createdAt,
+      }) {
+        return enqueueOutboxEvent({
+          aggregateType,
+          aggregateId,
+          eventType,
+          payloadJson,
+          dedupeKey,
+          availableAt,
+          createdAt,
+        });
+      },
       async claimBatch({ workerId, now, limit }) {
         return outboxClaimBatch({ workerId, now, limit });
       },
@@ -1118,6 +2174,26 @@ function createSqliteStores({ logger } = {}) {
         };
       },
     },
+    driverOffers: {
+      async listByRideId(rideId) {
+        if (!rideId) return [];
+        return driverOffersByRideId.all(rideId).map(driverOfferFromDb).filter(Boolean);
+      },
+    },
+    rideSearchState: {
+      async getByRideId(rideId) {
+        if (!rideId) return null;
+        return rideSearchStateFromDb(rideSearchStateByRideId.get(rideId) ?? null);
+      },
+      async listDue({ now, limit }) {
+        const safeLimit =
+          typeof limit === "number" && Number.isFinite(limit) ? Math.max(1, Math.trunc(limit)) : 100;
+        return rideSearchStateDue.all(now, safeLimit).map(rideSearchStateFromDb).filter(Boolean);
+      },
+      async applyDispatch(args) {
+        return applySearchDispatch(args);
+      },
+    },
   };
 
   logger?.info?.({ event: "storage_ready", mode: "sqlite" });
@@ -1133,6 +2209,7 @@ function createSqliteStores({ logger } = {}) {
     routeFares,
     driverLocations,
     rideNotifications,
+    runtime,
     workflow,
     close: () => {
       try {

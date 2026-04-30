@@ -1,5 +1,6 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
+const Database = require("better-sqlite3");
 
 const driverController = require("../driverController");
 const {
@@ -18,6 +19,21 @@ function createDriverLocationHandler(stores) {
     notificationService: createTestNotificationService(),
     fcmTokens: stores.fcmTokens,
   });
+}
+
+function countOutboxEvents(dbPath, eventType, aggregateId) {
+  const db = new Database(dbPath, { readonly: true });
+  try {
+    return (
+      db
+        .prepare(
+          "SELECT COUNT(*) AS c FROM outbox_events WHERE eventType = ? AND aggregateId = ?"
+        )
+        .get(eventType, aggregateId)?.c ?? 0
+    );
+  } finally {
+    db.close();
+  }
 }
 
 test("postDriverLocation returns an ack payload with effective timestamps and coordinates", async () => {
@@ -154,6 +170,51 @@ test("postDriverLocation accepts keepalive refreshes without replacing a newer s
     assert.equal(stored?.sampledAt, initialSampledAt);
     assert.ok(stored?.updatedAt >= first.body?.effectiveReceivedAt);
     assert.equal(stored?.available, 1);
+  } finally {
+    ctx.cleanup();
+  }
+});
+
+test("postDriverLocation in worker-primary mode suppresses legacy catch-up and enqueues availability refresh", async () => {
+  const ctx = createTempSqliteStores();
+  let catchUpCalls = 0;
+
+  try {
+    const handler = driverController.postDriverLocation({
+      driverLocations: ctx.stores.driverLocations,
+      rides: ctx.stores.rides,
+      workflow: ctx.stores.workflow,
+      rideNotifications: ctx.stores.rideNotifications,
+      logger: createTestLogger(),
+      notificationService: {
+        async notifyDriverAvailabilityCatchUp() {
+          catchUpCalls += 1;
+        },
+      },
+      fcmTokens: ctx.stores.fcmTokens,
+      hybridFlags: {
+        outboxWriteEnabled: true,
+        legacySideEffectsEnabled: false,
+      },
+    });
+
+    const response = await invokeHandler(handler, {
+      body: {
+        driverId: "driver_option2",
+        lat: 11.85,
+        lng: 13.16,
+        sampledAtMs: Date.now(),
+        available: true,
+      },
+      user: { uid: "driver_option2" },
+    });
+
+    assert.equal(response.statusCode, 200);
+    assert.equal(catchUpCalls, 0);
+    assert.equal(
+      countOutboxEvents(ctx.dbPath, "driver.availability.refreshed", "driver_option2"),
+      1
+    );
   } finally {
     ctx.cleanup();
   }

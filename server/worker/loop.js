@@ -130,9 +130,33 @@ function createWorkerLoop(options) {
       : 0.1;
   const now = typeof options?.now === "function" ? options.now : () => Date.now();
   const sleep = typeof options?.sleep === "function" ? options.sleep : defaultSleep;
+  const onLoopStarted = typeof options?.onLoopStarted === "function" ? options.onLoopStarted : null;
+  const onLoopStopped = typeof options?.onLoopStopped === "function" ? options.onLoopStopped : null;
+  const onIdle = typeof options?.onIdle === "function" ? options.onIdle : null;
+  const onBatchClaimed =
+    typeof options?.onBatchClaimed === "function" ? options.onBatchClaimed : null;
+  const onReconcile = typeof options?.onReconcile === "function" ? options.onReconcile : null;
+  const onEventProcessed =
+    typeof options?.onEventProcessed === "function" ? options.onEventProcessed : null;
+  const onEventFailed =
+    typeof options?.onEventFailed === "function" ? options.onEventFailed : null;
 
   const stopController = createStopController();
   let runPromise = null;
+
+  async function runObserver(name, fn, payload) {
+    if (!fn) return;
+    try {
+      await fn(payload);
+    } catch (error) {
+      logger?.warn?.({
+        event: "worker_observer_failed",
+        workerId,
+        observer: name,
+        err: formatError(error),
+      });
+    }
+  }
 
   async function markProcessed(event) {
     const processedAt = now();
@@ -209,6 +233,7 @@ function createWorkerLoop(options) {
         now,
       });
       await markProcessed(event);
+      await runObserver("onEventProcessed", onEventProcessed, { event, processedAt: now() });
       logger?.info?.({
         event: "worker_event_finished",
         workerId,
@@ -218,6 +243,7 @@ function createWorkerLoop(options) {
       });
     } catch (error) {
       await markFailed(event, error);
+      await runObserver("onEventFailed", onEventFailed, { event, error, failedAt: now() });
       logger?.warn?.({
         event: "worker_event_finished_with_retry",
         workerId,
@@ -232,12 +258,13 @@ function createWorkerLoop(options) {
     if (!reconcile) return;
 
     const startedAt = now();
-    await reconcile({
+    const result = await reconcile({
       workerId,
       stores,
       logger,
       now,
     });
+    await runObserver("onReconcile", onReconcile, result);
     logger?.debug?.({
       event: "worker_reconcile_completed",
       workerId,
@@ -255,6 +282,7 @@ function createWorkerLoop(options) {
       reconcileIntervalMs,
       maxEventConcurrency,
     });
+    await runObserver("onLoopStarted", onLoopStarted, { startedAt: now() });
 
     let lastReconcileAt = 0;
 
@@ -280,6 +308,7 @@ function createWorkerLoop(options) {
             event: "worker_loop_idle",
             workerId,
           });
+          await runObserver("onIdle", onIdle, { at: currentNow });
           await sleep(applyJitter(idleSleepMs, jitterRatio), stopController);
           continue;
         }
@@ -289,6 +318,10 @@ function createWorkerLoop(options) {
           workerId,
           count: claimed.length,
         });
+        await runObserver("onBatchClaimed", onBatchClaimed, {
+          at: currentNow,
+          count: claimed.length,
+        });
 
         await processWithConcurrency(claimed, maxEventConcurrency, processEvent);
       } catch (error) {
@@ -296,6 +329,11 @@ function createWorkerLoop(options) {
           event: "worker_loop_iteration_failed",
           workerId,
           err: formatError(error),
+        });
+        await runObserver("onEventFailed", onEventFailed, {
+          event: null,
+          error,
+          failedAt: now(),
         });
 
         if (!stopController.requested) {
@@ -308,6 +346,7 @@ function createWorkerLoop(options) {
       event: "worker_loop_stopped",
       workerId,
     });
+    await runObserver("onLoopStopped", onLoopStopped, { stoppedAt: now() });
   }
 
   return {

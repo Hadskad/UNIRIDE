@@ -1,4 +1,9 @@
 const { findNearbyRidesExpanding, readMatchingConfigFromEnv } = require("./matchingService");
+const {
+  readHybridFlags,
+  shouldUseHybridWorkflow,
+  shouldRunLegacySideEffects,
+} = require("./hybridFlags");
 
 function asNumber(value) {
   if (typeof value === "number" && Number.isFinite(value)) return value;
@@ -26,7 +31,20 @@ function asBooleanOrDefault(value, fallback) {
   return fallback;
 }
 
-function postDriverLocation({ driverLocations, rides, rideNotifications, logger, notificationService, fcmTokens }) {
+function resolveHybridFlags(overrides) {
+  return overrides ?? readHybridFlags();
+}
+
+function postDriverLocation({
+  driverLocations,
+  rides,
+  workflow,
+  rideNotifications,
+  logger,
+  notificationService,
+  fcmTokens,
+  hybridFlags,
+}) {
   return async (req, res) => {
     const body = req.body ?? {};
     const driverId = asNonEmptyString(body.driverId);
@@ -70,6 +88,7 @@ function postDriverLocation({ driverLocations, rides, rideNotifications, logger,
 
     const receivedAt = Date.now();
     const effectiveSampledAtMs = sampledAtMs ?? receivedAt;
+    const flags = resolveHybridFlags(hybridFlags);
 
     let existing = null;
     try {
@@ -150,23 +169,56 @@ function postDriverLocation({ driverLocations, rides, rideNotifications, logger,
     const catchUpLng = effectiveLng;
 
     if (effectiveAvailable && catchUpLat != null && catchUpLng != null && freshnessUpdated) {
-      Promise.resolve(
-        notificationService?.notifyDriverAvailabilityCatchUp?.({
-          logger,
-          rides,
-          rideNotifications,
-          fcmTokens,
-          driverId,
-          lat: catchUpLat,
-          lng: catchUpLng,
-        })
-      ).catch((err) => {
-        logger?.error?.({
-          event: "driver_availability_catchup_failed",
-          driverId,
-          err: String(err),
+      if (shouldUseHybridWorkflow(flags) && workflow?.outbox?.enqueueEvent) {
+        try {
+          const result = await workflow.outbox.enqueueEvent({
+            aggregateType: "driver",
+            aggregateId: driverId,
+            eventType: "driver.availability.refreshed",
+            payloadJson: {
+              driverId,
+              lat: catchUpLat,
+              lng: catchUpLng,
+              sampledAt: effectiveSampledAt,
+              updatedAt: effectiveReceivedAt ?? receivedAt,
+              available: true,
+            },
+            dedupeKey: `driver.availability.refreshed:${driverId}:${effectiveReceivedAt ?? receivedAt}`,
+            availableAt: receivedAt,
+            createdAt: receivedAt,
+          });
+          if (result?.ok !== true) {
+            throw new Error(`driver_availability_enqueue_failed:${result?.reason ?? "unknown"}`);
+          }
+        } catch (err) {
+          logger?.error?.({
+            event: "driver_availability_enqueue_failed",
+            driverId,
+            err: String(err),
+          });
+          return res.status(500).json({ error: "Failed to queue driver availability refresh." });
+        }
+      }
+
+      if (shouldRunLegacySideEffects(flags)) {
+        Promise.resolve(
+          notificationService?.notifyDriverAvailabilityCatchUp?.({
+            logger,
+            rides,
+            rideNotifications,
+            fcmTokens,
+            driverId,
+            lat: catchUpLat,
+            lng: catchUpLng,
+          })
+        ).catch((err) => {
+          logger?.error?.({
+            event: "driver_availability_catchup_failed",
+            driverId,
+            err: String(err),
+          });
         });
-      });
+      }
     }
 
     return res.status(200).json({

@@ -1,6 +1,11 @@
 const { createHash, timingSafeEqual } = require("crypto");
 
 const firebase = require("./firebase");
+const {
+  readHybridFlags,
+  shouldUseHybridWorkflow,
+  shouldRunLegacySideEffects,
+} = require("./hybridFlags");
 
 const ADMIN_SECRET_HEADER = "x-uniride-admin-secret";
 const DRIVER_ONLINE_WINDOW_MS = 90 * 1000;
@@ -32,6 +37,10 @@ function safeCompareSecrets(expected, received) {
     expectedHash.length === receivedHash.length &&
     timingSafeEqual(expectedHash, receivedHash)
   );
+}
+
+function resolveHybridFlags(overrides) {
+  return overrides ?? readHybridFlags();
 }
 
 function requireAdminSecret(req, res) {
@@ -199,7 +208,7 @@ function listAdminDrivers({ driverLocations, logger }) {
   };
 }
 
-function updateAdminRideStatus({ rides, logger, notificationService, fcmTokens }) {
+function updateAdminRideStatus({ rides, workflow, logger, notificationService, fcmTokens, hybridFlags }) {
   return async (req, res) => {
     const authError = requireAdminSecret(req, res);
     if (authError) return authError;
@@ -263,14 +272,38 @@ function updateAdminRideStatus({ rides, logger, notificationService, fcmTokens }
     }
 
     const now = Date.now();
+    const flags = resolveHybridFlags(hybridFlags);
     try {
-      await rides.updateRideStatus({
-        rideId,
-        status,
-        updatedAt: now,
-        completedAt: status === "completed" ? now : undefined,
-        cancelledAt: status === "cancelled" ? now : undefined,
-      });
+      if (shouldUseHybridWorkflow(flags) && workflow?.rides) {
+        let result = null;
+        if (status === "cancelled") {
+          result = await workflow.rides.cancelWaitingOrAcceptedRide({
+            rideId,
+            cancelledBy: "admin",
+            updatedAt: now,
+            cancelledAt: now,
+          });
+        } else {
+          result = await workflow.rides.completeActiveRide({
+            rideId,
+            driverId: ride.driverId,
+            updatedAt: now,
+            completedAt: now,
+          });
+        }
+
+        if (result?.ok !== true) {
+          return res.status(409).json({ error: "Failed to update ride." });
+        }
+      } else {
+        await rides.updateRideStatus({
+          rideId,
+          status,
+          updatedAt: now,
+          completedAt: status === "completed" ? now : undefined,
+          cancelledAt: status === "cancelled" ? now : undefined,
+        });
+      }
     } catch (error) {
       logger?.error?.({
         event: "admin_ride_status_update_failed",
@@ -293,15 +326,17 @@ function updateAdminRideStatus({ rides, logger, notificationService, fcmTokens }
       toStatus: status,
     });
 
-    try {
-      await notificationService?.notifyStudentRideStatus?.({
-        logger,
-        fcmTokens,
-        studentId: updatedRide?.studentId ?? null,
-        rideId,
-        status,
-      });
-    } catch (_) {}
+    if (shouldRunLegacySideEffects(flags)) {
+      try {
+        await notificationService?.notifyStudentRideStatus?.({
+          logger,
+          fcmTokens,
+          studentId: updatedRide?.studentId ?? null,
+          rideId,
+          status,
+        });
+      } catch (_) {}
+    }
 
     return res.status(200).json({
       ok: true,

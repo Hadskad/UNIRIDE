@@ -17,8 +17,10 @@ const {
   requireStudent,
   requireRider,
 } = require("./authz");
+const { createHealthHandler } = require("./healthService");
 const logger = require("./logger");
 const notificationService = require("./notificationService");
+const { readHybridFlags, shouldRunLegacySideEffects } = require("./hybridFlags");
 const { createStores } = require("./storage");
 const { createFlutterwaveClient } = require("./flutterwaveClient");
 
@@ -61,6 +63,7 @@ function createRateLimiter({ max, keyGenerator }) {
 
 async function main() {
   const { mode, stores } = await createStores({ logger });
+  const hybridFlags = readHybridFlags();
   const flutterwave =
     (process.env.FLW_SECRET_KEY ?? "").toString().trim().length > 0
       ? createFlutterwaveClient({
@@ -68,13 +71,15 @@ async function main() {
           logger,
         })
       : null;
-  const stopRideNotificationSweep = notificationService.startRideRequestNotificationSweep({
-    rides: stores.rides,
-    rideNotifications: stores.rideNotifications,
-    driverLocations: stores.driverLocations,
-    fcmTokens: stores.fcmTokens,
-    logger,
-  });
+  const stopRideNotificationSweep = shouldRunLegacySideEffects(hybridFlags)
+    ? notificationService.startRideRequestNotificationSweep({
+        rides: stores.rides,
+        rideNotifications: stores.rideNotifications,
+        driverLocations: stores.driverLocations,
+        fcmTokens: stores.fcmTokens,
+        logger,
+      })
+    : () => {};
 
   const app = express();
   app.set("trust proxy", true);
@@ -135,14 +140,21 @@ async function main() {
         path: req.path,
         statusCode: res.statusCode,
         elapsedMs,
+        flagState: hybridFlags,
       });
     });
     next();
   });
 
-  app.get("/health", publicReadLimiter, (req, res) => {
-    res.status(200).json({ status: "ok", storage: mode });
-  });
+  app.get(
+    "/health",
+    publicReadLimiter,
+    createHealthHandler({
+      stores,
+      mode,
+      hybridFlags,
+    })
+  );
 
   app.post(
     "/billing/flutterwave-webhook",
@@ -183,9 +195,11 @@ async function main() {
     publicWriteLimiter,
     adminController.updateAdminRideStatus({
       rides: stores.rides,
+      workflow: stores.workflow,
       logger,
       notificationService,
       fcmTokens: stores.fcmTokens,
+      hybridFlags,
     })
   );
 
@@ -209,6 +223,7 @@ async function main() {
     requireStudent,
     rideController.createRideRequest({
       rides: stores.rides,
+      workflow: stores.workflow,
       entitlements: stores.entitlements,
       subscriptions: stores.subscriptions,
       logger,
@@ -216,6 +231,7 @@ async function main() {
       driverLocations: stores.driverLocations,
       rideNotifications: stores.rideNotifications,
       fcmTokens: stores.fcmTokens,
+      hybridFlags,
     })
   );
   app.get(
@@ -314,11 +330,13 @@ async function main() {
     requireRider,
     rideController.acceptRide({
       rides: stores.rides,
+      workflow: stores.workflow,
       routeFares: stores.routeFares,
       driverLocations: stores.driverLocations,
       logger,
       notificationService,
       fcmTokens: stores.fcmTokens,
+      hybridFlags,
     })
   );
   app.post(
@@ -327,9 +345,11 @@ async function main() {
     requireAuthenticated,
     rideController.updateRideStatus({
       rides: stores.rides,
+      workflow: stores.workflow,
       logger,
       notificationService,
       fcmTokens: stores.fcmTokens,
+      hybridFlags,
     })
   );
 
@@ -340,10 +360,12 @@ async function main() {
     driverController.postDriverLocation({
       driverLocations: stores.driverLocations,
       rides: stores.rides,
+      workflow: stores.workflow,
       rideNotifications: stores.rideNotifications,
       logger,
       notificationService,
       fcmTokens: stores.fcmTokens,
+      hybridFlags,
     })
   );
   app.get(
@@ -378,7 +400,7 @@ async function main() {
 
   const port = Number(process.env.PORT) || 3000;
   const server = app.listen(port, () => {
-    logger.info({ event: "server_started", port, storage: mode });
+    logger.info({ event: "server_started", port, storage: mode, flagState: hybridFlags });
   });
 
   const close = () => {

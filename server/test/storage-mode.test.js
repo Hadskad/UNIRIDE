@@ -53,11 +53,20 @@ test("createStores allows supabase mode in production", async () => {
     const result = await createStores();
     assert.equal(result.mode, "supabase");
     assert.ok(result.stores);
+    assert.equal(typeof result.stores.runtime?.ping, "function");
+    assert.equal(typeof result.stores.runtime?.getOutboxMetrics, "function");
+    assert.equal(typeof result.stores.runtime?.listWorkerStatuses, "function");
+    assert.equal(typeof result.stores.runtime?.upsertWorkerStatus, "function");
     assert.equal(typeof result.stores.workflow?.rides?.createRideRequest, "function");
     assert.equal(typeof result.stores.workflow?.rides?.claimRideAcceptance, "function");
+    assert.equal(typeof result.stores.workflow?.outbox?.enqueueEvent, "function");
     assert.equal(typeof result.stores.workflow?.outbox?.claimBatch, "function");
     assert.equal(typeof result.stores.workflow?.outbox?.completeEvent, "function");
     assert.equal(typeof result.stores.workflow?.outbox?.failEvent, "function");
+    assert.equal(typeof result.stores.workflow?.driverOffers?.listByRideId, "function");
+    assert.equal(typeof result.stores.workflow?.rideSearchState?.getByRideId, "function");
+    assert.equal(typeof result.stores.workflow?.rideSearchState?.listDue, "function");
+    assert.equal(typeof result.stores.workflow?.rideSearchState?.applyDispatch, "function");
     result.stores.close?.();
   } finally {
     restoreEnv(snapshot);

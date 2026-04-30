@@ -1,5 +1,6 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
+const Database = require("better-sqlite3");
 
 const rideController = require("../rideController");
 const {
@@ -52,6 +53,20 @@ function buildRideBody(overrides = {}) {
     studentPhone: "+2348000000000",
     ...overrides,
   };
+}
+
+function listOutboxEventTypes(dbPath, aggregateId) {
+  const db = new Database(dbPath, { readonly: true });
+  try {
+    return db
+      .prepare(
+        "SELECT eventType FROM outbox_events WHERE aggregateId = ? ORDER BY createdAt ASC, id ASC"
+      )
+      .all(aggregateId)
+      .map((row) => row.eventType);
+  } finally {
+    db.close();
+  }
 }
 
 test("createRideRequest is idempotent for the same student and ride id", async () => {
@@ -140,6 +155,10 @@ test("createRideRequest does not wait for initial driver notifications", async (
       driverLocations: ctx.stores.driverLocations,
       rideNotifications: ctx.stores.rideNotifications,
       fcmTokens: ctx.stores.fcmTokens,
+      hybridFlags: {
+        outboxWriteEnabled: false,
+        legacySideEffectsEnabled: true,
+      },
     });
 
     const response = await invokeHandler(handler, {
@@ -428,6 +447,110 @@ test("getRideStatus hides fare while waiting and reveals manual pricing after ac
     assert.equal(afterAcceptance.statusCode, 200);
     assert.equal(afterAcceptance.body?.fareNaira, null);
     assert.equal(afterAcceptance.body?.fareMessage, "Please call driver for pricing");
+  } finally {
+    ctx.cleanup();
+  }
+});
+
+test("createRideRequest in worker-primary mode suppresses legacy fanout and enqueues ride.requested", async () => {
+  const ctx = createTempSqliteStores();
+  let legacyNotificationCalls = 0;
+
+  try {
+    const handler = rideController.createRideRequest({
+      rides: ctx.stores.rides,
+      workflow: ctx.stores.workflow,
+      entitlements: ctx.stores.entitlements,
+      subscriptions: ctx.stores.subscriptions,
+      logger: createTestLogger(),
+      notificationService: {
+        async notifyNearbyRidersNewRequest() {
+          legacyNotificationCalls += 1;
+        },
+      },
+      driverLocations: ctx.stores.driverLocations,
+      rideNotifications: ctx.stores.rideNotifications,
+      fcmTokens: ctx.stores.fcmTokens,
+      hybridFlags: {
+        outboxWriteEnabled: true,
+        legacySideEffectsEnabled: false,
+      },
+    });
+
+    const response = await invokeHandler(handler, {
+      body: buildRideBody({ id: "ride_worker_primary_create" }),
+      user: { uid: "student_1" },
+    });
+
+    assert.equal(response.statusCode, 201);
+    assert.equal(legacyNotificationCalls, 0);
+    assert.deepEqual(listOutboxEventTypes(ctx.dbPath, "ride_worker_primary_create"), [
+      "ride.requested",
+    ]);
+  } finally {
+    ctx.cleanup();
+  }
+});
+
+test("acceptRide in worker-primary mode suppresses legacy student push and enqueues ride.accepted", async () => {
+  const ctx = createTempSqliteStores();
+  let acceptedNotificationCalls = 0;
+
+  try {
+    const createHandler = rideController.createRideRequest({
+      rides: ctx.stores.rides,
+      workflow: ctx.stores.workflow,
+      entitlements: ctx.stores.entitlements,
+      subscriptions: ctx.stores.subscriptions,
+      logger: createTestLogger(),
+      notificationService: createTestNotificationService(),
+      driverLocations: ctx.stores.driverLocations,
+      rideNotifications: ctx.stores.rideNotifications,
+      fcmTokens: ctx.stores.fcmTokens,
+      hybridFlags: {
+        outboxWriteEnabled: true,
+        legacySideEffectsEnabled: false,
+      },
+    });
+    const acceptHandler = rideController.acceptRide({
+      rides: ctx.stores.rides,
+      workflow: ctx.stores.workflow,
+      routeFares: ctx.stores.routeFares,
+      driverLocations: ctx.stores.driverLocations,
+      logger: createTestLogger(),
+      notificationService: {
+        async notifyStudentRideAccepted() {
+          acceptedNotificationCalls += 1;
+        },
+      },
+      fcmTokens: ctx.stores.fcmTokens,
+      hybridFlags: {
+        outboxWriteEnabled: true,
+        legacySideEffectsEnabled: false,
+      },
+    });
+
+    const created = await invokeHandler(createHandler, {
+      body: buildRideBody({ id: "ride_worker_primary_accept" }),
+      user: { uid: "student_1" },
+    });
+    assert.equal(created.statusCode, 201);
+
+    const accepted = await invokeHandler(acceptHandler, {
+      body: {
+        rideId: "ride_worker_primary_accept",
+        driverId: "driver_option2",
+        driverName: "Driver Option2",
+        driverPhone: "+2348011111111",
+      },
+      user: { uid: "driver_option2" },
+    });
+
+    assert.equal(accepted.statusCode, 200);
+    assert.equal(acceptedNotificationCalls, 0);
+    assert.ok(
+      listOutboxEventTypes(ctx.dbPath, "ride_worker_primary_accept").includes("ride.accepted")
+    );
   } finally {
     ctx.cleanup();
   }

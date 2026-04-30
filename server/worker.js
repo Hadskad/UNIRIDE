@@ -1,7 +1,13 @@
 const { randomUUID } = require("crypto");
 
 const logger = require("./logger");
+const { isWorkerFcmEnabled, readHybridFlags } = require("./hybridFlags");
+const { createRealtimePublisher } = require("./services/realtimePublisher");
+const { createSearchReconciler } = require("./services/searchReconciler");
+const { createWorkerRuntimeReporter } = require("./services/workerRuntimeReporter");
+const fcmService = require("./services/fcmService");
 const { createStores } = require("./storage");
+const { createWorkerDispatcher } = require("./worker/dispatcher");
 const { createWorkerLoop, formatError } = require("./worker/loop");
 
 const DEFAULT_DISABLED_HEARTBEAT_MS = 30_000;
@@ -12,6 +18,22 @@ const DEFAULT_WORKER_RECONCILE_INTERVAL_MS = 60_000;
 const DEFAULT_WORKER_MAX_EVENT_CONCURRENCY = 1;
 const DEFAULT_WORKER_FCM_CONCURRENCY = 5;
 const DEFAULT_WORKER_BROADCAST_CONCURRENCY = 5;
+
+function createFlaggedFcmService(baseService, enabled) {
+  if (enabled) return baseService;
+
+  return {
+    async sendRideRequestNotificationToDriver() {
+      return { ok: true, skipped: true, sent: 0 };
+    },
+    async notifyStudentRideAccepted() {
+      return { ok: true, skipped: true, sent: 0 };
+    },
+    async notifyStudentRideStatus() {
+      return { ok: true, skipped: true, sent: 0 };
+    },
+  };
+}
 
 function parseBooleanFlag(rawValue) {
   return (rawValue ?? "").toString().trim().toLowerCase() === "true";
@@ -119,6 +141,14 @@ function createSignalWatcher({ logger: targetLogger, onSignal }) {
 }
 
 async function runDisabledShell({ config, mode, stores }) {
+  const runtimeReporter = createWorkerRuntimeReporter({
+    stores,
+    workerId: config.workerId,
+    releaseEnv: config.releaseEnv,
+    processingEnabled: false,
+    logger,
+  });
+
   logger.info({
     event: "worker_processing_disabled",
     workerId: config.workerId,
@@ -134,6 +164,7 @@ async function runDisabledShell({ config, mode, stores }) {
       mode,
       releaseEnv: config.releaseEnv,
     });
+    void runtimeReporter.markDisabled();
   }, Math.max(DEFAULT_DISABLED_HEARTBEAT_MS, config.idleSleepMs));
 
   const watcher = createSignalWatcher({
@@ -142,8 +173,13 @@ async function runDisabledShell({ config, mode, stores }) {
   });
 
   try {
+    await runtimeReporter.markDisabled();
     await watcher.completed;
   } finally {
+    try {
+      await runtimeReporter.markStopRequested();
+      await runtimeReporter.markStopped();
+    } catch (_) {}
     clearInterval(heartbeat);
     watcher.cleanup();
     try {
@@ -161,6 +197,7 @@ async function runDisabledShell({ config, mode, stores }) {
 async function main() {
   const config = buildWorkerConfig();
   const { mode, stores } = await createStores({ logger });
+  const hybridFlags = readHybridFlags();
 
   logger.info({
     event: "worker_bootstrap_started",
@@ -175,6 +212,10 @@ async function main() {
     maxEventConcurrency: config.maxEventConcurrency,
     fcmConcurrency: config.fcmConcurrency,
     broadcastConcurrency: config.broadcastConcurrency,
+    workerFcmEnabled: hybridFlags.workerFcmEnabled,
+    workerRideRequestsEnabled: hybridFlags.workerRideRequestsEnabled,
+    workerRideStateEffectsEnabled: hybridFlags.workerRideStateEffectsEnabled,
+    broadcastPublishEnabled: hybridFlags.broadcastPublishEnabled,
   });
 
   if (!config.workerProcessingEnabled) {
@@ -182,11 +223,27 @@ async function main() {
     return;
   }
 
-  logger.warn({
-    event: "worker_stage4_processing_enabled_without_handlers",
+  const runtimeReporter = createWorkerRuntimeReporter({
+    stores,
     workerId: config.workerId,
-    message:
-      "Stage 4 enables the worker loop only. Unsupported event types will be retried until Stage 5 handlers are added.",
+    releaseEnv: config.releaseEnv,
+    processingEnabled: true,
+    logger,
+  });
+  await runtimeReporter.markStarting();
+
+  const realtimePublisher = await createRealtimePublisher({
+    supabaseUrl: process.env.SUPABASE_URL,
+    serviceKey: process.env.SUPABASE_SERVICE_ROLE_KEY,
+    logger,
+    enabled: hybridFlags.broadcastPublishEnabled,
+  });
+  const reconcile = createSearchReconciler();
+  const dispatch = createWorkerDispatcher({
+    fcmService: createFlaggedFcmService(fcmService, isWorkerFcmEnabled(hybridFlags)),
+    fcmTokens: stores.fcmTokens,
+    realtimePublisher,
+    fcmConcurrency: config.fcmConcurrency,
   });
 
   const loop = createWorkerLoop({
@@ -198,16 +255,21 @@ async function main() {
     errorBackoffMs: config.errorBackoffMs,
     reconcileIntervalMs: config.reconcileIntervalMs,
     maxEventConcurrency: config.maxEventConcurrency,
-    handleEvent: async (event) => {
-      throw new Error(
-        `No Stage 5 worker handler is registered for outbox event type "${event?.eventType ?? "unknown"}".`
-      );
-    },
+    handleEvent: dispatch,
+    reconcile,
+    onLoopStarted: () => runtimeReporter.markRunning(),
+    onLoopStopped: () => runtimeReporter.markStopped(),
+    onIdle: () => runtimeReporter.markHeartbeat(),
+    onBatchClaimed: ({ count }) => runtimeReporter.markBatchClaimed({ count }),
+    onReconcile: (result) => runtimeReporter.markReconciled(result),
+    onEventProcessed: ({ event }) => runtimeReporter.markProcessed(event),
+    onEventFailed: ({ error }) => runtimeReporter.markError(error),
   });
 
   const watcher = createSignalWatcher({
     logger,
     onSignal: () => {
+      void runtimeReporter.markStopRequested();
       loop.requestStop();
     },
   });
@@ -215,6 +277,9 @@ async function main() {
   try {
     await loop.run();
   } finally {
+    try {
+      await runtimeReporter.markStopped();
+    } catch (_) {}
     watcher.cleanup();
     try {
       stores?.close?.();

@@ -50,6 +50,7 @@ async function invokeHandler(handler, { body, params, query, user, headers } = {
 function createTestLogger() {
   return {
     info() {},
+    debug() {},
     warn() {},
     error() {},
   };

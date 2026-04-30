@@ -228,6 +228,76 @@ function outboxEventFromDb(row) {
   };
 }
 
+function driverOfferFromDb(row) {
+  if (!row) return null;
+  return {
+    id: row.id,
+    rideId: row.ride_id,
+    driverId: row.driver_id,
+    status: row.status,
+    searchStep: row.search_step,
+    distanceMeters: row.distance_meters,
+    pickupName: row.pickup_name,
+    pickupLat: row.pickup_lat,
+    pickupLng: row.pickup_lng,
+    destinationName: row.destination_name,
+    destLat: row.dest_lat,
+    destLng: row.dest_lng,
+    scheduledTimeLabel: row.scheduled_time_label ?? null,
+    farePreviewNaira: row.fare_preview_naira ?? null,
+    farePreviewMessage: row.fare_preview_message ?? null,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+    acceptedAt: row.accepted_at ?? null,
+    dismissedAt: row.dismissed_at ?? null,
+    withdrawnAt: row.withdrawn_at ?? null,
+  };
+}
+
+function rideSearchStateFromDb(row) {
+  if (!row) return null;
+  return {
+    rideId: row.ride_id,
+    status: row.status,
+    currentStep: row.current_step,
+    maxStep: row.max_step,
+    currentRadiusMeters: row.current_radius_meters,
+    maxRadiusMeters: row.max_radius_meters,
+    notifiedDriversCount: row.notified_drivers_count ?? 0,
+    lastNotifiedAt: row.last_notified_at ?? null,
+    lastNotifiedStep: row.last_notified_step ?? null,
+    lastExpandedAt: row.last_expanded_at ?? null,
+    nextExpansionAt: row.next_expansion_at ?? null,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+function workerRuntimeStatusFromDb(row) {
+  if (!row) return null;
+  return {
+    workerId: row.worker_id,
+    releaseEnv: row.release_env,
+    status: row.status,
+    processingEnabled: row.processing_enabled === true,
+    startedAt: row.started_at ?? null,
+    lastHeartbeatAt: row.last_heartbeat_at ?? null,
+    lastClaimAt: row.last_claim_at ?? null,
+    lastClaimedCount: row.last_claimed_count ?? null,
+    lastProcessedEventAt: row.last_processed_event_at ?? null,
+    lastProcessedEventId: row.last_processed_event_id ?? null,
+    lastProcessedEventType: row.last_processed_event_type ?? null,
+    lastReconcileAt: row.last_reconcile_at ?? null,
+    lastReconcileDueCount: row.last_reconcile_due_count ?? null,
+    lastReconcileEnqueuedCount: row.last_reconcile_enqueued_count ?? null,
+    lastErrorAt: row.last_error_at ?? null,
+    lastError: row.last_error ?? null,
+    stopRequestedAt: row.stop_requested_at ?? null,
+    stoppedAt: row.stopped_at ?? null,
+    updatedAt: row.updated_at ?? null,
+  };
+}
+
 function subscriptionFromDb(row) {
   if (!row) return null;
   return {
@@ -845,6 +915,46 @@ async function createSupabaseStores({ supabaseUrl, serviceKey, logger } = {}) {
     },
   };
 
+  const runtime = {
+    async ping() {
+      return callApiRpc("check_system_health", {});
+    },
+    async getOutboxMetrics({ now }) {
+      return callApiRpc("get_outbox_runtime_metrics", {
+        p_now: now,
+      });
+    },
+    async listWorkerStatuses({ limit } = {}) {
+      const data = await callApiRpc("list_worker_runtime_status", {
+        p_limit: limit ?? 10,
+      });
+      return (data ?? []).map(workerRuntimeStatusFromDb).filter(Boolean);
+    },
+    async upsertWorkerStatus(status) {
+      return callApiRpc("upsert_worker_runtime_status", {
+        p_worker_id: status.workerId,
+        p_release_env: status.releaseEnv,
+        p_status: status.status,
+        p_processing_enabled: status.processingEnabled === true,
+        p_started_at: status.startedAt ?? null,
+        p_last_heartbeat_at: status.lastHeartbeatAt ?? null,
+        p_last_claim_at: status.lastClaimAt ?? null,
+        p_last_claimed_count: status.lastClaimedCount ?? null,
+        p_last_processed_event_at: status.lastProcessedEventAt ?? null,
+        p_last_processed_event_id: status.lastProcessedEventId ?? null,
+        p_last_processed_event_type: status.lastProcessedEventType ?? null,
+        p_last_reconcile_at: status.lastReconcileAt ?? null,
+        p_last_reconcile_due_count: status.lastReconcileDueCount ?? null,
+        p_last_reconcile_enqueued_count: status.lastReconcileEnqueuedCount ?? null,
+        p_last_error_at: status.lastErrorAt ?? null,
+        p_last_error: status.lastError ?? null,
+        p_stop_requested_at: status.stopRequestedAt ?? null,
+        p_stopped_at: status.stoppedAt ?? null,
+        p_updated_at: status.updatedAt,
+      });
+    },
+  };
+
   const workflow = {
     rides: {
       async createRideRequest({
@@ -953,6 +1063,25 @@ async function createSupabaseStores({ supabaseUrl, serviceKey, logger } = {}) {
       },
     },
     outbox: {
+      async enqueueEvent({
+        aggregateType,
+        aggregateId,
+        eventType,
+        payloadJson,
+        dedupeKey,
+        availableAt,
+        createdAt,
+      }) {
+        return callApiRpc("enqueue_outbox_event", {
+          p_aggregate_type: aggregateType,
+          p_aggregate_id: aggregateId,
+          p_event_type: eventType,
+          p_payload_json: payloadJson ?? {},
+          p_dedupe_key: dedupeKey ?? null,
+          p_available_at: availableAt,
+          p_created_at: createdAt,
+        });
+      },
       async claimBatch({ workerId, now, limit }) {
         const data = await callApiRpc("claim_outbox_batch", {
           p_worker_id: workerId,
@@ -977,6 +1106,84 @@ async function createSupabaseStores({ supabaseUrl, serviceKey, logger } = {}) {
         });
       },
     },
+    driverOffers: {
+      async listByRideId(rideId) {
+        const data = await callApiRpc("list_driver_offers_for_ride", {
+          p_ride_id: rideId,
+        });
+        return (data ?? []).map(driverOfferFromDb).filter(Boolean);
+      },
+    },
+    rideSearchState: {
+      async getByRideId(rideId) {
+        const data = await callApiRpc("get_ride_search_state", {
+          p_ride_id: rideId,
+        });
+        if (Array.isArray(data)) {
+          return rideSearchStateFromDb(data[0] ?? null);
+        }
+        return rideSearchStateFromDb(data);
+      },
+      async listDue({ now, limit }) {
+        const data = await callApiRpc("list_due_ride_search_states", {
+          p_now: now,
+          p_limit: limit,
+        });
+        return (data ?? []).map(rideSearchStateFromDb).filter(Boolean);
+      },
+      async applyDispatch({
+        rideId,
+        searchStatus = "searching",
+        currentStep,
+        currentRadiusMeters,
+        nextExpansionAt,
+        updatedAt,
+        lastExpandedAt = null,
+        notificationStep = null,
+        notificationAt = null,
+        offers = [],
+      }) {
+        const result = await callApiRpc("apply_search_dispatch", {
+          p_ride_id: rideId,
+          p_search_status: searchStatus,
+          p_current_step: currentStep,
+          p_current_radius_meters: currentRadiusMeters,
+          p_next_expansion_at: nextExpansionAt ?? null,
+          p_updated_at: updatedAt,
+          p_last_expanded_at: lastExpandedAt,
+          p_notification_step: notificationStep,
+          p_notification_at: notificationAt,
+          p_offers: offers,
+        });
+        return {
+          ok: result?.ok === true,
+          rideId: result?.rideId ?? rideId,
+          insertedCount: Number(result?.insertedCount ?? 0),
+          insertedOffers: Array.isArray(result?.insertedOffers)
+            ? result.insertedOffers.map((item) => ({
+                id: item.id,
+                rideId: item.rideId,
+                driverId: item.driverId,
+                status: item.status,
+                searchStep: item.searchStep,
+                distanceMeters: item.distanceMeters,
+                pickupName: item.pickupName,
+                pickupLat: item.pickupLat,
+                pickupLng: item.pickupLng,
+                destinationName: item.destinationName,
+                destLat: item.destLat,
+                destLng: item.destLng,
+                scheduledTimeLabel: item.scheduledTimeLabel ?? null,
+                farePreviewNaira: item.farePreviewNaira ?? null,
+                farePreviewMessage: item.farePreviewMessage ?? null,
+                createdAt: item.createdAt,
+                updatedAt: item.updatedAt,
+              }))
+            : [],
+          searchState: result?.searchState ?? null,
+        };
+      },
+    },
   };
 
   logger?.info?.({ event: "storage_ready", mode: "supabase" });
@@ -992,6 +1199,7 @@ async function createSupabaseStores({ supabaseUrl, serviceKey, logger } = {}) {
     routeFares,
     driverLocations,
     rideNotifications,
+    runtime,
     workflow,
     // Keeping signature consistent with sqliteStores.
     close: () => {},

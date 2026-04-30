@@ -4,6 +4,11 @@ const {
   radiusForRideAgeMs,
   radiusStepForRideAgeMs,
 } = require("./matchingService");
+const {
+  readHybridFlags,
+  shouldUseHybridWorkflow,
+  shouldRunLegacySideEffects,
+} = require("./hybridFlags");
 
 const ALLOWED_STATUSES = new Set([
   "waiting",
@@ -30,6 +35,10 @@ function deferBackgroundTask(task) {
     return;
   }
   setTimeout(run, 0);
+}
+
+function resolveHybridFlags(overrides) {
+  return overrides ?? readHybridFlags();
 }
 
 function scheduleInitialRideRequestNotifications({
@@ -172,6 +181,7 @@ async function resolveRideEntitlement({ rides, entitlements, subscriptions, stud
 
 function createRideRequest({
   rides,
+  workflow,
   entitlements,
   subscriptions,
   logger,
@@ -179,6 +189,7 @@ function createRideRequest({
   driverLocations,
   rideNotifications,
   fcmTokens,
+  hybridFlags,
 }) {
   return async (req, res) => {
     const body = req.body ?? {};
@@ -249,29 +260,81 @@ function createRideRequest({
     }
 
     const now = Date.now();
+    const flags = resolveHybridFlags(hybridFlags);
+    const matching = readMatchingConfigFromEnv();
     try {
-      await rides.insertRide({
-        id,
-        pickupId,
-        pickupName,
-        pickupLat,
-        pickupLng,
-        destinationId,
-        destLat,
-        destLng,
-        destinationName,
-        status: "waiting",
-        studentId,
-        studentName: studentName ?? null,
-        studentPhone: studentPhone ?? null,
-        scheduledTimeLabel,
-        driverId: null,
-        driverName: null,
-        driverPhone: null,
-        vehicleInfo: null,
-        createdAt: now,
-        updatedAt: now,
-      });
+      if (shouldUseHybridWorkflow(flags) && workflow?.rides?.createRideRequest) {
+        const result = await workflow.rides.createRideRequest({
+          rideId: id,
+          pickupId,
+          pickupName,
+          pickupLat,
+          pickupLng,
+          destinationId,
+          destLat,
+          destLng,
+          destinationName,
+          studentId,
+          studentName: studentName ?? null,
+          studentPhone: studentPhone ?? null,
+          scheduledTimeLabel,
+          createdAt: now,
+          updatedAt: now,
+          stepMeters: matching.stepMeters,
+          maxMeters: matching.maxMeters,
+          stepIntervalMs: matching.stepIntervalMs,
+        });
+
+        if (result?.ok !== true) {
+          if (result?.reason === "duplicate_ride_id") {
+            const existing = await rides.getRideById(id);
+            if (existing && existing.studentId != null && existing.studentId === studentId) {
+              return res.status(200).json(toRideStatusResponse(existing));
+            }
+            return res.status(409).json({ error: "Ride already exists." });
+          }
+
+          if (result?.reason === "active_ride_exists") {
+            const existingActiveRide =
+              studentId == null
+                ? null
+                : await rides.getLatestActiveRideByStudent(studentId, ACTIVE_RIDE_STATUSES);
+            if (existingActiveRide?.id === id) {
+              return res.status(200).json(toRideStatusResponse(existingActiveRide));
+            }
+            return res.status(409).json({
+              error: "You already have an active ride.",
+              code: "ACTIVE_RIDE_EXISTS",
+              ride: existingActiveRide ? toRideStatusResponse(existingActiveRide) : null,
+            });
+          }
+
+          throw new Error(`workflow_create_failed:${result?.reason ?? "unknown"}`);
+        }
+      } else {
+        await rides.insertRide({
+          id,
+          pickupId,
+          pickupName,
+          pickupLat,
+          pickupLng,
+          destinationId,
+          destLat,
+          destLng,
+          destinationName,
+          status: "waiting",
+          studentId,
+          studentName: studentName ?? null,
+          studentPhone: studentPhone ?? null,
+          scheduledTimeLabel,
+          driverId: null,
+          driverName: null,
+          driverPhone: null,
+          vehicleInfo: null,
+          createdAt: now,
+          updatedAt: now,
+        });
+      }
     } catch (e) {
       try {
         const existing = await rides.getRideById(id);
@@ -305,19 +368,21 @@ function createRideRequest({
       created = await rides.getRideById(id);
     } catch (_) {}
 
-    scheduleInitialRideRequestNotifications({
-      logger,
-      notificationService,
-      driverLocations,
-      rideNotifications,
-      fcmTokens,
-      pickupLat,
-      pickupLng,
-      pickupName,
-      destinationName,
-      rideId: id,
-      createdAt: created?.createdAt ?? now,
-    });
+    if (shouldRunLegacySideEffects(flags)) {
+      scheduleInitialRideRequestNotifications({
+        logger,
+        notificationService,
+        driverLocations,
+        rideNotifications,
+        fcmTokens,
+        pickupLat,
+        pickupLng,
+        pickupName,
+        destinationName,
+        rideId: id,
+        createdAt: created?.createdAt ?? now,
+      });
+    }
 
     return res.status(201).json(created);
   };
@@ -414,7 +479,16 @@ function getCurrentDriverRide({ rides }) {
   };
 }
 
-function acceptRide({ rides, routeFares, driverLocations, logger, notificationService, fcmTokens }) {
+function acceptRide({
+  rides,
+  workflow,
+  routeFares,
+  driverLocations,
+  logger,
+  notificationService,
+  fcmTokens,
+  hybridFlags,
+}) {
   return async (req, res) => {
     const body = req.body ?? {};
     const rideId = asNonEmptyString(body.rideId);
@@ -438,17 +512,34 @@ function acceptRide({ rides, routeFares, driverLocations, logger, notificationSe
     }
 
     const now = Date.now();
+    const flags = resolveHybridFlags(hybridFlags);
 
     let accepted = null;
     try {
-      accepted = await rides.acceptRide({
-        rideId,
-        driverId,
-        driverName,
-        driverPhone,
-        vehicleInfo,
-        updatedAt: now,
-      });
+      if (shouldUseHybridWorkflow(flags) && workflow?.rides?.claimRideAcceptance) {
+        const result = await workflow.rides.claimRideAcceptance({
+          rideId,
+          driverId,
+          driverName,
+          driverPhone,
+          vehicleInfo,
+          updatedAt: now,
+        });
+        if (result?.ok === true) {
+          accepted = await rides.getRideById(rideId);
+        } else {
+          accepted = null;
+        }
+      } else {
+        accepted = await rides.acceptRide({
+          rideId,
+          driverId,
+          driverName,
+          driverPhone,
+          vehicleInfo,
+          updatedAt: now,
+        });
+      }
     } catch (e) {
       logger?.error?.({ event: "ride_accept_failed", rideId, driverId, err: String(e) });
       return res.status(500).json({ error: "Failed to accept ride." });
@@ -533,14 +624,16 @@ function acceptRide({ rides, routeFares, driverLocations, logger, notificationSe
       logger?.error?.({ event: "fare_calculation_failed", rideId, driverId, err: String(e) });
     }
 
-    try {
-      await notificationService?.notifyStudentRideAccepted?.({
-        logger,
-        fcmTokens,
-        studentId: accepted?.studentId ?? null,
-        rideId,
-      });
-    } catch (_) {}
+    if (shouldRunLegacySideEffects(flags)) {
+      try {
+        await notificationService?.notifyStudentRideAccepted?.({
+          logger,
+          fcmTokens,
+          studentId: accepted?.studentId ?? null,
+          rideId,
+        });
+      } catch (_) {}
+    }
 
     return res.status(200).json({
       status: "accepted",
@@ -692,7 +785,7 @@ function toRideStatusResponse(ride, { searchProgress = null } = {}) {
   };
 }
 
-function updateRideStatus({ rides, logger, notificationService, fcmTokens }) {
+function updateRideStatus({ rides, workflow, logger, notificationService, fcmTokens, hybridFlags }) {
   return async (req, res) => {
     const body = req.body ?? {};
     const rideId = asNonEmptyString(body.rideId);
@@ -720,6 +813,9 @@ function updateRideStatus({ rides, logger, notificationService, fcmTokens }) {
 
     const currentStatus = (ride.status ?? "").toString();
     const tokenUid = req.user?.uid ?? null;
+    const now = Date.now();
+    const flags = resolveHybridFlags(hybridFlags);
+    const matching = readMatchingConfigFromEnv();
 
     // Cancellation rules:
     // - Student can cancel while 'waiting' or 'accepted'.
@@ -737,18 +833,45 @@ function updateRideStatus({ rides, logger, notificationService, fcmTokens }) {
         return res.status(403).json({ error: "Only the student can cancel this ride." });
       }
 
-      const now = Date.now();
       try {
-        await rides.updateRideStatus({
-          rideId,
-          status: "cancelled",
-          updatedAt: now,
-          cancelledAt: now,
-        });
+        if (shouldUseHybridWorkflow(flags) && workflow?.rides?.cancelWaitingOrAcceptedRide) {
+          const result = await workflow.rides.cancelWaitingOrAcceptedRide({
+            rideId,
+            cancelledBy: "student",
+            updatedAt: now,
+            cancelledAt: now,
+          });
+          if (result?.ok !== true) {
+            return res.status(409).json({
+              error: "Ride cannot be cancelled at this stage.",
+              status: currentStatus,
+            });
+          }
+        } else {
+          await rides.updateRideStatus({
+            rideId,
+            status: "cancelled",
+            updatedAt: now,
+            cancelledAt: now,
+          });
+        }
       } catch (_) {
         return res.status(500).json({ error: "Failed to cancel ride." });
       }
       logger?.info?.({ event: "ride_cancelled", rideId, by: tokenUid });
+
+      if (shouldRunLegacySideEffects(flags)) {
+        try {
+          await notificationService?.notifyStudentRideStatus?.({
+            logger,
+            fcmTokens,
+            studentId: ride.studentId ?? null,
+            rideId,
+            status: "cancelled",
+          });
+        } catch (_) {}
+      }
+
       return res.status(200).json({ ok: true });
     }
 
@@ -769,10 +892,21 @@ function updateRideStatus({ rides, logger, notificationService, fcmTokens }) {
         return res.status(403).json({ error: "driverId must match the assigned driver." });
       }
 
-      const now = Date.now();
       let ok = false;
       try {
-        ok = await rides.revertAcceptedToWaiting({ rideId, driverId, updatedAt: now });
+        if (shouldUseHybridWorkflow(flags) && workflow?.rides?.requeueAcceptedRide) {
+          const result = await workflow.rides.requeueAcceptedRide({
+            rideId,
+            driverId,
+            updatedAt: now,
+            stepMeters: matching.stepMeters,
+            maxMeters: matching.maxMeters,
+            stepIntervalMs: matching.stepIntervalMs,
+          });
+          ok = result?.ok === true;
+        } else {
+          ok = await rides.revertAcceptedToWaiting({ rideId, driverId, updatedAt: now });
+        }
       } catch (_) {}
       if (!ok) return res.status(409).json({ error: "Ride is no longer accepted by this driver." });
 
@@ -792,15 +926,49 @@ function updateRideStatus({ rides, logger, notificationService, fcmTokens }) {
       }
     }
 
-    const now = Date.now();
+    if ((status === "picked_up" || status === "in_progress")) {
+      if (!ride.driverId || !tokenUid || tokenUid !== ride.driverId) {
+        return res.status(403).json({ error: "Only the assigned driver can update this ride." });
+      }
+    }
+
     try {
-      await rides.updateRideStatus({
-        rideId,
-        status,
-        updatedAt: now,
-        completedAt: status === "completed" ? now : undefined,
-        cancelledAt: status === "cancelled" ? now : undefined,
-      });
+      if (shouldUseHybridWorkflow(flags) && workflow?.rides) {
+        let result = null;
+        if (status === "completed") {
+          result = await workflow.rides.completeActiveRide({
+            rideId,
+            driverId: ride.driverId,
+            updatedAt: now,
+            completedAt: now,
+          });
+        } else {
+          result = await workflow.rides.updateActiveRideProgress({
+            rideId,
+            driverId: ride.driverId,
+            status,
+            updatedAt: now,
+          });
+        }
+
+        if (result?.ok !== true) {
+          if (status === "completed") {
+            return res.status(409).json({
+              error: "Ride cannot be completed from this status.",
+              status: currentStatus,
+            });
+          }
+          return res.status(409).json({ error: "Failed to update ride." });
+        }
+      } else {
+        await rides.updateRideStatus({
+          rideId,
+          status,
+          updatedAt: now,
+          completedAt: status === "completed" ? now : undefined,
+          cancelledAt: status === "cancelled" ? now : undefined,
+        });
+      }
     } catch (_) {
       return res.status(500).json({ error: "Failed to update ride." });
     }
@@ -817,15 +985,17 @@ function updateRideStatus({ rides, logger, notificationService, fcmTokens }) {
       driverId: updatedRide?.driverId ?? null,
     });
 
-    try {
-      await notificationService?.notifyStudentRideStatus?.({
-        logger,
-        fcmTokens,
-        studentId: updatedRide?.studentId ?? null,
-        rideId,
-        status,
-      });
-    } catch (_) {}
+    if (shouldRunLegacySideEffects(flags)) {
+      try {
+        await notificationService?.notifyStudentRideStatus?.({
+          logger,
+          fcmTokens,
+          studentId: updatedRide?.studentId ?? null,
+          rideId,
+          status,
+        });
+      } catch (_) {}
+    }
 
     return res.status(200).json({ ok: true });
   };

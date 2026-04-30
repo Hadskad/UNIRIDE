@@ -70,4 +70,10 @@ where id = 'park';
 
 
 
+.\node_modules\.bin\supabase.cmd start
+.\node_modules\.bin\supabase.cmd db reset --local
+.\node_modules\.bin\supabase.cmd test db --local
+
+
+.\node_modules\.bin\supabase.cmd stop
 
