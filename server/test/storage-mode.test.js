@@ -13,7 +13,7 @@ function restoreEnv(snapshot) {
   }
 }
 
-test("createStores rejects sqlite mode in production", async () => {
+test("createStores rejects production startup when Supabase credentials are missing", async () => {
   const snapshot = {
     NODE_ENV: process.env.NODE_ENV,
     UNIRIDE_STORAGE: process.env.UNIRIDE_STORAGE,
@@ -29,7 +29,7 @@ test("createStores rejects sqlite mode in production", async () => {
   try {
     await assert.rejects(
       createStores(),
-      /Production storage must use UNIRIDE_STORAGE=supabase\./
+      /Missing SUPABASE_URL or SUPABASE_SERVICE_ROLE_KEY for UNIRIDE_STORAGE=supabase\./
     );
   } finally {
     restoreEnv(snapshot);
@@ -53,6 +53,11 @@ test("createStores allows supabase mode in production", async () => {
     const result = await createStores();
     assert.equal(result.mode, "supabase");
     assert.ok(result.stores);
+    assert.equal(typeof result.stores.workflow?.rides?.createRideRequest, "function");
+    assert.equal(typeof result.stores.workflow?.rides?.claimRideAcceptance, "function");
+    assert.equal(typeof result.stores.workflow?.outbox?.claimBatch, "function");
+    assert.equal(typeof result.stores.workflow?.outbox?.completeEvent, "function");
+    assert.equal(typeof result.stores.workflow?.outbox?.failEvent, "function");
     result.stores.close?.();
   } finally {
     restoreEnv(snapshot);

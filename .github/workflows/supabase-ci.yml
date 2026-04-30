@@ -31,3 +31,9 @@ jobs:
 
       - name: Verify CLI availability
         run: supabase --version
+
+      - name: Reset local database from migrations
+        run: supabase db reset --local
+
+      - name: Run database tests
+        run: supabase test db --local

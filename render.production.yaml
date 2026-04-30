@@ -67,8 +67,20 @@ services:
         value: "supabase"
       - key: LOG_LEVEL
         value: "info"
+      - key: WORKER_BATCH_SIZE
+        value: "10"
       - key: WORKER_IDLE_SLEEP_MS
         value: "30000"
+      - key: WORKER_ERROR_BACKOFF_MS
+        value: "5000"
+      - key: WORKER_RECONCILE_INTERVAL_MS
+        value: "60000"
+      - key: WORKER_MAX_EVENT_CONCURRENCY
+        value: "1"
+      - key: WORKER_FCM_CONCURRENCY
+        value: "5"
+      - key: WORKER_BROADCAST_CONCURRENCY
+        value: "5"
       - key: HYBRID_OUTBOX_WRITE_ENABLED
         value: "false"
       - key: HYBRID_WORKER_PROCESSING_ENABLED

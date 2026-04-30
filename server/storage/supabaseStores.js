@@ -208,6 +208,26 @@ function routeFareFromDb(row) {
   };
 }
 
+function outboxEventFromDb(row) {
+  if (!row) return null;
+  return {
+    id: row.id,
+    aggregateType: row.aggregate_type,
+    aggregateId: row.aggregate_id,
+    eventType: row.event_type,
+    payloadJson: row.payload_json,
+    dedupeKey: row.dedupe_key ?? null,
+    status: row.status,
+    attemptCount: row.attempt_count ?? 0,
+    availableAt: row.available_at,
+    lockedAt: row.locked_at ?? null,
+    lockedBy: row.locked_by ?? null,
+    lastError: row.last_error ?? null,
+    createdAt: row.created_at,
+    processedAt: row.processed_at ?? null,
+  };
+}
+
 function subscriptionFromDb(row) {
   if (!row) return null;
   return {
@@ -254,6 +274,12 @@ async function createSupabaseStores({ supabaseUrl, serviceKey, logger } = {}) {
       detectSessionInUrl: false,
     },
   });
+
+  async function callApiRpc(name, args = {}) {
+    const { data, error } = await supabase.schema("api").rpc(name, args);
+    if (error) throw error;
+    return data ?? null;
+  }
 
   const rides = {
     async insertRide(ride) {
@@ -819,6 +845,140 @@ async function createSupabaseStores({ supabaseUrl, serviceKey, logger } = {}) {
     },
   };
 
+  const workflow = {
+    rides: {
+      async createRideRequest({
+        rideId,
+        pickupId,
+        pickupName,
+        pickupLat,
+        pickupLng,
+        destinationId,
+        destLat,
+        destLng,
+        destinationName,
+        studentId,
+        studentName,
+        studentPhone,
+        scheduledTimeLabel,
+        createdAt,
+        updatedAt,
+        stepMeters,
+        maxMeters,
+        stepIntervalMs,
+      }) {
+        return callApiRpc("create_ride_request", {
+          p_ride_id: rideId,
+          p_pickup_id: pickupId ?? null,
+          p_pickup_name: pickupName,
+          p_pickup_lat: pickupLat,
+          p_pickup_lng: pickupLng,
+          p_destination_id: destinationId ?? null,
+          p_dest_lat: destLat,
+          p_dest_lng: destLng,
+          p_destination_name: destinationName,
+          p_student_id: studentId ?? null,
+          p_student_name: studentName ?? null,
+          p_student_phone: studentPhone ?? null,
+          p_scheduled_time_label: scheduledTimeLabel ?? null,
+          p_created_at: createdAt,
+          p_updated_at: updatedAt,
+          p_step_meters: stepMeters,
+          p_max_meters: maxMeters,
+          p_step_interval_ms: stepIntervalMs,
+        });
+      },
+      async claimRideAcceptance({
+        rideId,
+        driverId,
+        driverName,
+        driverPhone,
+        vehicleInfo,
+        updatedAt,
+      }) {
+        return callApiRpc("claim_ride_acceptance", {
+          p_ride_id: rideId,
+          p_driver_id: driverId,
+          p_driver_name: driverName,
+          p_driver_phone: driverPhone,
+          p_vehicle_info: vehicleInfo,
+          p_updated_at: updatedAt,
+        });
+      },
+      async requeueAcceptedRide({
+        rideId,
+        driverId,
+        updatedAt,
+        stepMeters,
+        maxMeters,
+        stepIntervalMs,
+      }) {
+        return callApiRpc("requeue_accepted_ride", {
+          p_ride_id: rideId,
+          p_driver_id: driverId,
+          p_updated_at: updatedAt,
+          p_step_meters: stepMeters,
+          p_max_meters: maxMeters,
+          p_step_interval_ms: stepIntervalMs,
+        });
+      },
+      async cancelWaitingOrAcceptedRide({
+        rideId,
+        cancelledBy,
+        updatedAt,
+        cancelledAt,
+      }) {
+        return callApiRpc("cancel_waiting_or_accepted_ride", {
+          p_ride_id: rideId,
+          p_cancelled_by: cancelledBy,
+          p_updated_at: updatedAt,
+          p_cancelled_at: cancelledAt,
+        });
+      },
+      async completeActiveRide({ rideId, driverId, updatedAt, completedAt }) {
+        return callApiRpc("complete_active_ride", {
+          p_ride_id: rideId,
+          p_driver_id: driverId,
+          p_updated_at: updatedAt,
+          p_completed_at: completedAt,
+        });
+      },
+      async updateActiveRideProgress({ rideId, driverId, status, updatedAt }) {
+        return callApiRpc("update_active_ride_progress", {
+          p_ride_id: rideId,
+          p_driver_id: driverId,
+          p_status: status,
+          p_updated_at: updatedAt,
+        });
+      },
+    },
+    outbox: {
+      async claimBatch({ workerId, now, limit }) {
+        const data = await callApiRpc("claim_outbox_batch", {
+          p_worker_id: workerId,
+          p_now: now,
+          p_limit: limit,
+        });
+        return (data ?? []).map(outboxEventFromDb).filter(Boolean);
+      },
+      async completeEvent({ eventId, workerId, processedAt }) {
+        return callApiRpc("complete_outbox_event", {
+          p_event_id: eventId,
+          p_worker_id: workerId,
+          p_processed_at: processedAt,
+        });
+      },
+      async failEvent({ eventId, workerId, availableAt, lastError }) {
+        return callApiRpc("fail_outbox_event", {
+          p_event_id: eventId,
+          p_worker_id: workerId,
+          p_available_at: availableAt,
+          p_last_error: lastError,
+        });
+      },
+    },
+  };
+
   logger?.info?.({ event: "storage_ready", mode: "supabase" });
 
   return {
@@ -832,6 +992,7 @@ async function createSupabaseStores({ supabaseUrl, serviceKey, logger } = {}) {
     routeFares,
     driverLocations,
     rideNotifications,
+    workflow,
     // Keeping signature consistent with sqliteStores.
     close: () => {},
   };

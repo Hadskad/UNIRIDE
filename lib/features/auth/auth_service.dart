@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:cloud_functions/cloud_functions.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/foundation.dart';
 import 'package:google_sign_in/google_sign_in.dart';
@@ -86,12 +87,15 @@ class AuthService {
   AuthService({
     required FirebaseAuth auth,
     required FirebaseFirestore firestore,
+    FirebaseFunctions? functions,
   }) : _auth = auth,
        _firestore = firestore,
+       _functions = functions ?? FirebaseFunctions.instance,
        _googleSignIn = GoogleSignIn.instance;
 
   final FirebaseAuth _auth;
   final FirebaseFirestore _firestore;
+  final FirebaseFunctions _functions;
   final GoogleSignIn _googleSignIn;
 
   static Future<void>? _googleInitFuture;
@@ -249,6 +253,36 @@ class AuthService {
     } catch (_) {}
   }
 
+  Future<void> completeUserProfile({
+    required String name,
+    required String phone,
+    required AppRole role,
+    String? plateNumber,
+  }) async {
+    final callable = _functions.httpsCallable('completeUserProfile');
+    await callable.call(<String, Object?>{
+      'name': name.trim(),
+      'phone': phone.trim(),
+      'appRole': role.name,
+      'plateNumber': role == AppRole.rider ? plateNumber?.trim() : null,
+    });
+
+    await _refreshClaimsUntilRole(role);
+  }
+
+  Future<AppRole?> getClaimRole({bool forceRefresh = false}) async {
+    final currentUser = _auth.currentUser;
+    if (currentUser == null) return null;
+
+    final result = await currentUser.getIdTokenResult(forceRefresh);
+    final supabaseRole = (result.claims?['role'] ?? '').toString();
+    if (supabaseRole != 'authenticated') {
+      return null;
+    }
+
+    return _appRoleFromClaimValue(result.claims?['app_role']);
+  }
+
   Future<void> upsertUserDoc({
     required String uid,
     required String name,
@@ -295,5 +329,31 @@ class AuthService {
 
   bool get canUsePhoneOtp {
     return !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
+  }
+
+  Future<void> _refreshClaimsUntilRole(AppRole role) async {
+    final currentUser = _auth.currentUser;
+    if (currentUser == null) {
+      throw StateError('No authenticated user is available.');
+    }
+
+    for (var attempt = 0; attempt < 5; attempt += 1) {
+      final appRole = await getClaimRole(forceRefresh: true);
+      if (appRole == role) {
+        return;
+      }
+      await Future<void>.delayed(Duration(milliseconds: 250 * (attempt + 1)));
+    }
+
+    throw StateError('Your account role was saved, but claim refresh did not complete.');
+  }
+
+  AppRole? _appRoleFromClaimValue(Object? value) {
+    final normalized = value?.toString().trim().toLowerCase();
+    return switch (normalized) {
+      'student' => AppRole.student,
+      'rider' => AppRole.rider,
+      _ => null,
+    };
   }
 }

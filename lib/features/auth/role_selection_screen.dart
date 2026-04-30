@@ -212,8 +212,7 @@ class _RoleSelectionScreenState extends State<RoleSelectionScreen> {
     final plateNumber = _plateNumber.text.trim();
 
     try {
-      await widget.authService.upsertUserDoc(
-        uid: widget.user.uid,
+      await widget.authService.completeUserProfile(
         name: name,
         phone: phone,
         role: role,

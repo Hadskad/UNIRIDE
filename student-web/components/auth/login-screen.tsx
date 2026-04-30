@@ -17,6 +17,7 @@ export function LoginScreen() {
     user,
     isInitializing,
     isStudentReady,
+    claimsSyncPending,
     needsOnboarding,
     roleMismatch,
     signInWithGoogle,
@@ -39,7 +40,7 @@ export function LoginScreen() {
     if (needsOnboarding || roleMismatch) {
       router.replace("/onboarding");
     }
-  }, [isInitializing, isStudentReady, needsOnboarding, roleMismatch, router, user]);
+  }, [claimsSyncPending, isInitializing, isStudentReady, needsOnboarding, roleMismatch, router, user]);
 
   const modeLabel = useMemo(
     () =>
@@ -97,6 +98,11 @@ export function LoginScreen() {
               Use Google or your email address. If your profile is incomplete, you will be sent to
               onboarding automatically.
             </p>
+            {claimsSyncPending ? (
+              <p className="mt-3 rounded-2xl border border-white/10 bg-white/5 px-4 py-3 text-sm leading-6 text-white/75">
+                Your account setup is still syncing. Please wait a moment.
+              </p>
+            ) : null}
           </div>
 
           {error ? (

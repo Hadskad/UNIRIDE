@@ -8,7 +8,15 @@ const adminController = require("./adminController");
 const driverController = require("./driverController");
 const pickupController = require("./pickupController");
 const fcmTokenController = require("./fcmTokenController");
-const verifyToken = require("./authMiddleware");
+const {
+  requireVerifiedToken,
+  requireRevocationCheckedToken,
+} = require("./authMiddleware");
+const {
+  requireAuthenticated,
+  requireStudent,
+  requireRider,
+} = require("./authz");
 const logger = require("./logger");
 const notificationService = require("./notificationService");
 const { createStores } = require("./storage");
@@ -21,6 +29,8 @@ function isPublicRoutePath(path) {
     path === "/health" ||
     path === "/billing/flutterwave-webhook" ||
     path === "/billing/flutterwave-return" ||
+    // Admin remains on the legacy passcode/session path until the later
+    // admin-hardening phase cuts it over to Firebase-authenticated access.
     path === "/admin/rides" ||
     path === "/admin/drivers" ||
     path.startsWith("/admin/rides/")
@@ -183,18 +193,20 @@ async function main() {
     if (isPublicRoutePath(req.path)) {
       return next();
     }
-    return verifyToken(req, res, next);
+    return requireVerifiedToken(req, res, next);
   });
 
   app.post(
     "/fcm-tokens",
     authWriteLimiter,
+    requireAuthenticated,
     fcmTokenController.registerFcmToken({ fcmTokens: stores.fcmTokens, logger })
   );
 
   app.post(
     "/ride-requests",
     authWriteLimiter,
+    requireStudent,
     rideController.createRideRequest({
       rides: stores.rides,
       entitlements: stores.entitlements,
@@ -209,6 +221,7 @@ async function main() {
   app.get(
     "/ride-entitlement",
     authReadLimiter,
+    requireStudent,
     rideController.getRideEntitlement({
       rides: stores.rides,
       entitlements: stores.entitlements,
@@ -218,6 +231,7 @@ async function main() {
   app.get(
     "/rides/current",
     rideStatusLimiter,
+    requireStudent,
     rideController.getCurrentRide({
       rides: stores.rides,
     })
@@ -225,6 +239,7 @@ async function main() {
   app.get(
     "/rides/current-driver",
     rideStatusLimiter,
+    requireRider,
     rideController.getCurrentDriverRide({
       rides: stores.rides,
     })
@@ -232,6 +247,7 @@ async function main() {
   app.post(
     "/billing/subscribe-session",
     authWriteLimiter,
+    requireAuthenticated,
     billingController.createSubscribeSession({
       subscriptions: stores.subscriptions,
       entitlements: stores.entitlements,
@@ -242,6 +258,7 @@ async function main() {
   app.post(
     "/billing/cancel",
     authWriteLimiter,
+    requireAuthenticated,
     billingController.cancelSubscription({
       subscriptions: stores.subscriptions,
       entitlements: stores.entitlements,
@@ -252,6 +269,7 @@ async function main() {
   app.post(
     "/billing/refresh",
     authWriteLimiter,
+    requireAuthenticated,
     billingController.refreshSubscription({
       subscriptions: stores.subscriptions,
       entitlements: stores.entitlements,
@@ -262,6 +280,7 @@ async function main() {
   app.get(
     "/billing/status",
     authReadLimiter,
+    requireAuthenticated,
     billingController.getBillingStatus({
       subscriptions: stores.subscriptions,
       entitlements: stores.entitlements,
@@ -270,6 +289,8 @@ async function main() {
   app.post(
     "/account/delete",
     authWriteLimiter,
+    requireRevocationCheckedToken,
+    requireAuthenticated,
     accountController.deleteAccount({
       fcmTokens: stores.fcmTokens,
       driverLocations: stores.driverLocations,
@@ -281,6 +302,7 @@ async function main() {
   app.get(
     "/ride-status/:rideId",
     rideStatusLimiter,
+    requireAuthenticated,
     rideController.getRideStatus({
       rides: stores.rides,
       rideNotifications: stores.rideNotifications,
@@ -289,6 +311,7 @@ async function main() {
   app.post(
     "/accept-ride",
     authWriteLimiter,
+    requireRider,
     rideController.acceptRide({
       rides: stores.rides,
       routeFares: stores.routeFares,
@@ -301,6 +324,7 @@ async function main() {
   app.post(
     "/ride-status-update",
     authWriteLimiter,
+    requireAuthenticated,
     rideController.updateRideStatus({
       rides: stores.rides,
       logger,
@@ -312,6 +336,7 @@ async function main() {
   app.post(
     "/driver-location",
     driverLocationLimiter,
+    requireRider,
     driverController.postDriverLocation({
       driverLocations: stores.driverLocations,
       rides: stores.rides,
@@ -324,22 +349,26 @@ async function main() {
   app.get(
     "/available-rides",
     availableRidesLimiter,
+    requireRider,
     driverController.getAvailableRides({ rides: stores.rides })
   );
 
   app.post(
     "/pickup-points",
     authWriteLimiter,
+    requireAuthenticated,
     pickupController.postPickupPoint({ pickupPoints: stores.pickupPoints, logger })
   );
   app.get(
     "/pickup-points",
     authReadLimiter,
+    requireAuthenticated,
     pickupController.getPickupPoints({ pickupPoints: stores.pickupPoints })
   );
   app.get(
     "/managed-locations",
     authReadLimiter,
+    requireAuthenticated,
     pickupController.getManagedLocations({ managedLocations: stores.managedLocations })
   );
 

@@ -225,13 +225,11 @@ class _DriverRequestsListState extends State<DriverRequestsList> {
             separatorBuilder: (_, __) => const Divider(height: 1),
             itemBuilder: (context, index) {
               final offer = offers[index];
-              final driverToPickupMeters = driverLoc == null
-                  ? null
-                  : _distance.as(
-                      LengthUnit.Meter,
-                      LatLng(driverLoc.lat, driverLoc.lng),
-                      LatLng(offer.pickupLat, offer.pickupLng),
-                    );
+              final driverToPickupMeters = _distance.as(
+                LengthUnit.Meter,
+                LatLng(driverLoc.lat, driverLoc.lng),
+                LatLng(offer.pickupLat, offer.pickupLng),
+              );
               final tripMeters =
                   _validCoord(offer.pickupLat, offer.pickupLng) &&
                       _validCoord(offer.destLat, offer.destLng)

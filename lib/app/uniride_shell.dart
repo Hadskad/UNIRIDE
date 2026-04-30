@@ -59,39 +59,48 @@ class UnirideShell extends StatelessWidget {
                 );
               }
 
-              final nextType = userDoc.role == AppRole.student
-                  ? UserType.student
-                  : UserType.rider;
-              if (controller.userType != nextType ||
-                  controller.profile?.id != user.uid ||
-                  controller.profile?.name != userDoc.name ||
-                  controller.profile?.phone != userDoc.phone ||
-                  controller.profile?.plateNumber != userDoc.plateNumber) {
-                WidgetsBinding.instance.addPostFrameCallback((_) {
-                  controller.hydrateFromRemote(
-                    type: nextType,
-                    profile: UserProfile(
-                      id: user.uid,
-                      name: userDoc.name,
-                      phone: userDoc.phone,
-                      plateNumber: userDoc.plateNumber,
-                    ),
-                  );
-                });
-              }
+              return _ClaimReadyGate(
+                authService: authService,
+                user: user,
+                userDoc: userDoc,
+                child: Builder(
+                  builder: (context) {
+                    final nextType = userDoc.role == AppRole.student
+                        ? UserType.student
+                        : UserType.rider;
+                    if (controller.userType != nextType ||
+                        controller.profile?.id != user.uid ||
+                        controller.profile?.name != userDoc.name ||
+                        controller.profile?.phone != userDoc.phone ||
+                        controller.profile?.plateNumber != userDoc.plateNumber) {
+                      WidgetsBinding.instance.addPostFrameCallback((_) {
+                        controller.hydrateFromRemote(
+                          type: nextType,
+                          profile: UserProfile(
+                            id: user.uid,
+                            name: userDoc.name,
+                            phone: userDoc.phone,
+                            plateNumber: userDoc.plateNumber,
+                          ),
+                        );
+                      });
+                    }
 
-              WidgetsBinding.instance.addPostFrameCallback((_) {
-                final entitlement = context.read<RideEntitlementService>();
-                if (nextType == UserType.student) {
-                  unawaited(entitlement.refresh());
-                } else {
-                  entitlement.clear();
-                }
-              });
+                    WidgetsBinding.instance.addPostFrameCallback((_) {
+                      final entitlement = context.read<RideEntitlementService>();
+                      if (nextType == UserType.student) {
+                        unawaited(entitlement.refresh());
+                      } else {
+                        entitlement.clear();
+                      }
+                    });
 
-              return DriverTrackingHost(
-                child: RideRecoveryHost(
-                  child: _AuthedShell(controller: controller),
+                    return DriverTrackingHost(
+                      child: RideRecoveryHost(
+                        child: _AuthedShell(controller: controller),
+                      ),
+                    );
+                  },
                 ),
               );
             },
@@ -183,6 +192,182 @@ class _AuthLoading extends StatelessWidget {
                         style: Theme.of(context).textTheme.bodyMedium?.copyWith(
                           color: Colors.white.withValues(alpha: 0.85),
                           fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _ClaimReadyGate extends StatefulWidget {
+  const _ClaimReadyGate({
+    required this.authService,
+    required this.user,
+    required this.userDoc,
+    required this.child,
+  });
+
+  final AuthService authService;
+  final User user;
+  final UserDoc userDoc;
+  final Widget child;
+
+  @override
+  State<_ClaimReadyGate> createState() => _ClaimReadyGateState();
+}
+
+class _ClaimReadyGateState extends State<_ClaimReadyGate> {
+  late Future<void> _verification;
+
+  @override
+  void initState() {
+    super.initState();
+    _verification = _verifyClaims();
+  }
+
+  @override
+  void didUpdateWidget(covariant _ClaimReadyGate oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.user.uid != widget.user.uid || oldWidget.userDoc.role != widget.userDoc.role) {
+      _verification = _verifyClaims();
+    }
+  }
+
+  Future<void> _verifyClaims() async {
+    for (var attempt = 0; attempt < 5; attempt += 1) {
+      final claimRole = await widget.authService.getClaimRole(
+        forceRefresh: attempt > 0,
+      );
+      if (claimRole == widget.userDoc.role) {
+        return;
+      }
+      await Future<void>.delayed(Duration(milliseconds: 250 * (attempt + 1)));
+    }
+    throw StateError(
+      'Your account setup is still syncing. Please wait a moment and try again.',
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return FutureBuilder<void>(
+      future: _verification,
+      builder: (context, snapshot) {
+        if (snapshot.connectionState != ConnectionState.done) {
+          return const _ClaimSyncLoading();
+        }
+
+        if (snapshot.hasError) {
+          final error = snapshot.error;
+          final message = error is StateError
+              ? error.message
+              : 'Your account role could not be verified yet.';
+          return _ClaimSyncError(
+            message: message,
+            onRetry: () {
+              setState(() {
+                _verification = _verifyClaims();
+              });
+            },
+            onSignOut: widget.authService.signOut,
+          );
+        }
+
+        return widget.child;
+      },
+    );
+  }
+}
+
+class _ClaimSyncLoading extends StatelessWidget {
+  const _ClaimSyncLoading();
+
+  @override
+  Widget build(BuildContext context) {
+    return const _AuthLoading();
+  }
+}
+
+class _ClaimSyncError extends StatelessWidget {
+  const _ClaimSyncError({
+    required this.message,
+    required this.onRetry,
+    required this.onSignOut,
+  });
+
+  final String message;
+  final VoidCallback onRetry;
+  final Future<void> Function() onSignOut;
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      backgroundColor: Colors.transparent,
+      body: Stack(
+        fit: StackFit.expand,
+        children: [
+          const DecoratedBox(
+            decoration: BoxDecoration(
+              gradient: LinearGradient(
+                begin: Alignment.topCenter,
+                end: Alignment.bottomCenter,
+                colors: [
+                  UnirideTheme.splashBlueTop,
+                  UnirideTheme.splashBlueBottom,
+                ],
+              ),
+            ),
+          ),
+          SafeArea(
+            child: Center(
+              child: Padding(
+                padding: const EdgeInsets.all(20),
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 420),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      const Icon(
+                        Icons.sync_problem,
+                        color: Colors.white,
+                        size: 36,
+                      ),
+                      const SizedBox(height: 16),
+                      Text(
+                        'Account setup still syncing',
+                        textAlign: TextAlign.center,
+                        style: Theme.of(context).textTheme.titleLarge?.copyWith(
+                          color: Colors.white,
+                          fontWeight: FontWeight.w900,
+                        ),
+                      ),
+                      const SizedBox(height: 12),
+                      Text(
+                        message,
+                        textAlign: TextAlign.center,
+                        style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                          color: Colors.white.withValues(alpha: 0.85),
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                      const SizedBox(height: 20),
+                      FilledButton(
+                        onPressed: onRetry,
+                        child: const Text('Try again'),
+                      ),
+                      const SizedBox(height: 10),
+                      TextButton(
+                        onPressed: () => unawaited(onSignOut()),
+                        child: const Text(
+                          'Sign out',
+                          style: TextStyle(color: Colors.white),
                         ),
                       ),
                     ],

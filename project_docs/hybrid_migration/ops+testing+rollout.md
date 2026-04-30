@@ -12,7 +12,7 @@ It is intentionally aligned to the current repo implementation:
 - [test/](/C:/Users/HP/flutter_projects/uniride/test) currently contains only lightweight unit tests plus the default widget test; there is no `integration_test/` suite yet.
 - [student-web/package.json](/C:/Users/HP/flutter_projects/uniride/student-web/package.json) currently has `lint`, `typecheck`, and `build`, but no test suite.
 - [TESTING.md](/C:/Users/HP/flutter_projects/uniride/TESTING.md) already provides a good manual bad-case checklist, but it predates the hybrid migration and does not cover worker, realtime, auth-bridge, or phased rollout validation.
-- The repo currently has no `.github/workflows/`, no `render.yaml`, and no `supabase/` migration workspace, so deployment, migrations, and release gates are not yet source-controlled.
+- The repo now has split Render Blueprints in [render.staging.yaml](/C:/Users/HP/flutter_projects/uniride/render.staging.yaml) and [render.production.yaml](/C:/Users/HP/flutter_projects/uniride/render.production.yaml), a repo-managed Supabase workspace under [supabase/](/C:/Users/HP/flutter_projects/uniride/supabase), and CI workflows under [.github/workflows/](/C:/Users/HP/flutter_projects/uniride/.github/workflows), so deployment and schema promotion can be source-controlled.
 
 ## Goal
 
@@ -77,14 +77,13 @@ Official references:
 - Manual QA guidance already exists in [TESTING.md](/C:/Users/HP/flutter_projects/uniride/TESTING.md).
 - Firebase project wiring already exists for mobile through [firebase.json](/C:/Users/HP/flutter_projects/uniride/firebase.json) and generated app config.
 - The student web app already validates required environment variables in [student-web/lib/env.ts](/C:/Users/HP/flutter_projects/uniride/student-web/lib/env.ts).
+- Split Render Blueprints already exist in [render.staging.yaml](/C:/Users/HP/flutter_projects/uniride/render.staging.yaml) and [render.production.yaml](/C:/Users/HP/flutter_projects/uniride/render.production.yaml).
+- The repo now has a Supabase CLI workspace under [supabase/](/C:/Users/HP/flutter_projects/uniride/supabase) and a Supabase CI workflow in [.github/workflows/supabase-ci.yml](/C:/Users/HP/flutter_projects/uniride/.github/workflows/supabase-ci.yml).
+- Firebase project aliases now exist for both staging and production in [.firebaserc](/C:/Users/HP/flutter_projects/uniride/.firebaserc).
 
 ### What is missing
 
-- No staging environment is source-controlled in the repo.
-- No Render Blueprint exists for API plus worker deployment.
 - No dedicated worker service script exists yet.
-- No Supabase CLI workspace or migration history exists in the repo yet.
-- No automated CI pipeline exists.
 - No integration-test suite exists for the Flutter app.
 - No automated student-web tests exist.
 - No explicit release flags or kill switches exist.
@@ -96,7 +95,7 @@ Official references:
 These decisions are locked for phase 7:
 
 - UniRide will operate with separate `staging` and `production` environments for Render, Supabase, and Firebase.
-- Infrastructure must be source-controlled through `render.yaml` and a repo-managed Supabase CLI workspace.
+- Infrastructure must be source-controlled through [render.staging.yaml](/C:/Users/HP/flutter_projects/uniride/render.staging.yaml), [render.production.yaml](/C:/Users/HP/flutter_projects/uniride/render.production.yaml), and a repo-managed Supabase CLI workspace.
 - Database migrations will be applied by one controlled deployment actor only. Do not let both API and worker deploys run migrations independently.
 - Hybrid rollout will be guarded by both backend feature flags and client-side rollout flags.
 - Backend and worker kill switches are environment variables.
@@ -157,7 +156,8 @@ Use these channels:
 
 Add:
 
-- `render.yaml`
+- `render.staging.yaml`
+- `render.production.yaml`
 - `supabase/config.toml`
 - `supabase/migrations/`
 - `supabase/tests/database/`

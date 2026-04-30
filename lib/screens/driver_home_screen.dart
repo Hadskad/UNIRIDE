@@ -190,6 +190,7 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
           ? true
           : await _confirmBackgroundLocationRationale();
       if (!approved) return;
+      if (!mounted) return;
     }
     await context.read<AppController>().setDriverAvailable(next);
   }

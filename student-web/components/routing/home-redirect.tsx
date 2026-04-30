@@ -32,14 +32,23 @@ function warnRouteEvent(event: string, data?: Record<string, unknown>) {
 
 export function HomeRedirect() {
   const router = useRouter();
-  const { isAuthLoading, isUserDocLoading, isInitializing, user, isStudentReady, needsOnboarding, roleMismatch } =
-    useAuth();
+  const {
+    isAuthLoading,
+    isUserDocLoading,
+    isInitializing,
+    user,
+    isStudentReady,
+    needsOnboarding,
+    claimsSyncPending,
+    roleMismatch,
+  } = useAuth();
   const [isCheckingActiveRide, setIsCheckingActiveRide] = useState(false);
   const [isFallbackRouting, setIsFallbackRouting] = useState(false);
   const latestStateRef = useRef({
     user,
     isStudentReady,
     needsOnboarding,
+    claimsSyncPending,
     roleMismatch,
   });
   const hasNavigatedRef = useRef(false);
@@ -63,9 +72,10 @@ export function HomeRedirect() {
       user,
       isStudentReady,
       needsOnboarding,
+      claimsSyncPending,
       roleMismatch,
     };
-  }, [isStudentReady, needsOnboarding, roleMismatch, user]);
+  }, [claimsSyncPending, isStudentReady, needsOnboarding, roleMismatch, user]);
 
   useEffect(() => {
     logRouteEvent("bootstrap_started");
@@ -81,6 +91,7 @@ export function HomeRedirect() {
         hasUser: latest.user != null,
         isStudentReady: latest.isStudentReady,
         needsOnboarding: latest.needsOnboarding,
+        claimsSyncPending: latest.claimsSyncPending,
         roleMismatch: latest.roleMismatch,
       });
 
@@ -89,7 +100,7 @@ export function HomeRedirect() {
         return;
       }
 
-      if (latest.needsOnboarding || latest.roleMismatch) {
+      if (latest.needsOnboarding || latest.claimsSyncPending || latest.roleMismatch) {
         navigate("/onboarding", "timeout_onboarding_or_role_mismatch", {
           uid: latest.user.uid,
         });
@@ -201,12 +212,12 @@ export function HomeRedirect() {
         active = false;
       };
     }
-    if (needsOnboarding || roleMismatch) {
+    if (needsOnboarding || claimsSyncPending || roleMismatch) {
       navigate("/onboarding", roleMismatch ? "role_mismatch" : "needs_onboarding", {
         uid: currentUid,
       });
     }
-  }, [isInitializing, isStudentReady, navigate, needsOnboarding, roleMismatch, user]);
+  }, [claimsSyncPending, isInitializing, isStudentReady, navigate, needsOnboarding, roleMismatch, user]);
 
   const stage: RouteBootstrapStage = isFallbackRouting
     ? "fallback"

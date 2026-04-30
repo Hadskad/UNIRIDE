@@ -29,6 +29,7 @@ import '../services/sync_service.dart';
 import '../services/ride_session_service.dart';
 import '../services/upload_service.dart';
 import '../state/app_controller.dart';
+import '../firebase/firebase_environment.dart';
 import 'uniride_theme.dart';
 import 'uniride_root.dart';
 import 'splash/uniride_splash_screen.dart';
@@ -183,7 +184,7 @@ class _UnirideBootstrapState extends State<UnirideBootstrap> {
   Future<FirebaseServices?> _initFirebase() async {
     try {
       if (Firebase.apps.isEmpty) {
-        await Firebase.initializeApp();
+        await initializeFirebaseForCurrentEnvironment();
       } else {
         Firebase.app();
       }

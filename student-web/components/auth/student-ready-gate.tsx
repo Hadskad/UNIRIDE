@@ -8,7 +8,7 @@ import { LoadingScreen } from "@/components/screens/loading-screen";
 
 export function StudentReadyGate({ children }: { children: React.ReactNode }) {
   const router = useRouter();
-  const { isInitializing, user, isStudentReady } = useAuth();
+  const { isInitializing, claimsSyncPending, user, isStudentReady } = useAuth();
 
   useEffect(() => {
     if (isInitializing) return;
@@ -21,11 +21,15 @@ export function StudentReadyGate({ children }: { children: React.ReactNode }) {
     }
   }, [isInitializing, isStudentReady, router, user]);
 
-  if (isInitializing || user == null || !isStudentReady) {
+  if (isInitializing || claimsSyncPending || user == null || !isStudentReady) {
     return (
       <LoadingScreen
         title="Preparing your student dashboard"
-        message="Checking your onboarding status before opening the protected app shell."
+        message={
+          claimsSyncPending
+            ? "Your student role is still syncing."
+            : "Checking your onboarding status before opening the protected app shell."
+        }
       />
     );
   }

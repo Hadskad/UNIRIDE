@@ -2,6 +2,34 @@ const fs = require("fs");
 const path = require("path");
 const Database = require("better-sqlite3");
 
+function outboxEventFromDb(row) {
+  if (!row) return null;
+
+  let payloadJson = row.payloadJson;
+  if (typeof payloadJson === "string") {
+    try {
+      payloadJson = JSON.parse(payloadJson);
+    } catch (_) {}
+  }
+
+  return {
+    id: row.id,
+    aggregateType: row.aggregateType,
+    aggregateId: row.aggregateId,
+    eventType: row.eventType,
+    payloadJson,
+    dedupeKey: row.dedupeKey ?? null,
+    status: row.status,
+    attemptCount: row.attemptCount ?? 0,
+    availableAt: row.availableAt,
+    lockedAt: row.lockedAt ?? null,
+    lockedBy: row.lockedBy ?? null,
+    lastError: row.lastError ?? null,
+    createdAt: row.createdAt,
+    processedAt: row.processedAt ?? null,
+  };
+}
+
 function managedLocationFromDb(row) {
   if (!row) return null;
   return {
@@ -55,6 +83,7 @@ function createDb() {
   const db = new Database(dbPath);
   db.pragma("journal_mode = WAL");
   db.pragma("foreign_keys = ON");
+  db.pragma("busy_timeout = 5000");
 
   db.exec(`
     CREATE TABLE IF NOT EXISTS rides (
@@ -215,6 +244,31 @@ function createDb() {
     );
 
     CREATE INDEX IF NOT EXISTS ride_notifications_ride_id_idx ON ride_notifications(rideId);
+
+    CREATE TABLE IF NOT EXISTS outbox_events (
+      id TEXT PRIMARY KEY,
+      aggregateType TEXT NOT NULL,
+      aggregateId TEXT NOT NULL,
+      eventType TEXT NOT NULL,
+      payloadJson TEXT NOT NULL,
+      dedupeKey TEXT,
+      status TEXT NOT NULL,
+      attemptCount INTEGER NOT NULL DEFAULT 0,
+      availableAt INTEGER NOT NULL,
+      lockedAt INTEGER,
+      lockedBy TEXT,
+      lastError TEXT,
+      createdAt INTEGER NOT NULL,
+      processedAt INTEGER
+    );
+
+    CREATE INDEX IF NOT EXISTS outbox_events_status_available_created_idx
+      ON outbox_events(status, availableAt, createdAt);
+    CREATE INDEX IF NOT EXISTS outbox_events_aggregate_idx
+      ON outbox_events(aggregateType, aggregateId, createdAt DESC);
+    CREATE UNIQUE INDEX IF NOT EXISTS outbox_events_dedupe_key_unique_idx
+      ON outbox_events(dedupeKey)
+      WHERE dedupeKey IS NOT NULL;
   `);
 
   // Forward-only migrations for existing SQLite databases.
@@ -610,6 +664,92 @@ function createSqliteStores({ logger } = {}) {
       );
     }
   });
+  const outboxClaimBatch = ({ workerId, now, limit }) => {
+    const safeWorkerId = (workerId ?? "").toString().trim();
+    const safeLimit = typeof limit === "number" && Number.isFinite(limit) ? Math.trunc(limit) : 0;
+    if (!safeWorkerId || safeLimit <= 0) return [];
+
+    const safeNow = typeof now === "number" && Number.isFinite(now) ? Math.trunc(now) : Date.now();
+
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      const candidates = outboxClaimCandidates.all(safeNow, safeLimit);
+      const claimed = [];
+
+      for (const candidate of candidates) {
+        const result = outboxClaimById.run(safeNow, safeWorkerId, candidate.id);
+        if (result.changes > 0) {
+          const row = outboxById.get(candidate.id);
+          if (row) claimed.push(outboxEventFromDb(row));
+        }
+      }
+
+      db.exec("COMMIT");
+      return claimed;
+    } catch (error) {
+      try {
+        db.exec("ROLLBACK");
+      } catch (_) {}
+      throw error;
+    }
+  };
+  const outboxById = db.prepare(`
+    SELECT
+      id,
+      aggregateType,
+      aggregateId,
+      eventType,
+      payloadJson,
+      dedupeKey,
+      status,
+      attemptCount,
+      availableAt,
+      lockedAt,
+      lockedBy,
+      lastError,
+      createdAt,
+      processedAt
+    FROM outbox_events
+    WHERE id = ?
+  `);
+  const outboxClaimCandidates = db.prepare(`
+    SELECT id
+    FROM outbox_events
+    WHERE status IN ('pending', 'failed')
+      AND availableAt <= ?
+    ORDER BY createdAt ASC
+    LIMIT ?
+  `);
+  const outboxClaimById = db.prepare(`
+    UPDATE outbox_events
+    SET status = 'processing',
+        lockedAt = ?,
+        lockedBy = ?,
+        attemptCount = attemptCount + 1,
+        lastError = NULL
+    WHERE id = ?
+      AND status IN ('pending', 'failed')
+  `);
+  const outboxComplete = db.prepare(`
+    UPDATE outbox_events
+    SET status = 'processed',
+        processedAt = ?,
+        lockedAt = NULL,
+        lockedBy = NULL
+    WHERE id = ?
+      AND lockedBy = ?
+  `);
+  const outboxFail = db.prepare(`
+    UPDATE outbox_events
+    SET status = 'failed',
+        availableAt = ?,
+        lastError = ?,
+        lockedAt = NULL,
+        lockedBy = NULL,
+        processedAt = NULL
+    WHERE id = ?
+      AND lockedBy = ?
+  `);
   const routeFareByIds = db.prepare(`
     SELECT pickupId, destinationId, baseFareNaira, active, updatedAt
     FROM route_fares
@@ -944,6 +1084,42 @@ function createSqliteStores({ logger } = {}) {
     },
   };
 
+  const workflow = {
+    outbox: {
+      async claimBatch({ workerId, now, limit }) {
+        return outboxClaimBatch({ workerId, now, limit });
+      },
+      async completeEvent({ eventId, workerId, processedAt }) {
+        const result = outboxComplete.run(processedAt, eventId, workerId);
+        if (result.changes < 1) {
+          return {
+            ok: false,
+            reason: "not_claimed_by_worker",
+            eventId,
+          };
+        }
+        return {
+          ok: true,
+          eventId,
+        };
+      },
+      async failEvent({ eventId, workerId, availableAt, lastError }) {
+        const result = outboxFail.run(availableAt, lastError ?? null, eventId, workerId);
+        if (result.changes < 1) {
+          return {
+            ok: false,
+            reason: "not_claimed_by_worker",
+            eventId,
+          };
+        }
+        return {
+          ok: true,
+          eventId,
+        };
+      },
+    },
+  };
+
   logger?.info?.({ event: "storage_ready", mode: "sqlite" });
 
   return {
@@ -957,6 +1133,7 @@ function createSqliteStores({ logger } = {}) {
     routeFares,
     driverLocations,
     rideNotifications,
+    workflow,
     close: () => {
       try {
         db.close();

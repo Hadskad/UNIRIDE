@@ -1,0 +1,332 @@
+function formatError(error) {
+  if (!error) return "Unknown worker error";
+  if (error instanceof Error) return error.stack || error.message || error.name;
+  return String(error);
+}
+
+function sanitizePositiveInteger(value, fallback, minimum = 1) {
+  const parsed = Number(value);
+  if (!Number.isFinite(parsed) || parsed < minimum) {
+    return fallback;
+  }
+  return Math.trunc(parsed);
+}
+
+function applyJitter(baseMs, jitterRatio) {
+  if (baseMs <= 0) return 0;
+  const safeRatio = Number.isFinite(jitterRatio) && jitterRatio > 0 ? jitterRatio : 0;
+  if (safeRatio === 0) return baseMs;
+
+  const span = Math.max(1, Math.trunc(baseMs * safeRatio));
+  const offset = Math.trunc(Math.random() * ((span * 2) + 1)) - span;
+  return Math.max(1, baseMs + offset);
+}
+
+function createStopController() {
+  let stopRequested = false;
+  const listeners = new Set();
+
+  return {
+    get requested() {
+      return stopRequested;
+    },
+    requestStop() {
+      if (stopRequested) return;
+      stopRequested = true;
+      const pending = Array.from(listeners);
+      listeners.clear();
+      for (const listener of pending) {
+        try {
+          listener();
+        } catch (_) {}
+      }
+    },
+    onStop(listener) {
+      if (typeof listener !== "function") return () => {};
+      if (stopRequested) {
+        listener();
+        return () => {};
+      }
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+  };
+}
+
+function defaultSleep(ms, stopController) {
+  if (ms <= 0) return Promise.resolve();
+
+  return new Promise((resolve) => {
+    let timer = null;
+
+    const finish = () => {
+      if (timer != null) {
+        clearTimeout(timer);
+        timer = null;
+      }
+      unsubscribe();
+      resolve();
+    };
+
+    const unsubscribe = stopController?.onStop?.(finish) ?? (() => {});
+    timer = setTimeout(finish, ms);
+  });
+}
+
+async function processWithConcurrency(items, limit, worker) {
+  const queue = Array.isArray(items) ? items.slice() : [];
+  if (queue.length === 0) return;
+
+  const workerCount = Math.max(1, Math.min(limit, queue.length));
+
+  async function run() {
+    while (queue.length > 0) {
+      const item = queue.shift();
+      if (!item) return;
+      await worker(item);
+    }
+  }
+
+  await Promise.all(Array.from({ length: workerCount }, () => run()));
+}
+
+function createWorkerLoop(options) {
+  const logger = options?.logger;
+  const stores = options?.stores;
+  const workerId = (options?.workerId ?? "").toString().trim();
+  const handleEvent = options?.handleEvent;
+  const reconcile = typeof options?.reconcile === "function" ? options.reconcile : null;
+
+  if (!workerId) {
+    throw new Error("workerId is required for createWorkerLoop.");
+  }
+  if (!stores?.workflow?.outbox?.claimBatch) {
+    throw new Error("stores.workflow.outbox.claimBatch is required for createWorkerLoop.");
+  }
+  if (!stores?.workflow?.outbox?.completeEvent) {
+    throw new Error("stores.workflow.outbox.completeEvent is required for createWorkerLoop.");
+  }
+  if (!stores?.workflow?.outbox?.failEvent) {
+    throw new Error("stores.workflow.outbox.failEvent is required for createWorkerLoop.");
+  }
+  if (typeof handleEvent !== "function") {
+    throw new Error("handleEvent is required for createWorkerLoop.");
+  }
+
+  const batchSize = sanitizePositiveInteger(options?.batchSize, 10, 1);
+  const idleSleepMs = sanitizePositiveInteger(options?.idleSleepMs, 30_000, 1_000);
+  const errorBackoffMs = sanitizePositiveInteger(options?.errorBackoffMs, 5_000, 1_000);
+  const reconcileIntervalMs = sanitizePositiveInteger(
+    options?.reconcileIntervalMs,
+    60_000,
+    1_000
+  );
+  const maxEventConcurrency = sanitizePositiveInteger(options?.maxEventConcurrency, 1, 1);
+  const jitterRatio =
+    Number.isFinite(Number(options?.idleJitterRatio)) && Number(options?.idleJitterRatio) >= 0
+      ? Number(options.idleJitterRatio)
+      : 0.1;
+  const now = typeof options?.now === "function" ? options.now : () => Date.now();
+  const sleep = typeof options?.sleep === "function" ? options.sleep : defaultSleep;
+
+  const stopController = createStopController();
+  let runPromise = null;
+
+  async function markProcessed(event) {
+    const processedAt = now();
+    const result = await stores.workflow.outbox.completeEvent({
+      eventId: event.id,
+      workerId,
+      processedAt,
+    });
+
+    if (!result?.ok) {
+      throw new Error(
+        `Failed to mark outbox event ${event.id} processed: ${result?.reason ?? "unknown"}`
+      );
+    }
+
+    logger?.info?.({
+      event: "worker_event_processed",
+      workerId,
+      eventId: event.id,
+      eventType: event.eventType,
+      aggregateType: event.aggregateType,
+      aggregateId: event.aggregateId,
+      attemptCount: event.attemptCount,
+      processedAt,
+    });
+  }
+
+  async function markFailed(event, error) {
+    const availableAt = now() + errorBackoffMs;
+    const lastError = formatError(error);
+    const result = await stores.workflow.outbox.failEvent({
+      eventId: event.id,
+      workerId,
+      availableAt,
+      lastError,
+    });
+
+    if (!result?.ok) {
+      throw new Error(
+        `Failed to mark outbox event ${event.id} failed: ${result?.reason ?? "unknown"}`
+      );
+    }
+
+    logger?.warn?.({
+      event: "worker_event_failed",
+      workerId,
+      eventId: event.id,
+      eventType: event.eventType,
+      aggregateType: event.aggregateType,
+      aggregateId: event.aggregateId,
+      attemptCount: event.attemptCount,
+      availableAt,
+      err: lastError,
+    });
+  }
+
+  async function processEvent(event) {
+    const startedAt = now();
+    logger?.info?.({
+      event: "worker_event_started",
+      workerId,
+      eventId: event.id,
+      eventType: event.eventType,
+      aggregateType: event.aggregateType,
+      aggregateId: event.aggregateId,
+      attemptCount: event.attemptCount,
+    });
+
+    try {
+      await handleEvent(event, {
+        workerId,
+        stores,
+        logger,
+        now,
+      });
+      await markProcessed(event);
+      logger?.info?.({
+        event: "worker_event_finished",
+        workerId,
+        eventId: event.id,
+        eventType: event.eventType,
+        elapsedMs: now() - startedAt,
+      });
+    } catch (error) {
+      await markFailed(event, error);
+      logger?.warn?.({
+        event: "worker_event_finished_with_retry",
+        workerId,
+        eventId: event.id,
+        eventType: event.eventType,
+        elapsedMs: now() - startedAt,
+      });
+    }
+  }
+
+  async function runReconciliation() {
+    if (!reconcile) return;
+
+    const startedAt = now();
+    await reconcile({
+      workerId,
+      stores,
+      logger,
+      now,
+    });
+    logger?.debug?.({
+      event: "worker_reconcile_completed",
+      workerId,
+      elapsedMs: now() - startedAt,
+    });
+  }
+
+  async function executeLoop() {
+    logger?.info?.({
+      event: "worker_loop_started",
+      workerId,
+      batchSize,
+      idleSleepMs,
+      errorBackoffMs,
+      reconcileIntervalMs,
+      maxEventConcurrency,
+    });
+
+    let lastReconcileAt = 0;
+
+    while (!stopController.requested) {
+      try {
+        const currentNow = now();
+        if (
+          reconcile &&
+          (lastReconcileAt === 0 || currentNow - lastReconcileAt >= reconcileIntervalMs)
+        ) {
+          await runReconciliation();
+          lastReconcileAt = currentNow;
+        }
+
+        const claimed = await stores.workflow.outbox.claimBatch({
+          workerId,
+          now: currentNow,
+          limit: batchSize,
+        });
+
+        if (!Array.isArray(claimed) || claimed.length === 0) {
+          logger?.debug?.({
+            event: "worker_loop_idle",
+            workerId,
+          });
+          await sleep(applyJitter(idleSleepMs, jitterRatio), stopController);
+          continue;
+        }
+
+        logger?.info?.({
+          event: "worker_batch_claimed",
+          workerId,
+          count: claimed.length,
+        });
+
+        await processWithConcurrency(claimed, maxEventConcurrency, processEvent);
+      } catch (error) {
+        logger?.error?.({
+          event: "worker_loop_iteration_failed",
+          workerId,
+          err: formatError(error),
+        });
+
+        if (!stopController.requested) {
+          await sleep(errorBackoffMs, stopController);
+        }
+      }
+    }
+
+    logger?.info?.({
+      event: "worker_loop_stopped",
+      workerId,
+    });
+  }
+
+  return {
+    run() {
+      if (!runPromise) {
+        runPromise = executeLoop();
+      }
+      return runPromise;
+    },
+    requestStop() {
+      stopController.requestStop();
+    },
+    isStopRequested() {
+      return stopController.requested;
+    },
+  };
+}
+
+module.exports = {
+  createWorkerLoop,
+  formatError,
+};

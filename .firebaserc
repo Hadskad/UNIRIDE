@@ -1,6 +1,7 @@
 {
   "projects": {
-    "production": "uniride-142c3"
+    "production": "uniride-142c3",
+    "staging": "uniride-staging"
   },
   "targets": {},
   "etags": {}

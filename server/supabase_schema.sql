@@ -1,6 +1,8 @@
 -- UniRide Supabase schema (Postgres)
--- This schema mirrors the current SQLite storage model so API payloads remain unchanged.
--- Apply in Supabase SQL editor (Project > SQL > New query).
+-- This file mirrors the public baseline storage model so API payloads remain unchanged.
+-- The authoritative Stage 3 schema, including hybrid internal/api foundations, now
+-- lives under supabase/migrations/.
+-- Apply the migrations there for the complete database contract.
 
 create table if not exists public.rides (
   id text primary key,

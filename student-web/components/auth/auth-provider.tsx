@@ -4,7 +4,8 @@ import {
   type User,
   GoogleAuthProvider,
   createUserWithEmailAndPassword,
-  onAuthStateChanged,
+  getIdTokenResult,
+  onIdTokenChanged,
   signInWithEmailAndPassword,
   signInWithPopup,
   signOut as firebaseSignOut,
@@ -27,9 +28,12 @@ type AuthContextValue = {
   userDoc: StudentUserDoc | null;
   isAuthLoading: boolean;
   isUserDocLoading: boolean;
+  isClaimsLoading: boolean;
   isInitializing: boolean;
   authError: string | null;
   needsOnboarding: boolean;
+  claimsSyncPending: boolean;
+  claimsRole: "student" | "rider" | null;
   roleMismatch: boolean;
   isStudentReady: boolean;
   signInWithGoogle: () => Promise<void>;
@@ -54,6 +58,19 @@ function warnAuthEvent(event: string, data?: Record<string, unknown>) {
   });
 }
 
+function parseClaimsRole(claims: Record<string, unknown> | undefined): "student" | "rider" | null {
+  const supabaseRole = (claims?.role ?? "").toString().trim();
+  if (supabaseRole !== "authenticated") {
+    return null;
+  }
+
+  const appRole = (claims?.app_role ?? "").toString().trim();
+  if (appRole === "student" || appRole === "rider") {
+    return appRole;
+  }
+  return null;
+}
+
 export function AuthProvider({ children }: { children: React.ReactNode }) {
   const initialAuth = getFirebaseAuth();
   const initialUser = initialAuth.currentUser;
@@ -69,6 +86,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [isUserDocLoading, setIsUserDocLoading] = useState(
     initialUser != null && initialUserDoc == null,
   );
+  const [isClaimsLoading, setIsClaimsLoading] = useState(initialUser != null);
+  const [claimsRole, setClaimsRole] = useState<"student" | "rider" | null>(null);
   const [authError, setAuthError] = useState<string | null>(null);
   const unsubscribeDocRef = useRef<(() => void) | null>(null);
   const activeUidRef = useRef<string | null>(initialUser?.uid ?? null);
@@ -81,6 +100,36 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       hasInitialUser: initialBootstrapRef.current.hasInitialUser,
       hasInitialCachedUserDoc: initialBootstrapRef.current.hasInitialCachedUserDoc,
     });
+
+    const loadClaims = async (nextUser: User | null) => {
+      if (nextUser == null) {
+        setClaimsRole(null);
+        setIsClaimsLoading(false);
+        return;
+      }
+
+      setIsClaimsLoading(true);
+      try {
+        const tokenResult = await getIdTokenResult(nextUser);
+        if (!alive) return;
+        const nextClaimsRole = parseClaimsRole(tokenResult.claims);
+        logAuthEvent("claims_loaded", {
+          uid: nextUser.uid,
+          claimsRole: nextClaimsRole,
+        });
+        setClaimsRole(nextClaimsRole);
+      } catch (error) {
+        if (!alive) return;
+        warnAuthEvent("claims_load_failed", {
+          uid: nextUser.uid,
+          message: error instanceof Error ? error.message : String(error),
+        });
+        setClaimsRole(null);
+      } finally {
+        if (!alive) return;
+        setIsClaimsLoading(false);
+      }
+    };
 
     const attachUserDoc = (nextUser: User | null) => {
       unsubscribeDocRef.current?.();
@@ -101,6 +150,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         setUser(null);
         setUserDoc(null);
         setIsUserDocLoading(false);
+        void loadClaims(null);
         return;
       }
 
@@ -119,6 +169,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       setUser(nextUser);
       setUserDoc(cachedDoc);
       setIsUserDocLoading(cachedDoc == null);
+      void loadClaims(nextUser);
 
       unsubscribeDocRef.current = watchStudentUserDoc(
         nextUser.uid,
@@ -167,7 +218,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     };
 
     logAuthEvent("auth_listener_attached");
-    const unsubscribeAuth = onAuthStateChanged(auth, (nextUser) => {
+    const unsubscribeAuth = onIdTokenChanged(auth, (nextUser) => {
       logAuthEvent("auth_state_changed", {
         uid: nextUser?.uid ?? null,
       });
@@ -192,20 +243,30 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     };
   }, []);
 
-  const value = useMemo<AuthContextValue>(() => {
-    const roleMismatch = userDoc?.role === "rider";
-    const isStudentReady = user != null && isStudentUserDocReady(userDoc);
+    const value = useMemo<AuthContextValue>(() => {
+    const roleMismatch = claimsRole === "rider" || (claimsRole == null && userDoc?.role === "rider");
+    const profileReady = isStudentUserDocReady(userDoc);
+    const claimsSyncPending = user != null && profileReady && claimsRole !== "student";
+    const isStudentReady = user != null && claimsRole === "student" && profileReady;
     const needsOnboarding =
-      user != null && !roleMismatch && !isStudentReady && !isUserDocLoading;
+      user != null &&
+      !roleMismatch &&
+      !claimsSyncPending &&
+      !isStudentReady &&
+      !isUserDocLoading &&
+      !isClaimsLoading;
 
     return {
       user,
       userDoc,
       isAuthLoading,
       isUserDocLoading,
-      isInitializing: isAuthLoading || (user != null && isUserDocLoading),
+      isClaimsLoading,
+      isInitializing: isAuthLoading || (user != null && (isUserDocLoading || isClaimsLoading)),
       authError,
       needsOnboarding,
+      claimsSyncPending,
+      claimsRole,
       roleMismatch,
       isStudentReady,
       signInWithGoogle: async () => {
@@ -231,7 +292,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         await firebaseSignOut(getFirebaseAuth());
       },
     };
-  }, [authError, isAuthLoading, isUserDocLoading, user, userDoc]);
+  }, [authError, claimsRole, isAuthLoading, isClaimsLoading, isUserDocLoading, user, userDoc]);
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
 }
