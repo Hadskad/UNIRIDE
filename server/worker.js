@@ -8,7 +8,7 @@ const { createWorkerRuntimeReporter } = require("./services/workerRuntimeReporte
 const fcmService = require("./services/fcmService");
 const { createStores } = require("./storage");
 const { createWorkerDispatcher } = require("./worker/dispatcher");
-const { formatErrorForLog, toErrorLogFields } = require("./errorUtils");
+const { toErrorLogFields } = require("./errorUtils");
 const { createWorkerLoop, formatError } = require("./worker/loop");
 
 const DEFAULT_DISABLED_HEARTBEAT_MS = 30_000;
@@ -34,6 +34,23 @@ function createFlaggedFcmService(baseService, enabled) {
       return { ok: true, skipped: true, sent: 0 };
     },
   };
+}
+
+async function safeRuntimeReporterCall({ workerId, action }, fn) {
+  try {
+    await fn();
+  } catch (error) {
+    logger.warn({
+      event: "worker_runtime_report_failed",
+      workerId,
+      action,
+      ...toErrorLogFields(error),
+    });
+  }
+}
+
+function fireAndForgetRuntimeReporterCall({ workerId, action }, fn) {
+  void safeRuntimeReporterCall({ workerId, action }, fn);
 }
 
 function parseBooleanFlag(rawValue) {
@@ -165,7 +182,13 @@ async function runDisabledShell({ config, mode, stores }) {
       mode,
       releaseEnv: config.releaseEnv,
     });
-    void runtimeReporter.markDisabled();
+    fireAndForgetRuntimeReporterCall(
+      {
+        workerId: config.workerId,
+        action: "markDisabledHeartbeat",
+      },
+      () => runtimeReporter.markDisabled()
+    );
   }, Math.max(DEFAULT_DISABLED_HEARTBEAT_MS, config.idleSleepMs));
 
   const watcher = createSignalWatcher({
@@ -174,13 +197,29 @@ async function runDisabledShell({ config, mode, stores }) {
   });
 
   try {
-    await runtimeReporter.markDisabled();
+    await safeRuntimeReporterCall(
+      {
+        workerId: config.workerId,
+        action: "markDisabledStartup",
+      },
+      () => runtimeReporter.markDisabled()
+    );
     await watcher.completed;
   } finally {
-    try {
-      await runtimeReporter.markStopRequested();
-      await runtimeReporter.markStopped();
-    } catch (_) {}
+    await safeRuntimeReporterCall(
+      {
+        workerId: config.workerId,
+        action: "markStopRequestedDisabled",
+      },
+      () => runtimeReporter.markStopRequested()
+    );
+    await safeRuntimeReporterCall(
+      {
+        workerId: config.workerId,
+        action: "markStoppedDisabled",
+      },
+      () => runtimeReporter.markStopped()
+    );
     clearInterval(heartbeat);
     watcher.cleanup();
     try {
@@ -231,7 +270,13 @@ async function main() {
     processingEnabled: true,
     logger,
   });
-  await runtimeReporter.markStarting();
+  await safeRuntimeReporterCall(
+    {
+      workerId: config.workerId,
+      action: "markStarting",
+    },
+    () => runtimeReporter.markStarting()
+  );
 
   const realtimePublisher = await createRealtimePublisher({
     supabaseUrl: process.env.SUPABASE_URL,
@@ -270,7 +315,13 @@ async function main() {
   const watcher = createSignalWatcher({
     logger,
     onSignal: () => {
-      void runtimeReporter.markStopRequested();
+      fireAndForgetRuntimeReporterCall(
+        {
+          workerId: config.workerId,
+          action: "markStopRequestedSignal",
+        },
+        () => runtimeReporter.markStopRequested()
+      );
       loop.requestStop();
     },
   });
@@ -278,9 +329,13 @@ async function main() {
   try {
     await loop.run();
   } finally {
-    try {
-      await runtimeReporter.markStopped();
-    } catch (_) {}
+    await safeRuntimeReporterCall(
+      {
+        workerId: config.workerId,
+        action: "markStoppedFinally",
+      },
+      () => runtimeReporter.markStopped()
+    );
     watcher.cleanup();
     try {
       stores?.close?.();
