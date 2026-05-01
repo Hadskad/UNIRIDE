@@ -1,4 +1,4 @@
-const { formatError, formatErrorForLog } = require("../errorUtils");
+const { formatError, toErrorLogFields } = require("../errorUtils");
 
 function sanitizePositiveInteger(value, fallback, minimum = 1) {
   const parsed = Number(value);
@@ -149,7 +149,7 @@ function createWorkerLoop(options) {
         event: "worker_observer_failed",
         workerId,
         observer: name,
-        err: formatErrorForLog(error),
+        ...toErrorLogFields(error),
       });
     }
   }
@@ -205,7 +205,7 @@ function createWorkerLoop(options) {
       aggregateId: event.aggregateId,
       attemptCount: event.attemptCount,
       availableAt,
-      err: formatErrorForLog(error),
+      ...toErrorLogFields(error, "handlerError"),
     });
   }
 
@@ -324,7 +324,7 @@ function createWorkerLoop(options) {
         logger?.error?.({
           event: "worker_loop_iteration_failed",
           workerId,
-          err: formatErrorForLog(error),
+          ...toErrorLogFields(error),
         });
         await runObserver("onEventFailed", onEventFailed, {
           event: null,

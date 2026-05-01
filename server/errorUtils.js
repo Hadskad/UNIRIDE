@@ -69,7 +69,25 @@ function formatErrorForLog(error) {
   };
 }
 
+function toErrorLogFields(error, prefix = "error") {
+  const normalized = formatErrorForLog(error);
+  const capitalizedPrefix = prefix.charAt(0).toUpperCase() + prefix.slice(1);
+
+  return {
+    [`${prefix}Message`]: normalized.message ?? null,
+    [`${prefix}Code`]: normalized.code ?? null,
+    [`${prefix}Details`]: normalized.details ?? null,
+    [`${prefix}Hint`]: normalized.hint ?? null,
+    [`${prefix}Status`]: normalized.status ?? null,
+    [`${prefix}Name`]: normalized.name ?? null,
+    [`${prefix}Stack`]: normalized.stack ?? null,
+    [`${prefix}Raw`]: normalized.raw ?? null,
+    [`formatted${capitalizedPrefix}`]: formatError(error),
+  };
+}
+
 module.exports = {
   formatError,
   formatErrorForLog,
+  toErrorLogFields,
 };

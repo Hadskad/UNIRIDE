@@ -96,7 +96,7 @@ services:
       - key: HYBRID_LEGACY_SIDE_EFFECTS_ENABLED
         value: "true"
       - key: HYBRID_WORKER_FCM_ENABLED
-        value: "false"
+        value: "true"
       - key: HYBRID_WORKER_RIDE_REQUESTS_ENABLED
         value: "true"
       - key: HYBRID_WORKER_RIDE_STATE_EFFECTS_ENABLED

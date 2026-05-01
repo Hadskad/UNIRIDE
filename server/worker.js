@@ -8,7 +8,7 @@ const { createWorkerRuntimeReporter } = require("./services/workerRuntimeReporte
 const fcmService = require("./services/fcmService");
 const { createStores } = require("./storage");
 const { createWorkerDispatcher } = require("./worker/dispatcher");
-const { formatErrorForLog } = require("./errorUtils");
+const { formatErrorForLog, toErrorLogFields } = require("./errorUtils");
 const { createWorkerLoop, formatError } = require("./worker/loop");
 
 const DEFAULT_DISABLED_HEARTBEAT_MS = 30_000;
@@ -189,7 +189,7 @@ async function runDisabledShell({ config, mode, stores }) {
       logger.warn({
         event: "worker_close_failed",
         workerId: config.workerId,
-        err: formatErrorForLog(error),
+        ...toErrorLogFields(error),
       });
     }
   }
@@ -288,7 +288,7 @@ async function main() {
       logger.warn({
         event: "worker_close_failed",
         workerId: config.workerId,
-        err: formatErrorForLog(error),
+        ...toErrorLogFields(error),
       });
     }
   }
@@ -297,7 +297,7 @@ async function main() {
 main().catch((error) => {
   logger.error({
     event: "worker_bootstrap_failed",
-    err: formatErrorForLog(error),
+    ...toErrorLogFields(error),
   });
   process.exit(1);
 });
