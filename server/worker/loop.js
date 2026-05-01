@@ -1,8 +1,4 @@
-function formatError(error) {
-  if (!error) return "Unknown worker error";
-  if (error instanceof Error) return error.stack || error.message || error.name;
-  return String(error);
-}
+const { formatError, formatErrorForLog } = require("../errorUtils");
 
 function sanitizePositiveInteger(value, fallback, minimum = 1) {
   const parsed = Number(value);
@@ -153,7 +149,7 @@ function createWorkerLoop(options) {
         event: "worker_observer_failed",
         workerId,
         observer: name,
-        err: formatError(error),
+        err: formatErrorForLog(error),
       });
     }
   }
@@ -209,7 +205,7 @@ function createWorkerLoop(options) {
       aggregateId: event.aggregateId,
       attemptCount: event.attemptCount,
       availableAt,
-      err: lastError,
+      err: formatErrorForLog(error),
     });
   }
 
@@ -328,7 +324,7 @@ function createWorkerLoop(options) {
         logger?.error?.({
           event: "worker_loop_iteration_failed",
           workerId,
-          err: formatError(error),
+          err: formatErrorForLog(error),
         });
         await runObserver("onEventFailed", onEventFailed, {
           event: null,

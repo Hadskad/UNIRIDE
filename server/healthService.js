@@ -1,4 +1,5 @@
 const DEFAULT_WORKER_HEARTBEAT_STALE_MS = 120_000;
+const { formatError, formatErrorForLog } = require("./errorUtils");
 
 function summarizeWorkers(statuses, nowMs, staleAfterMs) {
   const safeStatuses = Array.isArray(statuses) ? statuses : [];
@@ -82,13 +83,13 @@ function createHealthHandler(options) {
     } catch (error) {
       options?.logger?.error?.({
         event: "health_snapshot_failed",
-        err: String(error),
+        err: formatErrorForLog(error),
       });
       return res.status(503).json({
         ok: false,
         status: "error",
         error: "Failed to build health snapshot.",
-        detail: String(error),
+        detail: formatError(error),
       });
     }
   };

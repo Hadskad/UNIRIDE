@@ -18,6 +18,7 @@ const {
   requireRider,
 } = require("./authz");
 const { createHealthHandler } = require("./healthService");
+const { formatErrorForLog } = require("./errorUtils");
 const logger = require("./logger");
 const notificationService = require("./notificationService");
 const { readHybridFlags, shouldRunLegacySideEffects } = require("./hybridFlags");
@@ -425,6 +426,6 @@ async function main() {
 }
 
 main().catch((e) => {
-  logger.error({ event: "server_bootstrap_failed", err: String(e) });
+  logger.error({ event: "server_bootstrap_failed", err: formatErrorForLog(e) });
   process.exit(1);
 });
