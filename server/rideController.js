@@ -404,7 +404,7 @@ function getRideEntitlement({ rides, entitlements, subscriptions }) {
   };
 }
 
-function getRideStatus({ rides, rideNotifications }) {
+function getRideStatus({ rides, rideNotifications, workflow, hybridFlags }) {
   return async (req, res) => {
     const rideId = (req.params.rideId ?? "").toString().trim();
     const userId = req.user?.uid ?? null;
@@ -429,6 +429,8 @@ function getRideStatus({ rides, rideNotifications }) {
         searchProgress = await buildRideSearchProgress({
           ride,
           rideNotifications,
+          workflow,
+          hybridFlags: resolveHybridFlags(hybridFlags),
         });
       } catch (_) {
         searchProgress = null;
@@ -701,8 +703,27 @@ function calculateDriverPickupSurchargeNaira({ driverToPickupMeters }) {
   return 1000;
 }
 
-async function buildRideSearchProgress({ ride, rideNotifications }) {
+async function buildRideSearchProgress({ ride, rideNotifications, workflow, hybridFlags }) {
   if (!ride || ride.status !== "waiting") return null;
+
+  if (
+    shouldUseHybridWorkflow(hybridFlags) &&
+    hybridFlags?.rideProgressSource === "hybrid" &&
+    workflow?.rideSearchState?.getByRideId
+  ) {
+    const searchState = await workflow.rideSearchState.getByRideId(ride.id);
+    if (searchState) {
+      return {
+        notifiedDriversCount: searchState.notifiedDriversCount ?? 0,
+        currentStep: searchState.currentStep ?? null,
+        maxStep: searchState.maxStep ?? null,
+        currentRadiusMeters: searchState.currentRadiusMeters ?? null,
+        maxRadiusMeters: searchState.maxRadiusMeters ?? null,
+        lastNotifiedAt: searchState.lastNotifiedAt ?? null,
+        lastNotifiedStep: searchState.lastNotifiedStep ?? null,
+      };
+    }
+  }
 
   const now = Date.now();
   const {

@@ -309,6 +309,81 @@ test("search.expansion_due widens the radius without re-notifying earlier driver
   }
 });
 
+test("search.expansion_due advances only one step when processed late", async () => {
+  setMatchingEnv();
+  const ctx = createTempSqliteStores();
+  const createdAt = Date.now();
+  const fcmRecorder = createFcmRecorder();
+  const realtimeRecorder = createRealtimeRecorder();
+
+  try {
+    await createRideRequest(ctx.stores, {
+      rideId: "ride_expand_late_stage5",
+      createdAt,
+    });
+    await upsertDriver(ctx.stores, {
+      driverId: "driver_step1",
+      metersFromPickup: 500,
+      updatedAt: createdAt,
+    });
+    await upsertDriver(ctx.stores, {
+      driverId: "driver_step2",
+      metersFromPickup: 1500,
+      updatedAt: createdAt,
+    });
+    await upsertDriver(ctx.stores, {
+      driverId: "driver_step3",
+      metersFromPickup: 2500,
+      updatedAt: createdAt,
+    });
+
+    await rideRequestedHandler(
+      {
+        aggregateId: "ride_expand_late_stage5",
+        payloadJson: { rideId: "ride_expand_late_stage5" },
+      },
+      createHandlerContext(ctx.stores, {
+        nowMs: createdAt,
+        fcmRecorder,
+        realtimeRecorder,
+      })
+    );
+
+    fcmRecorder.rideRequestNotifications.length = 0;
+    realtimeRecorder.driverOffers.length = 0;
+    realtimeRecorder.rideStates.length = 0;
+
+    await searchExpansionDueHandler(
+      {
+        aggregateId: "ride_expand_late_stage5",
+        payloadJson: {
+          rideId: "ride_expand_late_stage5",
+          expectedStep: 2,
+        },
+      },
+      createHandlerContext(ctx.stores, {
+        nowMs: createdAt + 60_000,
+        fcmRecorder,
+        realtimeRecorder,
+      })
+    );
+
+    const searchState = await ctx.stores.workflow.rideSearchState.getByRideId(
+      "ride_expand_late_stage5"
+    );
+    assert.equal(searchState?.currentStep, 2);
+    assert.deepEqual(
+      fcmRecorder.rideRequestNotifications.map((item) => item.driverId),
+      ["driver_step2"]
+    );
+    const offers = await ctx.stores.workflow.driverOffers.listByRideId("ride_expand_late_stage5");
+    assert.ok(offers.some((offer) => offer.driverId === "driver_step2" && offer.status === "pending"));
+    assert.ok(!offers.some((offer) => offer.driverId === "driver_step3"));
+  } finally {
+    ctx.cleanup();
+  }
+});
+
 test("search reconciler uses dedupe keys so due expansion events are not duplicated", async () => {
   setMatchingEnv();
   const ctx = createTempSqliteStores();

@@ -195,12 +195,38 @@ function deriveRideSearchWindow(ride, nowMs) {
   };
 }
 
+function deriveRideSearchWindowForStep(ride, step, maxStepOverride = null) {
+  const matching = readMatchingConfigFromEnv();
+  const createdAt = asNumber(ride?.createdAt) ?? Date.now();
+  const configuredMaxStep = Math.max(1, Math.ceil(matching.maxMeters / matching.stepMeters));
+  const maxStep =
+    Number.isFinite(Number(maxStepOverride)) && Number(maxStepOverride) > 0
+      ? Math.max(1, Math.trunc(Number(maxStepOverride)))
+      : configuredMaxStep;
+  const safeStep =
+    Number.isFinite(Number(step)) && Number(step) > 0
+      ? Math.min(maxStep, Math.max(1, Math.trunc(Number(step))))
+      : 1;
+  const nextExpansionAt =
+    safeStep < maxStep
+      ? createdAt + (safeStep * matching.stepIntervalMs)
+      : null;
+
+  return {
+    currentStep: safeStep,
+    currentRadiusMeters: Math.min(safeStep * matching.stepMeters, matching.maxMeters),
+    maxStep,
+    nextExpansionAt,
+  };
+}
+
 module.exports = {
   buildOfferCreatedPayload,
   buildOfferWithdrawnPayload,
   buildRideSearchProgressPayload,
   buildRideWaitingPayload,
   deriveRideSearchWindow,
+  deriveRideSearchWindowForStep,
   dispatchSearchOffers,
   mapWithConcurrency,
 };

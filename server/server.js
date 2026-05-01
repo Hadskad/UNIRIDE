@@ -322,6 +322,8 @@ async function main() {
     rideController.getRideStatus({
       rides: stores.rides,
       rideNotifications: stores.rideNotifications,
+      workflow: stores.workflow,
+      hybridFlags,
     })
   );
   app.post(

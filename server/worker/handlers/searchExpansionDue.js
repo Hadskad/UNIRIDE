@@ -2,7 +2,7 @@ const {
   buildNotificationSweepConfig,
   listAvailableDriversWithinRadius,
 } = require("../../services/matchingPlanner");
-const { deriveRideSearchWindow, dispatchSearchOffers } = require("./shared");
+const { deriveRideSearchWindowForStep, dispatchSearchOffers } = require("./shared");
 
 async function searchExpansionDueHandler(event, context) {
   const payload = event?.payloadJson ?? {};
@@ -17,14 +17,15 @@ async function searchExpansionDueHandler(event, context) {
     return;
   }
 
+  if (searchState.currentStep >= searchState.maxStep) {
+    return;
+  }
+  if (payload.expectedStep != null && Number(payload.expectedStep) <= searchState.currentStep) {
+    return;
+  }
   const nowMs = context.now();
-  const searchWindow = deriveRideSearchWindow(ride, nowMs);
-  if (payload.expectedStep != null && searchWindow.currentStep < payload.expectedStep) {
-    return;
-  }
-  if (searchWindow.currentStep <= searchState.currentStep) {
-    return;
-  }
+  const targetStep = Math.min(searchState.maxStep, searchState.currentStep + 1);
+  const searchWindow = deriveRideSearchWindowForStep(ride, targetStep, searchState.maxStep);
 
   const sweepConfig = buildNotificationSweepConfig();
   const candidates = await listAvailableDriversWithinRadius({

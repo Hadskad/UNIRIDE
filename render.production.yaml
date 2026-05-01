@@ -23,6 +23,14 @@ services:
         value: "false"
       - key: HYBRID_WORKER_PROCESSING_ENABLED
         value: "false"
+      - key: HYBRID_LEGACY_SIDE_EFFECTS_ENABLED
+        value: "true"
+      - key: HYBRID_WORKER_FCM_ENABLED
+        value: "true"
+      - key: HYBRID_WORKER_RIDE_REQUESTS_ENABLED
+        value: "true"
+      - key: HYBRID_WORKER_RIDE_STATE_EFFECTS_ENABLED
+        value: "true"
       - key: HYBRID_BROADCAST_PUBLISH_ENABLED
         value: "false"
       - key: HYBRID_DRIVER_OFFERS_REALTIME_SERVER_ENABLED
@@ -32,7 +40,7 @@ services:
       - key: HYBRID_DRIVER_OFFERS_SNAPSHOT_SOURCE
         value: "legacy"
       - key: HYBRID_RIDE_PROGRESS_SOURCE
-        value: "legacy"
+        value: "hybrid"
       - key: SUPABASE_URL
         sync: false
       - key: SUPABASE_SERVICE_ROLE_KEY
@@ -85,6 +93,14 @@ services:
         value: "false"
       - key: HYBRID_WORKER_PROCESSING_ENABLED
         value: "false"
+      - key: HYBRID_LEGACY_SIDE_EFFECTS_ENABLED
+        value: "true"
+      - key: HYBRID_WORKER_FCM_ENABLED
+        value: "false"
+      - key: HYBRID_WORKER_RIDE_REQUESTS_ENABLED
+        value: "true"
+      - key: HYBRID_WORKER_RIDE_STATE_EFFECTS_ENABLED
+        value: "true"
       - key: HYBRID_BROADCAST_PUBLISH_ENABLED
         value: "false"
       - key: HYBRID_DRIVER_OFFERS_REALTIME_SERVER_ENABLED
