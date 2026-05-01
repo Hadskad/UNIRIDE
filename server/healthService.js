@@ -80,6 +80,10 @@ function createHealthHandler(options) {
       const snapshot = await buildHealthSnapshot(options);
       return res.status(snapshot.ok ? 200 : 503).json(snapshot);
     } catch (error) {
+      options?.logger?.error?.({
+        event: "health_snapshot_failed",
+        err: String(error),
+      });
       return res.status(503).json({
         ok: false,
         status: "error",

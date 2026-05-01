@@ -153,6 +153,7 @@ async function main() {
       stores,
       mode,
       hybridFlags,
+      logger,
     })
   );
 
