@@ -32,7 +32,7 @@ services:
       - key: HYBRID_WORKER_RIDE_STATE_EFFECTS_ENABLED
         value: "true"
       - key: HYBRID_BROADCAST_PUBLISH_ENABLED
-        value: "false"
+        value: "true"
       - key: HYBRID_DRIVER_OFFERS_REALTIME_SERVER_ENABLED
         value: "false"
       - key: HYBRID_RIDE_STATE_REALTIME_SERVER_ENABLED
@@ -102,7 +102,7 @@ services:
       - key: HYBRID_WORKER_RIDE_STATE_EFFECTS_ENABLED
         value: "true"
       - key: HYBRID_BROADCAST_PUBLISH_ENABLED
-        value: "false"
+        value: "true"
       - key: HYBRID_DRIVER_OFFERS_REALTIME_SERVER_ENABLED
         value: "false"
       - key: HYBRID_RIDE_STATE_REALTIME_SERVER_ENABLED

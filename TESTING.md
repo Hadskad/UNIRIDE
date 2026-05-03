@@ -153,3 +153,26 @@ This document defines the **bad-case scenarios** to test before launch for UniRi
 - Custom long-press pickups still create and render correctly.
 - Pickup/Destination dropdown uses only explicit hubs list.
 
+
+
+
+
+
+
+
+
+
+
+$body = @{
+  email = "hadidmusbau@gmail.com"
+  password = "musbaujr99"
+  returnSecureToken = $true
+} | ConvertTo-Json
+
+$response = Invoke-RestMethod `
+  -Method Post `
+  -Uri "https://identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key=AIzaSyBdJkp2z5DS6FWkHATrSTZMKAwGmWlcoq4" `
+  -ContentType "application/json" `
+  -Body $body
+
+$response.idToken

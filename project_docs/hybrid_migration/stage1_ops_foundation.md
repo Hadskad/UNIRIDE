@@ -95,3 +95,9 @@ Use these exact combinations:
 
 - `develop` branch -> Blueprint path `render.staging.yaml`
 - `main` branch -> Blueprint path `render.production.yaml`
+
+## Related Document
+
+For the Stage 1-only checklist for promoting from staging to production, see:
+
+- [stage1_production_promotion.md](/C:/Users/HP/flutter_projects/uniride/project_docs/hybrid_migration/stage1_production_promotion.md)

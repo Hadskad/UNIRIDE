@@ -24,10 +24,14 @@ import '../services/pickup_service.dart';
 import '../services/ride_service.dart';
 import '../services/ride_action_service.dart';
 import '../services/ride_entitlement_service.dart';
+import '../services/ride_realtime_service.dart';
 import '../services/ride_recovery_service.dart';
 import '../services/sync_service.dart';
 import '../services/ride_session_service.dart';
+import '../services/supabase_auth_bridge.dart';
+import '../services/supabase_client_service.dart';
 import '../services/upload_service.dart';
+import '../services/driver_offers_realtime_service.dart';
 import '../state/app_controller.dart';
 import '../firebase/firebase_environment.dart';
 import 'uniride_theme.dart';
@@ -67,6 +71,10 @@ class _UnirideBootstrapState extends State<UnirideBootstrap> {
     final authService = firebase == null
         ? null
         : AuthService(auth: firebase.auth, firestore: firebase.firestore);
+    final supabase = SupabaseClientService.fromEnvironment();
+    final supabaseAuthBridge = firebase == null
+        ? null
+        : SupabaseAuthBridge(auth: firebase.auth, supabase: supabase);
 
     final apiBase = const String.fromEnvironment('UNIRIDE_API_BASE_URL');
     final apiBaseUri = apiBase.trim().isEmpty
@@ -151,6 +159,25 @@ class _UnirideBootstrapState extends State<UnirideBootstrap> {
       driverRequestService: driverRequestService,
       rideSessionService: rideSessionService,
     );
+    final driverOffersRealtimeService = DriverOffersRealtimeService(
+      supabase: supabase,
+      authBridge: supabaseAuthBridge,
+      controller: controller,
+      rideSessionService: rideSessionService,
+      fallbackPollingService: driverOffersPollingService,
+      connectivity: connectivity,
+    );
+    final rideRealtimeService = RideRealtimeService(
+      supabase: supabase,
+      authBridge: supabaseAuthBridge,
+      rideSessionService: rideSessionService,
+      syncService: syncService,
+      rideService: rideService,
+      connectivity: connectivity,
+    );
+    if (supabaseAuthBridge != null) {
+      await supabaseAuthBridge.start();
+    }
     _setProgress(0.92);
 
     return _Bootstrapped(
@@ -178,6 +205,10 @@ class _UnirideBootstrapState extends State<UnirideBootstrap> {
       rideSessionService: rideSessionService,
       rideRecoveryService: rideRecoveryService,
       syncService: syncService,
+      supabase: supabase,
+      supabaseAuthBridge: supabaseAuthBridge,
+      driverOffersRealtimeService: driverOffersRealtimeService,
+      rideRealtimeService: rideRealtimeService,
     );
   }
 
@@ -234,6 +265,14 @@ class _UnirideBootstrapState extends State<UnirideBootstrap> {
             ),
             ChangeNotifierProvider<DriverOffersPollingService>.value(
               value: boot.driverOffersPollingService,
+            ),
+            Provider<SupabaseClientService>.value(value: boot.supabase),
+            Provider<SupabaseAuthBridge?>.value(value: boot.supabaseAuthBridge),
+            ChangeNotifierProvider<DriverOffersRealtimeService>.value(
+              value: boot.driverOffersRealtimeService,
+            ),
+            ChangeNotifierProvider<RideRealtimeService>.value(
+              value: boot.rideRealtimeService,
             ),
             Provider<DriverRequestService>.value(
               value: boot.driverRequestService,
@@ -320,6 +359,10 @@ class _Bootstrapped {
     required this.rideSessionService,
     required this.rideRecoveryService,
     required this.syncService,
+    required this.supabase,
+    required this.supabaseAuthBridge,
+    required this.driverOffersRealtimeService,
+    required this.rideRealtimeService,
   });
 
   final LocalStorage storage;
@@ -346,4 +389,8 @@ class _Bootstrapped {
   final RideSessionService rideSessionService;
   final RideRecoveryService rideRecoveryService;
   final SyncService syncService;
+  final SupabaseClientService supabase;
+  final SupabaseAuthBridge? supabaseAuthBridge;
+  final DriverOffersRealtimeService driverOffersRealtimeService;
+  final RideRealtimeService rideRealtimeService;
 }

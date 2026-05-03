@@ -1,0 +1,96 @@
+import '../ride_request.dart';
+import '../../services/ride_service.dart';
+
+class RideStateEvent {
+  const RideStateEvent._({
+    required this.eventName,
+    required this.snapshot,
+  });
+
+  final String eventName;
+  final RideStatusSnapshot snapshot;
+
+  static RideStateEvent? fromBroadcast({
+    required String eventName,
+    required Map<String, dynamic> payload,
+  }) {
+    final normalizedRideId =
+        (payload['rideId'] ?? payload['id'] ?? '').toString().trim();
+    final status = (payload['status'] ?? '').toString().trim().toLowerCase();
+    if (normalizedRideId.isEmpty || status.isEmpty) return null;
+
+    final searchProgressRaw = payload['searchProgress'];
+    final searchProgress = searchProgressRaw is Map
+        ? searchProgressRaw.cast<Object?, Object?>()
+        : null;
+
+    RideStatusSnapshot buildSnapshot() {
+      double? asDouble(Object? value) {
+        if (value is num) return value.toDouble();
+        return double.tryParse((value ?? '').toString());
+      }
+
+      int? asInt(Object? value) {
+        if (value is int) return value;
+        if (value is num) return value.toInt();
+        return int.tryParse((value ?? '').toString());
+      }
+
+      String? asTrimmed(Object? value) {
+        final trimmed = (value ?? '').toString().trim();
+        return trimmed.isEmpty ? null : trimmed;
+      }
+
+      return RideStatusSnapshot(
+        rideId: normalizedRideId,
+        status: switch (status) {
+          RideRequest.statusWaiting ||
+          RideRequest.statusAccepted ||
+          RideRequest.statusArriving ||
+          RideRequest.statusPickedUp ||
+          RideRequest.statusInProgress ||
+          RideRequest.statusCompleted ||
+          RideRequest.statusCancelled => status,
+          _ => status,
+        },
+        pickupId: asTrimmed(payload['pickupId']),
+        pickupLat: asDouble(payload['pickupLat']),
+        pickupLng: asDouble(payload['pickupLng']),
+        pickupName: asTrimmed(payload['pickupName']),
+        destinationId: asTrimmed(payload['destinationId']),
+        destLat: asDouble(payload['destLat']),
+        destLng: asDouble(payload['destLng']),
+        destinationName: asTrimmed(payload['destinationName']),
+        studentName: asTrimmed(payload['studentName']),
+        studentPhone: asTrimmed(payload['studentPhone']),
+        driverId: asTrimmed(payload['driverId']),
+        driverName: asTrimmed(payload['driverName']),
+        driverPhone: asTrimmed(payload['driverPhone']),
+        vehicleInfo: asTrimmed(payload['vehicleInfo']),
+        scheduledTimeLabel: asTrimmed(payload['scheduledTimeLabel']),
+        driverToPickupMeters: asDouble(payload['driverToPickupMeters']),
+        pickupToDestinationMeters: asDouble(payload['pickupToDestinationMeters']),
+        totalMeters: asDouble(payload['totalMeters']),
+        routeBaseFareNaira: asInt(payload['routeBaseFareNaira']),
+        driverPickupSurchargeNaira: asInt(payload['driverPickupSurchargeNaira']),
+        fareNaira: asInt(payload['fareNaira']),
+        fareMessage: asTrimmed(payload['fareMessage']),
+        fareCalculatedAt: asInt(payload['fareCalculatedAt']),
+        createdAt: asInt(payload['createdAt']),
+        updatedAt: asInt(payload['updatedAt']),
+        searchNotifiedDriversCount: asInt(searchProgress?['notifiedDriversCount']),
+        searchCurrentStep: asInt(searchProgress?['currentStep']),
+        searchMaxStep: asInt(searchProgress?['maxStep']),
+        searchRadiusMeters: asDouble(searchProgress?['currentRadiusMeters']),
+        searchMaxRadiusMeters: asDouble(searchProgress?['maxRadiusMeters']),
+        searchLastNotifiedAt: asInt(searchProgress?['lastNotifiedAt']),
+        searchLastNotifiedStep: asInt(searchProgress?['lastNotifiedStep']),
+      );
+    }
+
+    return RideStateEvent._(
+      eventName: eventName,
+      snapshot: buildSnapshot(),
+    );
+  }
+}

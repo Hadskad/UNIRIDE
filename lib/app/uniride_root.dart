@@ -9,10 +9,13 @@ import '../screens/driver_home_screen.dart';
 import '../services/connectivity_service.dart';
 import '../services/fcm_registration_service.dart';
 import '../services/fcm_service.dart';
+import '../services/driver_offers_realtime_service.dart';
 import '../services/local_notification_service.dart';
 import '../services/pickup_service.dart';
+import '../services/ride_realtime_service.dart';
 import '../services/ride_recovery_service.dart';
-import '../services/sync_service.dart';
+import '../services/supabase_auth_bridge.dart';
+import '../models/realtime/recovery_reason.dart';
 import '../state/app_controller.dart';
 import 'uniride_shell.dart';
 
@@ -114,6 +117,8 @@ class _UnirideRootState extends State<UnirideRoot> with WidgetsBindingObserver {
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
       unawaited(_refreshTokenAndRegister());
+      unawaited(context.read<DriverOffersRealtimeService>().handleAppResumed());
+      unawaited(context.read<RideRealtimeService>().handleAppResumed());
     }
   }
 
@@ -227,16 +232,12 @@ class _UnirideRootState extends State<UnirideRoot> with WidgetsBindingObserver {
   void _refreshRideStatus(String rideId) {
     final navContext = widget.navigatorKey.currentContext;
     if (navContext == null) return;
-    final sync = navContext.read<SyncService>();
-    unawaited(_refreshRideStatusAsync(sync, rideId));
-  }
-
-  Future<void> _refreshRideStatusAsync(SyncService sync, String rideId) async {
-    await sync.load(rideId);
-    await sync.syncPending();
-    final request = sync.cached(rideId) ?? await sync.load(rideId);
-    if (request == null || !request.synced) return;
-    await sync.pollStatus(rideId);
+    unawaited(
+      navContext.read<RideRealtimeService>().recoverNow(
+            reason: RecoveryReason.notification,
+            rideIdOverride: rideId,
+          ),
+    );
   }
 
   Future<void> _refreshTokenAndRegister() async {
@@ -249,6 +250,13 @@ class _UnirideRootState extends State<UnirideRoot> with WidgetsBindingObserver {
     final currentToken = fcm.currentToken?.trim();
     if (currentToken != null && currentToken.isNotEmpty) {
       _latestFcmToken = currentToken;
+    }
+    final authBridge = context.read<SupabaseAuthBridge?>();
+    if (authBridge != null) {
+      await authBridge.refreshNow(
+        forceRefresh: true,
+        reason: RecoveryReason.authRefresh,
+      );
     }
     await _registerTokenIfPossible();
   }

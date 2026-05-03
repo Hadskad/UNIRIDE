@@ -274,7 +274,7 @@ After Stage 5, you have a very important checkpoint:
 - [async_worker+event_pipeline.md](/C:/Users/HP/flutter_projects/uniride/project_docs/hybrid_migration/async_worker+event_pipeline.md)
 
 ## Stage 6: Supabase Auth And Realtime Authorization
-
+        
 ### Why sixth
 
 Do not let the client subscribe to Realtime until:

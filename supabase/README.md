@@ -7,6 +7,17 @@ Current status:
 - `migrations/` contains the public baseline plus the Stage 3 hybrid foundation
 - `tests/database/` contains database validation for the local reset/test flow
 - `config.toml` is the repo-owned CLI config entrypoint
+- Stage 6 adds Firebase third-party auth config plus Realtime authorization SQL for
+  private Broadcast channels
+
+Hosted-project settings that must stay aligned with the repo:
+
+- Authentication -> Third-Party Auth -> Firebase must be enabled for Firebase project
+  `uniride-142c3`
+- Realtime Settings -> Channel Restrictions must disable public access so only
+  private-channel authorization is allowed
+- API Settings -> exposed schemas should stay limited to the backend RPC surface
+  (`api`) plus Supabase core defaults required by the platform
 
 Recommended local workflow:
 
