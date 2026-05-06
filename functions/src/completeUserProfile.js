@@ -35,6 +35,21 @@ async function persistUserProfile({ uid, profile }) {
   });
 }
 
+async function persistClaimsSyncState({ uid, state, errorMessage = null }) {
+  const firestore = getFirestore();
+  const userRef = firestore.collection("users").doc(uid);
+  await userRef.set(
+    {
+      claimsSync: {
+        state,
+        errorMessage,
+        updatedAt: FieldValue.serverTimestamp(),
+      },
+    },
+    { merge: true },
+  );
+}
+
 async function handleCompleteUserProfile(request) {
   const authContext = request.auth;
   if (!authContext?.uid) {
@@ -61,8 +76,28 @@ async function handleCompleteUserProfile(request) {
       uid: authContext.uid,
       profile,
     });
+    await persistClaimsSyncState({
+      uid: authContext.uid,
+      state: "profile_saved_claims_pending",
+    });
     await auth.setCustomUserClaims(authContext.uid, claims);
+    await persistClaimsSyncState({
+      uid: authContext.uid,
+      state: "synced",
+    });
   } catch (error) {
+    try {
+      await persistClaimsSyncState({
+        uid: authContext.uid,
+        state: "failed",
+        errorMessage: error instanceof Error ? error.message : String(error),
+      });
+    } catch (persistError) {
+      logger.error("complete_user_profile_claims_sync_state_failed", {
+        uid: authContext.uid,
+        message: persistError instanceof Error ? persistError.message : String(persistError),
+      });
+    }
     logger.error("complete_user_profile_failed", {
       uid: authContext.uid,
       message: error instanceof Error ? error.message : String(error),

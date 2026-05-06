@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/foundation.dart';
 import 'package:latlong2/latlong.dart';
 import 'package:provider/provider.dart';
 
@@ -10,6 +11,7 @@ import '../models/ride_offer.dart';
 import '../services/android_driver_tracking_snapshot_service.dart';
 import '../services/driver_location_service.dart';
 import '../services/driver_offers_polling_service.dart';
+import '../services/driver_offers_realtime_service.dart';
 import '../services/driver_request_service.dart';
 import '../services/pickup_service.dart';
 import '../state/app_controller.dart';
@@ -70,6 +72,7 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
     final locationService = context.watch<DriverLocationService>();
     final offersPolling = context.watch<DriverOffersPollingService>();
     final requestService = context.watch<DriverRequestService>();
+    final driverOffersRealtime = context.watch<DriverOffersRealtimeService>();
     final nativeTrackingSnapshotService = context
         .watch<AndroidDriverTrackingSnapshotService>();
     final pickupService = context.watch<PickupService>();
@@ -81,6 +84,8 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
     final nativeTrackingPreview = nativeTrackingSnapshotService.previewText;
     final nativeDiagnosticsPreview =
         nativeTrackingSnapshotService.diagnosticsPreviewText;
+    final showRealtimeBanner =
+        !kReleaseMode || const String.fromEnvironment('APP_ENV') == 'staging';
     final userPoint = location == null
         ? null
         : LatLng(location.lat, location.lng);
@@ -136,6 +141,10 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
               bottom: 14,
               child: _BottomCard(
                 trackingSummary: trackingSummary,
+                showRealtimeBanner: showRealtimeBanner,
+                realtimeState: driverOffersRealtime.subscriptionState.name,
+                realtimeMessage: driverOffersRealtime.subscriptionMessage,
+                realtimeTopic: driverOffersRealtime.currentTopic,
                 nativeTrackingPreview: nativeTrackingPreview,
                 nativeDiagnosticsPreview: nativeDiagnosticsPreview,
                 nearbyText: nearbyText,
@@ -369,6 +378,10 @@ class _RequestsBadge extends StatelessWidget {
 class _BottomCard extends StatelessWidget {
   const _BottomCard({
     required this.trackingSummary,
+    required this.showRealtimeBanner,
+    required this.realtimeState,
+    required this.realtimeMessage,
+    required this.realtimeTopic,
     required this.nativeTrackingPreview,
     required this.nativeDiagnosticsPreview,
     required this.nearbyText,
@@ -378,6 +391,10 @@ class _BottomCard extends StatelessWidget {
   });
 
   final DriverTrackingSummary trackingSummary;
+  final bool showRealtimeBanner;
+  final String realtimeState;
+  final String realtimeMessage;
+  final String? realtimeTopic;
   final String? nativeTrackingPreview;
   final String? nativeDiagnosticsPreview;
   final String nearbyText;
@@ -409,6 +426,14 @@ class _BottomCard extends StatelessWidget {
             ),
             const SizedBox(height: 8),
             DriverTrackingPanel(summary: trackingSummary, compact: true),
+            if (showRealtimeBanner) ...[
+              const SizedBox(height: 10),
+              _DriverRealtimeStatusBanner(
+                state: realtimeState,
+                message: realtimeMessage,
+                topic: realtimeTopic,
+              ),
+            ],
             if (nativeTrackingPreview != null) ...[
               const SizedBox(height: 10),
               Text(
@@ -477,5 +502,99 @@ class _BottomCard extends StatelessWidget {
         ),
       ),
     );
+  }
+}
+
+class _DriverRealtimeStatusBanner extends StatelessWidget {
+  const _DriverRealtimeStatusBanner({
+    required this.state,
+    required this.message,
+    required this.topic,
+  });
+
+  final String state;
+  final String message;
+  final String? topic;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = _colorsForState(state);
+    final theme = Theme.of(context);
+    return Container(
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: colors.$1,
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(color: colors.$2, width: 1.2),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            state,
+            style: theme.textTheme.titleMedium?.copyWith(
+              color: colors.$3,
+              fontWeight: FontWeight.w900,
+              letterSpacing: 0.4,
+            ),
+          ),
+          const SizedBox(height: 6),
+          SelectableText(
+            message,
+            style: theme.textTheme.bodyMedium?.copyWith(
+              color: colors.$3,
+              fontWeight: FontWeight.w800,
+            ),
+          ),
+          if (topic != null && topic!.trim().isNotEmpty) ...[
+            const SizedBox(height: 6),
+            SelectableText(
+              topic!,
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: colors.$3.withValues(alpha: 0.88),
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  (Color, Color, Color) _colorsForState(String value) {
+    switch (value) {
+      case 'subscribed':
+        return (
+          const Color(0xFFE9F8ED),
+          const Color(0xFFB2E0BC),
+          const Color(0xFF166534),
+        );
+      case 'starting':
+        return (
+          const Color(0xFFFFF5D8),
+          const Color(0xFFE9D08A),
+          const Color(0xFF7A4E00),
+        );
+      case 'failed':
+        return (
+          const Color(0xFFFFE6E6),
+          const Color(0xFFE5A6A6),
+          const Color(0xFF8B1E1E),
+        );
+      case 'couldNotStart':
+      case 'disconnected':
+      case 'notStarted':
+        return (
+          const Color(0xFFEAEAF2),
+          const Color(0xFFC9CAD9),
+          const Color(0xFF35384A),
+        );
+      default:
+        return (
+          const Color(0xFFEAEAF2),
+          const Color(0xFFC9CAD9),
+          const Color(0xFF35384A),
+        );
+    }
   }
 }

@@ -15,6 +15,15 @@ import 'ride_session_service.dart';
 import 'supabase_auth_bridge.dart';
 import 'supabase_client_service.dart';
 
+enum DriverOffersRealtimeSubscriptionState {
+  notStarted,
+  couldNotStart,
+  starting,
+  subscribed,
+  failed,
+  disconnected,
+}
+
 class DriverOffersRealtimeService extends ChangeNotifier {
   DriverOffersRealtimeService({
     required SupabaseClientService supabase,
@@ -49,15 +58,23 @@ class DriverOffersRealtimeService extends ChangeNotifier {
   Timer? _staleTimer;
   final Map<String, RideOffer> _shadowOffersByRideId = {};
   RealtimeHealthState _health = RealtimeHealthState.disconnected;
+  bool _disposed = false;
   String? _currentTopic;
   DateTime? _lastEventAt;
   RecoveryReason? _lastRecoveryReason;
+  DriverOffersRealtimeSubscriptionState _subscriptionState =
+      DriverOffersRealtimeSubscriptionState.notStarted;
+  String _subscriptionMessage = 'service_created';
 
   List<RideOffer> get shadowOffers =>
       _shadowOffersByRideId.values.toList(growable: false);
   RealtimeHealthState get health => _health;
   DateTime? get lastEventAt => _lastEventAt;
   RecoveryReason? get lastRecoveryReason => _lastRecoveryReason;
+  DriverOffersRealtimeSubscriptionState get subscriptionState =>
+      _subscriptionState;
+  String get subscriptionMessage => _subscriptionMessage;
+  String? get currentTopic => _currentTopic;
 
   Future<void> handleAppResumed() async {
     await recoverNow(reason: RecoveryReason.appResume);
@@ -77,6 +94,8 @@ class DriverOffersRealtimeService extends ChangeNotifier {
 
   @override
   void dispose() {
+    if (_disposed) return;
+    _disposed = true;
     _authBridge?.removeListener(_handleDependenciesChanged);
     _controller.removeListener(_handleDependenciesChanged);
     _rideSessionService.removeListener(_handleDependenciesChanged);
@@ -119,8 +138,15 @@ class DriverOffersRealtimeService extends ChangeNotifier {
   }
 
   Future<void> _reconcileSubscription({bool forceResubscribe = false}) async {
+    if (_disposed) return;
     final desiredTopic = _shouldSubscribe ? _desiredTopic : null;
     if (desiredTopic == null) {
+      _setSubscriptionState(
+        _shouldSubscribe
+            ? DriverOffersRealtimeSubscriptionState.couldNotStart
+            : DriverOffersRealtimeSubscriptionState.notStarted,
+        _shouldSubscribe ? _couldNotStartMessage() : _notStartedMessage(),
+      );
       await _teardownChannel(clearShadow: false);
       _setHealth(RealtimeHealthState.disconnected);
       return;
@@ -136,10 +162,20 @@ class DriverOffersRealtimeService extends ChangeNotifier {
 
     await _teardownChannel(clearShadow: false);
     final client = _supabase.client;
-    if (client == null) return;
+    if (client == null) {
+      _setSubscriptionState(
+        DriverOffersRealtimeSubscriptionState.couldNotStart,
+        'supabase_client_missing',
+      );
+      return;
+    }
 
     _currentTopic = desiredTopic;
     _setHealth(RealtimeHealthState.connecting);
+    _setSubscriptionState(
+      DriverOffersRealtimeSubscriptionState.starting,
+      'subscribe_requested topic=$desiredTopic',
+    );
     final channel = client.channel(
       desiredTopic,
       opts: const RealtimeChannelConfig(private: true),
@@ -150,6 +186,7 @@ class DriverOffersRealtimeService extends ChangeNotifier {
         .onBroadcast(
           event: '*',
           callback: (payload) {
+            if (_disposed || !identical(_channel, channel)) return;
             final eventName = (payload['event'] ?? '').toString().trim();
             final payloadMap = payload['payload'] is Map
                 ? Map<String, dynamic>.from(payload['payload'] as Map)
@@ -177,6 +214,7 @@ class DriverOffersRealtimeService extends ChangeNotifier {
           },
         )
         .subscribe((status, [error]) {
+          if (_disposed || !identical(_channel, channel)) return;
           debugPrint(
             '[DriverOffersRealtimeService] subscribe status=$status topic=$desiredTopic error=$error',
           );
@@ -185,13 +223,35 @@ class DriverOffersRealtimeService extends ChangeNotifier {
               _lastEventAt = DateTime.now();
               _restartStaleTimer();
               _setHealth(RealtimeHealthState.connected);
+              _setSubscriptionState(
+                DriverOffersRealtimeSubscriptionState.subscribed,
+                'driver offers realtime subscribed successfully topic=$desiredTopic',
+              );
+              debugPrint(
+                '[DriverOffersRealtimeService] driver offers realtime subscribed successfully topic=$desiredTopic',
+              );
               break;
             case RealtimeSubscribeStatus.channelError:
+              _setSubscriptionState(
+                DriverOffersRealtimeSubscriptionState.failed,
+                'RealtimeSubscribeStatus.channelError topic=$desiredTopic error=$error',
+              );
+              _setHealth(RealtimeHealthState.degraded);
+              _fallbackPollingService.refreshNow(resetBackoff: true);
+              break;
             case RealtimeSubscribeStatus.timedOut:
+              _setSubscriptionState(
+                DriverOffersRealtimeSubscriptionState.failed,
+                'RealtimeSubscribeStatus.timedOut topic=$desiredTopic error=$error',
+              );
               _setHealth(RealtimeHealthState.degraded);
               _fallbackPollingService.refreshNow(resetBackoff: true);
               break;
             case RealtimeSubscribeStatus.closed:
+              _setSubscriptionState(
+                DriverOffersRealtimeSubscriptionState.disconnected,
+                'RealtimeSubscribeStatus.closed topic=$desiredTopic error=$error',
+              );
               _setHealth(RealtimeHealthState.disconnected);
               break;
           }
@@ -224,8 +284,51 @@ class DriverOffersRealtimeService extends ChangeNotifier {
   }
 
   void _setHealth(RealtimeHealthState next) {
+    if (_disposed) return;
     if (_health == next) return;
     _health = next;
     notifyListeners();
+  }
+
+  void _setSubscriptionState(
+    DriverOffersRealtimeSubscriptionState next,
+    String message,
+  ) {
+    if (_disposed) return;
+    final normalized = message.trim().isEmpty ? 'no_message' : message.trim();
+    if (_subscriptionState == next && _subscriptionMessage == normalized) {
+      return;
+    }
+    _subscriptionState = next;
+    _subscriptionMessage = normalized;
+    notifyListeners();
+  }
+
+  String _notStartedMessage() {
+    final reasons = <String>[
+      if (!_supabase.isConfigured) 'supabase_not_configured',
+      if (!(_authBridge?.isReady ?? false)) 'auth_bridge_not_ready',
+      if (!_connectivity.isOnline) 'connectivity_offline',
+      if (_controller.userType != UserType.rider)
+        'user_type=${_controller.userType?.name ?? 'null'}',
+      if (!_controller.driverAvailable) 'driver_available=false',
+      if (_hasActiveRide) 'active_ride_present',
+    ];
+    if (reasons.isEmpty) {
+      return 'not_started';
+    }
+    return reasons.join(' | ');
+  }
+
+  String _couldNotStartMessage() {
+    final uid = _authBridge?.currentUid?.trim();
+    final reasons = <String>[
+      if (uid == null || uid.isEmpty) 'current_uid_missing',
+      if (_desiredTopic == null) 'desired_topic_missing',
+    ];
+    if (reasons.isEmpty) {
+      return 'could_not_start';
+    }
+    return reasons.join(' | ');
   }
 }

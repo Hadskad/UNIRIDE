@@ -20,6 +20,7 @@ class SupabaseAuthBridge extends ChangeNotifier {
   bool _started = false;
   bool _ready = false;
   bool _refreshing = false;
+  bool _disposed = false;
   String? _currentUid;
   DateTime? _tokenExpiresAt;
   String? _lastError;
@@ -31,7 +32,7 @@ class SupabaseAuthBridge extends ChangeNotifier {
   String? get lastError => _lastError;
 
   Future<void> start() async {
-    if (_started) return;
+    if (_started || _disposed) return;
     _started = true;
     _idTokenSub = _auth.idTokenChanges().listen((user) {
       unawaited(_handleFirebaseUserChanged(user));
@@ -43,7 +44,7 @@ class SupabaseAuthBridge extends ChangeNotifier {
     bool forceRefresh = true,
     RecoveryReason reason = RecoveryReason.authRefresh,
   }) async {
-    if (_refreshing) return;
+    if (_refreshing || _disposed) return;
     final user = _auth.currentUser;
     if (!_supabase.isConfigured || user == null) return;
 
@@ -60,7 +61,7 @@ class SupabaseAuthBridge extends ChangeNotifier {
       _tokenExpiresAt = result.expirationTime;
       _lastError = null;
       _ready = true;
-      notifyListeners();
+      _notifyIfAlive();
     } catch (error) {
       _setFailure('Supabase auth bridge refresh failed: $error');
     } finally {
@@ -77,20 +78,16 @@ class SupabaseAuthBridge extends ChangeNotifier {
       await _supabase.client?.realtime.setAuth(null);
       await _supabase.client?.realtime.disconnect();
     } catch (_) {}
-    notifyListeners();
-  }
-
-  Future<void> disposeAsync() async {
-    await _idTokenSub?.cancel();
-    _idTokenSub = null;
+    _notifyIfAlive();
   }
 
   Future<void> _handleFirebaseUserChanged(User? user) async {
+    if (_disposed) return;
     if (!_supabase.isConfigured) {
       _currentUid = user?.uid;
       _ready = false;
       _lastError = null;
-      notifyListeners();
+      _notifyIfAlive();
       return;
     }
 
@@ -105,7 +102,28 @@ class SupabaseAuthBridge extends ChangeNotifier {
   void _setFailure(String message) {
     _lastError = message;
     _ready = false;
-    notifyListeners();
+    _notifyIfAlive();
     debugPrint('[SupabaseAuthBridge] $message');
+  }
+
+  void _notifyIfAlive() {
+    if (_disposed) return;
+    notifyListeners();
+  }
+
+  @override
+  void dispose() {
+    if (_disposed) return;
+    _disposed = true;
+    final sub = _idTokenSub;
+    _idTokenSub = null;
+    if (sub != null) {
+      unawaited(sub.cancel());
+    }
+    if (_supabase.isConfigured) {
+      unawaited(_supabase.client?.realtime.setAuth(null));
+      unawaited(_supabase.client?.realtime.disconnect());
+    }
+    super.dispose();
   }
 }

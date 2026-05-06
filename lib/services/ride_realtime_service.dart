@@ -48,6 +48,8 @@ class RideRealtimeService extends ChangeNotifier {
   RealtimeChannel? _channel;
   Timer? _staleTimer;
   RealtimeHealthState _health = RealtimeHealthState.disconnected;
+  bool _disposed = false;
+  bool _hasLiveSubscription = false;
   String? _currentTopic;
   String? _activeRideId;
   DateTime? _lastEventAt;
@@ -68,7 +70,7 @@ class RideRealtimeService extends ChangeNotifier {
     String? rideIdOverride,
     bool resubscribe = true,
   }) async {
-    if (_recovering) return;
+    if (_recovering || _disposed) return;
     _lastRecoveryReason = reason;
     final rideId = (rideIdOverride ?? _sessionRideId)?.trim();
     if (rideId == null || rideId.isEmpty) return;
@@ -103,7 +105,11 @@ class RideRealtimeService extends ChangeNotifier {
           await _rideSessionService.clear();
         }
       }
-      _setHealth(RealtimeHealthState.connected);
+      _setHealth(
+        _shouldSubscribe && !_hasLiveSubscription
+            ? RealtimeHealthState.degraded
+            : RealtimeHealthState.connected,
+      );
     } catch (error) {
       debugPrint('[RideRealtimeService] recovery failed: $error');
       _setHealth(RealtimeHealthState.degraded);
@@ -115,6 +121,8 @@ class RideRealtimeService extends ChangeNotifier {
 
   @override
   void dispose() {
+    if (_disposed) return;
+    _disposed = true;
     _authBridge?.removeListener(_handleDependenciesChanged);
     _rideSessionService.removeListener(_handleDependenciesChanged);
     _connectivity.removeListener(_handleConnectivityChanged);
@@ -154,6 +162,7 @@ class RideRealtimeService extends ChangeNotifier {
   }
 
   Future<void> _reconcileSubscription({bool forceResubscribe = false}) async {
+    if (_disposed) return;
     final desiredTopic = _shouldSubscribe ? _desiredTopic : null;
     if (desiredTopic == null) {
       await _teardownChannel();
@@ -188,6 +197,7 @@ class RideRealtimeService extends ChangeNotifier {
         .onBroadcast(
           event: '*',
           callback: (payload) {
+            if (_disposed || !identical(_channel, channel)) return;
             final eventName = (payload['event'] ?? '').toString().trim();
             final payloadMap = payload['payload'] is Map
                 ? Map<String, dynamic>.from(payload['payload'] as Map)
@@ -203,17 +213,20 @@ class RideRealtimeService extends ChangeNotifier {
           },
         )
         .subscribe((status, [error]) {
+          if (_disposed || !identical(_channel, channel)) return;
           debugPrint(
             '[RideRealtimeService] subscribe status=$status topic=$desiredTopic error=$error',
           );
           switch (status) {
             case RealtimeSubscribeStatus.subscribed:
+              _hasLiveSubscription = true;
               _lastEventAt = DateTime.now();
               _restartStaleTimer();
               _setHealth(RealtimeHealthState.connected);
               break;
             case RealtimeSubscribeStatus.channelError:
             case RealtimeSubscribeStatus.timedOut:
+              _hasLiveSubscription = false;
               _setHealth(RealtimeHealthState.degraded);
               unawaited(
                 recoverNow(
@@ -223,6 +236,7 @@ class RideRealtimeService extends ChangeNotifier {
               );
               break;
             case RealtimeSubscribeStatus.closed:
+              _hasLiveSubscription = false;
               _setHealth(RealtimeHealthState.disconnected);
               break;
           }
@@ -230,6 +244,7 @@ class RideRealtimeService extends ChangeNotifier {
   }
 
   Future<void> _applyRideEvent(RideStateEvent event) async {
+    if (_disposed) return;
     final session = _rideSessionService.current;
     if (session == null || session.rideId != event.snapshot.rideId) return;
 
@@ -305,6 +320,7 @@ class RideRealtimeService extends ChangeNotifier {
   Future<void> _teardownChannel() async {
     _staleTimer?.cancel();
     _staleTimer = null;
+    _hasLiveSubscription = false;
     final client = _supabase.client;
     final channel = _channel;
     _channel = null;
@@ -330,6 +346,7 @@ class RideRealtimeService extends ChangeNotifier {
   }
 
   void _setHealth(RealtimeHealthState next) {
+    if (_disposed) return;
     if (_health == next) return;
     _health = next;
     notifyListeners();

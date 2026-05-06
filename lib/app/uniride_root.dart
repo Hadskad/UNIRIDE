@@ -23,9 +23,11 @@ class UnirideRoot extends StatefulWidget {
   const UnirideRoot({
     super.key,
     required this.navigatorKey,
+    required this.supabaseAuthBridge,
   });
 
   final GlobalKey<NavigatorState> navigatorKey;
+  final SupabaseAuthBridge? supabaseAuthBridge;
 
   @override
   State<UnirideRoot> createState() => _UnirideRootState();
@@ -251,7 +253,7 @@ class _UnirideRootState extends State<UnirideRoot> with WidgetsBindingObserver {
     if (currentToken != null && currentToken.isNotEmpty) {
       _latestFcmToken = currentToken;
     }
-    final authBridge = context.read<SupabaseAuthBridge?>();
+    final authBridge = widget.supabaseAuthBridge;
     if (authBridge != null) {
       await authBridge.refreshNow(
         forceRefresh: true,

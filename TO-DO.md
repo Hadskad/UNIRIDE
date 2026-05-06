@@ -80,92 +80,27 @@ where id = 'park';
 
 
 
- STUDENT JWT
-
-eyJhbGciOiJSUzI1NiIsImtpZCI6IjJiMzZhYjQxYTczOTJlMTRlNjM1ZmRlM2M2YWYwOWZlYmFhM2YyZDYiLCJ0eXAiOiJKV1QifQ.eyJyb2xlIjoiYXV0aGVudGljYXRlZCIsImFwcF9yb2xlIjoic3R1ZGVudCIsImlzcyI6Imh0dHBzOi8vc2VjdXJldG9rZW4uZ29vZ2xlLmNvbS91bmlyaWRlLXN0YWdpbmciLCJhdWQiOiJ1bmlyaWRlLXN0YWdpbmciLCJhdXRoX3RpbWUiOjE3Nzc4MDY5NjgsInVzZXJfaWQiOiJ5ckc2b1FrdFg5VFN3VzhuZTJlUmZ2bDg5TUUyIiwic3ViIjoieXJHNm9Ra3RYOVRTd1c4bmUyZVJmdmw4OU1FMiIsImlhdCI6MTc3NzgwNjk2OCwiZXhwIjoxNzc3ODEwNTY4LCJlbWFpbCI6ImhhZGlkM0BnbWFpbC5jb20iLCJlbWFpbF92ZXJpZmllZCI6ZmFsc2UsImZpcmViYXNlIjp7ImlkZW50aXRpZXMiOnsiZW1haWwiOlsiaGFkaWQzQGdtYWlsLmNvbSJdfSwic2lnbl9pbl9wcm92aWRlciI6InBhc3N3b3JkIn19.uFmabvXPcpMd08rgv-e4T3GbEI6lCIjmVbNn-zv1s4qvCZdSs3Cq28bJsVBPTtFY5o0Umwg4LVCgD7JHj9kvtrNdJgmUs5ZBhA3AAJXInb2Lutbka8Cv07t8Qpp0-wYhaaaLUF8atHfJrgAbGn1dbh6msfvjF1HOljM_Ft8Izeo2-aCZAOoFtQ4LpblYnvXUf_tO4WQQpRkiF9zdIGmkIj_jsiFiHWuQoW473Hqfz58rIh1Pgz5ZzDs9E4DIHYgpjS1oez7YjJ54c4br5ClDU6jHmb8WgYmXWPxhjaXqn7QJ5qGtWGCuO8STYlvtJzpjrXDct89C9kFxGJSXk8sqvw
+flutter run --flavor staging --dart-define=APP_ENV=staging --dart-define=UNIRIDE_API_BASE_URL=https://uniride-api-staging.onrender.com --dart-define=UNIRIDE_SUPABASE_URL=https://yzpqfwrjnhojxowqpyko.supabase.co --dart-define=UNIRIDE_SUPABASE_PUBLISHABLE_KEY=sb_publishable_SVQ8ZdV0yCH2TTZIOZtBtg_vIWl3jbL
 
 
-DRIVER JWT
-eyJhbGciOiJSUzI1NiIsImtpZCI6IjJiMzZhYjQxYTczOTJlMTRlNjM1ZmRlM2M2YWYwOWZlYmFhM2YyZDYiLCJ0eXAiOiJKV1QifQ.eyJyb2xlIjoiYXV0aGVudGljYXRlZCIsImFwcF9yb2xlIjoicmlkZXIiLCJpc3MiOiJodHRwczovL3NlY3VyZXRva2VuLmdvb2dsZS5jb20vdW5pcmlkZS1zdGFnaW5nIiwiYXVkIjoidW5pcmlkZS1zdGFnaW5nIiwiYXV0aF90aW1lIjoxNzc3ODA3MDE0LCJ1c2VyX2lkIjoiUVROT091czBMVGZ4RW5ET1dWQnNPNTJzQjAwMyIsInN1YiI6IlFUTk9PdXMwTFRmeEVuRE9XVkJzTzUyc0IwMDMiLCJpYXQiOjE3Nzc4MDcwMTQsImV4cCI6MTc3NzgxMDYxNCwiZW1haWwiOiJkcml2ZXJAZ21haWwuY29tIiwiZW1haWxfdmVyaWZpZWQiOmZhbHNlLCJmaXJlYmFzZSI6eyJpZGVudGl0aWVzIjp7ImVtYWlsIjpbImRyaXZlckBnbWFpbC5jb20iXX0sInNpZ25faW5fcHJvdmlkZXIiOiJwYXNzd29yZCJ9fQ.Vk5474mTWJMOfrxIvhih4JR5z1eZ8SoqMP4I3n-g7fnLmc9WvXZ3WfXQRWxyj7b39_YUokzvstJfy8zChJKtRj2ImWRHDCMswWPUihAflzLm89rwsKyvRUkhSD3fA1MB4qVpoh1eQjvpAUMs6jj_eICvUDInsgcjc7t6va5u95ZeJIrKi0C0BN8r-O_vFz-Q2HG0hHzZ0Dw8zy-KAzkwBD45z92MskXzY0ayjei3sQbirK616HemLTFAZAfjzYEtK6kUDybw329ozvWumvUurYpI254LjKDPWiHK4qCCyNe1_BgNh-wgSCgCeZ_BesojJj737at7cLNrkBCpMReQHA
+Launch rider app with Stage 7 env defines and confirm driver channel subscribes.
+Launch student app and create a ride request.
+Confirm driver-offers realtime callback hits breakpoint.
+Accept the ride.
+Confirm ride-state callback hits breakpoint on student side.
+Background/resume both apps.
+Confirm they resubscribe and still receive the next event.
+Disable network briefly, then restore it.
+Confirm fallback/recovery catches up.
+Log out and back in.
+Confirm old subscriptions do not survive account change.
 
 
+No /driver-location request log at all:
+transport/connectivity problem before app server
 
+Request log exists, but no completion / service crash / hang:
+backend stall/crash
 
-const { createClient } = require("@supabase/supabase-js")
-
-const supabase = createClient(process.env.SUPABASE_URL, process.env.SUPABASE_PUBLISHABLE_KEY, {
-  auth: {
-    persistSession: false,
-    autoRefreshToken: false,
-    detectSessionInUrl: false,
-  },
-})
-
-await supabase.realtime.setAuth(process.env.FIREBASE_JWT)
-
-const channel = supabase.channel(process.env.RT_TOPIC, {
-  config: { private: true },
-})
-
-
-
-
-$env:SUPABASE_URL="https://yzpqfwrjnhojxowqpyko.supabase.co"
-$env:SUPABASE_PUBLISHABLE_KEY="sb_publishable_SVQ8ZdV0yCH2TTZIOZtBtg_vIWl3jbL"
-$env:FIREBASE_JWT="eyJhbGciOiJSUzI1NiIsImtpZCI6IjJiMzZhYjQxYTczOTJlMTRlNjM1ZmRlM2M2YWYwOWZlYmFhM2YyZDYiLCJ0eXAiOiJKV1QifQ.eyJyb2xlIjoiYXV0aGVudGljYXRlZCIsImFwcF9yb2xlIjoicmlkZXIiLCJpc3MiOiJodHRwczovL3NlY3VyZXRva2VuLmdvb2dsZS5jb20vdW5pcmlkZS1zdGFnaW5nIiwiYXVkIjoidW5pcmlkZS1zdGFnaW5nIiwiYXV0aF90aW1lIjoxNzc3ODA3MDE0LCJ1c2VyX2lkIjoiUVROT091czBMVGZ4RW5ET1dWQnNPNTJzQjAwMyIsInN1YiI6IlFUTk9PdXMwTFRmeEVuRE9XVkJzTzUyc0IwMDMiLCJpYXQiOjE3Nzc4MDcwMTQsImV4cCI6MTc3NzgxMDYxNCwiZW1haWwiOiJkcml2ZXJAZ21haWwuY29tIiwiZW1haWxfdmVyaWZpZWQiOmZhbHNlLCJmaXJlYmFzZSI6eyJpZGVudGl0aWVzIjp7ImVtYWlsIjpbImRyaXZlckBnbWFpbC5jb20iXX0sInNpZ25faW5fcHJvdmlkZXIiOiJwYXNzd29yZCJ9fQ.Vk5474mTWJMOfrxIvhih4JR5z1eZ8SoqMP4I3n-g7fnLmc9WvXZ3WfXQRWxyj7b39_YUokzvstJfy8zChJKtRj2ImWRHDCMswWPUihAflzLm89rwsKyvRUkhSD3fA1MB4qVpoh1eQjvpAUMs6jj_eICvUDInsgcjc7t6va5u95ZeJIrKi0C0BN8r-O_vFz-Q2HG0hHzZ0Dw8zy-KAzkwBD45z92MskXzY0ayjei3sQbirK616HemLTFAZAfjzYEtK6kUDybw329ozvWumvUurYpI254LjKDPWiHK4qCCyNe1_BgNh-wgSCgCeZ_BesojJj737at7cLNrkBCpMReQHA"
-$env:RT_TOPIC="driver:QTNOOus0LTfxEnDOWVBsO52sB003:offers"
-
-@'
-const { createClient } = require("@supabase/supabase-js")
-
-async function main() {
-  const supabase = createClient(
-    process.env.SUPABASE_URL,
-    process.env.SUPABASE_PUBLISHABLE_KEY,
-    {
-      auth: {
-        persistSession: false,
-        autoRefreshToken: false,
-        detectSessionInUrl: false,
-      },
-    }
-  )
-
-  await supabase.realtime.setAuth(process.env.FIREBASE_JWT)
-
-  const channel = supabase.channel(process.env.RT_TOPIC, {
-    config: { private: true },
-  })
-
-  let finished = false
-
-  async function finish(code) {
-    if (finished) return
-    finished = true
-    try { await supabase.removeChannel(channel) } catch {}
-    process.exit(code)
-  }
-
-  channel.subscribe((status, err) => {
-    console.log("subscribe_status", status)
-    if (err) console.log("subscribe_error", JSON.stringify(err))
-
-    if (status === "SUBSCRIBED") {
-      finish(0)
-    }
-
-    if (status === "CHANNEL_ERROR" || status === "TIMED_OUT" || status === "CLOSED") {
-      finish(1)
-    }
-  })
-
-  setTimeout(() => finish(3), 15000)
-}
-
-main().catch((err) => {
-  console.error(err)
-  process.exit(2)
-})
-'@ | node -
-
-
+Request log completes with 400/403/500:
+app-level rejection, not the transport branch

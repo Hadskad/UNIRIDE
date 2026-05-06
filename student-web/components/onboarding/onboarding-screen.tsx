@@ -17,6 +17,7 @@ export function OnboardingScreen() {
   const {
     user,
     userDoc,
+    claimsDebugSummary,
     isInitializing,
     isStudentReady,
     claimsSyncPending,
@@ -27,6 +28,7 @@ export function OnboardingScreen() {
   const [phone, setPhone] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [awaitingStudentReady, setAwaitingStudentReady] = useState(false);
 
   const lockedPhone = useMemo(() => {
     const authedPhone = user?.phoneNumber?.trim();
@@ -67,6 +69,18 @@ export function OnboardingScreen() {
     }
   }, [lockedPhone, phone.length, userDoc?.phone]);
 
+  useEffect(() => {
+    if (!awaitingStudentReady) return;
+    const timeoutId = window.setTimeout(() => {
+      setAwaitingStudentReady(false);
+      setError(`Observed student-ready state did not arrive in time. ${claimsDebugSummary}`);
+    }, 12_000);
+
+    return () => {
+      window.clearTimeout(timeoutId);
+    };
+  }, [awaitingStudentReady, claimsDebugSummary]);
+
   if (isInitializing) {
     return (
       <LoadingScreen
@@ -93,7 +107,16 @@ export function OnboardingScreen() {
     return (
       <LoadingScreen
         title="Finishing account setup"
-        message="Your student role is still syncing. Please wait a moment."
+        message={`Your student role is still syncing. ${claimsDebugSummary}`}
+      />
+    );
+  }
+
+  if (awaitingStudentReady) {
+    return (
+      <LoadingScreen
+        title="Finishing account setup"
+        message={`Waiting for observed student-ready state. ${claimsDebugSummary}`}
       />
     );
   }
@@ -145,15 +168,17 @@ export function OnboardingScreen() {
                 }
 
                 setBusy(true);
+                setAwaitingStudentReady(false);
                 try {
                   await completeStudentUserProfile({
                     uid: user.uid,
                     name: normalizedName,
                     phone: normalizedPhone,
                   });
-                  router.replace("/request");
+                  setAwaitingStudentReady(true);
                 } catch (nextError) {
                   setError(friendlyFirebaseError(nextError));
+                  setAwaitingStudentReady(false);
                 } finally {
                   setBusy(false);
                 }

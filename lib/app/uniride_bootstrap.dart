@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import 'package:firebase_auth/firebase_auth.dart';
@@ -49,6 +51,7 @@ class _UnirideBootstrapState extends State<UnirideBootstrap> {
   late final Future<_Bootstrapped> _bootstrapped;
   final ValueNotifier<double> _progress = ValueNotifier<double>(0.0);
   final GlobalKey<NavigatorState> _navigatorKey = GlobalKey<NavigatorState>();
+  _Bootstrapped? _resolvedBootstrapped;
 
   @override
   void initState() {
@@ -71,7 +74,7 @@ class _UnirideBootstrapState extends State<UnirideBootstrap> {
     final authService = firebase == null
         ? null
         : AuthService(auth: firebase.auth, firestore: firebase.firestore);
-    final supabase = SupabaseClientService.fromEnvironment();
+    final supabase = await SupabaseClientService.fromEnvironment();
     final supabaseAuthBridge = firebase == null
         ? null
         : SupabaseAuthBridge(auth: firebase.auth, supabase: supabase);
@@ -180,7 +183,7 @@ class _UnirideBootstrapState extends State<UnirideBootstrap> {
     }
     _setProgress(0.92);
 
-    return _Bootstrapped(
+    final boot = _Bootstrapped(
       storage: storage,
       connectivity: connectivity,
       firebase: firebase,
@@ -210,6 +213,8 @@ class _UnirideBootstrapState extends State<UnirideBootstrap> {
       driverOffersRealtimeService: driverOffersRealtimeService,
       rideRealtimeService: rideRealtimeService,
     );
+    _resolvedBootstrapped = boot;
+    return boot;
   }
 
   Future<FirebaseServices?> _initFirebase() async {
@@ -267,7 +272,6 @@ class _UnirideBootstrapState extends State<UnirideBootstrap> {
               value: boot.driverOffersPollingService,
             ),
             Provider<SupabaseClientService>.value(value: boot.supabase),
-            Provider<SupabaseAuthBridge?>.value(value: boot.supabaseAuthBridge),
             ChangeNotifierProvider<DriverOffersRealtimeService>.value(
               value: boot.driverOffersRealtimeService,
             ),
@@ -314,7 +318,10 @@ class _UnirideBootstrapState extends State<UnirideBootstrap> {
             debugShowCheckedModeBanner: false,
             theme: UnirideTheme.light(),
             navigatorKey: _navigatorKey,
-            home: UnirideRoot(navigatorKey: _navigatorKey),
+            home: UnirideRoot(
+              navigatorKey: _navigatorKey,
+              supabaseAuthBridge: boot.supabaseAuthBridge,
+            ),
           ),
         );
       },
@@ -329,6 +336,7 @@ class _UnirideBootstrapState extends State<UnirideBootstrap> {
 
   @override
   void dispose() {
+    _resolvedBootstrapped?.dispose();
     _progress.dispose();
     super.dispose();
   }
@@ -393,4 +401,11 @@ class _Bootstrapped {
   final SupabaseAuthBridge? supabaseAuthBridge;
   final DriverOffersRealtimeService driverOffersRealtimeService;
   final RideRealtimeService rideRealtimeService;
+
+  void dispose() {
+    driverOffersRealtimeService.dispose();
+    rideRealtimeService.dispose();
+    supabaseAuthBridge?.dispose();
+    unawaited(supabase.dispose());
+  }
 }

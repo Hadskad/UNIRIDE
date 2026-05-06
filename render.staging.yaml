@@ -20,9 +20,9 @@ services:
       - key: LOG_LEVEL
         value: "info"
       - key: HYBRID_OUTBOX_WRITE_ENABLED
-        value: "false"
+        value: "true"
       - key: HYBRID_WORKER_PROCESSING_ENABLED
-        value: "false"
+        value: "true"
       - key: HYBRID_LEGACY_SIDE_EFFECTS_ENABLED
         value: "true"
       - key: HYBRID_WORKER_FCM_ENABLED
@@ -34,9 +34,9 @@ services:
       - key: HYBRID_BROADCAST_PUBLISH_ENABLED
         value: "true"
       - key: HYBRID_DRIVER_OFFERS_REALTIME_SERVER_ENABLED
-        value: "false"
+        value: "true"
       - key: HYBRID_RIDE_STATE_REALTIME_SERVER_ENABLED
-        value: "false"
+        value: "true"
       - key: HYBRID_DRIVER_OFFERS_SNAPSHOT_SOURCE
         value: "legacy"
       - key: HYBRID_RIDE_PROGRESS_SOURCE
@@ -90,9 +90,9 @@ services:
       - key: WORKER_BROADCAST_CONCURRENCY
         value: "5"
       - key: HYBRID_OUTBOX_WRITE_ENABLED
-        value: "false"
+        value: "true"
       - key: HYBRID_WORKER_PROCESSING_ENABLED
-        value: "false"
+        value: "true"
       - key: HYBRID_LEGACY_SIDE_EFFECTS_ENABLED
         value: "true"
       - key: HYBRID_WORKER_FCM_ENABLED
@@ -104,9 +104,9 @@ services:
       - key: HYBRID_BROADCAST_PUBLISH_ENABLED
         value: "true"
       - key: HYBRID_DRIVER_OFFERS_REALTIME_SERVER_ENABLED
-        value: "false"
+        value: "true"
       - key: HYBRID_RIDE_STATE_REALTIME_SERVER_ENABLED
-        value: "false"
+        value: "true"
       - key: HYBRID_DRIVER_OFFERS_SNAPSHOT_SOURCE
         value: "legacy"
       - key: HYBRID_RIDE_PROGRESS_SOURCE

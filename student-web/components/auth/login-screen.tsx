@@ -15,6 +15,7 @@ export function LoginScreen() {
   const router = useRouter();
   const {
     user,
+    claimsDebugSummary,
     isInitializing,
     isStudentReady,
     claimsSyncPending,
@@ -100,7 +101,7 @@ export function LoginScreen() {
             </p>
             {claimsSyncPending ? (
               <p className="mt-3 rounded-2xl border border-white/10 bg-white/5 px-4 py-3 text-sm leading-6 text-white/75">
-                Your account setup is still syncing. Please wait a moment.
+                Your account setup is still syncing. {claimsDebugSummary}
               </p>
             ) : null}
           </div>

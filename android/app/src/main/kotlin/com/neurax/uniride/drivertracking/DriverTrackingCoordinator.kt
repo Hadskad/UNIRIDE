@@ -329,6 +329,15 @@ internal class DriverTrackingCoordinator(
                                 result.responseCode?.let {
                                     put("responseCode", it.toString())
                                 }
+                                result.failureReason?.let {
+                                    put("failureReason", it)
+                                }
+                                result.exceptionClass?.let {
+                                    put("exceptionClass", it)
+                                }
+                                result.endpointHost?.let {
+                                    put("endpointHost", it)
+                                }
                             },
                     )
                 }
@@ -350,6 +359,15 @@ internal class DriverTrackingCoordinator(
                                 put("kind", sampleKind(sample))
                                 result.responseCode?.let {
                                     put("responseCode", it.toString())
+                                }
+                                result.failureReason?.let {
+                                    put("failureReason", it)
+                                }
+                                result.exceptionClass?.let {
+                                    put("exceptionClass", it)
+                                }
+                                result.endpointHost?.let {
+                                    put("endpointHost", it)
                                 }
                             },
                     )

@@ -79,9 +79,7 @@ class AndroidDriverTrackingSnapshotService extends ChangeNotifier {
         .take(3)
         .map((event) {
           final age = _ageLabel(event.timestampMs);
-          final meta = event.metadata.entries
-              .map((entry) => '${entry.key}=${entry.value}')
-              .join(', ');
+          final meta = _formatMetadata(event.metadata);
           final suffix = meta.isEmpty ? '' : ' ($meta)';
           return '$age ${event.type}: ${event.detail}$suffix';
         })
@@ -189,6 +187,45 @@ class AndroidDriverTrackingSnapshotService extends ChangeNotifier {
       if (right[entry.key] != entry.value) return false;
     }
     return true;
+  }
+
+  String _formatMetadata(Map<String, String> metadata) {
+    if (metadata.isEmpty) return '';
+
+    const preferredOrder = <String>[
+      'kind',
+      'failureReason',
+      'exceptionClass',
+      'endpointHost',
+      'responseCode',
+      'status',
+      'hasPendingPayload',
+      'mode',
+      'movementState',
+      'targetPostIntervalMs',
+      'accuracyMeters',
+      'sampledAtMs',
+      'ackAtMs',
+      'driverId',
+      'reason',
+    ];
+
+    final entries = <MapEntry<String, String>>[];
+    for (final key in preferredOrder) {
+      final value = metadata[key];
+      if (value != null && value.isNotEmpty) {
+        entries.add(MapEntry(key, value));
+      }
+    }
+    for (final entry in metadata.entries) {
+      if (preferredOrder.contains(entry.key)) continue;
+      if (entry.value.isEmpty) continue;
+      entries.add(entry);
+    }
+
+    return entries
+        .map((entry) => '${entry.key}=${entry.value}')
+        .join(', ');
   }
 
   String _ageLabel(int timestampMs) {

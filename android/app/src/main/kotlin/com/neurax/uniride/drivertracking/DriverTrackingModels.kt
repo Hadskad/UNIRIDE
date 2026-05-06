@@ -173,11 +173,17 @@ internal sealed class DriverLocationPostResult {
     data class Delayed(
         val message: String,
         val responseCode: Int? = null,
+        val failureReason: String? = null,
+        val exceptionClass: String? = null,
+        val endpointHost: String? = null,
     ) : DriverLocationPostResult()
 
     data class AuthFailure(
         val message: String,
         val responseCode: Int? = null,
+        val failureReason: String? = null,
+        val exceptionClass: String? = null,
+        val endpointHost: String? = null,
     ) : DriverLocationPostResult()
 }
 
