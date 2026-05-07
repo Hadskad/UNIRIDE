@@ -254,6 +254,24 @@ function driverOfferFromDb(row) {
   };
 }
 
+function driverOfferDraftToRpcJson(offer) {
+  if (!offer || typeof offer !== "object") return {};
+  return {
+    driver_id: offer.driverId,
+    search_step: offer.searchStep,
+    distance_meters: offer.distanceMeters,
+    pickup_name: offer.pickupName,
+    pickup_lat: offer.pickupLat,
+    pickup_lng: offer.pickupLng,
+    destination_name: offer.destinationName,
+    dest_lat: offer.destLat,
+    dest_lng: offer.destLng,
+    scheduled_time_label: offer.scheduledTimeLabel ?? null,
+    fare_preview_naira: offer.farePreviewNaira ?? null,
+    fare_preview_message: offer.farePreviewMessage ?? null,
+  };
+}
+
 function rideSearchStateFromDb(row) {
   if (!row) return null;
   return {
@@ -1153,7 +1171,7 @@ async function createSupabaseStores({ supabaseUrl, serviceKey, logger } = {}) {
           p_last_expanded_at: lastExpandedAt,
           p_notification_step: notificationStep,
           p_notification_at: notificationAt,
-          p_offers: offers,
+          p_offers: Array.isArray(offers) ? offers.map(driverOfferDraftToRpcJson) : [],
         });
         return {
           ok: result?.ok === true,
@@ -1210,4 +1228,5 @@ module.exports = {
   createSupabaseStores,
   isUniqueViolation,
   asNonEmptyString,
+  driverOfferDraftToRpcJson,
 };
