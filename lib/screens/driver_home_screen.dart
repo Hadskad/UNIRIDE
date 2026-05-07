@@ -89,6 +89,8 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
     final userPoint = location == null
         ? null
         : LatLng(location.lat, location.lng);
+    final maxBottomCardHeight = (MediaQuery.of(context).size.height * 0.72)
+        .clamp(360.0, 620.0);
 
     return Padding(
       padding: const EdgeInsets.all(12),
@@ -145,6 +147,24 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
                 realtimeState: driverOffersRealtime.subscriptionState.name,
                 realtimeMessage: driverOffersRealtime.subscriptionMessage,
                 realtimeTopic: driverOffersRealtime.currentTopic,
+                maxHeight: maxBottomCardHeight,
+                deliverySource: _deliverySource(
+                  pollingDeliveredAt: offersPolling.lastPollingDeliveryAt,
+                  realtimeDeliveredAt:
+                      driverOffersRealtime.lastRealtimeDeliveryAt,
+                ),
+                deliveryMessage: _deliveryMessage(
+                  pollingDeliveredAt: offersPolling.lastPollingDeliveryAt,
+                  pollingMessage: offersPolling.lastPollingDeliveryMessage,
+                  realtimeDeliveredAt:
+                      driverOffersRealtime.lastRealtimeDeliveryAt,
+                  realtimeMessage:
+                      driverOffersRealtime.lastRealtimeDeliveryMessage,
+                ),
+                lastRealtimeDeliveryMessage:
+                    driverOffersRealtime.lastRealtimeDeliveryMessage,
+                lastRealtimeFailureMessage:
+                    driverOffersRealtime.lastRealtimeFailureMessage,
                 nativeTrackingPreview: nativeTrackingPreview,
                 nativeDiagnosticsPreview: nativeDiagnosticsPreview,
                 nearbyText: nearbyText,
@@ -172,6 +192,46 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
 
   Future<void> _openRequestsSheet(BuildContext context) async {
     await showDriverRequestsBottomSheet(context);
+  }
+
+  String _deliverySource({
+    required DateTime? pollingDeliveredAt,
+    required DateTime? realtimeDeliveredAt,
+  }) {
+    if (pollingDeliveredAt == null && realtimeDeliveredAt == null) {
+      return 'notStarted';
+    }
+    if (pollingDeliveredAt == null) {
+      return 'realtime';
+    }
+    if (realtimeDeliveredAt == null) {
+      return 'pollingFallback';
+    }
+    return realtimeDeliveredAt.isAfter(pollingDeliveredAt)
+        ? 'realtime'
+        : 'pollingFallback';
+  }
+
+  String _deliveryMessage({
+    required DateTime? pollingDeliveredAt,
+    required String pollingMessage,
+    required DateTime? realtimeDeliveredAt,
+    required String realtimeMessage,
+  }) {
+    final source = _deliverySource(
+      pollingDeliveredAt: pollingDeliveredAt,
+      realtimeDeliveredAt: realtimeDeliveredAt,
+    );
+    switch (source) {
+      case 'realtime':
+        return realtimeMessage;
+      case 'pollingFallback':
+        return pollingMessage;
+      case 'notStarted':
+        return 'no_delivery_observed';
+      default:
+        return 'no_delivery_observed';
+    }
   }
 
   String _nearbySummary(List<RideOffer> offers) {
@@ -382,6 +442,11 @@ class _BottomCard extends StatelessWidget {
     required this.realtimeState,
     required this.realtimeMessage,
     required this.realtimeTopic,
+    required this.maxHeight,
+    required this.deliverySource,
+    required this.deliveryMessage,
+    required this.lastRealtimeDeliveryMessage,
+    required this.lastRealtimeFailureMessage,
     required this.nativeTrackingPreview,
     required this.nativeDiagnosticsPreview,
     required this.nearbyText,
@@ -395,6 +460,11 @@ class _BottomCard extends StatelessWidget {
   final String realtimeState;
   final String realtimeMessage;
   final String? realtimeTopic;
+  final double maxHeight;
+  final String deliverySource;
+  final String deliveryMessage;
+  final String lastRealtimeDeliveryMessage;
+  final String lastRealtimeFailureMessage;
   final String? nativeTrackingPreview;
   final String? nativeDiagnosticsPreview;
   final String nearbyText;
@@ -406,102 +476,208 @@ class _BottomCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final base = Theme.of(context);
 
-    return Card(
-      elevation: 12,
-      shadowColor: Colors.black.withValues(alpha: 0.22),
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
-      child: Padding(
-        padding: const EdgeInsets.fromLTRB(18, 18, 18, 16),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Text(
-              'Driver Mode',
-              style: base.textTheme.labelLarge?.copyWith(
-                fontWeight: FontWeight.w900,
-                color: Colors.black.withValues(alpha: 0.58),
-                letterSpacing: 0.5,
-              ),
-            ),
-            const SizedBox(height: 8),
-            DriverTrackingPanel(summary: trackingSummary, compact: true),
-            if (showRealtimeBanner) ...[
-              const SizedBox(height: 10),
-              _DriverRealtimeStatusBanner(
-                state: realtimeState,
-                message: realtimeMessage,
-                topic: realtimeTopic,
-              ),
-            ],
-            if (nativeTrackingPreview != null) ...[
-              const SizedBox(height: 10),
-              Text(
-                nativeTrackingPreview!,
-                style: base.textTheme.bodySmall?.copyWith(
-                  color: Colors.black.withValues(alpha: 0.62),
-                  fontWeight: FontWeight.w600,
-                ),
-              ),
-            ],
-            if (nativeDiagnosticsPreview != null) ...[
-              const SizedBox(height: 10),
-              Text(
-                nativeDiagnosticsPreview!,
-                style: base.textTheme.bodySmall?.copyWith(
-                  color: Colors.black.withValues(alpha: 0.66),
-                  fontWeight: FontWeight.w600,
-                ),
-              ),
-            ],
-            const SizedBox(height: 10),
-            Text(
-              nearbyText,
-              style: base.textTheme.bodySmall?.copyWith(
-                color: Colors.black.withValues(alpha: 0.6),
-              ),
-            ),
-            if (errorText != null) ...[
-              const SizedBox(height: 10),
-              Text(
-                errorText!,
-                style: base.textTheme.bodySmall?.copyWith(
-                  color: base.colorScheme.error,
-                  fontWeight: FontWeight.w700,
-                ),
-              ),
-            ],
-            const SizedBox(height: 14),
-            SizedBox(
-              height: 52,
-              child: FilledButton(
-                style: FilledButton.styleFrom(
-                  backgroundColor: UnirideTheme.splashGold,
-                  foregroundColor: Colors.black,
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(16),
-                  ),
-                  textStyle: const TextStyle(
+    return ConstrainedBox(
+      constraints: BoxConstraints(maxHeight: maxHeight),
+      child: Card(
+        elevation: 12,
+        shadowColor: Colors.black.withValues(alpha: 0.22),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(18, 18, 18, 16),
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Text(
+                  'Driver Mode',
+                  style: base.textTheme.labelLarge?.copyWith(
                     fontWeight: FontWeight.w900,
-                    letterSpacing: 0.6,
+                    color: Colors.black.withValues(alpha: 0.58),
+                    letterSpacing: 0.5,
                   ),
                 ),
-                onPressed: canViewRequests ? onViewRequests : null,
-                child: const Text('VIEW REQUESTS'),
-              ),
+                const SizedBox(height: 8),
+                DriverTrackingPanel(summary: trackingSummary, compact: true),
+                if (showRealtimeBanner) ...[
+                  const SizedBox(height: 10),
+                  _DriverRealtimeStatusBanner(
+                    state: realtimeState,
+                    message: realtimeMessage,
+                    topic: realtimeTopic,
+                  ),
+                  const SizedBox(height: 10),
+                  _DriverDeliverySourceBanner(
+                    source: deliverySource,
+                    message: deliveryMessage,
+                    lastRealtimeDeliveryMessage: lastRealtimeDeliveryMessage,
+                    lastRealtimeFailureMessage: lastRealtimeFailureMessage,
+                  ),
+                ],
+                if (nativeTrackingPreview != null) ...[
+                  const SizedBox(height: 10),
+                  Text(
+                    nativeTrackingPreview!,
+                    style: base.textTheme.bodySmall?.copyWith(
+                      color: Colors.black.withValues(alpha: 0.62),
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ],
+                if (nativeDiagnosticsPreview != null) ...[
+                  const SizedBox(height: 10),
+                  Text(
+                    nativeDiagnosticsPreview!,
+                    style: base.textTheme.bodySmall?.copyWith(
+                      color: Colors.black.withValues(alpha: 0.66),
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ],
+                const SizedBox(height: 10),
+                Text(
+                  nearbyText,
+                  style: base.textTheme.bodySmall?.copyWith(
+                    color: Colors.black.withValues(alpha: 0.6),
+                  ),
+                ),
+                if (errorText != null) ...[
+                  const SizedBox(height: 10),
+                  Text(
+                    errorText!,
+                    style: base.textTheme.bodySmall?.copyWith(
+                      color: base.colorScheme.error,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                ],
+                const SizedBox(height: 14),
+                SizedBox(
+                  height: 52,
+                  child: FilledButton(
+                    style: FilledButton.styleFrom(
+                      backgroundColor: UnirideTheme.splashGold,
+                      foregroundColor: Colors.black,
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(16),
+                      ),
+                      textStyle: const TextStyle(
+                        fontWeight: FontWeight.w900,
+                        letterSpacing: 0.6,
+                      ),
+                    ),
+                    onPressed: canViewRequests ? onViewRequests : null,
+                    child: const Text('VIEW REQUESTS'),
+                  ),
+                ),
+                const SizedBox(height: 10),
+                Text(
+                  'Uniride',
+                  textAlign: TextAlign.center,
+                  style: base.textTheme.labelSmall?.copyWith(
+                    color: Colors.black.withValues(alpha: 0.45),
+                  ),
+                ),
+              ],
             ),
-            const SizedBox(height: 10),
-            Text(
-              'Uniride',
-              textAlign: TextAlign.center,
-              style: base.textTheme.labelSmall?.copyWith(
-                color: Colors.black.withValues(alpha: 0.45),
-              ),
-            ),
-          ],
+          ),
         ),
       ),
     );
+  }
+}
+
+class _DriverDeliverySourceBanner extends StatelessWidget {
+  const _DriverDeliverySourceBanner({
+    required this.source,
+    required this.message,
+    required this.lastRealtimeDeliveryMessage,
+    required this.lastRealtimeFailureMessage,
+  });
+
+  final String source;
+  final String message;
+  final String lastRealtimeDeliveryMessage;
+  final String lastRealtimeFailureMessage;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = _colorsForSource(source);
+    final theme = Theme.of(context);
+    return Container(
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: colors.$1,
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(color: colors.$2, width: 1.2),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            source,
+            style: theme.textTheme.titleMedium?.copyWith(
+              color: colors.$3,
+              fontWeight: FontWeight.w900,
+              letterSpacing: 0.4,
+            ),
+          ),
+          const SizedBox(height: 6),
+          SelectableText(
+            message,
+            style: theme.textTheme.bodyMedium?.copyWith(
+              color: colors.$3,
+              fontWeight: FontWeight.w800,
+            ),
+          ),
+          const SizedBox(height: 6),
+          SelectableText(
+            'lastRealtimeDeliveryMessage=$lastRealtimeDeliveryMessage',
+            style: theme.textTheme.bodySmall?.copyWith(
+              color: colors.$3.withValues(alpha: 0.9),
+              fontWeight: FontWeight.w800,
+            ),
+          ),
+          const SizedBox(height: 6),
+          SelectableText(
+            'lastRealtimeFailureMessage=$lastRealtimeFailureMessage',
+            style: theme.textTheme.bodySmall?.copyWith(
+              color: colors.$3.withValues(alpha: 0.9),
+              fontWeight: FontWeight.w800,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  (Color, Color, Color) _colorsForSource(String value) {
+    switch (value) {
+      case 'realtime':
+        return (
+          const Color(0xFFE9F8ED),
+          const Color(0xFFB2E0BC),
+          const Color(0xFF166534),
+        );
+      case 'pollingFallback':
+        return (
+          const Color(0xFFFFF5D8),
+          const Color(0xFFE9D08A),
+          const Color(0xFF7A4E00),
+        );
+      case 'notStarted':
+        return (
+          const Color(0xFFEAEAF2),
+          const Color(0xFFC9CAD9),
+          const Color(0xFF35384A),
+        );
+      default:
+        return (
+          const Color(0xFFEAEAF2),
+          const Color(0xFFC9CAD9),
+          const Color(0xFF35384A),
+        );
+    }
   }
 }
 

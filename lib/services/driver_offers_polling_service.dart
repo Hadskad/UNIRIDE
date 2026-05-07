@@ -54,12 +54,16 @@ class DriverOffersPollingService extends ChangeNotifier
   bool _lastDriverAvailable = true;
   bool _lastOnline = true;
   bool _lastHasActiveRide = false;
+  DateTime? _lastPollingDeliveryAt;
+  String _lastPollingDeliveryMessage = 'no_polling_delivery_observed';
 
   List<RideOffer> get offers => _offers;
   bool get loading => _loading;
   String? get error => _error;
   int get emptyResponseStreak => _emptyResponseStreak;
   bool get sheetVisible => _sheetVisible;
+  DateTime? get lastPollingDeliveryAt => _lastPollingDeliveryAt;
+  String get lastPollingDeliveryMessage => _lastPollingDeliveryMessage;
 
   void attachHomeView() {
     if (_homeVisible) return;
@@ -231,14 +235,21 @@ class DriverOffersPollingService extends ChangeNotifier
     }
 
     try {
+      final previousOffers = _offers;
       final nextOffers = await _driverRequestService.fetchAvailableRides(
         lat: location.lat,
         lng: location.lng,
       );
+      final offersChanged = !_sameOffers(previousOffers, nextOffers);
       _offers = nextOffers;
       _error = null;
       _loading = false;
       _emptyResponseStreak = nextOffers.isEmpty ? _emptyResponseStreak + 1 : 0;
+      if (offersChanged) {
+        _recordPollingDelivery(
+          'polling_refresh_succeeded offers=${nextOffers.length}',
+        );
+      }
       notifyListeners();
     } catch (e) {
       _offers = const [];
@@ -320,6 +331,38 @@ class DriverOffersPollingService extends ChangeNotifier
   bool _isLifecycleActive([AppLifecycleState? state]) {
     final current = state ?? WidgetsBinding.instance.lifecycleState;
     return current == null || current == AppLifecycleState.resumed;
+  }
+
+  bool _sameOffers(List<RideOffer> previous, List<RideOffer> next) {
+    if (identical(previous, next)) return true;
+    if (previous.length != next.length) return false;
+    for (var index = 0; index < previous.length; index += 1) {
+      final left = previous[index];
+      final right = next[index];
+      if (left.id != right.id ||
+          left.pickupName != right.pickupName ||
+          left.pickupLat != right.pickupLat ||
+          left.pickupLng != right.pickupLng ||
+          left.destLat != right.destLat ||
+          left.destLng != right.destLng ||
+          left.destinationName != right.destinationName ||
+          left.scheduledTimeLabel != right.scheduledTimeLabel) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  void _recordPollingDelivery(String message) {
+    final normalized = message.trim().isEmpty
+        ? 'polling_delivery_observed'
+        : message.trim();
+    if (_lastPollingDeliveryMessage == normalized) {
+      _lastPollingDeliveryAt = DateTime.now();
+      return;
+    }
+    _lastPollingDeliveryAt = DateTime.now();
+    _lastPollingDeliveryMessage = normalized;
   }
 
   @override

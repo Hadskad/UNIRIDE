@@ -96,11 +96,353 @@ Log out and back in.
 Confirm old subscriptions do not survive account change.
 
 
-No /driver-location request log at all:
-transport/connectivity problem before app server
 
-Request log exists, but no completion / service crash / hang:
-backend stall/crash
 
-Request log completes with 400/403/500:
-app-level rejection, not the transport branch
+Do it as a pure tracing exercise. No code changes, no flag changes unless something is currently off.
+
+The goal is to prove one single path:
+
+student action hits API
+API enqueues the right work
+worker processes it
+worker publishes to Supabase
+rider app receives the broadcast callback
+UI shows realtime, not just pollingFallback
+
+Preconditions
+
+Before the trace, make sure these are already true:
+
+
+rider app is a fresh flutter run build with the current Stage 7 banners
+
+rider is signed in, online, available, and has no active ride
+
+student account is valid and can create requests
+
+Render staging API and worker are both running
+
+these backend flags are already on:
+
+HYBRID_OUTBOX_WRITE_ENABLED=true
+
+HYBRID_WORKER_PROCESSING_ENABLED=true
+
+HYBRID_BROADCAST_PUBLISH_ENABLED=true
+
+
+
+
+
+What success must look like
+
+On the rider device, for the request you create, you want all of these:
+
+
+subscribe banner becomes subscribed
+
+delivery banner becomes realtime
+
+delivery message becomes:
+
+driver_offers_broadcast_received event=offer.created rideId=... offerId=...
+
+
+
+
+
+That is the clean proof.
+
+Exact trace procedure
+
+Start from a clean rider state
+
+On the rider device:
+
+open driver home
+
+make rider ONLINE
+
+wait for the realtime banner
+
+
+
+
+What you need to see before creating the request:
+
+
+subscription banner:
+
+subscribed
+
+
+
+
+not:
+
+starting
+
+failed
+
+disconnected
+
+
+
+
+
+If it is still starting, stop there. The trace is not valid yet.
+
+Note the driver topic
+
+From the rider UI banner, note:
+
+driver:<uid>:offers
+
+
+
+
+This is the exact channel that should receive offer.created.
+
+Open logs in parallel
+
+Have these open before creating the request:
+
+Render API logs
+
+Render worker logs
+
+Supabase Realtime logs if you want extra confirmation
+
+rider app screen with the debug banners visible
+
+
+
+
+You are not changing anything here, only watching.
+
+Create exactly one new ride request
+
+From student web or student mobile, create one fresh request.
+
+Immediately record:
+
+
+approximate timestamp
+
+student UID if known
+
+pickup/destination used
+
+
+Confirm the API ingress
+
+In Render API logs, around that timestamp, you should see the POST /ride-requests request log.
+
+That proves:
+
+
+student action reached backend
+
+backend accepted the student token and route
+
+
+If you do not see that, stop there. The trace failed before Realtime.
+
+Confirm the worker processed the event
+
+In Render worker logs, around the same timestamp, look for the event-processing path for the new request.
+
+At a minimum, you want evidence that the worker handled the request-side event and attempted downstream side effects.
+
+Most importantly, you want Realtime publisher logs from realtimePublisher.js (line 52):
+
+
+event: "realtime_broadcast_sent"
+
+
+For the driver offers path, the topic should be:
+
+
+driver:<that_driver_uid>:offers
+
+
+If you see realtime_broadcast_failed, then the problem is server-side publish, not mobile subscribe.
+
+Watch the rider app banner immediately after publish
+
+On the rider app, the delivery-source banner should change from:
+
+notStarted
+
+or
+
+pollingFallback
+
+
+
+
+to:
+
+
+realtime
+
+
+And the raw message should become:
+
+
+driver_offers_broadcast_received event=offer.created rideId=... offerId=...
+
+
+This is the key proof that the actual callback fired.
+
+Distinguish Realtime from polling
+
+Interpret the banner exactly like this:
+
+
+realtime
+
+means the last state-changing offer update came from the Realtime callback
+
+
+
+
+pollingFallback
+
+means the last state-changing offer update came from polling
+
+
+
+
+
+
+If you get:
+
+
+pollingFallback
+
+lastRealtimeDeliveryMessage=no_realtime_delivery_observed
+
+lastRealtimeFailureMessage=no_realtime_failure_observed
+
+
+that means:
+
+
+polling found the request
+
+no Realtime broadcast callback was observed
+
+no Realtime failure callback was observed either
+
+
+That is not a successful Realtime trace.
+
+Optional terminal proof
+
+If you are attached to flutter run, also look for:
+
+[DriverOffersRealtimeService] driver offers broadcast received event=offer.created ...
+
+
+
+
+That is the same proof as the banner, just from the debug log stream.
+
+How to interpret outcomes
+
+Best case:
+
+
+API log for POST /ride-requests
+
+worker realtime_broadcast_sent for driver:<uid>:offers
+
+rider app banner switches to realtime
+
+rider app message shows driver_offers_broadcast_received ...
+
+
+That proves end-to-end driver-offers Realtime delivery.
+
+Case: request appears but banner stays pollingFallback
+
+That means:
+
+
+polling surfaced the request
+
+Realtime delivery is still unproven
+
+
+Then narrow it by checking:
+
+
+worker publish log
+
+rider subscribe state
+
+
+Case: worker shows realtime_broadcast_sent but rider still shows no Realtime delivery
+
+That narrows it to:
+
+
+wrong topic/user mismatch
+
+rider app subscription not actually live
+
+app callback not receiving/processing despite publish
+
+
+Case: rider banner still starting
+
+That means:
+
+
+do not even test delivery yet
+
+subscribe handshake is not complete
+
+
+How to do this without breaking anything
+
+Do not change code.
+
+Do not change schema.
+
+Do not change flags if they are already correct.
+
+Do not restart services mid-trace.
+
+This is only:
+
+
+one rider app session
+
+one student request
+
+log observation across existing systems
+
+
+So the safe run is:
+
+confirm rider banner says subscribed
+create one request
+inspect API log
+inspect worker publish log
+inspect rider delivery-source banner
+
+That is the minimal, non-breaking, decisive trace.
+
+If you want, after your next run, paste:
+
+
+the rider banner state/message
+
+the relevant API log line
+
+the relevant worker realtime_broadcast_* log line
+
+
+and I’ll tell you exactly where the path succeeded or broke.

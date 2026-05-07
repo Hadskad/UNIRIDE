@@ -2,17 +2,21 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:flutter/foundation.dart';
 
 class SupabaseClientService {
+  static const Duration defaultRealtimeTimeout = Duration(seconds: 20);
+
   SupabaseClientService._({
     required this.url,
     required this.publishableKey,
     required this.client,
     required this.ownsInitializedInstance,
+    required this.realtimeTimeout,
   });
 
   final String? url;
   final String? publishableKey;
   final SupabaseClient? client;
   final bool ownsInitializedInstance;
+  final Duration realtimeTimeout;
   bool _disposed = false;
 
   bool get isConfigured => client != null;
@@ -28,14 +32,17 @@ class SupabaseClientService {
         publishableKey: rawKey.isEmpty ? null : rawKey,
         client: null,
         ownsInitializedInstance: false,
+        realtimeTimeout: defaultRealtimeTimeout,
       );
     }
 
+    // Give private-channel auth joins more headroom than the library default.
     await Supabase.initialize(
       url: rawUrl,
       anonKey: rawKey,
       realtimeClientOptions: RealtimeClientOptions(
         logLevel: kReleaseMode ? null : RealtimeLogLevel.info,
+        timeout: defaultRealtimeTimeout,
       ),
     );
 
@@ -44,6 +51,7 @@ class SupabaseClientService {
       publishableKey: rawKey,
       client: Supabase.instance.client,
       ownsInitializedInstance: true,
+      realtimeTimeout: defaultRealtimeTimeout,
     );
   }
 

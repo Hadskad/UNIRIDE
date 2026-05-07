@@ -92,6 +92,7 @@ function createWorkerLoop(options) {
   const logger = options?.logger;
   const stores = options?.stores;
   const workerId = (options?.workerId ?? "").toString().trim();
+  const hybridFlags = options?.hybridFlags ?? null;
   const handleEvent = options?.handleEvent;
   const reconcile = typeof options?.reconcile === "function" ? options.reconcile : null;
 
@@ -225,6 +226,7 @@ function createWorkerLoop(options) {
       await handleEvent(event, {
         workerId,
         stores,
+        hybridFlags,
         logger,
         now,
       });

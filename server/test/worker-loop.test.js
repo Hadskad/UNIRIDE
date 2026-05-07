@@ -200,6 +200,66 @@ test("worker loop marks successful events processed and errored events failed", 
   assert.match(failed[0].lastError, /forced handler failure/);
 });
 
+test("worker loop passes hybridFlags into handleEvent context", async () => {
+  let loop;
+  let capturedContext = null;
+  let claimCount = 0;
+
+  const stores = {
+    workflow: {
+      outbox: {
+        async claimBatch() {
+          claimCount += 1;
+          return claimCount === 1
+            ? [
+                {
+                  id: "evt_flags",
+                  aggregateType: "driver",
+                  aggregateId: "driver_1",
+                  eventType: "driver.availability.refreshed",
+                  payloadJson: {},
+                  attemptCount: 1,
+                  availableAt: 1_000,
+                  createdAt: 1_000,
+                },
+              ]
+            : [];
+        },
+        async completeEvent() {
+          return { ok: true };
+        },
+        async failEvent() {
+          return { ok: true };
+        },
+      },
+    },
+  };
+
+  const hybridFlags = {
+    workerRideRequestsEnabled: true,
+    workerRideStateEffectsEnabled: true,
+    broadcastPublishEnabled: true,
+  };
+
+  loop = createWorkerLoop({
+    logger: createTestLogger(),
+    stores,
+    workerId: "worker_flags",
+    hybridFlags,
+    idleJitterRatio: 0,
+    sleep: async () => {
+      loop.requestStop();
+    },
+    handleEvent: async (_event, context) => {
+      capturedContext = context;
+    },
+  });
+
+  await loop.run();
+
+  assert.equal(capturedContext?.hybridFlags, hybridFlags);
+});
+
 test("sqlite outbox wrappers mirror complete and fail ownership semantics", async () => {
   const temp = createTempSqliteStores();
 

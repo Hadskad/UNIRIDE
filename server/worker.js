@@ -296,6 +296,7 @@ async function main() {
     logger,
     stores,
     workerId: config.workerId,
+    hybridFlags,
     batchSize: config.batchSize,
     idleSleepMs: config.idleSleepMs,
     errorBackoffMs: config.errorBackoffMs,
