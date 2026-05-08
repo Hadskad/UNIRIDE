@@ -392,9 +392,11 @@ Test before Stage 9:
 - offers appear correctly in home and requests sheet
 - Realtime-only diagnostic can be run with `--dart-define=UNIRIDE_DRIVER_OFFERS_POLLING_FALLBACK_ENABLED=false`
 - subscribed driver-offer channels can stay quiet without triggering stale fallback
-- reconnect falls back correctly
+- degraded driver-offer channels enter `degraded_recovery_polling` and keep polling with jittered backoff until Realtime subscribes again
+- reconnect attempts continue with capped jittered retry while fallback recovery polling is active
 - app resume refreshes correctly
 - no duplicate offer rows appear
+- duplicate FCM/realtime/snapshot delivery for the same offer identity does not create duplicate visible notifications
 - accepting an offer still works correctly
 
 ### Related docs

@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
@@ -34,6 +35,21 @@ enum DriverOffersFallbackActivationReason {
   notificationTap,
   authRefresh,
   sequenceGap,
+}
+
+enum DriverOffersFallbackMode {
+  inactive,
+  oneShotSnapshot,
+  degradedRecoveryPolling,
+}
+
+extension DriverOffersFallbackModeX on DriverOffersFallbackMode {
+  String get label => switch (this) {
+    DriverOffersFallbackMode.inactive => 'inactive',
+    DriverOffersFallbackMode.oneShotSnapshot => 'one_shot_snapshot',
+    DriverOffersFallbackMode.degradedRecoveryPolling =>
+      'degraded_recovery_polling',
+  };
 }
 
 extension DriverOffersFallbackActivationReasonX
@@ -74,7 +90,9 @@ class DriverOfferDeliveryMetadata {
     this.eventId,
     this.driverId,
     this.createdAt,
+    this.confirmedByRealtimeAt,
     this.confirmedBySnapshotAt,
+    this.notifiedByFcmAt,
   });
 
   final String offerKey;
@@ -86,7 +104,9 @@ class DriverOfferDeliveryMetadata {
   final String? eventId;
   final String? driverId;
   final DateTime? createdAt;
+  final DateTime? confirmedByRealtimeAt;
   final DateTime? confirmedBySnapshotAt;
+  final DateTime? notifiedByFcmAt;
 
   DriverOfferDeliveryMetadata copyWith({
     DriverOfferDeliverySource? arrivedBy,
@@ -94,7 +114,9 @@ class DriverOfferDeliveryMetadata {
     Object? eventId = _metadataUnset,
     Object? driverId = _metadataUnset,
     Object? createdAt = _metadataUnset,
+    Object? confirmedByRealtimeAt = _metadataUnset,
     Object? confirmedBySnapshotAt = _metadataUnset,
+    Object? notifiedByFcmAt = _metadataUnset,
   }) {
     return DriverOfferDeliveryMetadata(
       offerKey: offerKey,
@@ -112,9 +134,15 @@ class DriverOfferDeliveryMetadata {
       createdAt: identical(createdAt, _metadataUnset)
           ? this.createdAt
           : createdAt as DateTime?,
+      confirmedByRealtimeAt: identical(confirmedByRealtimeAt, _metadataUnset)
+          ? this.confirmedByRealtimeAt
+          : confirmedByRealtimeAt as DateTime?,
       confirmedBySnapshotAt: identical(confirmedBySnapshotAt, _metadataUnset)
           ? this.confirmedBySnapshotAt
           : confirmedBySnapshotAt as DateTime?,
+      notifiedByFcmAt: identical(notifiedByFcmAt, _metadataUnset)
+          ? this.notifiedByFcmAt
+          : notifiedByFcmAt as DateTime?,
     );
   }
 }
@@ -127,8 +155,9 @@ class DriverOffersRealtimeService extends ChangeNotifier {
     defaultValue: true,
   );
   static const Duration _retryBaseDelay = Duration(seconds: 1);
-  static const Duration _retryMaxDelay = Duration(seconds: 8);
-  static const int _maxAutomaticSubscribeRetries = 4;
+  static const Duration _retryMaxDelay = Duration(seconds: 30);
+  static const Duration _retryJitterMaxDelay = Duration(seconds: 3);
+  static const int _maxRetryBackoffExponent = 5;
 
   DriverOffersRealtimeService({
     required SupabaseClientService supabase,
@@ -143,6 +172,8 @@ class DriverOffersRealtimeService extends ChangeNotifier {
        _rideSessionService = rideSessionService,
        _fallbackPollingService = fallbackPollingService,
        _connectivity = connectivity {
+    _lastObservedAuthRefreshGeneration =
+        _authBridge?.successfulRefreshGeneration ?? 0;
     _authBridge?.addListener(_handleDependenciesChanged);
     _controller.addListener(_handleDependenciesChanged);
     _rideSessionService.addListener(_handleDependenciesChanged);
@@ -157,6 +188,7 @@ class DriverOffersRealtimeService extends ChangeNotifier {
   final RideSessionService _rideSessionService;
   final DriverOffersPollingService _fallbackPollingService;
   final ConnectivityService _connectivity;
+  final math.Random _retryJitter = math.Random();
 
   RealtimeChannel? _channel;
   Timer? _subscribeRetryTimer;
@@ -174,6 +206,8 @@ class DriverOffersRealtimeService extends ChangeNotifier {
   bool _fallbackHomeAttached = false;
   bool _fallbackSheetAttached = false;
   bool _initialFallbackSnapshotAttempted = false;
+  DriverOffersFallbackMode _fallbackMode = DriverOffersFallbackMode.inactive;
+  DriverOffersFallbackActivationReason? _degradedRecoveryReason;
   Future<void>? _reconcileDrainFuture;
   String? _currentTopic;
   DateTime? _lastEventAt;
@@ -189,6 +223,7 @@ class DriverOffersRealtimeService extends ChangeNotifier {
   String _lastFallbackActivationReason = 'no_fallback_activation_observed';
   int _consecutiveSubscribeFailures = 0;
   int _subscribeAttemptCounter = 0;
+  int _lastObservedAuthRefreshGeneration = 0;
 
   List<RideOffer> get shadowOffers =>
       _shadowOffersByRideId.values.toList(growable: false);
@@ -231,6 +266,8 @@ class DriverOffersRealtimeService extends ChangeNotifier {
   String get lastRealtimeFailureMessage => _lastRealtimeFailureMessage;
   DateTime? get lastFallbackActivationAt => _lastFallbackActivationAt;
   String get lastFallbackActivationReason => _lastFallbackActivationReason;
+  String get fallbackMode => _fallbackMode.label;
+  String get degradedRecoveryReason => _degradedRecoveryReason?.label ?? 'none';
   DateTime? get lastPollingDeliveryAt => _fallbackPollingEnabled
       ? _fallbackPollingService.lastPollingDeliveryAt
       : null;
@@ -243,6 +280,7 @@ class DriverOffersRealtimeService extends ChangeNotifier {
     String? offerId,
     String? eventId,
     String? driverId,
+    String? notificationIdentity,
     DateTime? createdAt,
   }) {
     final normalizedRideId = rideId.trim();
@@ -259,10 +297,14 @@ class DriverOffersRealtimeService extends ChangeNotifier {
       rideId: normalizedRideId,
       offerId: normalizedOfferId,
       driverId: driverId,
+      notificationIdentity: notificationIdentity,
     );
     final alreadySeen =
         _deliveryMetadataByOfferKey.containsKey(offerKey) ||
         _shadowOffersByRideId.containsKey(normalizedRideId) ||
+        _fallbackPollingService.offers.any(
+          (offer) => offer.id == normalizedRideId,
+        ) ||
         (normalizedEventId != null &&
             _processedDeliveryEventIds.contains(normalizedEventId));
     if (alreadySeen) return false;
@@ -273,7 +315,9 @@ class DriverOffersRealtimeService extends ChangeNotifier {
       offerId: normalizedOfferId,
       eventId: normalizedEventId,
       driverId: driverId,
+      notificationIdentity: notificationIdentity,
       createdAt: createdAt,
+      notifiedByFcm: true,
     );
     return true;
   }
@@ -283,6 +327,7 @@ class DriverOffersRealtimeService extends ChangeNotifier {
     String? offerId,
     String? eventId,
     String? driverId,
+    String? notificationIdentity,
     DateTime? createdAt,
   }) {
     final normalizedRideId = rideId.trim();
@@ -297,7 +342,9 @@ class DriverOffersRealtimeService extends ChangeNotifier {
       offerId: normalizedOfferId,
       eventId: _normalizeEventId(eventId: eventId, offerId: normalizedOfferId),
       driverId: driverId,
+      notificationIdentity: notificationIdentity,
       createdAt: createdAt,
+      notifiedByFcm: true,
     );
   }
 
@@ -350,11 +397,21 @@ class DriverOffersRealtimeService extends ChangeNotifier {
       forceResubscribe: forceResubscribe,
     );
     if (fallbackReason != null) {
-      await _refreshFallbackSnapshotNow(
-        reason: fallbackReason,
-        resetBackoff: true,
-        allowWhenRealtimeHealthy: true,
-      );
+      if (_shouldStartDegradedRecoveryFor(
+        recoveryReason: reason,
+        forceResubscribe: forceResubscribe,
+      )) {
+        _startDegradedRecoveryPolling(
+          reason: fallbackReason,
+          resetBackoff: true,
+        );
+      } else {
+        await _refreshFallbackSnapshotNow(
+          reason: fallbackReason,
+          resetBackoff: true,
+          allowWhenRealtimeHealthy: true,
+        );
+      }
     }
     notifyListeners();
   }
@@ -385,7 +442,24 @@ class DriverOffersRealtimeService extends ChangeNotifier {
   }
 
   void _handleDependenciesChanged() {
+    if (_recoverAfterSuccessfulAuthRefreshIfNeeded()) {
+      return;
+    }
     unawaited(_queueReconcile());
+  }
+
+  bool _recoverAfterSuccessfulAuthRefreshIfNeeded() {
+    final authBridge = _authBridge;
+    if (authBridge == null) return false;
+    final generation = authBridge.successfulRefreshGeneration;
+    if (generation <= _lastObservedAuthRefreshGeneration) return false;
+    _lastObservedAuthRefreshGeneration = generation;
+    if (authBridge.lastSuccessfulRefreshReason != RecoveryReason.authRefresh) {
+      return false;
+    }
+    if (!_shouldExposeOffers) return false;
+    unawaited(recoverNow(reason: RecoveryReason.authRefresh));
+    return true;
   }
 
   void _handleFallbackChanged() {
@@ -417,19 +491,12 @@ class DriverOffersRealtimeService extends ChangeNotifier {
       _controller.driverAvailable &&
       !_hasActiveRide;
 
-  bool get _hasVisibleConsumer => _homeVisible || _sheetVisible;
-
-  bool get _shouldRunFallbackPolling =>
-      _fallbackPollingEnabled &&
-      _hasVisibleConsumer &&
-      (!_shouldSubscribe ||
-          _health == RealtimeHealthState.degraded ||
-          _health == RealtimeHealthState.disconnected);
-
   bool get _shouldExposeOffers =>
       _controller.userType == UserType.rider &&
       _controller.driverAvailable &&
       !_hasActiveRide;
+
+  bool get _hasVisibleConsumer => _homeVisible || _sheetVisible;
 
   bool get _hasCurrentDesiredTopicChannel {
     final desiredTopic = _desiredTopic;
@@ -449,6 +516,18 @@ class DriverOffersRealtimeService extends ChangeNotifier {
       _hasCurrentDesiredTopicChannel &&
       (_health == RealtimeHealthState.connected ||
           _health == RealtimeHealthState.connecting);
+
+  bool get _isRealtimeSubscribed =>
+      _hasCurrentDesiredTopicChannel &&
+      _health == RealtimeHealthState.connected;
+
+  bool get _shouldRunDegradedRecoveryPolling =>
+      _fallbackPollingEnabled &&
+      _fallbackMode == DriverOffersFallbackMode.degradedRecoveryPolling &&
+      _hasVisibleConsumer &&
+      !_isRealtimeSubscribed &&
+      _connectivity.isOnline &&
+      _shouldExposeOffers;
 
   String? get _desiredTopic {
     final uid = _authBridge?.currentUid?.trim();
@@ -488,6 +567,7 @@ class DriverOffersRealtimeService extends ChangeNotifier {
     if (desiredTopic == null) {
       _cancelPendingRetry();
       _consecutiveSubscribeFailures = 0;
+      _stopDegradedRecoveryPolling();
       _setSubscriptionState(
         _shouldSubscribe
             ? DriverOffersRealtimeSubscriptionState.couldNotStart
@@ -590,6 +670,7 @@ class DriverOffersRealtimeService extends ChangeNotifier {
               _consecutiveSubscribeFailures = 0;
               _cancelPendingRetry();
               _lastEventAt = DateTime.now();
+              _stopDegradedRecoveryPolling();
               _setHealth(RealtimeHealthState.connected);
               _setSubscriptionState(
                 DriverOffersRealtimeSubscriptionState.subscribed,
@@ -608,8 +689,7 @@ class DriverOffersRealtimeService extends ChangeNotifier {
                 'RealtimeSubscribeStatus.channelError attempt=$subscribeAttempt topic=$desiredTopic error=$error',
               );
               _setHealth(RealtimeHealthState.degraded);
-              _reconcileFallbackAttachment();
-              _refreshFallbackNow(
+              _startDegradedRecoveryPolling(
                 reason: DriverOffersFallbackActivationReason.channelError,
                 resetBackoff: true,
               );
@@ -630,8 +710,7 @@ class DriverOffersRealtimeService extends ChangeNotifier {
                 'RealtimeSubscribeStatus.timedOut attempt=$subscribeAttempt topic=$desiredTopic error=$error',
               );
               _setHealth(RealtimeHealthState.degraded);
-              _reconcileFallbackAttachment();
-              _refreshFallbackNow(
+              _startDegradedRecoveryPolling(
                 reason: DriverOffersFallbackActivationReason.timedOut,
                 resetBackoff: true,
               );
@@ -652,8 +731,7 @@ class DriverOffersRealtimeService extends ChangeNotifier {
                 'RealtimeSubscribeStatus.closed attempt=$subscribeAttempt topic=$desiredTopic error=$error',
               );
               _setHealth(RealtimeHealthState.disconnected);
-              _reconcileFallbackAttachment();
-              _refreshFallbackNow(
+              _startDegradedRecoveryPolling(
                 reason: DriverOffersFallbackActivationReason.closed,
                 resetBackoff: true,
               );
@@ -680,13 +758,6 @@ class DriverOffersRealtimeService extends ChangeNotifier {
       return;
     }
     _consecutiveSubscribeFailures += 1;
-    if (_consecutiveSubscribeFailures > _maxAutomaticSubscribeRetries) {
-      debugPrint(
-        '[DriverOffersRealtimeService] subscribe retry budget exhausted topic=$topic failures=$_consecutiveSubscribeFailures',
-      );
-      return;
-    }
-
     final delay = _retryDelayForFailureCount(_consecutiveSubscribeFailures);
     debugPrint(
       '[DriverOffersRealtimeService] scheduling subscribe retry attempt=$subscribeAttempt failures=$_consecutiveSubscribeFailures delayMs=${delay.inMilliseconds} topic=$topic refreshAuth=$refreshAuth',
@@ -710,9 +781,17 @@ class DriverOffersRealtimeService extends ChangeNotifier {
       return;
     }
     if (refreshAuth) {
-      await _authBridge?.refreshNow(forceRefresh: true);
-      if (_disposed || !_shouldSubscribe || _desiredTopic != topic) {
-        _refreshFallbackNow(
+      final refreshed =
+          await _authBridge?.refreshNow(
+            forceRefresh: true,
+            reason: RecoveryReason.authRefresh,
+          ) ??
+          false;
+      if (!refreshed ||
+          _disposed ||
+          !_shouldSubscribe ||
+          _desiredTopic != topic) {
+        _startDegradedRecoveryPolling(
           reason: DriverOffersFallbackActivationReason.authRefresh,
           resetBackoff: true,
         );
@@ -724,12 +803,18 @@ class DriverOffersRealtimeService extends ChangeNotifier {
 
   Duration _retryDelayForFailureCount(int failureCount) {
     final exponent = failureCount <= 1 ? 0 : failureCount - 1;
-    final multiplier = 1 << exponent;
+    final cappedExponent = exponent > _maxRetryBackoffExponent
+        ? _maxRetryBackoffExponent
+        : exponent;
+    final multiplier = 1 << cappedExponent;
     final rawMs = _retryBaseDelay.inMilliseconds * multiplier;
     final cappedMs = rawMs > _retryMaxDelay.inMilliseconds
         ? _retryMaxDelay.inMilliseconds
         : rawMs;
-    return Duration(milliseconds: cappedMs);
+    final jitterMs = _retryJitter.nextInt(
+      _retryJitterMaxDelay.inMilliseconds + 1,
+    );
+    return Duration(milliseconds: cappedMs + jitterMs);
   }
 
   void _recordRealtimeDelivery(String message) {
@@ -833,30 +918,26 @@ class DriverOffersRealtimeService extends ChangeNotifier {
 
   void _reconcileFallbackAttachment() {
     if (_disposed) return;
-    if (!_fallbackPollingEnabled) {
+    if (!_shouldRunDegradedRecoveryPolling) {
       _detachFallbackPolling();
       return;
     }
-    if (_shouldRunFallbackPolling) {
-      if (_homeVisible && !_fallbackHomeAttached) {
-        _fallbackPollingService.attachHomeView();
-        _fallbackHomeAttached = true;
-      } else if (!_homeVisible && _fallbackHomeAttached) {
-        _fallbackPollingService.detachHomeView();
-        _fallbackHomeAttached = false;
-      }
 
-      if (_sheetVisible && !_fallbackSheetAttached) {
-        _fallbackPollingService.attachSheetView();
-        _fallbackSheetAttached = true;
-      } else if (!_sheetVisible && _fallbackSheetAttached) {
-        _fallbackPollingService.detachSheetView();
-        _fallbackSheetAttached = false;
-      }
-      return;
+    if (_homeVisible && !_fallbackHomeAttached) {
+      _fallbackPollingService.attachHomeView();
+      _fallbackHomeAttached = true;
+    } else if (!_homeVisible && _fallbackHomeAttached) {
+      _fallbackPollingService.detachHomeView();
+      _fallbackHomeAttached = false;
     }
 
-    _detachFallbackPolling();
+    if (_sheetVisible && !_fallbackSheetAttached) {
+      _fallbackPollingService.attachSheetView();
+      _fallbackSheetAttached = true;
+    } else if (!_sheetVisible && _fallbackSheetAttached) {
+      _fallbackPollingService.detachSheetView();
+      _fallbackSheetAttached = false;
+    }
   }
 
   void _detachFallbackPolling() {
@@ -882,13 +963,39 @@ class DriverOffersRealtimeService extends ChangeNotifier {
     );
   }
 
-  void _refreshFallbackNow({
+  void _startDegradedRecoveryPolling({
     required DriverOffersFallbackActivationReason reason,
     bool resetBackoff = true,
   }) {
     if (_disposed || !_fallbackPollingEnabled) return;
+    if (!_shouldExposeOffers || !_connectivity.isOnline) return;
+    final alreadyPolling =
+        _fallbackMode == DriverOffersFallbackMode.degradedRecoveryPolling &&
+        (_fallbackHomeAttached || _fallbackSheetAttached);
+    _degradedRecoveryReason = reason;
+    _setFallbackMode(DriverOffersFallbackMode.degradedRecoveryPolling);
     _recordFallbackActivation(reason);
-    _fallbackPollingService.refreshNow(resetBackoff: resetBackoff);
+    _reconcileFallbackAttachment();
+    if (alreadyPolling) {
+      unawaited(_fallbackPollingService.refreshNow(resetBackoff: resetBackoff));
+    }
+  }
+
+  void _stopDegradedRecoveryPolling() {
+    _degradedRecoveryReason = null;
+    if (_fallbackMode == DriverOffersFallbackMode.degradedRecoveryPolling) {
+      _setFallbackMode(DriverOffersFallbackMode.inactive);
+    }
+    _detachFallbackPolling();
+  }
+
+  void _setFallbackMode(DriverOffersFallbackMode next) {
+    if (_disposed || _fallbackMode == next) return;
+    _fallbackMode = next;
+    debugPrint(
+      '[DriverOffersRealtimeService] fallback mode=${next.label} health=$_health topic=$_currentTopic',
+    );
+    notifyListeners();
   }
 
   Future<void> _refreshFallbackSnapshotNow({
@@ -900,11 +1007,37 @@ class DriverOffersRealtimeService extends ChangeNotifier {
     if (!allowWhenRealtimeHealthy && _isRealtimeHealthy) {
       return Future<void>.value();
     }
+    final wasDegraded =
+        _fallbackMode == DriverOffersFallbackMode.degradedRecoveryPolling;
+    if (!wasDegraded) {
+      _setFallbackMode(DriverOffersFallbackMode.oneShotSnapshot);
+    }
     _recordFallbackActivation(reason);
     await _fallbackPollingService.refreshSnapshotNow(
       resetBackoff: resetBackoff,
     );
     _recordSnapshotDeliveries();
+    if (!wasDegraded &&
+        _fallbackMode == DriverOffersFallbackMode.oneShotSnapshot) {
+      _setFallbackMode(DriverOffersFallbackMode.inactive);
+    }
+  }
+
+  bool _shouldStartDegradedRecoveryFor({
+    required RecoveryReason recoveryReason,
+    required bool forceResubscribe,
+  }) {
+    if (_isRealtimeSubscribed) return false;
+    return switch (recoveryReason) {
+      RecoveryReason.reconnect => true,
+      RecoveryReason.appResume => forceResubscribe,
+      RecoveryReason.workerLagSuspicion => true,
+      RecoveryReason.staleTimeout => true,
+      RecoveryReason.coldStart ||
+      RecoveryReason.notification ||
+      RecoveryReason.authRefresh ||
+      RecoveryReason.manualRefresh => false,
+    };
   }
 
   DriverOffersFallbackActivationReason? _fallbackReasonForRecovery(
@@ -938,7 +1071,7 @@ class DriverOffersRealtimeService extends ChangeNotifier {
     _lastFallbackActivationAt = DateTime.now();
     _lastFallbackActivationReason = reason.label;
     debugPrint(
-      '[DriverOffersRealtimeService] fallback activation reason=${reason.label} health=$_health topic=$_currentTopic',
+      '[DriverOffersRealtimeService] fallback activation mode=${_fallbackMode.label} reason=${reason.label} health=$_health topic=$_currentTopic',
     );
   }
 
@@ -959,7 +1092,9 @@ class DriverOffersRealtimeService extends ChangeNotifier {
     required String offerId,
     String? eventId,
     String? driverId,
+    String? notificationIdentity,
     DateTime? createdAt,
+    bool notifiedByFcm = false,
   }) {
     if (_disposed) return;
     final normalizedRideId = rideId.trim();
@@ -977,6 +1112,7 @@ class DriverOffersRealtimeService extends ChangeNotifier {
       rideId: normalizedRideId,
       offerId: normalizedOfferId,
       driverId: normalizedDriverId,
+      notificationIdentity: notificationIdentity,
     );
     if (normalizedEventId != null) {
       _processedDeliveryEventIds.add(normalizedEventId);
@@ -995,9 +1131,13 @@ class DriverOffersRealtimeService extends ChangeNotifier {
         eventId: normalizedEventId,
         driverId: normalizedDriverId,
         createdAt: createdAt,
+        confirmedByRealtimeAt: source == DriverOfferDeliverySource.realtime
+            ? now
+            : null,
         confirmedBySnapshotAt: source == DriverOfferDeliverySource.snapshot
             ? now
             : null,
+        notifiedByFcmAt: notifiedByFcm ? now : null,
       );
       return;
     }
@@ -1007,9 +1147,13 @@ class DriverOffersRealtimeService extends ChangeNotifier {
       eventId: normalizedEventId ?? existing.eventId,
       driverId: normalizedDriverId ?? existing.driverId,
       createdAt: createdAt ?? existing.createdAt,
+      confirmedByRealtimeAt: source == DriverOfferDeliverySource.realtime
+          ? now
+          : existing.confirmedByRealtimeAt,
       confirmedBySnapshotAt: source == DriverOfferDeliverySource.snapshot
           ? now
           : existing.confirmedBySnapshotAt,
+      notifiedByFcmAt: notifiedByFcm ? now : existing.notifiedByFcmAt,
     );
   }
 
@@ -1027,7 +1171,12 @@ class DriverOffersRealtimeService extends ChangeNotifier {
     required String rideId,
     required String offerId,
     String? driverId,
+    String? notificationIdentity,
   }) {
+    final normalizedNotificationIdentity = _optionalTrim(notificationIdentity);
+    if (normalizedNotificationIdentity != null) {
+      return normalizedNotificationIdentity;
+    }
     final normalizedDriverId = _optionalTrim(driverId);
     if (normalizedDriverId != null) {
       return '$offerId|$normalizedDriverId';

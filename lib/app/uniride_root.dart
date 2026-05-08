@@ -215,6 +215,10 @@ class _UnirideRootState extends State<UnirideRoot> with WidgetsBindingObserver {
         offerId: _optionalMessageData(message, 'offerId'),
         driverId: _optionalMessageData(message, 'driverId'),
         eventId: _optionalMessageData(message, 'eventId'),
+        notificationIdentity: _optionalMessageData(
+          message,
+          'notificationIdentity',
+        ),
         createdAt: _optionalMessageData(message, 'createdAt'),
       );
       _routeFromNotificationPayload(payload);
@@ -244,6 +248,7 @@ class _UnirideRootState extends State<UnirideRoot> with WidgetsBindingObserver {
         offerId: payload.offerId,
         eventId: payload.eventId,
         driverId: payload.driverId,
+        notificationIdentity: payload.notificationIdentity,
         createdAt: _parsePayloadDateTime(payload.createdAt),
       );
       unawaited(driverOffers.recoverNow(reason: RecoveryReason.notification));

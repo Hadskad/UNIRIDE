@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter/widgets.dart';
 import 'package:latlong2/latlong.dart';
@@ -38,6 +39,7 @@ class DriverOffersPollingService extends ChangeNotifier
   final DriverRequestService _driverRequestService;
   final RideSessionService _rideSessionService;
   final Distance _distance = const Distance();
+  final math.Random _pollJitter = math.Random();
 
   Timer? _pollTimer;
   List<RideOffer> _offers = const [];
@@ -46,9 +48,11 @@ class DriverOffersPollingService extends ChangeNotifier
   bool _homeVisible = false;
   bool _sheetVisible = false;
   bool _refreshInFlight = false;
+  bool _activeRefreshSchedulesNext = false;
   bool _refreshQueued = false;
   bool _queuedResetBackoff = false;
   bool _queuedRequireVisibleConsumer = true;
+  bool _queuedScheduleNext = false;
   int _emptyResponseStreak = 0;
   double? _lastFetchLat;
   double? _lastFetchLng;
@@ -105,6 +109,7 @@ class DriverOffersPollingService extends ChangeNotifier
       resetBackoff: resetBackoff,
       showLoading: showLoading,
       requireVisibleConsumer: false,
+      scheduleNext: false,
     );
   }
 
@@ -207,6 +212,7 @@ class DriverOffersPollingService extends ChangeNotifier
     required bool resetBackoff,
     required bool showLoading,
     bool requireVisibleConsumer = true,
+    bool scheduleNext = true,
   }) {
     if (!_canFetchSnapshot(requireVisibleConsumer: requireVisibleConsumer)) {
       _cancelScheduledPoll();
@@ -224,12 +230,15 @@ class DriverOffersPollingService extends ChangeNotifier
       _queuedResetBackoff = _queuedResetBackoff || resetBackoff;
       _queuedRequireVisibleConsumer =
           _queuedRequireVisibleConsumer && requireVisibleConsumer;
+      _queuedScheduleNext =
+          _queuedScheduleNext || scheduleNext || _activeRefreshSchedulesNext;
       return;
     }
     unawaited(
       _fetchOffers(
         showLoading: showLoading,
         requireVisibleConsumer: requireVisibleConsumer,
+        scheduleNext: scheduleNext,
       ),
     );
   }
@@ -237,19 +246,23 @@ class DriverOffersPollingService extends ChangeNotifier
   Future<void> _fetchOffers({
     required bool showLoading,
     bool requireVisibleConsumer = true,
+    bool scheduleNext = true,
   }) async {
     if (!_canFetchSnapshot(requireVisibleConsumer: requireVisibleConsumer)) {
+      _activeRefreshSchedulesNext = false;
       _clearOffersState();
       return;
     }
 
     final location = _driverLocationService.location;
     if (location == null) {
+      _activeRefreshSchedulesNext = false;
       _clearOffersState();
       return;
     }
 
     _refreshInFlight = true;
+    _activeRefreshSchedulesNext = scheduleNext;
     _lastFetchLat = location.lat;
     _lastFetchLng = location.lng;
     if (showLoading && !_loading) {
@@ -286,9 +299,11 @@ class DriverOffersPollingService extends ChangeNotifier
     if (_refreshQueued) {
       final resetBackoff = _queuedResetBackoff;
       final requireVisibleConsumer = _queuedRequireVisibleConsumer;
+      final shouldScheduleNext = _queuedScheduleNext;
       _refreshQueued = false;
       _queuedResetBackoff = false;
       _queuedRequireVisibleConsumer = true;
+      _queuedScheduleNext = false;
       if (resetBackoff) {
         _emptyResponseStreak = 0;
       }
@@ -297,22 +312,32 @@ class DriverOffersPollingService extends ChangeNotifier
           _fetchOffers(
             showLoading: false,
             requireVisibleConsumer: requireVisibleConsumer,
+            scheduleNext: shouldScheduleNext,
           ),
         );
         return;
       }
     }
 
-    _scheduleNextPoll();
+    if (scheduleNext) {
+      _scheduleNextPoll();
+    } else {
+      _cancelScheduledPoll();
+    }
+    _activeRefreshSchedulesNext = false;
   }
 
   void _scheduleNextPoll() {
     _cancelScheduledPoll();
     if (!_shouldPoll) return;
 
-    final delay = DriverOffersPollingPolicy.nextDelayForEmptyStreak(
+    final baseDelay = DriverOffersPollingPolicy.nextDelayForEmptyStreak(
       _emptyResponseStreak,
     );
+    final jitterMs = _pollJitter.nextInt(
+      DriverOffersPollingPolicy.maxJitter.inMilliseconds + 1,
+    );
+    final delay = baseDelay + Duration(milliseconds: jitterMs);
     _pollTimer = Timer(delay, () {
       _pollTimer = null;
       if (!_shouldPoll) {

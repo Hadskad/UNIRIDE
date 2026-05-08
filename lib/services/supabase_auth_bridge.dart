@@ -23,12 +23,19 @@ class SupabaseAuthBridge extends ChangeNotifier {
   bool _disposed = false;
   String? _currentUid;
   DateTime? _tokenExpiresAt;
+  DateTime? _lastSuccessfulRefreshAt;
+  RecoveryReason? _lastSuccessfulRefreshReason;
+  int _successfulRefreshGeneration = 0;
   String? _lastError;
 
   bool get isReady => _supabase.isConfigured && _ready && _currentUid != null;
   bool get isConfigured => _supabase.isConfigured;
   String? get currentUid => _currentUid;
   DateTime? get tokenExpiresAt => _tokenExpiresAt;
+  DateTime? get lastSuccessfulRefreshAt => _lastSuccessfulRefreshAt;
+  RecoveryReason? get lastSuccessfulRefreshReason =>
+      _lastSuccessfulRefreshReason;
+  int get successfulRefreshGeneration => _successfulRefreshGeneration;
   String? get lastError => _lastError;
 
   Future<void> start() async {
@@ -40,13 +47,13 @@ class SupabaseAuthBridge extends ChangeNotifier {
     await _handleFirebaseUserChanged(_auth.currentUser);
   }
 
-  Future<void> refreshNow({
+  Future<bool> refreshNow({
     bool forceRefresh = true,
     RecoveryReason reason = RecoveryReason.authRefresh,
   }) async {
-    if (_refreshing || _disposed) return;
+    if (_refreshing || _disposed) return false;
     final user = _auth.currentUser;
-    if (!_supabase.isConfigured || user == null) return;
+    if (!_supabase.isConfigured || user == null) return false;
 
     _refreshing = true;
     try {
@@ -54,16 +61,21 @@ class SupabaseAuthBridge extends ChangeNotifier {
       final token = result.token;
       if (token == null || token.trim().isEmpty) {
         _setFailure('Firebase ID token was empty during ${reason.label}.');
-        return;
+        return false;
       }
       await _supabase.client!.realtime.setAuth(token);
       _currentUid = user.uid;
       _tokenExpiresAt = result.expirationTime;
+      _lastSuccessfulRefreshAt = DateTime.now();
+      _lastSuccessfulRefreshReason = reason;
+      _successfulRefreshGeneration += 1;
       _lastError = null;
       _ready = true;
       _notifyIfAlive();
+      return true;
     } catch (error) {
       _setFailure('Supabase auth bridge refresh failed: $error');
+      return false;
     } finally {
       _refreshing = false;
     }
@@ -96,7 +108,7 @@ class SupabaseAuthBridge extends ChangeNotifier {
       return;
     }
 
-    await refreshNow(forceRefresh: false);
+    await refreshNow(forceRefresh: false, reason: RecoveryReason.coldStart);
   }
 
   void _setFailure(String message) {

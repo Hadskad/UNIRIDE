@@ -18,6 +18,7 @@ class NotificationRoutePayload {
     this.offerId,
     this.driverId,
     this.eventId,
+    this.notificationIdentity,
     this.createdAt,
   });
 
@@ -26,6 +27,7 @@ class NotificationRoutePayload {
   final String? offerId;
   final String? driverId;
   final String? eventId;
+  final String? notificationIdentity;
   final String? createdAt;
 
   Map<String, String> toMap() {
@@ -35,6 +37,8 @@ class NotificationRoutePayload {
       if ((offerId ?? '').trim().isNotEmpty) 'offerId': offerId!.trim(),
       if ((driverId ?? '').trim().isNotEmpty) 'driverId': driverId!.trim(),
       if ((eventId ?? '').trim().isNotEmpty) 'eventId': eventId!.trim(),
+      if ((notificationIdentity ?? '').trim().isNotEmpty)
+        'notificationIdentity': notificationIdentity!.trim(),
       if ((createdAt ?? '').trim().isNotEmpty) 'createdAt': createdAt!.trim(),
     };
   }
@@ -61,6 +65,7 @@ class NotificationRoutePayload {
         offerId: _optionalString(decoded['offerId']),
         driverId: _optionalString(decoded['driverId']),
         eventId: _optionalString(decoded['eventId']),
+        notificationIdentity: _optionalString(decoded['notificationIdentity']),
         createdAt: _optionalString(decoded['createdAt']),
       );
     } catch (_) {
@@ -197,11 +202,12 @@ class LocalNotificationService {
         styleInformation: BigTextStyleInformation(body),
         ticker: title,
         audioAttributesUsage: AudioAttributesUsage.notification,
+        tag: _notificationTagForOffer(payload),
       ),
     );
 
     await _plugin.show(
-      id: _notificationIdForRide(payload.rideId),
+      id: _notificationIdForOffer(payload),
       title: title,
       body: body,
       notificationDetails: details,
@@ -265,6 +271,7 @@ class LocalNotificationService {
       offerId: _optionalData(message, 'offerId'),
       driverId: _optionalData(message, 'driverId'),
       eventId: _optionalData(message, 'eventId'),
+      notificationIdentity: _optionalData(message, 'notificationIdentity'),
       createdAt: _optionalData(message, 'createdAt'),
     );
   }
@@ -291,8 +298,28 @@ class LocalNotificationService {
     _tapController.add(payload);
   }
 
-  int _notificationIdForRide(String rideId) {
-    return rideId.hashCode & 0x7fffffff;
+  int _notificationIdForOffer(NotificationRoutePayload payload) {
+    return _offerNotificationIdentity(payload).hashCode & 0x7fffffff;
+  }
+
+  String _notificationTagForOffer(NotificationRoutePayload payload) {
+    final safeIdentity = _offerNotificationIdentity(
+      payload,
+    ).replaceAll(RegExp(r'[^A-Za-z0-9_.:-]'), '_');
+    return 'driver_offer_$safeIdentity';
+  }
+
+  String _offerNotificationIdentity(NotificationRoutePayload payload) {
+    final explicit = (payload.notificationIdentity ?? '').trim();
+    if (explicit.isNotEmpty) return explicit;
+    final offerId = (payload.offerId ?? '').trim();
+    if (offerId.isNotEmpty) return offerId;
+    final driverId = (payload.driverId ?? '').trim();
+    final rideId = payload.rideId.trim();
+    if (driverId.isNotEmpty && rideId.isNotEmpty) {
+      return '$driverId:$rideId';
+    }
+    return rideId;
   }
 
   @mustCallSuper

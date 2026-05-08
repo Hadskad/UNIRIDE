@@ -2,6 +2,7 @@ const firebase = require("../firebase");
 
 function buildAndroidNotificationConfig({
   channelId,
+  collapseKey,
   notificationPriority,
   tag,
   ticker,
@@ -11,6 +12,7 @@ function buildAndroidNotificationConfig({
 }) {
   return {
     priority: "high",
+    ...(collapseKey ? { collapseKey } : {}),
     notification: {
       channelId,
       priority: notificationPriority,
@@ -23,6 +25,25 @@ function buildAndroidNotificationConfig({
       ...(tag ? { tag } : {}),
     },
   };
+}
+
+function offerNotificationIdentity({ rideId, offerId, driverId }) {
+  const normalizedOfferId = (offerId ?? "").toString().trim();
+  if (normalizedOfferId) return normalizedOfferId;
+  const normalizedDriverId = (driverId ?? "").toString().trim();
+  const normalizedRideId = (rideId ?? "").toString().trim();
+  if (normalizedDriverId && normalizedRideId) {
+    return `${normalizedDriverId}:${normalizedRideId}`;
+  }
+  return normalizedRideId;
+}
+
+function androidSafeNotificationKey(prefix, identity) {
+  const normalized = (identity ?? "")
+    .toString()
+    .trim()
+    .replace(/[^A-Za-z0-9_.:-]/g, "_");
+  return `${prefix}_${normalized || "unknown"}`;
 }
 
 async function sendToTokens({ tokens, notification, data, logger, fcmTokens, android }) {
@@ -62,6 +83,7 @@ async function sendToTokens({ tokens, notification, data, logger, fcmTokens, and
       offerId: data?.offerId ?? null,
       rideId: data?.rideId ?? null,
       driverId: data?.driverId ?? null,
+      notificationIdentity: data?.notificationIdentity ?? null,
     });
 
     return { ok: true, sent: response.successCount };
@@ -74,6 +96,7 @@ async function sendToTokens({ tokens, notification, data, logger, fcmTokens, and
       offerId: data?.offerId ?? null,
       rideId: data?.rideId ?? null,
       driverId: data?.driverId ?? null,
+      notificationIdentity: data?.notificationIdentity ?? null,
     });
     return { ok: false, sent: 0 };
   }
@@ -103,11 +126,17 @@ function buildRideRequestData({
   destinationName,
   createdAt,
 }) {
+  const notificationIdentity = offerNotificationIdentity({
+    rideId,
+    offerId,
+    driverId,
+  });
   return {
     rideId: rideId.toString(),
     offerId: (offerId ?? rideId).toString(),
     driverId: (driverId ?? "").toString(),
     eventId: (eventId ?? `offer.created:${offerId ?? rideId}`).toString(),
+    notificationIdentity,
     pickupName: (pickupName ?? "").toString(),
     destinationName: (destinationName ?? "").toString(),
     createdAt: (createdAt ?? "").toString(),
@@ -126,6 +155,15 @@ async function sendRideRequestNotificationToDriver({
   logger,
   fcmTokens,
 }) {
+  const notificationIdentity = offerNotificationIdentity({
+    rideId,
+    offerId,
+    driverId,
+  });
+  const notificationKey = androidSafeNotificationKey(
+    "driver_offer",
+    notificationIdentity
+  );
   return sendToUser({
     uid: driverId,
     notification: buildRideRequestNotification({ pickupName, destinationName }),
@@ -142,11 +180,12 @@ async function sendRideRequestNotificationToDriver({
     fcmTokens,
     android: buildAndroidNotificationConfig({
       channelId: "ride_requests_v2",
+      collapseKey: notificationKey,
       notificationPriority: "high",
       ticker: "New ride request",
       sound: "ride_request_alert",
       useDefaultSound: false,
-      tag: `ride_request_${rideId}`,
+      tag: notificationKey,
       useDefaultVibration: true,
     }),
   });
@@ -214,6 +253,7 @@ module.exports = {
   buildAndroidNotificationConfig,
   buildRideRequestData,
   buildRideRequestNotification,
+  offerNotificationIdentity,
   notifyStudentRideAccepted,
   notifyStudentRideStatus,
   sendRideRequestNotificationToDriver,

@@ -173,6 +173,9 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
                     driverOffersRealtime.lastRealtimeFailureMessage,
                 lastFallbackActivationReason:
                     driverOffersRealtime.lastFallbackActivationReason,
+                fallbackMode: driverOffersRealtime.fallbackMode,
+                degradedRecoveryReason:
+                    driverOffersRealtime.degradedRecoveryReason,
                 nativeTrackingPreview: nativeTrackingPreview,
                 nativeDiagnosticsPreview: nativeDiagnosticsPreview,
                 nearbyText: nearbyText,
@@ -466,6 +469,8 @@ class _BottomCard extends StatelessWidget {
     required this.lastRealtimeDeliveryMessage,
     required this.lastRealtimeFailureMessage,
     required this.lastFallbackActivationReason,
+    required this.fallbackMode,
+    required this.degradedRecoveryReason,
     required this.nativeTrackingPreview,
     required this.nativeDiagnosticsPreview,
     required this.nearbyText,
@@ -485,6 +490,8 @@ class _BottomCard extends StatelessWidget {
   final String lastRealtimeDeliveryMessage;
   final String lastRealtimeFailureMessage;
   final String lastFallbackActivationReason;
+  final String fallbackMode;
+  final String degradedRecoveryReason;
   final String? nativeTrackingPreview;
   final String? nativeDiagnosticsPreview;
   final String nearbyText;
@@ -533,6 +540,8 @@ class _BottomCard extends StatelessWidget {
                     lastRealtimeDeliveryMessage: lastRealtimeDeliveryMessage,
                     lastRealtimeFailureMessage: lastRealtimeFailureMessage,
                     lastFallbackActivationReason: lastFallbackActivationReason,
+                    fallbackMode: fallbackMode,
+                    degradedRecoveryReason: degradedRecoveryReason,
                   ),
                 ],
                 if (nativeTrackingPreview != null) ...[
@@ -615,6 +624,8 @@ class _DriverDeliverySourceBanner extends StatelessWidget {
     required this.lastRealtimeDeliveryMessage,
     required this.lastRealtimeFailureMessage,
     required this.lastFallbackActivationReason,
+    required this.fallbackMode,
+    required this.degradedRecoveryReason,
   });
 
   final String source;
@@ -622,6 +633,8 @@ class _DriverDeliverySourceBanner extends StatelessWidget {
   final String lastRealtimeDeliveryMessage;
   final String lastRealtimeFailureMessage;
   final String lastFallbackActivationReason;
+  final String fallbackMode;
+  final String degradedRecoveryReason;
 
   @override
   Widget build(BuildContext context) {
@@ -672,6 +685,22 @@ class _DriverDeliverySourceBanner extends StatelessWidget {
           const SizedBox(height: 6),
           SelectableText(
             'lastFallbackActivationReason=$lastFallbackActivationReason',
+            style: theme.textTheme.bodySmall?.copyWith(
+              color: colors.$3.withValues(alpha: 0.9),
+              fontWeight: FontWeight.w800,
+            ),
+          ),
+          const SizedBox(height: 6),
+          SelectableText(
+            'fallbackMode=$fallbackMode',
+            style: theme.textTheme.bodySmall?.copyWith(
+              color: colors.$3.withValues(alpha: 0.9),
+              fontWeight: FontWeight.w800,
+            ),
+          ),
+          const SizedBox(height: 6),
+          SelectableText(
+            'degradedRecoveryReason=$degradedRecoveryReason',
             style: theme.textTheme.bodySmall?.copyWith(
               color: colors.$3.withValues(alpha: 0.9),
               fontWeight: FontWeight.w800,
