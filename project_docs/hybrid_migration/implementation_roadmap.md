@@ -390,6 +390,8 @@ Cut over driver offers first:
 Test before Stage 9:
 
 - offers appear correctly in home and requests sheet
+- Realtime-only diagnostic can be run with `--dart-define=UNIRIDE_DRIVER_OFFERS_POLLING_FALLBACK_ENABLED=false`
+- subscribed driver-offer channels can stay quiet without triggering stale fallback
 - reconnect falls back correctly
 - app resume refreshes correctly
 - no duplicate offer rows appear

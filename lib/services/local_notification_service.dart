@@ -15,15 +15,27 @@ class NotificationRoutePayload {
   const NotificationRoutePayload({
     required this.rideId,
     required this.type,
+    this.offerId,
+    this.driverId,
+    this.eventId,
+    this.createdAt,
   });
 
   final String rideId;
   final String type;
+  final String? offerId;
+  final String? driverId;
+  final String? eventId;
+  final String? createdAt;
 
   Map<String, String> toMap() {
     return <String, String>{
       'rideId': rideId,
       'type': type,
+      if ((offerId ?? '').trim().isNotEmpty) 'offerId': offerId!.trim(),
+      if ((driverId ?? '').trim().isNotEmpty) 'driverId': driverId!.trim(),
+      if ((eventId ?? '').trim().isNotEmpty) 'eventId': eventId!.trim(),
+      if ((createdAt ?? '').trim().isNotEmpty) 'createdAt': createdAt!.trim(),
     };
   }
 
@@ -46,10 +58,19 @@ class NotificationRoutePayload {
       return NotificationRoutePayload(
         rideId: rideId,
         type: type,
+        offerId: _optionalString(decoded['offerId']),
+        driverId: _optionalString(decoded['driverId']),
+        eventId: _optionalString(decoded['eventId']),
+        createdAt: _optionalString(decoded['createdAt']),
       );
     } catch (_) {
       return null;
     }
+  }
+
+  static String? _optionalString(Object? value) {
+    final trimmed = (value ?? '').toString().trim();
+    return trimmed.isEmpty ? null : trimmed;
   }
 }
 
@@ -106,8 +127,7 @@ class LocalNotificationService {
   Future<void> init() async {
     if (_initialized) return;
 
-    const androidSettings =
-        AndroidInitializationSettings('ic_stat_uniride');
+    const androidSettings = AndroidInitializationSettings('ic_stat_uniride');
     const darwinSettings = DarwinInitializationSettings(
       requestAlertPermission: false,
       requestBadgePermission: false,
@@ -129,10 +149,9 @@ class LocalNotificationService {
 
     final launchDetails = await _plugin.getNotificationAppLaunchDetails();
     if (launchDetails?.didNotificationLaunchApp ?? false) {
-      _launchPayload =
-          NotificationRoutePayload.tryParse(
-            launchDetails?.notificationResponse?.payload,
-          );
+      _launchPayload = NotificationRoutePayload.tryParse(
+        launchDetails?.notificationResponse?.payload,
+      );
     }
 
     _initialized = true;
@@ -152,14 +171,12 @@ class LocalNotificationService {
     final payload = payloadFromRemoteMessage(message);
     if (payload == null) return false;
 
-    final title =
-        message.notification?.title?.trim().isNotEmpty == true
-            ? message.notification!.title!.trim()
-            : 'New ride request';
-    final body =
-        message.notification?.body?.trim().isNotEmpty == true
-            ? message.notification!.body!.trim()
-            : 'A nearby student needs a ride right now.';
+    final title = message.notification?.title?.trim().isNotEmpty == true
+        ? message.notification!.title!.trim()
+        : 'New ride request';
+    final body = message.notification?.body?.trim().isNotEmpty == true
+        ? message.notification!.body!.trim()
+        : 'A nearby student needs a ride right now.';
 
     final details = NotificationDetails(
       android: AndroidNotificationDetails(
@@ -245,12 +262,21 @@ class LocalNotificationService {
     return NotificationRoutePayload(
       rideId: rideId,
       type: type,
+      offerId: _optionalData(message, 'offerId'),
+      driverId: _optionalData(message, 'driverId'),
+      eventId: _optionalData(message, 'eventId'),
+      createdAt: _optionalData(message, 'createdAt'),
     );
   }
 
+  String? _optionalData(RemoteMessage message, String key) {
+    final trimmed = (message.data[key] ?? '').toString().trim();
+    return trimmed.isEmpty ? null : trimmed;
+  }
+
   Future<void> _createAndroidChannels() async {
-    final androidPlugin =
-        _plugin.resolvePlatformSpecificImplementation<
+    final androidPlugin = _plugin
+        .resolvePlatformSpecificImplementation<
           AndroidFlutterLocalNotificationsPlugin
         >();
     if (androidPlugin == null) return;

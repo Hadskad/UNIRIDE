@@ -6,7 +6,7 @@ import 'package:provider/provider.dart';
 
 import '../models/ride_offer.dart';
 import '../services/driver_location_service.dart';
-import '../services/driver_offers_polling_service.dart';
+import '../services/driver_offers_realtime_service.dart';
 import '../services/driver_request_service.dart';
 import '../services/ride_action_service.dart';
 import '../services/ride_session_service.dart';
@@ -26,7 +26,7 @@ class DriverRequestsList extends StatefulWidget {
 class _DriverRequestsListState extends State<DriverRequestsList> {
   final _distance = const Distance();
 
-  DriverOffersPollingService? _offersPolling;
+  DriverOffersRealtimeService? _offersRealtime;
   String? _acceptingRideId;
 
   @override
@@ -34,15 +34,15 @@ class _DriverRequestsListState extends State<DriverRequestsList> {
     super.initState();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
-      final offersPolling = context.read<DriverOffersPollingService>();
-      _offersPolling = offersPolling;
-      offersPolling.attachSheetView();
+      final offersRealtime = context.read<DriverOffersRealtimeService>();
+      _offersRealtime = offersRealtime;
+      offersRealtime.attachSheetView();
     });
   }
 
   @override
   void dispose() {
-    _offersPolling?.detachSheetView();
+    _offersRealtime?.detachSheetView();
     super.dispose();
   }
 
@@ -51,10 +51,10 @@ class _DriverRequestsListState extends State<DriverRequestsList> {
     final controller = context.watch<AppController>();
     final driverId = controller.profile?.id;
     final locationService = context.watch<DriverLocationService>();
-    final offersPolling = context.watch<DriverOffersPollingService>();
+    final offersRealtime = context.watch<DriverOffersRealtimeService>();
     final driverLoc = locationService.location;
     final trackingSummary = locationService.driverSummary;
-    final offers = offersPolling.offers;
+    final offers = offersRealtime.offers;
 
     final header = Padding(
       padding: const EdgeInsets.fromLTRB(12, 12, 12, 6),
@@ -67,9 +67,9 @@ class _DriverRequestsListState extends State<DriverRequestsList> {
             ),
           ),
           TextButton.icon(
-            onPressed: (offersPolling.loading || !controller.driverAvailable)
+            onPressed: (offersRealtime.loading || !controller.driverAvailable)
                 ? null
-                : () => unawaited(offersPolling.refreshNow()),
+                : () => unawaited(offersRealtime.refreshNow()),
             icon: const Icon(Icons.refresh),
             label: const Text('Refresh'),
           ),
@@ -162,7 +162,7 @@ class _DriverRequestsListState extends State<DriverRequestsList> {
       );
     }
 
-    if (offersPolling.loading) {
+    if (offersRealtime.loading) {
       return Column(
         children: [
           header,
@@ -177,8 +177,8 @@ class _DriverRequestsListState extends State<DriverRequestsList> {
       );
     }
 
-    if (offersPolling.error != null) {
-      final error = offersPolling.error!;
+    if (offersRealtime.error != null) {
+      final error = offersRealtime.error!;
       return Column(
         children: [
           header,
@@ -189,7 +189,7 @@ class _DriverRequestsListState extends State<DriverRequestsList> {
               title: 'Could not load requests',
               message: error,
               action: TextButton.icon(
-                onPressed: () => unawaited(offersPolling.refreshNow()),
+                onPressed: () => unawaited(offersRealtime.refreshNow()),
                 icon: const Icon(Icons.refresh),
                 label: const Text('Retry'),
               ),

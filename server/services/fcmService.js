@@ -58,6 +58,10 @@ async function sendToTokens({ tokens, notification, data, logger, fcmTokens, and
       successCount: response.successCount,
       failureCount: response.failureCount,
       type: data?.type ?? null,
+      eventId: data?.eventId ?? null,
+      offerId: data?.offerId ?? null,
+      rideId: data?.rideId ?? null,
+      driverId: data?.driverId ?? null,
     });
 
     return { ok: true, sent: response.successCount };
@@ -66,6 +70,10 @@ async function sendToTokens({ tokens, notification, data, logger, fcmTokens, and
       event: "fcm_send_failed",
       err: String(error),
       type: data?.type ?? null,
+      eventId: data?.eventId ?? null,
+      offerId: data?.offerId ?? null,
+      rideId: data?.rideId ?? null,
+      driverId: data?.driverId ?? null,
     });
     return { ok: false, sent: 0 };
   }
@@ -86,9 +94,23 @@ function buildRideRequestNotification({ pickupName, destinationName }) {
   };
 }
 
-function buildRideRequestData(rideId) {
+function buildRideRequestData({
+  rideId,
+  offerId,
+  driverId,
+  eventId,
+  pickupName,
+  destinationName,
+  createdAt,
+}) {
   return {
     rideId: rideId.toString(),
+    offerId: (offerId ?? rideId).toString(),
+    driverId: (driverId ?? "").toString(),
+    eventId: (eventId ?? `offer.created:${offerId ?? rideId}`).toString(),
+    pickupName: (pickupName ?? "").toString(),
+    destinationName: (destinationName ?? "").toString(),
+    createdAt: (createdAt ?? "").toString(),
     type: "new_ride_request",
   };
 }
@@ -96,15 +118,26 @@ function buildRideRequestData(rideId) {
 async function sendRideRequestNotificationToDriver({
   driverId,
   rideId,
+  offerId,
+  eventId,
   pickupName,
   destinationName,
+  createdAt,
   logger,
   fcmTokens,
 }) {
   return sendToUser({
     uid: driverId,
     notification: buildRideRequestNotification({ pickupName, destinationName }),
-    data: buildRideRequestData(rideId),
+    data: buildRideRequestData({
+      rideId,
+      offerId,
+      driverId,
+      eventId,
+      pickupName,
+      destinationName,
+      createdAt,
+    }),
     logger,
     fcmTokens,
     android: buildAndroidNotificationConfig({

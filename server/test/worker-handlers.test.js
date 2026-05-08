@@ -199,6 +199,28 @@ test("ride.requested creates first-step offers, compatibility marks, and remains
     );
     assert.equal(realtimeRecorder.driverOffers.length, 1);
     assert.equal(realtimeRecorder.driverOffers[0].event, "offer.created");
+    assert.equal(
+      realtimeRecorder.driverOffers[0].payload.rideId,
+      "ride_requested_stage5"
+    );
+    assert.equal(
+      realtimeRecorder.driverOffers[0].payload.driverId,
+      "driver_near"
+    );
+    assert.ok(realtimeRecorder.driverOffers[0].payload.offerId);
+    assert.equal(
+      realtimeRecorder.driverOffers[0].payload.eventId,
+      `offer.created:${realtimeRecorder.driverOffers[0].payload.offerId}`
+    );
+    assert.equal(
+      fcmRecorder.rideRequestNotifications[0].offerId,
+      realtimeRecorder.driverOffers[0].payload.offerId
+    );
+    assert.equal(
+      fcmRecorder.rideRequestNotifications[0].eventId,
+      realtimeRecorder.driverOffers[0].payload.eventId
+    );
+    assert.equal(fcmRecorder.rideRequestNotifications[0].createdAt, nowMs);
     assert.equal(realtimeRecorder.rideStates.length, 1);
     assert.equal(realtimeRecorder.rideStates[0].event, "ride.search_progress");
 

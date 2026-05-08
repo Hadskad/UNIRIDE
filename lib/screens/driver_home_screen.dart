@@ -10,7 +10,6 @@ import '../map/offline_map_view.dart';
 import '../models/ride_offer.dart';
 import '../services/android_driver_tracking_snapshot_service.dart';
 import '../services/driver_location_service.dart';
-import '../services/driver_offers_polling_service.dart';
 import '../services/driver_offers_realtime_service.dart';
 import '../services/driver_request_service.dart';
 import '../services/pickup_service.dart';
@@ -45,22 +44,22 @@ class DriverHomeScreen extends StatefulWidget {
 }
 
 class _DriverHomeScreenState extends State<DriverHomeScreen> {
-  DriverOffersPollingService? _offersPolling;
+  DriverOffersRealtimeService? _offersRealtime;
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
-      final offersPolling = context.read<DriverOffersPollingService>();
-      _offersPolling = offersPolling;
-      offersPolling.attachHomeView();
+      final offersRealtime = context.read<DriverOffersRealtimeService>();
+      _offersRealtime = offersRealtime;
+      offersRealtime.attachHomeView();
     });
   }
 
   @override
   void dispose() {
-    _offersPolling?.detachHomeView();
+    _offersRealtime?.detachHomeView();
     super.dispose();
   }
 
@@ -70,15 +69,15 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
     final networkOnline = controller.isOnline;
     final available = controller.driverAvailable;
     final locationService = context.watch<DriverLocationService>();
-    final offersPolling = context.watch<DriverOffersPollingService>();
     final requestService = context.watch<DriverRequestService>();
     final driverOffersRealtime = context.watch<DriverOffersRealtimeService>();
     final nativeTrackingSnapshotService = context
         .watch<AndroidDriverTrackingSnapshotService>();
     final pickupService = context.watch<PickupService>();
 
-    final requestCount = offersPolling.offers.length;
-    final nearbyText = _nearbySummary(offersPolling.offers);
+    final offers = driverOffersRealtime.offers;
+    final requestCount = offers.length;
+    final nearbyText = _nearbySummary(offers);
     final location = locationService.location;
     final trackingSummary = locationService.driverSummary;
     final nativeTrackingPreview = nativeTrackingSnapshotService.previewText;
@@ -128,12 +127,12 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
                 ),
               ),
             ),
-            if (available && (offersPolling.loading || requestCount > 0))
+            if (available && (driverOffersRealtime.loading || requestCount > 0))
               Positioned(
                 top: 86,
                 right: 14,
                 child: _RequestsBadge(
-                  loading: offersPolling.loading,
+                  loading: driverOffersRealtime.loading,
                   count: requestCount,
                 ),
               ),
@@ -149,13 +148,20 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
                 realtimeTopic: driverOffersRealtime.currentTopic,
                 maxHeight: maxBottomCardHeight,
                 deliverySource: _deliverySource(
-                  pollingDeliveredAt: offersPolling.lastPollingDeliveryAt,
+                  fallbackPollingEnabled:
+                      driverOffersRealtime.fallbackPollingEnabled,
+                  pollingDeliveredAt:
+                      driverOffersRealtime.lastPollingDeliveryAt,
                   realtimeDeliveredAt:
                       driverOffersRealtime.lastRealtimeDeliveryAt,
                 ),
                 deliveryMessage: _deliveryMessage(
-                  pollingDeliveredAt: offersPolling.lastPollingDeliveryAt,
-                  pollingMessage: offersPolling.lastPollingDeliveryMessage,
+                  fallbackPollingEnabled:
+                      driverOffersRealtime.fallbackPollingEnabled,
+                  pollingDeliveredAt:
+                      driverOffersRealtime.lastPollingDeliveryAt,
+                  pollingMessage:
+                      driverOffersRealtime.lastPollingDeliveryMessage,
                   realtimeDeliveredAt:
                       driverOffersRealtime.lastRealtimeDeliveryAt,
                   realtimeMessage:
@@ -165,11 +171,13 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
                     driverOffersRealtime.lastRealtimeDeliveryMessage,
                 lastRealtimeFailureMessage:
                     driverOffersRealtime.lastRealtimeFailureMessage,
+                lastFallbackActivationReason:
+                    driverOffersRealtime.lastFallbackActivationReason,
                 nativeTrackingPreview: nativeTrackingPreview,
                 nativeDiagnosticsPreview: nativeDiagnosticsPreview,
                 nearbyText: nearbyText,
                 errorText: _composeError(
-                  offersError: offersPolling.error,
+                  offersError: driverOffersRealtime.error,
                   networkOnline: networkOnline,
                   available: available,
                   requestsConfigured: requestService.isConfigured,
@@ -195,9 +203,15 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
   }
 
   String _deliverySource({
+    required bool fallbackPollingEnabled,
     required DateTime? pollingDeliveredAt,
     required DateTime? realtimeDeliveredAt,
   }) {
+    if (!fallbackPollingEnabled) {
+      return realtimeDeliveredAt == null
+          ? 'pollingFallbackDisabled'
+          : 'realtime';
+    }
     if (pollingDeliveredAt == null && realtimeDeliveredAt == null) {
       return 'notStarted';
     }
@@ -213,12 +227,14 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
   }
 
   String _deliveryMessage({
+    required bool fallbackPollingEnabled,
     required DateTime? pollingDeliveredAt,
     required String pollingMessage,
     required DateTime? realtimeDeliveredAt,
     required String realtimeMessage,
   }) {
     final source = _deliverySource(
+      fallbackPollingEnabled: fallbackPollingEnabled,
       pollingDeliveredAt: pollingDeliveredAt,
       realtimeDeliveredAt: realtimeDeliveredAt,
     );
@@ -227,6 +243,8 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
         return realtimeMessage;
       case 'pollingFallback':
         return pollingMessage;
+      case 'pollingFallbackDisabled':
+        return 'polling_fallback_disabled';
       case 'notStarted':
         return 'no_delivery_observed';
       default:
@@ -447,6 +465,7 @@ class _BottomCard extends StatelessWidget {
     required this.deliveryMessage,
     required this.lastRealtimeDeliveryMessage,
     required this.lastRealtimeFailureMessage,
+    required this.lastFallbackActivationReason,
     required this.nativeTrackingPreview,
     required this.nativeDiagnosticsPreview,
     required this.nearbyText,
@@ -465,6 +484,7 @@ class _BottomCard extends StatelessWidget {
   final String deliveryMessage;
   final String lastRealtimeDeliveryMessage;
   final String lastRealtimeFailureMessage;
+  final String lastFallbackActivationReason;
   final String? nativeTrackingPreview;
   final String? nativeDiagnosticsPreview;
   final String nearbyText;
@@ -512,6 +532,7 @@ class _BottomCard extends StatelessWidget {
                     message: deliveryMessage,
                     lastRealtimeDeliveryMessage: lastRealtimeDeliveryMessage,
                     lastRealtimeFailureMessage: lastRealtimeFailureMessage,
+                    lastFallbackActivationReason: lastFallbackActivationReason,
                   ),
                 ],
                 if (nativeTrackingPreview != null) ...[
@@ -593,12 +614,14 @@ class _DriverDeliverySourceBanner extends StatelessWidget {
     required this.message,
     required this.lastRealtimeDeliveryMessage,
     required this.lastRealtimeFailureMessage,
+    required this.lastFallbackActivationReason,
   });
 
   final String source;
   final String message;
   final String lastRealtimeDeliveryMessage;
   final String lastRealtimeFailureMessage;
+  final String lastFallbackActivationReason;
 
   @override
   Widget build(BuildContext context) {
@@ -646,6 +669,14 @@ class _DriverDeliverySourceBanner extends StatelessWidget {
               fontWeight: FontWeight.w800,
             ),
           ),
+          const SizedBox(height: 6),
+          SelectableText(
+            'lastFallbackActivationReason=$lastFallbackActivationReason',
+            style: theme.textTheme.bodySmall?.copyWith(
+              color: colors.$3.withValues(alpha: 0.9),
+              fontWeight: FontWeight.w800,
+            ),
+          ),
         ],
       ),
     );
@@ -664,6 +695,12 @@ class _DriverDeliverySourceBanner extends StatelessWidget {
           const Color(0xFFFFF5D8),
           const Color(0xFFE9D08A),
           const Color(0xFF7A4E00),
+        );
+      case 'pollingFallbackDisabled':
+        return (
+          const Color(0xFFFBE7EA),
+          const Color(0xFFE8A9B1),
+          const Color(0xFF8A1626),
         );
       case 'notStarted':
         return (

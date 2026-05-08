@@ -44,8 +44,10 @@ function buildOfferDraft({ ride, driverId, distanceMeters, searchStep }) {
 
 function buildOfferCreatedPayload(offer) {
   return {
+    eventId: `offer.created:${offer.id}`,
     offerId: offer.id,
     rideId: offer.rideId,
+    driverId: offer.driverId,
     status: offer.status,
     pickupName: offer.pickupName,
     pickupLat: offer.pickupLat,
@@ -58,6 +60,7 @@ function buildOfferCreatedPayload(offer) {
     farePreviewNaira: offer.farePreviewNaira ?? null,
     farePreviewMessage: offer.farePreviewMessage ?? null,
     searchStep: offer.searchStep,
+    createdAt: offer.createdAt,
   };
 }
 
@@ -146,11 +149,15 @@ async function dispatchSearchOffers({
   }
 
   await mapWithConcurrency(insertedOffers, fcmConcurrency, async (offer) => {
+    const offerPayload = buildOfferCreatedPayload(offer);
     await fcmService.sendRideRequestNotificationToDriver({
       driverId: offer.driverId,
       rideId: ride.id,
+      offerId: offer.id,
+      eventId: offerPayload.eventId,
       pickupName: ride.pickupName,
       destinationName: ride.destinationName,
+      createdAt: offer.createdAt,
       logger,
       fcmTokens,
     });
@@ -158,7 +165,7 @@ async function dispatchSearchOffers({
     await realtimePublisher.publishDriverOffer({
       driverId: offer.driverId,
       event: "offer.created",
-      payload: buildOfferCreatedPayload(offer),
+      payload: offerPayload,
     });
   });
 

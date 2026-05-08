@@ -134,6 +134,19 @@ class _UnirideRootState extends State<UnirideRoot> with WidgetsBindingObserver {
     }
 
     if (type == 'new_ride_request') {
+      final navContext = widget.navigatorKey.currentContext;
+      if (navContext != null) {
+        final shouldShow = navContext
+            .read<DriverOffersRealtimeService>()
+            .shouldShowForegroundFcmOfferNotification(
+              rideId: rideId,
+              offerId: _optionalMessageData(message, 'offerId'),
+              eventId: _optionalMessageData(message, 'eventId'),
+              driverId: _optionalMessageData(message, 'driverId'),
+              createdAt: _parseMessageDateTime(message, 'createdAt'),
+            );
+        if (!shouldShow) return;
+      }
       unawaited(_showDriverRideRequestNotification(message));
       return;
     }
@@ -141,14 +154,21 @@ class _UnirideRootState extends State<UnirideRoot> with WidgetsBindingObserver {
     final notification = message.notification;
     final title = notification?.title?.trim();
     final body = notification?.body?.trim();
-    if ((title == null || title.isEmpty) && (body == null || body.isEmpty)) return;
+    if ((title == null || title.isEmpty) && (body == null || body.isEmpty)) {
+      return;
+    }
 
     final context = widget.navigatorKey.currentContext;
     if (context == null) return;
 
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
-        content: Text([if (title != null && title.isNotEmpty) title, if (body != null && body.isNotEmpty) body].join('\n')),
+        content: Text(
+          [
+            if (title != null && title.isNotEmpty) title,
+            if (body != null && body.isNotEmpty) body,
+          ].join('\n'),
+        ),
       ),
     );
   }
@@ -162,9 +182,8 @@ class _UnirideRootState extends State<UnirideRoot> with WidgetsBindingObserver {
 
     final localNotifications = navContext.read<LocalNotificationService>();
     final messenger = ScaffoldMessenger.maybeOf(navContext);
-    final shown = await localNotifications.showForegroundRideRequestNotification(
-      message,
-    );
+    final shown = await localNotifications
+        .showForegroundRideRequestNotification(message);
     if (shown) return;
 
     final notification = message.notification;
@@ -178,10 +197,12 @@ class _UnirideRootState extends State<UnirideRoot> with WidgetsBindingObserver {
 
     messenger.showSnackBar(
       SnackBar(
-        content: Text([
-          if (title != null && title.isNotEmpty) title,
-          if (body != null && body.isNotEmpty) body,
-        ].join('\n')),
+        content: Text(
+          [
+            if (title != null && title.isNotEmpty) title,
+            if (body != null && body.isNotEmpty) body,
+          ].join('\n'),
+        ),
       ),
     );
   }
@@ -191,6 +212,10 @@ class _UnirideRootState extends State<UnirideRoot> with WidgetsBindingObserver {
       final payload = NotificationRoutePayload(
         rideId: (message.data['rideId'] ?? '').toString().trim(),
         type: (message.data['type'] ?? '').toString().trim(),
+        offerId: _optionalMessageData(message, 'offerId'),
+        driverId: _optionalMessageData(message, 'driverId'),
+        eventId: _optionalMessageData(message, 'eventId'),
+        createdAt: _optionalMessageData(message, 'createdAt'),
       );
       _routeFromNotificationPayload(payload);
     });
@@ -213,15 +238,24 @@ class _UnirideRootState extends State<UnirideRoot> with WidgetsBindingObserver {
     final controller = navContext.read<AppController>();
 
     if (type == 'new_ride_request' && controller.userType == UserType.rider) {
+      final driverOffers = navContext.read<DriverOffersRealtimeService>();
+      driverOffers.recordFcmOfferOpened(
+        rideId: rideId,
+        offerId: payload.offerId,
+        eventId: payload.eventId,
+        driverId: payload.driverId,
+        createdAt: _parsePayloadDateTime(payload.createdAt),
+      );
+      unawaited(driverOffers.recoverNow(reason: RecoveryReason.notification));
       unawaited(showDriverRequestsBottomSheet(navContext));
       return;
     }
 
     unawaited(
       navContext.read<RideRecoveryService>().recoverFromNotification(
-            navContext,
-            rideId: rideId,
-          ),
+        navContext,
+        rideId: rideId,
+      ),
     );
   }
 
@@ -236,10 +270,29 @@ class _UnirideRootState extends State<UnirideRoot> with WidgetsBindingObserver {
     if (navContext == null) return;
     unawaited(
       navContext.read<RideRealtimeService>().recoverNow(
-            reason: RecoveryReason.notification,
-            rideIdOverride: rideId,
-          ),
+        reason: RecoveryReason.notification,
+        rideIdOverride: rideId,
+      ),
     );
+  }
+
+  String? _optionalMessageData(RemoteMessage message, String key) {
+    final trimmed = (message.data[key] ?? '').toString().trim();
+    return trimmed.isEmpty ? null : trimmed;
+  }
+
+  DateTime? _parseMessageDateTime(RemoteMessage message, String key) {
+    return _parsePayloadDateTime(_optionalMessageData(message, key));
+  }
+
+  DateTime? _parsePayloadDateTime(String? rawValue) {
+    final raw = (rawValue ?? '').trim();
+    if (raw.isEmpty) return null;
+    final epochMs = int.tryParse(raw);
+    if (epochMs != null) {
+      return DateTime.fromMillisecondsSinceEpoch(epochMs);
+    }
+    return DateTime.tryParse(raw);
   }
 
   Future<void> _refreshTokenAndRegister() async {
@@ -320,10 +373,7 @@ class _UnirideRootState extends State<UnirideRoot> with WidgetsBindingObserver {
 
       if (_lastBackendSyncKey == syncKey || fcm == null) return;
 
-      fcm.markBackendRegistrationPending(
-        configured: true,
-        uid: user.uid,
-      );
+      fcm.markBackendRegistrationPending(configured: true, uid: user.uid);
       final result = await registration.registerToken(
         token: token,
         platform: platform,

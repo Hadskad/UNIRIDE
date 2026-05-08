@@ -1,38 +1,52 @@
 import '../ride_offer.dart';
 
-enum DriverOfferEventType {
-  created,
-  withdrawn,
-  acceptedElsewhere,
-}
+enum DriverOfferEventType { created, withdrawn, acceptedElsewhere }
 
 class DriverOfferEvent {
   const DriverOfferEvent._({
     required this.type,
+    required this.eventId,
     required this.offerId,
     required this.rideId,
+    required this.driverId,
+    required this.createdAt,
     this.offer,
   });
 
   final DriverOfferEventType type;
+  final String eventId;
   final String offerId;
   final String rideId;
+  final String driverId;
+  final DateTime? createdAt;
   final RideOffer? offer;
 
   static DriverOfferEvent? fromBroadcast({
     required String eventName,
     required Map<String, dynamic> payload,
   }) {
-    final offerId = (payload['offerId'] ?? payload['rideId'] ?? '').toString().trim();
-    final rideId = (payload['rideId'] ?? payload['offerId'] ?? '').toString().trim();
+    final offerId = (payload['offerId'] ?? payload['rideId'] ?? '')
+        .toString()
+        .trim();
+    final rideId = (payload['rideId'] ?? payload['offerId'] ?? '')
+        .toString()
+        .trim();
     if (offerId.isEmpty || rideId.isEmpty) return null;
+    final eventId = (payload['eventId'] ?? '$eventName:$offerId')
+        .toString()
+        .trim();
+    final driverId = (payload['driverId'] ?? '').toString().trim();
+    final createdAt = _asDateTime(payload['createdAt']);
 
     switch (eventName) {
       case 'offer.created':
         return DriverOfferEvent._(
           type: DriverOfferEventType.created,
+          eventId: eventId,
           offerId: offerId,
           rideId: rideId,
+          driverId: driverId,
+          createdAt: createdAt,
           offer: RideOffer(
             id: rideId,
             pickupName: (payload['pickupName'] ?? '').toString(),
@@ -47,14 +61,20 @@ class DriverOfferEvent {
       case 'offer.withdrawn':
         return DriverOfferEvent._(
           type: DriverOfferEventType.withdrawn,
+          eventId: eventId,
           offerId: offerId,
           rideId: rideId,
+          driverId: driverId,
+          createdAt: createdAt,
         );
       case 'offer.accepted_elsewhere':
         return DriverOfferEvent._(
           type: DriverOfferEventType.acceptedElsewhere,
+          eventId: eventId,
           offerId: offerId,
           rideId: rideId,
+          driverId: driverId,
+          createdAt: createdAt,
         );
       default:
         return null;
@@ -69,5 +89,19 @@ class DriverOfferEvent {
   static String? _asTrimmedString(Object? value) {
     final trimmed = (value ?? '').toString().trim();
     return trimmed.isEmpty ? null : trimmed;
+  }
+
+  static DateTime? _asDateTime(Object? value) {
+    if (value is DateTime) return value;
+    if (value is num) {
+      return DateTime.fromMillisecondsSinceEpoch(value.toInt());
+    }
+    final raw = (value ?? '').toString().trim();
+    if (raw.isEmpty) return null;
+    final epochMs = int.tryParse(raw);
+    if (epochMs != null) {
+      return DateTime.fromMillisecondsSinceEpoch(epochMs);
+    }
+    return DateTime.tryParse(raw);
   }
 }

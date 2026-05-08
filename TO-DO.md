@@ -83,366 +83,82 @@ where id = 'park';
 flutter run --flavor staging --dart-define=APP_ENV=staging --dart-define=UNIRIDE_API_BASE_URL=https://uniride-api-staging.onrender.com --dart-define=UNIRIDE_SUPABASE_URL=https://yzpqfwrjnhojxowqpyko.supabase.co --dart-define=UNIRIDE_SUPABASE_PUBLISHABLE_KEY=sb_publishable_SVQ8ZdV0yCH2TTZIOZtBtg_vIWl3jbL
 
 
-Launch rider app with Stage 7 env defines and confirm driver channel subscribes.
-Launch student app and create a ride request.
-Confirm driver-offers realtime callback hits breakpoint.
-Accept the ride.
-Confirm ride-state callback hits breakpoint on student side.
-Background/resume both apps.
-Confirm they resubscribe and still receive the next event.
-Disable network briefly, then restore it.
-Confirm fallback/recovery catches up.
-Log out and back in.
-Confirm old subscriptions do not survive account change.
-
-
-
-
-Do it as a pure tracing exercise. No code changes, no flag changes unless something is currently off.
-
-The goal is to prove one single path:
-
-student action hits API
-API enqueues the right work
-worker processes it
-worker publishes to Supabase
-rider app receives the broadcast callback
-UI shows realtime, not just pollingFallback
-
-Preconditions
-
-Before the trace, make sure these are already true:
-
-
-rider app is a fresh flutter run build with the current Stage 7 banners
-
-rider is signed in, online, available, and has no active ride
-
-student account is valid and can create requests
-
-Render staging API and worker are both running
-
-these backend flags are already on:
-
-HYBRID_OUTBOX_WRITE_ENABLED=true
-
-HYBRID_WORKER_PROCESSING_ENABLED=true
-
-HYBRID_BROADCAST_PUBLISH_ENABLED=true
-
-
-
-
-
-What success must look like
-
-On the rider device, for the request you create, you want all of these:
-
-
-subscribe banner becomes subscribed
-
-delivery banner becomes realtime
-
-delivery message becomes:
-
-driver_offers_broadcast_received event=offer.created rideId=... offerId=...
-
-
-
-
-
-That is the clean proof.
-
-Exact trace procedure
-
-Start from a clean rider state
-
-On the rider device:
-
-open driver home
-
-make rider ONLINE
-
-wait for the realtime banner
-
-
-
-
-What you need to see before creating the request:
-
-
-subscription banner:
-
-subscribed
-
-
-
-
-not:
-
-starting
-
-failed
-
-disconnected
-
-
-
-
-
-If it is still starting, stop there. The trace is not valid yet.
-
-Note the driver topic
-
-From the rider UI banner, note:
-
-driver:<uid>:offers
-
-
-
-
-This is the exact channel that should receive offer.created.
-
-Open logs in parallel
-
-Have these open before creating the request:
-
-Render API logs
-
-Render worker logs
-
-Supabase Realtime logs if you want extra confirmation
-
-rider app screen with the debug banners visible
-
-
-
-
-You are not changing anything here, only watching.
-
-Create exactly one new ride request
-
-From student web or student mobile, create one fresh request.
-
-Immediately record:
-
-
-approximate timestamp
-
-student UID if known
-
-pickup/destination used
-
-
-Confirm the API ingress
-
-In Render API logs, around that timestamp, you should see the POST /ride-requests request log.
-
-That proves:
-
-
-student action reached backend
-
-backend accepted the student token and route
-
-
-If you do not see that, stop there. The trace failed before Realtime.
-
-Confirm the worker processed the event
-
-In Render worker logs, around the same timestamp, look for the event-processing path for the new request.
-
-At a minimum, you want evidence that the worker handled the request-side event and attempted downstream side effects.
-
-Most importantly, you want Realtime publisher logs from realtimePublisher.js (line 52):
-
-
-event: "realtime_broadcast_sent"
-
-
-For the driver offers path, the topic should be:
-
-
-driver:<that_driver_uid>:offers
-
-
-If you see realtime_broadcast_failed, then the problem is server-side publish, not mobile subscribe.
-
-Watch the rider app banner immediately after publish
-
-On the rider app, the delivery-source banner should change from:
-
-notStarted
-
-or
-
-pollingFallback
-
-
-
-
-to:
-
-
-realtime
-
-
-And the raw message should become:
-
-
-driver_offers_broadcast_received event=offer.created rideId=... offerId=...
-
-
-This is the key proof that the actual callback fired.
-
-Distinguish Realtime from polling
-
-Interpret the banner exactly like this:
-
-
-realtime
-
-means the last state-changing offer update came from the Realtime callback
-
-
-
-
-pollingFallback
-
-means the last state-changing offer update came from polling
-
-
-
-
-
-
-If you get:
-
-
-pollingFallback
-
-lastRealtimeDeliveryMessage=no_realtime_delivery_observed
-
-lastRealtimeFailureMessage=no_realtime_failure_observed
-
-
-that means:
-
-
-polling found the request
-
-no Realtime broadcast callback was observed
-
-no Realtime failure callback was observed either
-
-
-That is not a successful Realtime trace.
-
-Optional terminal proof
-
-If you are attached to flutter run, also look for:
-
-[DriverOffersRealtimeService] driver offers broadcast received event=offer.created ...
-
-
-
-
-That is the same proof as the banner, just from the debug log stream.
-
-How to interpret outcomes
-
-Best case:
-
-
-API log for POST /ride-requests
-
-worker realtime_broadcast_sent for driver:<uid>:offers
-
-rider app banner switches to realtime
-
-rider app message shows driver_offers_broadcast_received ...
-
-
-That proves end-to-end driver-offers Realtime delivery.
-
-Case: request appears but banner stays pollingFallback
-
-That means:
-
-
-polling surfaced the request
-
-Realtime delivery is still unproven
-
-
-Then narrow it by checking:
-
-
-worker publish log
-
-rider subscribe state
-
-
-Case: worker shows realtime_broadcast_sent but rider still shows no Realtime delivery
-
-That narrows it to:
-
-
-wrong topic/user mismatch
-
-rider app subscription not actually live
-
-app callback not receiving/processing despite publish
-
-
-Case: rider banner still starting
-
-That means:
-
-
-do not even test delivery yet
-
-subscribe handshake is not complete
-
-
-How to do this without breaking anything
-
-Do not change code.
-
-Do not change schema.
-
-Do not change flags if they are already correct.
-
-Do not restart services mid-trace.
-
-This is only:
-
-
-one rider app session
-
-one student request
-
-log observation across existing systems
-
-
-So the safe run is:
-
-confirm rider banner says subscribed
-create one request
-inspect API log
-inspect worker publish log
-inspect rider delivery-source banner
-
-That is the minimal, non-breaking, decisive trace.
-
-If you want, after your next run, paste:
-
-
-the rider banner state/message
-
-the relevant API log line
-
-the relevant worker realtime_broadcast_* log line
-
-
-and I’ll tell you exactly where the path succeeded or broke.
+Reliability Target
+The scalable model should be: foreground uses Supabase Realtime first; background/locked uses FCM first; snapshot fallback is recovery only. Do not try to guarantee an always-on Supabase socket in background/locked states. Supabase Realtime sends to connected clients, while Android background execution and foreground-service restrictions make persistent background websocket delivery unreliable at scale. FCM high priority is the correct user-visible wake-up path for urgent ride offers.
+
+Sources: Supabase Realtime/Broadcast docs, Firebase Android message priority docs, Android background execution limits, Flutter lifecycle docs.
+
+1. Stop False Stale Detection
+Current issue: _staleAfter = 25s treats silence as suspicious. That is wrong for driver offers because no ride request for 25 seconds is normal.
+
+Plan:
+
+Remove or disable the “no event in 25s means stale” behavior for driver:{uid}:offers.
+Only mark driver-offers realtime as degraded/stale from concrete signals: CHANNEL_ERROR, TIMED_OUT, CLOSED, connectivity offline/online recovery, auth refresh failure, topic mismatch, or explicit missed-event suspicion.
+Keep optional diagnostics like lastRealtimeHeartbeatAt, but do not trigger polling from ordinary silence.
+Acceptance: app can sit idle for 5-10 minutes with channel subscribed and no fallback activation.
+2. Keep Foreground Realtime Stable
+Goal: if app is foreground and subscribed, polling should not interfere.
+
+Plan:
+
+Keep the recent fix: harmless resume events must not force resubscribe if topic is unchanged and health is connected/connecting.
+Prevent fallback refresh on attach/resume when realtime is healthy unless this is cold start or explicit user refresh.
+Keep fallback available for degraded states only.
+Add internal reason codes for fallback activation: cold_start, manual_refresh, channel_error, timed_out, closed, network_reconnect, notification_tap, auth_refresh, sequence_gap.
+Acceptance: while foreground/subscribed, creating a ride request produces offer.created via realtime and UI shows no polling fallback unless realtime actually fails.
+3. Use FCM As Background / Locked Delivery Bridge
+Goal: background delivery should be push-first, not websocket-first.
+
+Plan:
+
+Ensure offer.created FCM payload includes enough data to display notification immediately: eventId, offerId, rideId, driverId, pickupName, destinationName, createdAt, type=new_ride_request.
+Send Android high-priority FCM only for user-visible urgent ride offers.
+Do not make network calls before displaying the notification in background message handling.
+On notification tap, open app and run snapshot recovery for that rideId / driver offer.
+Foreground FCM should not show a duplicate local notification if realtime/in-app UI already handles the offer.
+Acceptance: locked-screen test receives one notification; opening it reconciles the offer state even if realtime socket was disconnected.
+4. Restrict Snapshot Fallback To Unavoidable Recovery
+Fallback should be an authoritative repair mechanism, not normal delivery.
+
+Plan:
+
+Keep the mobile-only realtime-only flag for testing.
+In normal mode, trigger driver-offer snapshot only on cold start, notification tap, manual refresh, channel error/timeout/closed, network reconnect after offline, auth token refresh, or detected event gap.
+Do not trigger snapshot because “no realtime events happened recently.”
+Add telemetry for every fallback trigger with reason and active channel state.
+Keep fallback bounded and rate-limited to avoid thousands of users creating spikes after reconnect.
+Acceptance: fallback rate is low during healthy realtime testing, and any fallback event has an explicit reason.
+5. Add Event IDs And Dedupe Everywhere
+This is required for correctness when realtime, FCM, and snapshot all race.
+
+Plan:
+
+Backend offer.created realtime payload must include stable eventId, offerId, rideId, driverId, createdAt.
+FCM payload must include the same identifiers.
+Client maintains a small in-memory processed-event cache keyed by eventId, plus offer identity keyed by offerId or rideId + driverId.
+UI list dedupes by offer identity.
+Notification display dedupes by offerId / rideId + driverId, so FCM retries or duplicated tokens do not show duplicate alerts.
+Backend FCM sending should be idempotent per offer, not per worker attempt.
+Acceptance: one ride request cannot produce duplicate offer rows or duplicate visible notifications for the same driver/offer.
+6. Make Delivery Telemetry Per Offer
+Current global banner is useful but not enough.
+
+Plan:
+
+Track per-offer delivery metadata: arrivedBy=realtime|fcm|snapshot, firstSeenAt, lastUpdatedAt, eventId, offerId, rideId.
+If snapshot later confirms an offer first seen by realtime, keep arrivedBy=realtime and add confirmedBy=snapshot.
+If FCM wakes the app and snapshot loads it, use arrivedBy=fcm, confirmedBy=snapshot.
+Show per-offer diagnostics in debug/staging UI only, not production user UI.
+Add worker logs with same IDs so one request can be traced across API, worker, FCM, Supabase, and client.
+Acceptance: for any test ride, we can say exactly which path delivered it first.
+Recommended Implementation Order
+
+Remove quiet-channel stale fallback for driver offers.
+Tighten fallback trigger reasons and logging.
+Add per-offer delivery metadata on mobile.
+Add stable event IDs to realtime and FCM payloads.
+Add client-side dedupe for realtime/FCM/snapshot.
+Harden FCM foreground/background behavior.
+Load test fallback rate and worker fanout behavior.
+This should be implemented before relying on Stage 9 broadly, because Stage 9 will reuse the same realtime/fallback principles for more sensitive ride-state flows.

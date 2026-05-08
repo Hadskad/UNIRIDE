@@ -48,6 +48,7 @@ class DriverOffersPollingService extends ChangeNotifier
   bool _refreshInFlight = false;
   bool _refreshQueued = false;
   bool _queuedResetBackoff = false;
+  bool _queuedRequireVisibleConsumer = true;
   int _emptyResponseStreak = 0;
   double? _lastFetchLat;
   double? _lastFetchLng;
@@ -94,6 +95,17 @@ class DriverOffersPollingService extends ChangeNotifier
     if (_refreshInFlight || _refreshQueued) {
       return;
     }
+  }
+
+  Future<void> refreshSnapshotNow({
+    bool resetBackoff = true,
+    bool showLoading = true,
+  }) async {
+    _triggerImmediateRefresh(
+      resetBackoff: resetBackoff,
+      showLoading: showLoading,
+      requireVisibleConsumer: false,
+    );
   }
 
   @override
@@ -194,8 +206,9 @@ class DriverOffersPollingService extends ChangeNotifier
   void _triggerImmediateRefresh({
     required bool resetBackoff,
     required bool showLoading,
+    bool requireVisibleConsumer = true,
   }) {
-    if (!_shouldPoll) {
+    if (!_canFetchSnapshot(requireVisibleConsumer: requireVisibleConsumer)) {
       _cancelScheduledPoll();
       _clearOffersState();
       return;
@@ -209,13 +222,23 @@ class DriverOffersPollingService extends ChangeNotifier
     if (_refreshInFlight) {
       _refreshQueued = true;
       _queuedResetBackoff = _queuedResetBackoff || resetBackoff;
+      _queuedRequireVisibleConsumer =
+          _queuedRequireVisibleConsumer && requireVisibleConsumer;
       return;
     }
-    unawaited(_fetchOffers(showLoading: showLoading));
+    unawaited(
+      _fetchOffers(
+        showLoading: showLoading,
+        requireVisibleConsumer: requireVisibleConsumer,
+      ),
+    );
   }
 
-  Future<void> _fetchOffers({required bool showLoading}) async {
-    if (!_shouldPoll) {
+  Future<void> _fetchOffers({
+    required bool showLoading,
+    bool requireVisibleConsumer = true,
+  }) async {
+    if (!_canFetchSnapshot(requireVisibleConsumer: requireVisibleConsumer)) {
       _clearOffersState();
       return;
     }
@@ -262,13 +285,20 @@ class DriverOffersPollingService extends ChangeNotifier
 
     if (_refreshQueued) {
       final resetBackoff = _queuedResetBackoff;
+      final requireVisibleConsumer = _queuedRequireVisibleConsumer;
       _refreshQueued = false;
       _queuedResetBackoff = false;
+      _queuedRequireVisibleConsumer = true;
       if (resetBackoff) {
         _emptyResponseStreak = 0;
       }
-      if (_shouldPoll) {
-        unawaited(_fetchOffers(showLoading: false));
+      if (_canFetchSnapshot(requireVisibleConsumer: requireVisibleConsumer)) {
+        unawaited(
+          _fetchOffers(
+            showLoading: false,
+            requireVisibleConsumer: requireVisibleConsumer,
+          ),
+        );
         return;
       }
     }
@@ -320,6 +350,11 @@ class DriverOffersPollingService extends ChangeNotifier
 
   bool get _shouldPoll {
     return _hasVisibleConsumer &&
+        _canFetchSnapshot(requireVisibleConsumer: false);
+  }
+
+  bool _canFetchSnapshot({required bool requireVisibleConsumer}) {
+    return (!requireVisibleConsumer || _hasVisibleConsumer) &&
         _isLifecycleActive() &&
         _controller.driverAvailable &&
         _controller.isOnline &&
