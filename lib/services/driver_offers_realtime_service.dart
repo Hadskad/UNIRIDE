@@ -89,7 +89,9 @@ class DriverOfferDeliveryMetadata {
     required this.lastUpdatedAt,
     this.eventId,
     this.driverId,
+    this.notificationIdentity,
     this.createdAt,
+    this.offerIdentitySource,
     this.confirmedByRealtimeAt,
     this.confirmedBySnapshotAt,
     this.notifiedByFcmAt,
@@ -103,17 +105,22 @@ class DriverOfferDeliveryMetadata {
   final DateTime lastUpdatedAt;
   final String? eventId;
   final String? driverId;
+  final String? notificationIdentity;
   final DateTime? createdAt;
+  final String? offerIdentitySource;
   final DateTime? confirmedByRealtimeAt;
   final DateTime? confirmedBySnapshotAt;
   final DateTime? notifiedByFcmAt;
 
   DriverOfferDeliveryMetadata copyWith({
+    String? offerId,
     DriverOfferDeliverySource? arrivedBy,
     DateTime? lastUpdatedAt,
     Object? eventId = _metadataUnset,
     Object? driverId = _metadataUnset,
+    Object? notificationIdentity = _metadataUnset,
     Object? createdAt = _metadataUnset,
+    Object? offerIdentitySource = _metadataUnset,
     Object? confirmedByRealtimeAt = _metadataUnset,
     Object? confirmedBySnapshotAt = _metadataUnset,
     Object? notifiedByFcmAt = _metadataUnset,
@@ -121,7 +128,7 @@ class DriverOfferDeliveryMetadata {
     return DriverOfferDeliveryMetadata(
       offerKey: offerKey,
       rideId: rideId,
-      offerId: offerId,
+      offerId: offerId ?? this.offerId,
       arrivedBy: arrivedBy ?? this.arrivedBy,
       firstSeenAt: firstSeenAt,
       lastUpdatedAt: lastUpdatedAt ?? this.lastUpdatedAt,
@@ -131,9 +138,15 @@ class DriverOfferDeliveryMetadata {
       driverId: identical(driverId, _metadataUnset)
           ? this.driverId
           : driverId as String?,
+      notificationIdentity: identical(notificationIdentity, _metadataUnset)
+          ? this.notificationIdentity
+          : notificationIdentity as String?,
       createdAt: identical(createdAt, _metadataUnset)
           ? this.createdAt
           : createdAt as DateTime?,
+      offerIdentitySource: identical(offerIdentitySource, _metadataUnset)
+          ? this.offerIdentitySource
+          : offerIdentitySource as String?,
       confirmedByRealtimeAt: identical(confirmedByRealtimeAt, _metadataUnset)
           ? this.confirmedByRealtimeAt
           : confirmedByRealtimeAt as DateTime?,
@@ -154,6 +167,8 @@ class DriverOffersRealtimeService extends ChangeNotifier {
     'UNIRIDE_DRIVER_OFFERS_POLLING_FALLBACK_ENABLED',
     defaultValue: true,
   );
+  static const bool _deliveryTelemetryLogsEnabled =
+      !kReleaseMode || String.fromEnvironment('APP_ENV') == 'staging';
   static const Duration _retryBaseDelay = Duration(seconds: 1);
   static const Duration _retryMaxDelay = Duration(seconds: 30);
   static const Duration _retryJitterMaxDelay = Duration(seconds: 3);
@@ -229,6 +244,27 @@ class DriverOffersRealtimeService extends ChangeNotifier {
       _shadowOffersByRideId.values.toList(growable: false);
   List<DriverOfferDeliveryMetadata> get deliveryMetadata =>
       _deliveryMetadataByOfferKey.values.toList(growable: false);
+  DriverOfferDeliveryMetadata? deliveryMetadataForOffer(RideOffer offer) {
+    final rideId = offer.id.trim();
+    if (rideId.isEmpty) return null;
+    final offerId = _normalizeOfferId(rideId: rideId, offerId: offer.offerId);
+    final key =
+        _findExistingOfferKey(
+          rideId: rideId,
+          offerId: offerId,
+          driverId: offer.driverId,
+          notificationIdentity: offer.notificationIdentity,
+          eventId: offer.eventId,
+        ) ??
+        _offerKey(
+          rideId: rideId,
+          offerId: offerId,
+          driverId: offer.driverId,
+          notificationIdentity: offer.notificationIdentity,
+        );
+    return _deliveryMetadataByOfferKey[key];
+  }
+
   List<RideOffer> get offers {
     if (!_shouldExposeOffers) return const [];
     final merged = <String, RideOffer>{};
@@ -299,8 +335,16 @@ class DriverOffersRealtimeService extends ChangeNotifier {
       driverId: driverId,
       notificationIdentity: notificationIdentity,
     );
+    final existingOfferKey = _findExistingOfferKey(
+      rideId: normalizedRideId,
+      offerId: normalizedOfferId,
+      driverId: driverId,
+      notificationIdentity: notificationIdentity,
+      eventId: normalizedEventId,
+    );
     final alreadySeen =
         _deliveryMetadataByOfferKey.containsKey(offerKey) ||
+        existingOfferKey != null ||
         _shadowOffersByRideId.containsKey(normalizedRideId) ||
         _fallbackPollingService.offers.any(
           (offer) => offer.id == normalizedRideId,
@@ -318,6 +362,7 @@ class DriverOffersRealtimeService extends ChangeNotifier {
       notificationIdentity: notificationIdentity,
       createdAt: createdAt,
       notifiedByFcm: true,
+      offerIdentitySource: 'fcm_foreground',
     );
     return true;
   }
@@ -345,6 +390,7 @@ class DriverOffersRealtimeService extends ChangeNotifier {
       notificationIdentity: notificationIdentity,
       createdAt: createdAt,
       notifiedByFcm: true,
+      offerIdentitySource: 'fcm_notification_tap',
     );
   }
 
@@ -643,6 +689,8 @@ class DriverOffersRealtimeService extends ChangeNotifier {
                   eventId: event.eventId,
                   driverId: event.driverId,
                   createdAt: event.createdAt,
+                  offerIdentitySource:
+                      event.offer?.offerIdentitySource ?? 'realtime',
                 );
                 break;
               case DriverOfferEventType.withdrawn:
@@ -1081,7 +1129,12 @@ class DriverOffersRealtimeService extends ChangeNotifier {
       _recordOfferDelivery(
         source: DriverOfferDeliverySource.snapshot,
         rideId: offer.id,
-        offerId: offer.id,
+        offerId: offer.offerId ?? offer.id,
+        eventId: offer.eventId,
+        driverId: offer.driverId,
+        notificationIdentity: offer.notificationIdentity,
+        createdAt: offer.createdAt,
+        offerIdentitySource: offer.offerIdentitySource,
       );
     }
   }
@@ -1095,6 +1148,7 @@ class DriverOffersRealtimeService extends ChangeNotifier {
     String? notificationIdentity,
     DateTime? createdAt,
     bool notifiedByFcm = false,
+    String? offerIdentitySource,
   }) {
     if (_disposed) return;
     final normalizedRideId = rideId.trim();
@@ -1108,17 +1162,28 @@ class DriverOffersRealtimeService extends ChangeNotifier {
       eventId: eventId,
       offerId: normalizedOfferId,
     );
-    final offerKey = _offerKey(
+    final preferredOfferKey = _offerKey(
       rideId: normalizedRideId,
       offerId: normalizedOfferId,
       driverId: normalizedDriverId,
       notificationIdentity: notificationIdentity,
     );
+    final offerKey =
+        _findExistingOfferKey(
+          rideId: normalizedRideId,
+          offerId: normalizedOfferId,
+          driverId: normalizedDriverId,
+          notificationIdentity: notificationIdentity,
+          eventId: normalizedEventId,
+        ) ??
+        preferredOfferKey;
     if (normalizedEventId != null) {
       _processedDeliveryEventIds.add(normalizedEventId);
     }
 
     final now = DateTime.now();
+    final normalizedNotificationIdentity = _optionalTrim(notificationIdentity);
+    final normalizedIdentitySource = _optionalTrim(offerIdentitySource);
     final existing = _deliveryMetadataByOfferKey[offerKey];
     if (existing == null) {
       _deliveryMetadataByOfferKey[offerKey] = DriverOfferDeliveryMetadata(
@@ -1130,7 +1195,9 @@ class DriverOffersRealtimeService extends ChangeNotifier {
         lastUpdatedAt: now,
         eventId: normalizedEventId,
         driverId: normalizedDriverId,
+        notificationIdentity: normalizedNotificationIdentity,
         createdAt: createdAt,
+        offerIdentitySource: normalizedIdentitySource,
         confirmedByRealtimeAt: source == DriverOfferDeliverySource.realtime
             ? now
             : null,
@@ -1139,14 +1206,26 @@ class DriverOffersRealtimeService extends ChangeNotifier {
             : null,
         notifiedByFcmAt: notifiedByFcm ? now : null,
       );
+      _logOfferDeliveryTelemetry(
+        action: 'created',
+        source: source,
+        metadata: _deliveryMetadataByOfferKey[offerKey]!,
+      );
       return;
     }
 
     _deliveryMetadataByOfferKey[offerKey] = existing.copyWith(
+      offerId: _isSyntheticOfferId(existing.offerId, existing.rideId)
+          ? normalizedOfferId
+          : existing.offerId,
       lastUpdatedAt: now,
-      eventId: normalizedEventId ?? existing.eventId,
+      eventId: _nextEventId(existing.eventId, normalizedEventId),
       driverId: normalizedDriverId ?? existing.driverId,
+      notificationIdentity:
+          normalizedNotificationIdentity ?? existing.notificationIdentity,
       createdAt: createdAt ?? existing.createdAt,
+      offerIdentitySource:
+          normalizedIdentitySource ?? existing.offerIdentitySource,
       confirmedByRealtimeAt: source == DriverOfferDeliverySource.realtime
           ? now
           : existing.confirmedByRealtimeAt,
@@ -1154,6 +1233,31 @@ class DriverOffersRealtimeService extends ChangeNotifier {
           ? now
           : existing.confirmedBySnapshotAt,
       notifiedByFcmAt: notifiedByFcm ? now : existing.notifiedByFcmAt,
+    );
+    _logOfferDeliveryTelemetry(
+      action: 'updated',
+      source: source,
+      metadata: _deliveryMetadataByOfferKey[offerKey]!,
+    );
+  }
+
+  void _logOfferDeliveryTelemetry({
+    required String action,
+    required DriverOfferDeliverySource source,
+    required DriverOfferDeliveryMetadata metadata,
+  }) {
+    if (!_deliveryTelemetryLogsEnabled) return;
+    debugPrint(
+      '[DriverOffersRealtimeService] offer_delivery_$action '
+      'source=${source.label} arrivedBy=${metadata.arrivedBy.label} '
+      'offerKey=${metadata.offerKey} rideId=${metadata.rideId} '
+      'offerId=${metadata.offerId} driverId=${metadata.driverId} '
+      'eventId=${metadata.eventId} '
+      'notificationIdentity=${metadata.notificationIdentity} '
+      'offerIdentitySource=${metadata.offerIdentitySource} '
+      'confirmedByRealtime=${metadata.confirmedByRealtimeAt != null} '
+      'confirmedBySnapshot=${metadata.confirmedBySnapshotAt != null} '
+      'notifiedByFcm=${metadata.notifiedByFcmAt != null}',
     );
   }
 
@@ -1178,10 +1282,73 @@ class DriverOffersRealtimeService extends ChangeNotifier {
       return normalizedNotificationIdentity;
     }
     final normalizedDriverId = _optionalTrim(driverId);
-    if (normalizedDriverId != null) {
-      return '$offerId|$normalizedDriverId';
+    final normalizedOfferId = _optionalTrim(offerId);
+    if (normalizedOfferId != null && normalizedOfferId != rideId) {
+      return normalizedOfferId;
     }
-    return offerId.isNotEmpty ? offerId : rideId;
+    if (normalizedDriverId != null && rideId.isNotEmpty) {
+      return '$normalizedDriverId:$rideId';
+    }
+    return normalizedOfferId ?? rideId;
+  }
+
+  String? _findExistingOfferKey({
+    required String rideId,
+    required String offerId,
+    String? driverId,
+    String? notificationIdentity,
+    String? eventId,
+  }) {
+    final normalizedNotificationIdentity = _optionalTrim(notificationIdentity);
+    final normalizedEventId = _optionalTrim(eventId);
+    final normalizedDriverId = _optionalTrim(driverId);
+    for (final entry in _deliveryMetadataByOfferKey.entries) {
+      final metadata = entry.value;
+      if (normalizedNotificationIdentity != null &&
+          metadata.notificationIdentity == normalizedNotificationIdentity) {
+        return entry.key;
+      }
+      if (normalizedEventId != null && metadata.eventId == normalizedEventId) {
+        return entry.key;
+      }
+      if (!_isSyntheticOfferId(offerId, rideId) &&
+          metadata.offerId == offerId) {
+        return entry.key;
+      }
+      if (metadata.rideId == rideId &&
+          normalizedDriverId != null &&
+          metadata.driverId == normalizedDriverId) {
+        return entry.key;
+      }
+      if (metadata.rideId == rideId &&
+          normalizedDriverId == null &&
+          metadata.driverId == null) {
+        return entry.key;
+      }
+    }
+    return null;
+  }
+
+  bool _isSyntheticOfferId(String offerId, String rideId) {
+    return offerId.trim().isEmpty || offerId == rideId;
+  }
+
+  String? _nextEventId(String? current, String? next) {
+    if (next == null) return current;
+    if (current == null || current.isEmpty) return next;
+    if (_isSyntheticSnapshotEventId(current) &&
+        !_isSyntheticSnapshotEventId(next)) {
+      return next;
+    }
+    if (!_isSyntheticSnapshotEventId(current) &&
+        _isSyntheticSnapshotEventId(next)) {
+      return current;
+    }
+    return next;
+  }
+
+  bool _isSyntheticSnapshotEventId(String eventId) {
+    return eventId.startsWith('snapshot:');
   }
 
   String? _optionalTrim(String? value) {

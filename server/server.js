@@ -141,6 +141,7 @@ async function main() {
         path: req.path,
         statusCode: res.statusCode,
         elapsedMs,
+        trace: res.locals?.trace ?? null,
         flagState: hybridFlags,
       });
     });

@@ -220,6 +220,10 @@ test("ride.requested creates first-step offers, compatibility marks, and remains
       fcmRecorder.rideRequestNotifications[0].eventId,
       realtimeRecorder.driverOffers[0].payload.eventId
     );
+    assert.equal(
+      realtimeRecorder.driverOffers[0].payload.notificationIdentity,
+      realtimeRecorder.driverOffers[0].payload.offerId
+    );
     assert.equal(fcmRecorder.rideRequestNotifications[0].createdAt, nowMs);
     assert.equal(realtimeRecorder.rideStates.length, 1);
     assert.equal(realtimeRecorder.rideStates[0].event, "ride.search_progress");

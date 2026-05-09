@@ -213,6 +213,12 @@ function createRideRequest({
       typeof scheduleValue === "string" ? scheduleValue.trim().length > 0 : scheduleValue != null;
     const scheduledTimeLabel = asScheduledTimeLabel(scheduleValue);
     const studentId = req.user?.uid ?? null;
+    res.locals = res.locals ?? {};
+    res.locals.trace = {
+      rideId: id,
+      studentId,
+      operation: "create_ride_request",
+    };
 
     if (pickupLat == null || pickupLng == null || pickupName == null || destinationName == null) {
       return res.status(400).json({
@@ -361,7 +367,12 @@ function createRideRequest({
       return res.status(500).json({ error: "Failed to create ride." });
     }
 
-    logger?.info?.({ event: "ride_created", rideId: id, studentId });
+    logger?.info?.({
+      event: "ride_created",
+      rideId: id,
+      studentId,
+      workflow: shouldUseHybridWorkflow(flags) ? "hybrid" : "legacy",
+    });
 
     let created = null;
     try {

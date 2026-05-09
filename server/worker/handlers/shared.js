@@ -48,6 +48,8 @@ function buildOfferCreatedPayload(offer) {
     offerId: offer.id,
     rideId: offer.rideId,
     driverId: offer.driverId,
+    notificationIdentity: offer.id,
+    offerIdentitySource: "worker",
     status: offer.status,
     pickupName: offer.pickupName,
     pickupLat: offer.pickupLat,

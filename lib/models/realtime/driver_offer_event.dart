@@ -56,6 +56,14 @@ class DriverOfferEvent {
             destLng: _asDouble(payload['destLng']),
             destinationName: (payload['destinationName'] ?? '').toString(),
             scheduledTimeLabel: _asTrimmedString(payload['scheduledTimeLabel']),
+            offerId: offerId,
+            driverId: driverId.isEmpty ? null : driverId,
+            eventId: eventId,
+            notificationIdentity: _asTrimmedString(
+              payload['notificationIdentity'],
+            ),
+            createdAt: createdAt,
+            offerIdentitySource: 'realtime',
           ),
         );
       case 'offer.withdrawn':

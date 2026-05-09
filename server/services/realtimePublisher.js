@@ -47,6 +47,17 @@ async function createRealtimePublisher({
     },
   });
 
+  function traceFieldsFromPayload(payload) {
+    if (!payload || typeof payload !== "object") return {};
+    return {
+      eventId: payload.eventId ?? null,
+      offerId: payload.offerId ?? null,
+      rideId: payload.rideId ?? null,
+      driverId: payload.driverId ?? null,
+      notificationIdentity: payload.notificationIdentity ?? null,
+    };
+  }
+
   async function publish({ topic, event, payload }) {
     const channel = supabase.channel(topic, {
       config: {
@@ -65,6 +76,7 @@ async function createRealtimePublisher({
         event: "realtime_broadcast_sent",
         topic,
         realtimeEvent: event,
+        ...traceFieldsFromPayload(payload),
         response,
       });
 
@@ -74,6 +86,7 @@ async function createRealtimePublisher({
         event: "realtime_broadcast_failed",
         topic,
         realtimeEvent: event,
+        ...traceFieldsFromPayload(payload),
         err: String(error),
       });
       return { ok: false, error: String(error) };

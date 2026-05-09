@@ -249,6 +249,7 @@ function getAvailableRides({ rides }) {
   return async (req, res) => {
     const lat = asNumber(req.query.lat);
     const lng = asNumber(req.query.lng);
+    const driverId = (req.user?.uid ?? "").toString().trim();
 
     if (lat == null || lng == null) {
       return res
@@ -275,16 +276,28 @@ function getAvailableRides({ rides }) {
       stepIntervalMs,
     });
 
-    const offers = nearby.map((ride) => ({
-      id: ride.id,
-      pickupName: ride.pickupName,
-      pickupLat: ride.pickupLat,
-      pickupLng: ride.pickupLng,
-      destLat: ride.destLat,
-      destLng: ride.destLng,
-      destinationName: ride.destinationName,
-      scheduledTimeLabel: ride.scheduledTimeLabel ?? null,
-    }));
+    const offers = nearby.map((ride) => {
+      const rideId = ride.id;
+      const notificationIdentity =
+        driverId && rideId ? `${driverId}:${rideId}` : rideId;
+      return {
+        id: rideId,
+        pickupName: ride.pickupName,
+        pickupLat: ride.pickupLat,
+        pickupLng: ride.pickupLng,
+        destLat: ride.destLat,
+        destLng: ride.destLng,
+        destinationName: ride.destinationName,
+        scheduledTimeLabel: ride.scheduledTimeLabel ?? null,
+        driverId: driverId || null,
+        eventId: notificationIdentity
+          ? `snapshot:${notificationIdentity}`
+          : null,
+        notificationIdentity: notificationIdentity || null,
+        offerIdentitySource: "legacy_snapshot",
+        createdAt: ride.createdAt ?? null,
+      };
+    });
 
     return res.status(200).json(offers);
   };
