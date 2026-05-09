@@ -19,6 +19,7 @@ const DEFAULT_WORKER_RECONCILE_INTERVAL_MS = 60_000;
 const DEFAULT_WORKER_MAX_EVENT_CONCURRENCY = 1;
 const DEFAULT_WORKER_FCM_CONCURRENCY = 5;
 const DEFAULT_WORKER_BROADCAST_CONCURRENCY = 5;
+const DEFAULT_WORKER_RUNTIME_STATUS_PERSIST_INTERVAL_MS = 60_000;
 
 function createFlaggedFcmService(baseService, enabled) {
   if (enabled) return baseService;
@@ -122,6 +123,12 @@ function buildWorkerConfig(env = process.env) {
       1,
       "WORKER_BROADCAST_CONCURRENCY"
     ),
+    runtimeStatusPersistIntervalMs: readPositiveInteger(
+      env.WORKER_RUNTIME_STATUS_PERSIST_INTERVAL_MS,
+      DEFAULT_WORKER_RUNTIME_STATUS_PERSIST_INTERVAL_MS,
+      1_000,
+      "WORKER_RUNTIME_STATUS_PERSIST_INTERVAL_MS"
+    ),
   };
 }
 
@@ -165,6 +172,7 @@ async function runDisabledShell({ config, mode, stores }) {
     releaseEnv: config.releaseEnv,
     processingEnabled: false,
     logger,
+    statusPersistIntervalMs: config.runtimeStatusPersistIntervalMs,
   });
 
   logger.info({
@@ -252,6 +260,7 @@ async function main() {
     maxEventConcurrency: config.maxEventConcurrency,
     fcmConcurrency: config.fcmConcurrency,
     broadcastConcurrency: config.broadcastConcurrency,
+    runtimeStatusPersistIntervalMs: config.runtimeStatusPersistIntervalMs,
     workerFcmEnabled: hybridFlags.workerFcmEnabled,
     workerRideRequestsEnabled: hybridFlags.workerRideRequestsEnabled,
     workerRideStateEffectsEnabled: hybridFlags.workerRideStateEffectsEnabled,
@@ -269,6 +278,7 @@ async function main() {
     releaseEnv: config.releaseEnv,
     processingEnabled: true,
     logger,
+    statusPersistIntervalMs: config.runtimeStatusPersistIntervalMs,
   });
   await safeRuntimeReporterCall(
     {

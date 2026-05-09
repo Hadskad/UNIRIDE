@@ -56,3 +56,84 @@ test("worker runtime reporter persists lifecycle and processing details to the r
     ctx.cleanup();
   }
 });
+
+test("worker runtime reporter rate-limits normal status updates", async () => {
+  const writes = [];
+  let currentNow = 1_000;
+  const reporter = createWorkerRuntimeReporter({
+    stores: {
+      runtime: {
+        async upsertWorkerStatus(status) {
+          writes.push({ ...status });
+        },
+      },
+    },
+    workerId: "worker_runtime_rate_limited",
+    releaseEnv: "staging",
+    processingEnabled: true,
+    statusPersistIntervalMs: 60_000,
+    now: () => currentNow,
+  });
+
+  await reporter.markStarting();
+  assert.equal(writes.length, 1);
+  assert.equal(writes[0].status, "starting");
+
+  currentNow = 1_100;
+  await reporter.markRunning();
+  currentNow = 1_200;
+  await reporter.markBatchClaimed({ count: 3 });
+  currentNow = 1_300;
+  await reporter.markReconciled({ dueCount: 2, enqueuedCount: 1 });
+  assert.equal(writes.length, 1);
+
+  currentNow = 61_000;
+  await reporter.markHeartbeat();
+  assert.equal(writes.length, 2);
+  assert.equal(writes[1].status, "running");
+  assert.equal(writes[1].lastClaimAt, 1_200);
+  assert.equal(writes[1].lastClaimedCount, 3);
+  assert.equal(writes[1].lastReconcileAt, 1_300);
+
+  currentNow = 61_100;
+  await reporter.markProcessed({ id: "evt_deferred", eventType: "ride.requested" });
+  assert.equal(writes.length, 2);
+
+  currentNow = 61_200;
+  await reporter.markStopRequested();
+  assert.equal(writes.length, 3);
+  assert.equal(writes[2].status, "stopping");
+  assert.equal(writes[2].lastProcessedEventId, "evt_deferred");
+  assert.equal(writes[2].lastProcessedEventType, "ride.requested");
+});
+
+test("worker runtime reporter persists errors immediately", async () => {
+  const writes = [];
+  let currentNow = 1_000;
+  const reporter = createWorkerRuntimeReporter({
+    stores: {
+      runtime: {
+        async upsertWorkerStatus(status) {
+          writes.push({ ...status });
+        },
+      },
+    },
+    workerId: "worker_runtime_error_immediate",
+    releaseEnv: "staging",
+    processingEnabled: true,
+    statusPersistIntervalMs: 60_000,
+    now: () => currentNow,
+  });
+
+  await reporter.markStarting();
+  currentNow = 1_100;
+  await reporter.markProcessed({ id: "evt_deferred", eventType: "ride.requested" });
+  assert.equal(writes.length, 1);
+
+  currentNow = 1_200;
+  await reporter.markError(new Error("runtime failure"));
+  assert.equal(writes.length, 2);
+  assert.equal(writes[1].lastProcessedEventId, "evt_deferred");
+  assert.equal(writes[1].lastErrorAt, 1_200);
+  assert.match(writes[1].lastError ?? "", /runtime failure/);
+});

@@ -1,6 +1,25 @@
 const DEFAULT_WORKER_HEARTBEAT_STALE_MS = 120_000;
 const { formatError, toErrorLogFields } = require("./errorUtils");
 
+function buildProcessHealthSnapshot({
+  mode,
+  releaseEnv = process.env.RELEASE_ENV,
+  now = () => Date.now(),
+  uptimeSeconds = () => process.uptime(),
+} = {}) {
+  return {
+    ok: true,
+    status: "ok",
+    storage: mode,
+    releaseEnv: (releaseEnv ?? "unknown").toString().trim() || "unknown",
+    now: now(),
+    uptimeSeconds: Math.trunc(Number(uptimeSeconds()) || 0),
+    checks: {
+      process: "ok",
+    },
+  };
+}
+
 function summarizeWorkers(statuses, nowMs, staleAfterMs) {
   const safeStatuses = Array.isArray(statuses) ? statuses : [];
   const safeNow = Number.isFinite(nowMs) ? nowMs : Date.now();
@@ -75,6 +94,12 @@ async function buildHealthSnapshot({
   };
 }
 
+function createProcessHealthHandler(options = {}) {
+  return async (req, res) => {
+    return res.status(200).json(buildProcessHealthSnapshot(options));
+  };
+}
+
 function createHealthHandler(options) {
   return async (req, res) => {
     try {
@@ -97,7 +122,9 @@ function createHealthHandler(options) {
 
 module.exports = {
   DEFAULT_WORKER_HEARTBEAT_STALE_MS,
+  buildProcessHealthSnapshot,
   buildHealthSnapshot,
   createHealthHandler,
+  createProcessHealthHandler,
   summarizeWorkers,
 };

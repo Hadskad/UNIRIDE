@@ -1,5 +1,7 @@
 const { formatError } = require("../worker/loop");
 
+const DEFAULT_STATUS_PERSIST_INTERVAL_MS = 60_000;
+
 function createNoopRuntimeReporter() {
   return {
     async markStarting() {},
@@ -22,10 +24,19 @@ function createWorkerRuntimeReporter({
   processingEnabled,
   logger,
   now = () => Date.now(),
+  statusPersistIntervalMs = DEFAULT_STATUS_PERSIST_INTERVAL_MS,
 } = {}) {
   if (!stores?.runtime?.upsertWorkerStatus || !workerId) {
     return createNoopRuntimeReporter();
   }
+
+  const persistIntervalMs = Math.max(
+    0,
+    Number.isFinite(Number(statusPersistIntervalMs))
+      ? Math.trunc(Number(statusPersistIntervalMs))
+      : DEFAULT_STATUS_PERSIST_INTERVAL_MS
+  );
+  let lastPersistedAt = null;
 
   const state = {
     workerId,
@@ -49,7 +60,7 @@ function createWorkerRuntimeReporter({
     updatedAt: null,
   };
 
-  async function persist(patch) {
+  async function persist(patch, { force = false } = {}) {
     const currentNow = now();
     Object.assign(state, patch, {
       updatedAt: currentNow,
@@ -58,15 +69,33 @@ function createWorkerRuntimeReporter({
       state.startedAt = currentNow;
     }
 
+    const shouldPersist =
+      force ||
+      persistIntervalMs <= 0 ||
+      lastPersistedAt == null ||
+      currentNow - lastPersistedAt >= persistIntervalMs;
+
+    if (!shouldPersist) {
+      logger?.debug?.({
+        event: "worker_runtime_status_persist_deferred",
+        workerId,
+        status: state.status,
+        nextAllowedAt: lastPersistedAt + persistIntervalMs,
+      });
+      return false;
+    }
+
     await stores.runtime.upsertWorkerStatus(state);
+    lastPersistedAt = currentNow;
+    return true;
   }
 
-  async function markWithHeartbeat(patch) {
+  async function markWithHeartbeat(patch, options) {
     const heartbeatAt = now();
     await persist({
       ...patch,
       lastHeartbeatAt: heartbeatAt,
-    });
+    }, options);
   }
 
   return {
@@ -74,7 +103,7 @@ function createWorkerRuntimeReporter({
       await persist({
         status: processingEnabled === true ? "starting" : "disabled",
         startedAt: state.startedAt ?? now(),
-      });
+      }, { force: true });
     },
     async markRunning() {
       await markWithHeartbeat({
@@ -84,7 +113,7 @@ function createWorkerRuntimeReporter({
     async markDisabled() {
       await markWithHeartbeat({
         status: "disabled",
-      });
+      }, { force: true });
     },
     async markHeartbeat() {
       await markWithHeartbeat({});
@@ -117,23 +146,24 @@ function createWorkerRuntimeReporter({
         status: processingEnabled === true ? "running" : "disabled",
         lastErrorAt: now(),
         lastError: formatError(error),
-      });
+      }, { force: true });
     },
     async markStopRequested() {
       await persist({
         status: "stopping",
         stopRequestedAt: now(),
-      });
+      }, { force: true });
     },
     async markStopped() {
       await persist({
         status: "stopped",
         stoppedAt: now(),
-      });
+      }, { force: true });
     },
   };
 }
 
 module.exports = {
   createWorkerRuntimeReporter,
+  DEFAULT_STATUS_PERSIST_INTERVAL_MS,
 };

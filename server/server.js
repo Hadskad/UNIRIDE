@@ -17,7 +17,10 @@ const {
   requireStudent,
   requireRider,
 } = require("./authz");
-const { createHealthHandler } = require("./healthService");
+const {
+  createHealthHandler,
+  createProcessHealthHandler,
+} = require("./healthService");
 const { toErrorLogFields } = require("./errorUtils");
 const logger = require("./logger");
 const notificationService = require("./notificationService");
@@ -30,6 +33,7 @@ const ONE_MINUTE_MS = 60 * 1000;
 function isPublicRoutePath(path) {
   return (
     path === "/health" ||
+    path === "/health/deep" ||
     path === "/billing/flutterwave-webhook" ||
     path === "/billing/flutterwave-return" ||
     // Admin remains on the legacy passcode/session path until the later
@@ -150,6 +154,13 @@ async function main() {
 
   app.get(
     "/health",
+    publicReadLimiter,
+    createProcessHealthHandler({
+      mode,
+    })
+  );
+  app.get(
+    "/health/deep",
     publicReadLimiter,
     createHealthHandler({
       stores,

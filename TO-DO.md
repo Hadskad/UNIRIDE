@@ -83,84 +83,43 @@ where id = 'park';
 flutter run --flavor staging --dart-define=APP_ENV=staging --dart-define=UNIRIDE_API_BASE_URL=https://uniride-api-staging.onrender.com --dart-define=UNIRIDE_SUPABASE_URL=https://yzpqfwrjnhojxowqpyko.supabase.co --dart-define=UNIRIDE_SUPABASE_PUBLISHABLE_KEY=sb_publishable_SVQ8ZdV0yCH2TTZIOZtBtg_vIWl3jbL
 
 
-Reliability Target
-The scalable model should be: foreground uses Supabase Realtime first; background/locked uses FCM first; snapshot fallback is recovery only. Do not try to guarantee an always-on Supabase socket in background/locked states. Supabase Realtime sends to connected clients, while Android background execution and foreground-service restrictions make persistent background websocket delivery unreliable at scale. FCM high priority is the correct user-visible wake-up path for urgent ride offers.
+Highest-Leverage Fixes
 
-Sources: Supabase Realtime/Broadcast docs, Firebase Android message priority docs, Android background execution limits, Flutter lifecycle docs.
+Make /health cheap.
 
-1. Stop False Stale Detection
-Current issue: _staleAfter = 25s treats silence as suspicious. That is wrong for driver offers because no ride request for 25 seconds is normal.
+Render health checks should not hit Supabase deeply every time.
+Change /health to return process-level health only.
+Add /health/deep or /ops/health for DB/outbox/worker diagnostics.
+Throttle worker runtime status writes.
 
-Plan:
+Right now the runtime reporter can write on idle, batch claimed, reconciled, processed, and errors.
+Keep immediate writes for startup/error/stop.
+Rate-limit normal heartbeat/status updates to maybe every 30-60s.
+This directly reduces upsert_worker_runtime_status volume.
+Throttle driver.availability.refreshed events.
 
-Remove or disable the “no event in 25s means stale” behavior for driver:{uid}:offers.
-Only mark driver-offers realtime as degraded/stale from concrete signals: CHANNEL_ERROR, TIMED_OUT, CLOSED, connectivity offline/online recovery, auth refresh failure, topic mismatch, or explicit missed-event suspicion.
-Keep optional diagnostics like lastRealtimeHeartbeatAt, but do not trigger polling from ordinary silence.
-Acceptance: app can sit idle for 5-10 minutes with channel subscribed and no fallback activation.
-2. Keep Foreground Realtime Stable
-Goal: if app is foreground and subscribed, polling should not interfere.
+Do not enqueue this worker event on every accepted location post.
+Enqueue only when one of these happens: driver just came online, significant movement bucket changed, previous availability refresh is older than a threshold, or there are waiting rides needing catch-up.
+Use a dedupe key bucket like driver.availability.refreshed:<driverId>:<minuteBucket> instead of <receivedAt>.
+Disable legacy side effects once worker realtime is trusted.
 
-Plan:
+HYBRID_LEGACY_SIDE_EFFECTS_ENABLED=true is still in staging config.
+Keeping legacy side effects on can duplicate matching/notification paths and inflate DB calls.
+After Stage 8 validation, set it to false for staging, then production when ready.
+Keep polling fallback recovery-only.
 
-Keep the recent fix: harmless resume events must not force resubscribe if topic is unchanged and health is connected/connecting.
-Prevent fallback refresh on attach/resume when realtime is healthy unless this is cold start or explicit user refresh.
-Keep fallback available for degraded states only.
-Add internal reason codes for fallback activation: cold_start, manual_refresh, channel_error, timed_out, closed, network_reconnect, notification_tap, auth_refresh, sequence_gap.
-Acceptance: while foreground/subscribed, creating a ride request produces offer.created via realtime and UI shows no polling fallback unless realtime actually fails.
-3. Use FCM As Background / Locked Delivery Bridge
-Goal: background delivery should be push-first, not websocket-first.
+Driver offer polling should not run continuously while realtime is healthy.
+Student ride polling should back off and stop at terminal states.
+Active ride polling every 10s is okay early, but Stage 9 should reduce it via realtime + recovery snapshots.
+Consider event-driven worker wakeup.
 
-Plan:
+Best long-term fix: avoid pure polling of the outbox.
+Use Postgres LISTEN/NOTIFY or another wakeup mechanism so the worker sleeps without repeatedly calling claim_outbox_batch.
+Keep periodic polling as backup, e.g. every 30-60s.
+Recommended Execution
 
-Ensure offer.created FCM payload includes enough data to display notification immediately: eventId, offerId, rideId, driverId, pickupName, destinationName, createdAt, type=new_ride_request.
-Send Android high-priority FCM only for user-visible urgent ride offers.
-Do not make network calls before displaying the notification in background message handling.
-On notification tap, open app and run snapshot recovery for that rideId / driver offer.
-Foreground FCM should not show a duplicate local notification if realtime/in-app UI already handles the offer.
-Acceptance: locked-screen test receives one notification; opening it reconciles the offer state even if realtime socket was disconnected.
-4. Restrict Snapshot Fallback To Unavoidable Recovery
-Fallback should be an authoritative repair mechanism, not normal delivery.
-
-Plan:
-
-Keep the mobile-only realtime-only flag for testing.
-In normal mode, trigger driver-offer snapshot only on cold start, notification tap, manual refresh, channel error/timeout/closed, network reconnect after offline, auth token refresh, or detected event gap.
-Do not trigger snapshot because “no realtime events happened recently.”
-Add telemetry for every fallback trigger with reason and active channel state.
-Keep fallback bounded and rate-limited to avoid thousands of users creating spikes after reconnect.
-Acceptance: fallback rate is low during healthy realtime testing, and any fallback event has an explicit reason.
-5. Add Event IDs And Dedupe Everywhere
-This is required for correctness when realtime, FCM, and snapshot all race.
-
-Plan:
-
-Backend offer.created realtime payload must include stable eventId, offerId, rideId, driverId, createdAt.
-FCM payload must include the same identifiers.
-Client maintains a small in-memory processed-event cache keyed by eventId, plus offer identity keyed by offerId or rideId + driverId.
-UI list dedupes by offer identity.
-Notification display dedupes by offerId / rideId + driverId, so FCM retries or duplicated tokens do not show duplicate alerts.
-Backend FCM sending should be idempotent per offer, not per worker attempt.
-Acceptance: one ride request cannot produce duplicate offer rows or duplicate visible notifications for the same driver/offer.
-6. Make Delivery Telemetry Per Offer
-Current global banner is useful but not enough.
-
-Plan:
-
-Track per-offer delivery metadata: arrivedBy=realtime|fcm|snapshot, firstSeenAt, lastUpdatedAt, eventId, offerId, rideId.
-If snapshot later confirms an offer first seen by realtime, keep arrivedBy=realtime and add confirmedBy=snapshot.
-If FCM wakes the app and snapshot loads it, use arrivedBy=fcm, confirmedBy=snapshot.
-Show per-offer diagnostics in debug/staging UI only, not production user UI.
-Add worker logs with same IDs so one request can be traced across API, worker, FCM, Supabase, and client.
-Acceptance: for any test ride, we can say exactly which path delivered it first.
-Recommended Implementation Order
-
-Remove quiet-channel stale fallback for driver offers.
-Tighten fallback trigger reasons and logging.
-Add per-offer delivery metadata on mobile.
-Add stable event IDs to realtime and FCM payloads.
-Add client-side dedupe for realtime/FCM/snapshot.
-Harden FCM foreground/background behavior.
-Load test fallback rate and worker fanout behavior.
-This should be implemented before relying on Stage 9 broadly, because Stage 9 will reuse the same realtime/fallback principles for more sensitive ride-state flows.
-
-    
+First implement cheap /health and runtime reporter throttling. Low risk, immediate DB call reduction.
+Then throttle driver.availability.refreshed; this is the biggest domain-specific multiplier.
+Then disable legacy side effects in staging and retest Stage 8.
+After that, reset pg_stat_statements and compare calls/minute before moving broader production traffic.
+I would start with items 1 and 2 because they are safest and unlikely to change product behavior.

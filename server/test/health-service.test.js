@@ -2,8 +2,10 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 
 const {
+  buildProcessHealthSnapshot,
   buildHealthSnapshot,
   createHealthHandler,
+  createProcessHealthHandler,
   summarizeWorkers,
 } = require("../healthService");
 const { invokeHandler } = require("../test-support/helpers");
@@ -65,6 +67,41 @@ test("buildHealthSnapshot reports db readiness, outbox metrics, flags, and stale
   assert.equal(snapshot.outbox.pendingCount, 2);
   assert.equal(snapshot.workers.activeCount, 1);
   assert.equal(snapshot.workers.staleCount, 1);
+});
+
+test("process health snapshot is cheap and does not require runtime stores", async () => {
+  const snapshot = buildProcessHealthSnapshot({
+    mode: "supabase",
+    releaseEnv: "staging",
+    now: () => 12_345,
+    uptimeSeconds: () => 67.8,
+  });
+
+  assert.equal(snapshot.ok, true);
+  assert.equal(snapshot.status, "ok");
+  assert.equal(snapshot.storage, "supabase");
+  assert.equal(snapshot.releaseEnv, "staging");
+  assert.equal(snapshot.now, 12_345);
+  assert.equal(snapshot.uptimeSeconds, 67);
+  assert.equal(snapshot.checks.process, "ok");
+});
+
+test("createProcessHealthHandler returns 200 without database checks", async () => {
+  const handler = createProcessHealthHandler({
+    mode: "supabase",
+    releaseEnv: "staging",
+    now: () => 12_345,
+    uptimeSeconds: () => 67.8,
+  });
+
+  const response = await invokeHandler(handler);
+
+  assert.equal(response.statusCode, 200);
+  assert.equal(response.body?.ok, true);
+  assert.equal(response.body?.checks?.process, "ok");
+  assert.equal(response.body?.checks?.database, undefined);
+  assert.equal(response.body?.outbox, undefined);
+  assert.equal(response.body?.workers, undefined);
 });
 
 test("createHealthHandler returns 503 when health snapshot creation fails", async () => {
