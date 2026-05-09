@@ -504,6 +504,7 @@ class DriverOffersRealtimeService extends ChangeNotifier {
       return false;
     }
     if (!_shouldExposeOffers) return false;
+    if (_isRealtimeSubscribed) return false;
     unawaited(recoverNow(reason: RecoveryReason.authRefresh));
     return true;
   }

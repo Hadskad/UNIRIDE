@@ -6,10 +6,11 @@ import 'package:provider/provider.dart';
 import '../app/uniride_theme.dart';
 import '../features/paywall/paywall_placeholder_screen.dart';
 import '../models/ride_request.dart';
+import '../models/realtime/recovery_reason.dart';
 import '../services/ride_entitlement_service.dart';
 import '../services/ride_service.dart';
-import '../services/student_ride_polling_policy.dart';
 import '../services/ride_session_service.dart';
+import '../services/ride_realtime_service.dart';
 import '../services/sync_service.dart';
 import '../state/app_controller.dart';
 import 'ride_matched_screen.dart';
@@ -23,9 +24,7 @@ class WaitingForDriverScreen extends StatefulWidget {
   State<WaitingForDriverScreen> createState() => _WaitingForDriverScreenState();
 }
 
-class _WaitingForDriverScreenState extends State<WaitingForDriverScreen>
-    with WidgetsBindingObserver {
-  Timer? _pollTimer;
+class _WaitingForDriverScreenState extends State<WaitingForDriverScreen> {
   bool _pushedMatched = false;
   bool _handledCompletion = false;
   bool _clearedCancelledSession = false;
@@ -37,31 +36,14 @@ class _WaitingForDriverScreenState extends State<WaitingForDriverScreen>
   @override
   void initState() {
     super.initState();
-    WidgetsBinding.instance.addObserver(this);
     final sync = context.read<SyncService>();
     unawaited(sync.load(widget.requestId));
     unawaited(sync.syncPending());
 
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      _restartPolling(immediate: true);
+      if (!mounted) return;
+      unawaited(_ensureWaitingSessionAndRecover());
     });
-  }
-
-  @override
-  void dispose() {
-    WidgetsBinding.instance.removeObserver(this);
-    _cancelScheduledPoll();
-    super.dispose();
-  }
-
-  @override
-  void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (_isLifecycleActive(state)) {
-      _restartPolling(immediate: true);
-      return;
-    }
-
-    _cancelScheduledPoll();
   }
 
   @override
@@ -69,11 +51,6 @@ class _WaitingForDriverScreenState extends State<WaitingForDriverScreen>
     final sync = context.watch<SyncService>();
     final request = sync.cached(widget.requestId);
     final isOnline = context.select((AppController c) => c.isOnline);
-
-    if (request != null &&
-        StudentRidePollingPolicy.isTerminalStatus(request.status)) {
-      _cancelScheduledPoll();
-    }
 
     if (request == null) {
       _scheduleMissingRequestRecovery();
@@ -199,6 +176,30 @@ class _WaitingForDriverScreenState extends State<WaitingForDriverScreen>
                     status: request.status,
                     message: presentation.statusLine,
                   ),
+                  const SizedBox(height: 10),
+                  Align(
+                    alignment: Alignment.centerLeft,
+                    child: TextButton.icon(
+                      onPressed: _refreshInFlight
+                          ? null
+                          : () => unawaited(_refreshNow()),
+                      icon: _refreshInFlight
+                          ? const SizedBox(
+                              width: 16,
+                              height: 16,
+                              child: CircularProgressIndicator(
+                                strokeWidth: 2,
+                                color: Colors.white,
+                              ),
+                            )
+                          : const Icon(Icons.refresh),
+                      label: Text(
+                        _refreshInFlight
+                            ? 'Refreshing latest state'
+                            : 'Refresh latest state',
+                      ),
+                    ),
+                  ),
                   if (showSyncMessage) ...[
                     const SizedBox(height: 12),
                     _InfoBanner(message: sync.lastSyncMessage!),
@@ -250,78 +251,32 @@ class _WaitingForDriverScreenState extends State<WaitingForDriverScreen>
     );
   }
 
-  Future<void> _refreshNow() async {
+  Future<void> _ensureWaitingSessionAndRecover() async {
+    final sessions = context.read<RideSessionService>();
+    final current = sessions.current;
+    if (current == null || current.rideId != widget.requestId) {
+      await sessions.saveStudentWaiting(widget.requestId);
+    }
+    if (!mounted) return;
+    await _refreshNow(reason: RecoveryReason.coldStart);
+  }
+
+  Future<void> _refreshNow({
+    RecoveryReason reason = RecoveryReason.manualRefresh,
+  }) async {
     if (_refreshInFlight) return;
     _refreshInFlight = true;
-    final sync = context.read<SyncService>();
     try {
-      await sync.syncPending();
-      final request =
-          sync.cached(widget.requestId) ?? await sync.load(widget.requestId);
-      if (request == null || !request.synced) return;
-      await sync.pollStatus(widget.requestId);
+      await context.read<RideRealtimeService>().recoverNow(
+        reason: reason,
+        rideIdOverride: widget.requestId,
+      );
       if (!mounted) return;
       setState(() => _lastCheckedAt = DateTime.now());
     } finally {
       _refreshInFlight = false;
-      if (mounted) {
-        _scheduleNextPoll();
-      }
+      if (mounted) setState(() {});
     }
-  }
-
-  Future<void> _runScheduledPoll() async {
-    _pollTimer = null;
-    if (!mounted || !_isLifecycleActive()) return;
-    final sync = context.read<SyncService>();
-    if (sync.wasRideRefreshedRecently(widget.requestId)) {
-      _scheduleNextPoll();
-      return;
-    }
-    await _refreshNow();
-  }
-
-  void _restartPolling({required bool immediate}) {
-    _cancelScheduledPoll();
-    if (!_isLifecycleActive()) return;
-    if (immediate) {
-      unawaited(_refreshNow());
-      return;
-    }
-    _scheduleNextPoll();
-  }
-
-  void _scheduleNextPoll() {
-    _cancelScheduledPoll();
-    if (!mounted || !_isLifecycleActive()) return;
-
-    final sync = context.read<SyncService>();
-    final request = sync.cached(widget.requestId);
-    if (request != null &&
-        StudentRidePollingPolicy.isTerminalStatus(request.status)) {
-      return;
-    }
-
-    final delay = StudentRidePollingPolicy.nextDelay(
-      request: request,
-      now: DateTime.now(),
-      unchangedSince: request == null
-          ? null
-          : sync.rideStatusObservedSince(widget.requestId, request),
-    );
-    _pollTimer = Timer(delay, () {
-      unawaited(_runScheduledPoll());
-    });
-  }
-
-  void _cancelScheduledPoll() {
-    _pollTimer?.cancel();
-    _pollTimer = null;
-  }
-
-  bool _isLifecycleActive([AppLifecycleState? state]) {
-    final current = state ?? WidgetsBinding.instance.lifecycleState;
-    return current == null || current == AppLifecycleState.resumed;
   }
 
   void _scheduleMissingRequestRecovery() {
@@ -476,8 +431,8 @@ class _WaitingForDriverScreenState extends State<WaitingForDriverScreen>
             maxStep != null;
 
         final subtitle = hasSearchSummary
-            ? 'Your request is live. We are notifying available drivers near $pickupName and checking regularly for updates.'
-            : 'Your request is live on the server. We are checking regularly for updates.';
+            ? 'Your request is live. We are notifying available drivers near $pickupName and listening for updates.'
+            : 'Your request is live on the server. We are listening for updates.';
         final statusLine = notifiedCount != null && notifiedCount > 0
             ? '$notifiedCount driver${notifiedCount == 1 ? '' : 's'} notified so far.'
             : 'Looking for an available driver.';
@@ -922,7 +877,7 @@ class _SearchActivityCard extends StatelessWidget {
           ),
           const SizedBox(height: 12),
           Text(
-            'This screen checks often when your ride is new and slows down if nothing changes.',
+            'Realtime updates this screen automatically. Use refresh if you want an immediate server snapshot.',
             style: Theme.of(context).textTheme.bodySmall?.copyWith(
               color: Colors.white.withValues(alpha: 0.76),
               fontWeight: FontWeight.w700,

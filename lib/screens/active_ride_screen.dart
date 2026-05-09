@@ -9,10 +9,13 @@ import 'package:url_launcher/url_launcher.dart';
 
 import '../app/uniride_theme.dart';
 import '../map/map_controller.dart';
+import '../models/realtime/recovery_reason.dart';
 import '../models/ride_offer.dart';
+import '../models/ride_request.dart';
+import '../models/ride_session.dart';
 import '../services/driver_location_service.dart';
-import '../services/ride_service.dart';
 import '../services/ride_action_service.dart';
+import '../services/ride_realtime_service.dart';
 import '../services/ride_session_service.dart';
 import '../state/app_controller.dart';
 import '../ui/formatters.dart';
@@ -54,7 +57,6 @@ class ActiveRideScreen extends StatefulWidget {
 class _ActiveRideScreenState extends State<ActiveRideScreen> {
   static const _statusCompleted = 'completed';
   static const _statusWaiting = 'waiting';
-  static const _statusCancelled = 'cancelled';
 
   late final OfflineMapController _mapController = OfflineMapController(
     assetMbtilesPath: 'assets/mbtiles/unimaid-2.mbtiles',
@@ -66,7 +68,8 @@ class _ActiveRideScreenState extends State<ActiveRideScreen> {
   bool _calling = false;
   bool _refreshingDetails = false;
   bool _allowExit = false;
-  Timer? _statusTimer;
+  bool _sessionBootstrapped = false;
+  bool _handledSessionExit = false;
 
   String? _studentName;
   String? _studentPhone;
@@ -88,44 +91,47 @@ class _ActiveRideScreenState extends State<ActiveRideScreen> {
     _fareMessage = widget.fareMessage;
 
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      unawaited(_persistRideSession());
-      unawaited(_refreshStudentDetailsIfNeeded());
-    });
-
-    _statusTimer = Timer.periodic(const Duration(seconds: 10), (_) {
-      final online = context.read<AppController>().isOnline;
-      if (!online) return;
-      unawaited(_pollRideStatus());
+      if (!mounted) return;
+      unawaited(_ensureActiveSessionAndRecover());
     });
   }
 
   @override
   void dispose() {
-    _statusTimer?.cancel();
     _mapController.dispose();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
-    final offer = widget.offer;
+    final sessions = context.watch<RideSessionService>();
+    final activeData = _activeSessionData(sessions.current);
+    if (_sessionBootstrapped && activeData == null) {
+      _scheduleSessionExit();
+    }
+
+    final offer = activeData?.offer ?? widget.offer;
     final controller = context.watch<AppController>();
     final locationService = context.watch<DriverLocationService>();
     final driverLoc = locationService.location;
     final trackingSummary = locationService.driverSummary;
 
-    final studentName = (_studentName?.trim().isNotEmpty ?? false)
-        ? _studentName!.trim()
+    final activeStudentName = activeData?.studentName ?? _studentName;
+    final activeStudentPhone = activeData?.studentPhone ?? _studentPhone;
+    final activeScheduledTimeLabel =
+        activeData?.scheduledTimeLabel ?? widget.scheduledTimeLabel;
+    final studentName = (activeStudentName?.trim().isNotEmpty ?? false)
+        ? activeStudentName!.trim()
         : 'Not available';
-    final studentPhone = (_studentPhone?.trim().isNotEmpty ?? false)
-        ? _studentPhone!.trim()
+    final studentPhone = (activeStudentPhone?.trim().isNotEmpty ?? false)
+        ? activeStudentPhone!.trim()
         : '';
     final canCall = studentPhone.isNotEmpty;
 
     final pickupDetail = (widget.pickupDetail?.trim().isNotEmpty ?? false)
         ? widget.pickupDetail!.trim()
         : 'Drop-off: ${offer.destinationName}';
-    final scheduledTimeLabel = widget.scheduledTimeLabel?.trim();
+    final scheduledTimeLabel = activeScheduledTimeLabel?.trim();
 
     return PopScope<void>(
       canPop: _allowExit,
@@ -188,7 +194,7 @@ class _ActiveRideScreenState extends State<ActiveRideScreen> {
                           online: controller.isOnline,
                           onRefresh: controller.isOnline && !_refreshingDetails
                               ? () => unawaited(
-                                  _refreshStudentDetails(showError: true),
+                                  _recoverRideSnapshot(showError: true),
                                 )
                               : null,
                         ),
@@ -199,12 +205,17 @@ class _ActiveRideScreenState extends State<ActiveRideScreen> {
                         ),
                         const SizedBox(height: 10),
                         _FareCard(
-                          fareNaira: _fareNaira,
-                          driverToPickupMeters: _driverToPickupMeters,
-                          routeBaseFareNaira: _routeBaseFareNaira,
+                          fareNaira: activeData?.fareNaira ?? _fareNaira,
+                          driverToPickupMeters:
+                              activeData?.driverToPickupMeters ??
+                              _driverToPickupMeters,
+                          routeBaseFareNaira:
+                              activeData?.routeBaseFareNaira ??
+                              _routeBaseFareNaira,
                           driverPickupSurchargeNaira:
+                              activeData?.driverPickupSurchargeNaira ??
                               _driverPickupSurchargeNaira,
-                          fareMessage: _fareMessage,
+                          fareMessage: activeData?.fareMessage ?? _fareMessage,
                         ),
                         if (scheduledTimeLabel != null &&
                             scheduledTimeLabel.isNotEmpty) ...[
@@ -329,6 +340,11 @@ class _ActiveRideScreenState extends State<ActiveRideScreen> {
     }
 
     if (next == _statusCompleted) {
+      if (mounted) {
+        setState(() => _allowExit = true);
+      } else {
+        _allowExit = true;
+      }
       await sessions.clear();
       await _allowAndPop(navigator);
     }
@@ -392,67 +408,13 @@ class _ActiveRideScreenState extends State<ActiveRideScreen> {
       return;
     }
 
+    if (mounted) {
+      setState(() => _allowExit = true);
+    } else {
+      _allowExit = true;
+    }
     await sessions.clear();
     await _allowAndPop(navigator);
-  }
-
-  Future<void> _pollRideStatus() async {
-    final rideService = context.read<RideService>();
-    final sessions = context.read<RideSessionService>();
-    final messenger = ScaffoldMessenger.of(context);
-    final navigator = Navigator.of(context);
-    RideStatusSnapshot snapshot;
-    try {
-      snapshot = await rideService.fetchRideStatus(rideId: widget.offer.id);
-    } catch (_) {
-      return;
-    }
-    if (!mounted) return;
-
-    final nextFare = snapshot.fareNaira;
-    final nextDriverToPickup = snapshot.driverToPickupMeters;
-    final nextRouteBaseFare = snapshot.routeBaseFareNaira;
-    final nextDriverPickupSurcharge = snapshot.driverPickupSurchargeNaira;
-    final nextFareMessage = snapshot.fareMessage;
-    if (nextFare != null ||
-        nextDriverToPickup != null ||
-        nextRouteBaseFare != null ||
-        nextDriverPickupSurcharge != null ||
-        nextFareMessage != null) {
-      setState(() {
-        if (nextFare != null) {
-          _fareNaira = nextFare;
-        }
-        if (nextDriverToPickup != null) {
-          _driverToPickupMeters = nextDriverToPickup;
-        }
-        if (nextRouteBaseFare != null) {
-          _routeBaseFareNaira = nextRouteBaseFare;
-        }
-        if (nextDriverPickupSurcharge != null) {
-          _driverPickupSurchargeNaira = nextDriverPickupSurcharge;
-        }
-        if (nextFareMessage != null) {
-          _fareMessage = nextFareMessage;
-        }
-      });
-    }
-
-    final status = snapshot.status.trim().toLowerCase();
-    if (status == _statusCancelled) {
-      await sessions.clear();
-      messenger.showSnackBar(
-        const SnackBar(content: Text('Ride was cancelled by the student.')),
-      );
-      await _allowAndPop(navigator);
-      return;
-    }
-
-    if (status == _statusWaiting) {
-      // Request is no longer assigned to this driver (released back to pool).
-      await sessions.clear();
-      await _allowAndPop(navigator);
-    }
   }
 
   Future<void> _allowAndPop(NavigatorState navigator) async {
@@ -489,58 +451,27 @@ class _ActiveRideScreenState extends State<ActiveRideScreen> {
     return trimmed.replaceAll(RegExp(r'[^0-9\\+]'), '');
   }
 
-  Future<void> _refreshStudentDetailsIfNeeded() async {
-    final name = _studentName?.trim();
-    final phone = _studentPhone?.trim();
-    final missing =
-        name == null || name.isEmpty || phone == null || phone.isEmpty;
-    if (!missing) return;
-    await _refreshStudentDetails();
+  Future<void> _ensureActiveSessionAndRecover() async {
+    await _persistRideSession();
+    if (!mounted) return;
+    setState(() => _sessionBootstrapped = true);
+    await _recoverRideSnapshot(reason: RecoveryReason.coldStart);
   }
 
-  Future<void> _refreshStudentDetails({bool showError = false}) async {
+  Future<void> _recoverRideSnapshot({
+    RecoveryReason reason = RecoveryReason.manualRefresh,
+    bool showError = false,
+  }) async {
     if (_refreshingDetails) return;
     if (!context.read<AppController>().isOnline) return;
 
     setState(() => _refreshingDetails = true);
     try {
-      final snapshot = await context.read<RideService>().fetchRideStatus(
-        rideId: widget.offer.id,
+      await context.read<RideRealtimeService>().recoverNow(
+        reason: reason,
+        rideIdOverride: widget.offer.id,
       );
       if (!mounted) return;
-
-      final nextName = snapshot.studentName?.trim();
-      final nextPhone = snapshot.studentPhone?.trim();
-      final nextFare = snapshot.fareNaira;
-      final nextDriverToPickup = snapshot.driverToPickupMeters;
-      final nextRouteBaseFare = snapshot.routeBaseFareNaira;
-      final nextDriverPickupSurcharge = snapshot.driverPickupSurchargeNaira;
-      final nextFareMessage = snapshot.fareMessage;
-
-      setState(() {
-        if (nextName != null && nextName.isNotEmpty) {
-          _studentName = nextName;
-        }
-        if (nextPhone != null && nextPhone.isNotEmpty) {
-          _studentPhone = nextPhone;
-        }
-        if (nextFare != null) {
-          _fareNaira = nextFare;
-        }
-        if (nextDriverToPickup != null) {
-          _driverToPickupMeters = nextDriverToPickup;
-        }
-        if (nextRouteBaseFare != null) {
-          _routeBaseFareNaira = nextRouteBaseFare;
-        }
-        if (nextDriverPickupSurcharge != null) {
-          _driverPickupSurchargeNaira = nextDriverPickupSurcharge;
-        }
-        if (nextFareMessage != null) {
-          _fareMessage = nextFareMessage;
-        }
-      });
-      await _persistRideSession();
     } catch (e) {
       if (!mounted) return;
       if (showError) {
@@ -555,6 +486,37 @@ class _ActiveRideScreenState extends State<ActiveRideScreen> {
     } finally {
       if (mounted) setState(() => _refreshingDetails = false);
     }
+  }
+
+  RiderActiveSessionData? _activeSessionData(RideSession? session) {
+    if (session == null ||
+        session.role != RideSessionRole.rider ||
+        session.phase != RideSessionPhase.active ||
+        session.rideId != widget.offer.id) {
+      return null;
+    }
+    return session.riderActiveData;
+  }
+
+  void _scheduleSessionExit() {
+    if (_handledSessionExit || _allowExit) return;
+    _handledSessionExit = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || _allowExit) return;
+      unawaited(_handleRemoteSessionExit());
+    });
+  }
+
+  Future<void> _handleRemoteSessionExit() async {
+    final navigator = Navigator.of(context);
+    final messenger = ScaffoldMessenger.of(context);
+    final exitStatus = context.read<RideRealtimeService>().lastRiderExitStatus;
+    if (exitStatus == RideRequest.statusCancelled) {
+      messenger.showSnackBar(
+        const SnackBar(content: Text('Ride was cancelled by the student.')),
+      );
+    }
+    await _allowAndPop(navigator);
   }
 
   Future<void> _persistRideSession() {

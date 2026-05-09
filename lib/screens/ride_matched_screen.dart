@@ -6,10 +6,12 @@ import 'package:url_launcher/url_launcher.dart';
 
 import '../app/uniride_theme.dart';
 import '../features/paywall/paywall_placeholder_screen.dart';
+import '../models/realtime/recovery_reason.dart';
 import '../models/ride_request.dart';
+import '../models/ride_session.dart';
 import '../services/ride_entitlement_service.dart';
+import '../services/ride_realtime_service.dart';
 import '../services/ride_session_service.dart';
-import '../services/student_ride_polling_policy.dart';
 import '../services/sync_service.dart';
 import '../ui/formatters.dart';
 import 'waiting_for_driver_screen.dart';
@@ -28,9 +30,7 @@ class RideMatchedScreen extends StatefulWidget {
   State<RideMatchedScreen> createState() => _RideMatchedScreenState();
 }
 
-class _RideMatchedScreenState extends State<RideMatchedScreen>
-    with WidgetsBindingObserver {
-  Timer? _pollTimer;
+class _RideMatchedScreenState extends State<RideMatchedScreen> {
   bool _calling = false;
   bool _pushedBackToWaiting = false;
   bool _handledCompletion = false;
@@ -40,31 +40,14 @@ class _RideMatchedScreenState extends State<RideMatchedScreen>
   @override
   void initState() {
     super.initState();
-    WidgetsBinding.instance.addObserver(this);
     final sync = context.read<SyncService>();
     unawaited(sync.load(widget.requestId));
     unawaited(sync.syncPending());
 
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      _restartPolling(immediate: true);
+      if (!mounted) return;
+      unawaited(_ensureMatchedSessionAndRecover());
     });
-  }
-
-  @override
-  void dispose() {
-    WidgetsBinding.instance.removeObserver(this);
-    _cancelScheduledPoll();
-    super.dispose();
-  }
-
-  @override
-  void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (_isLifecycleActive(state)) {
-      _restartPolling(immediate: true);
-      return;
-    }
-
-    _cancelScheduledPoll();
   }
 
   @override
@@ -79,12 +62,12 @@ class _RideMatchedScreenState extends State<RideMatchedScreen>
       );
     }
 
-    if (StudentRidePollingPolicy.isTerminalStatus(request.status)) {
-      _cancelScheduledPoll();
-    }
-
-    final riderName = (request.driverName?.trim().isNotEmpty ?? false) ? request.driverName!.trim() : 'Not available';
-    final riderPhone = (request.driverPhone?.trim().isNotEmpty ?? false) ? request.driverPhone!.trim() : '';
+    final riderName = (request.driverName?.trim().isNotEmpty ?? false)
+        ? request.driverName!.trim()
+        : 'Not available';
+    final riderPhone = (request.driverPhone?.trim().isNotEmpty ?? false)
+        ? request.driverPhone!.trim()
+        : '';
     final vehicleInfo = request.vehicleInfo?.trim();
     final fareNaira = request.fareNaira;
     final driverToPickupMeters = request.driverToPickupMeters;
@@ -93,7 +76,8 @@ class _RideMatchedScreenState extends State<RideMatchedScreen>
     final fareMessage = request.fareMessage;
 
     final canCancel =
-        request.status != RideRequest.statusCompleted && request.status != RideRequest.statusCancelled;
+        request.status != RideRequest.statusCompleted &&
+        request.status != RideRequest.statusCancelled;
 
     if (!_handledCompletion && request.status == RideRequest.statusCompleted) {
       _handledCompletion = true;
@@ -114,7 +98,8 @@ class _RideMatchedScreenState extends State<RideMatchedScreen>
       });
     }
 
-    if (!_clearedCancelledSession && request.status == RideRequest.statusCancelled) {
+    if (!_clearedCancelledSession &&
+        request.status == RideRequest.statusCancelled) {
       _clearedCancelledSession = true;
       WidgetsBinding.instance.addPostFrameCallback((_) async {
         if (!mounted) return;
@@ -153,78 +138,45 @@ class _RideMatchedScreenState extends State<RideMatchedScreen>
       calling: _calling,
       versionText: widget.versionText,
       canCancel: canCancel,
+      refreshing: _refreshInFlight,
       onCallRider: riderPhone.isEmpty ? null : () => _callRider(riderPhone),
-      onCancelRide: canCancel ? () => _confirmCancelRide(sync, request.id) : null,
+      onCancelRide: canCancel
+          ? () => _confirmCancelRide(sync, request.id)
+          : null,
+      onRefreshLatest: _refreshInFlight ? null : () => unawaited(_refreshNow()),
     );
   }
 
-  Future<void> _refreshNow() async {
+  Future<void> _ensureMatchedSessionAndRecover() async {
+    final sessions = context.read<RideSessionService>();
+    final current = sessions.current;
+    if (current == null ||
+        current.rideId != widget.requestId ||
+        current.role != RideSessionRole.student ||
+        current.phase != RideSessionPhase.matched) {
+      await sessions.saveStudentMatched(widget.requestId);
+    }
+    if (!mounted) return;
+    await _refreshNow(reason: RecoveryReason.coldStart);
+  }
+
+  Future<void> _refreshNow({
+    RecoveryReason reason = RecoveryReason.manualRefresh,
+  }) async {
     if (_refreshInFlight) return;
-    _refreshInFlight = true;
-    final sync = context.read<SyncService>();
+    setState(() => _refreshInFlight = true);
     try {
-      await sync.syncPending();
-      await sync.pollStatus(widget.requestId);
+      await context.read<RideRealtimeService>().recoverNow(
+        reason: reason,
+        rideIdOverride: widget.requestId,
+      );
     } finally {
-      _refreshInFlight = false;
       if (mounted) {
-        _scheduleNextPoll();
+        setState(() => _refreshInFlight = false);
+      } else {
+        _refreshInFlight = false;
       }
     }
-  }
-
-  Future<void> _runScheduledPoll() async {
-    _pollTimer = null;
-    if (!mounted || !_isLifecycleActive()) return;
-    final sync = context.read<SyncService>();
-    if (sync.wasRideRefreshedRecently(widget.requestId)) {
-      _scheduleNextPoll();
-      return;
-    }
-    await _refreshNow();
-  }
-
-  void _restartPolling({required bool immediate}) {
-    _cancelScheduledPoll();
-    if (!_isLifecycleActive()) return;
-    if (immediate) {
-      unawaited(_refreshNow());
-      return;
-    }
-    _scheduleNextPoll();
-  }
-
-  void _scheduleNextPoll() {
-    _cancelScheduledPoll();
-    if (!mounted || !_isLifecycleActive()) return;
-
-    final sync = context.read<SyncService>();
-    final request = sync.cached(widget.requestId);
-    if (request != null &&
-        StudentRidePollingPolicy.isTerminalStatus(request.status)) {
-      return;
-    }
-
-    final delay = StudentRidePollingPolicy.nextDelay(
-      request: request,
-      now: DateTime.now(),
-      unchangedSince: request == null
-          ? null
-          : sync.rideStatusObservedSince(widget.requestId, request),
-    );
-    _pollTimer = Timer(delay, () {
-      unawaited(_runScheduledPoll());
-    });
-  }
-
-  void _cancelScheduledPoll() {
-    _pollTimer?.cancel();
-    _pollTimer = null;
-  }
-
-  bool _isLifecycleActive([AppLifecycleState? state]) {
-    final current = state ?? WidgetsBinding.instance.lifecycleState;
-    return current == null || current == AppLifecycleState.resumed;
   }
 
   Future<void> _confirmCancelRide(SyncService sync, String requestId) async {
@@ -233,7 +185,9 @@ class _RideMatchedScreenState extends State<RideMatchedScreen>
       builder: (context) {
         return AlertDialog(
           title: const Text('Cancel ride?'),
-          content: const Text('This will cancel the ride request. You can request again anytime.'),
+          content: const Text(
+            'This will cancel the ride request. You can request again anytime.',
+          ),
           actions: [
             TextButton(
               onPressed: () => Navigator.of(context).pop(false),
@@ -317,12 +271,18 @@ class _RideMatchedLoading extends StatelessWidget {
                 SizedBox(
                   width: 32,
                   height: 32,
-                  child: CircularProgressIndicator(strokeWidth: 2.2, color: UnirideTheme.splashGold),
+                  child: CircularProgressIndicator(
+                    strokeWidth: 2.2,
+                    color: UnirideTheme.splashGold,
+                  ),
                 ),
                 SizedBox(height: 12),
                 Text(
                   'Loading ride details…',
-                  style: TextStyle(color: Colors.white, fontWeight: FontWeight.w800),
+                  style: TextStyle(
+                    color: Colors.white,
+                    fontWeight: FontWeight.w800,
+                  ),
                 ),
               ],
             ),
@@ -342,6 +302,7 @@ class _RideMatchedView extends StatelessWidget {
     required this.versionText,
     required this.calling,
     required this.canCancel,
+    required this.refreshing,
     required this.fareNaira,
     required this.driverToPickupMeters,
     required this.routeBaseFareNaira,
@@ -350,6 +311,7 @@ class _RideMatchedView extends StatelessWidget {
     this.vehicleInfo,
     this.onCallRider,
     this.onCancelRide,
+    this.onRefreshLatest,
   });
 
   final String riderName;
@@ -359,6 +321,7 @@ class _RideMatchedView extends StatelessWidget {
   final String versionText;
   final bool calling;
   final bool canCancel;
+  final bool refreshing;
   final int? fareNaira;
   final double? driverToPickupMeters;
   final int? routeBaseFareNaira;
@@ -367,6 +330,7 @@ class _RideMatchedView extends StatelessWidget {
   final String? vehicleInfo;
   final VoidCallback? onCallRider;
   final VoidCallback? onCancelRide;
+  final VoidCallback? onRefreshLatest;
 
   @override
   Widget build(BuildContext context) {
@@ -410,7 +374,10 @@ class _RideMatchedView extends StatelessWidget {
                       const SizedBox(height: 14),
                       Center(
                         child: Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 10),
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 20,
+                            vertical: 10,
+                          ),
                           decoration: BoxDecoration(
                             color: UnirideTheme.splashGold,
                             borderRadius: BorderRadius.circular(999),
@@ -432,6 +399,34 @@ class _RideMatchedView extends StatelessWidget {
                         ),
                       ),
                       const SizedBox(height: 26),
+                      Align(
+                        alignment: Alignment.center,
+                        child: TextButton.icon(
+                          onPressed: onRefreshLatest,
+                          icon: refreshing
+                              ? const SizedBox(
+                                  width: 16,
+                                  height: 16,
+                                  child: CircularProgressIndicator(
+                                    strokeWidth: 2,
+                                    color: Colors.white,
+                                  ),
+                                )
+                              : const Icon(Icons.refresh),
+                          label: Text(
+                            refreshing
+                                ? 'Refreshing latest state'
+                                : 'Refresh latest state',
+                          ),
+                          style: TextButton.styleFrom(
+                            foregroundColor: Colors.white,
+                            textStyle: const TextStyle(
+                              fontWeight: FontWeight.w800,
+                            ),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(height: 10),
                       _PickupCard(pickupName: pickupName),
                       const SizedBox(height: 16),
                       _FareCard(
@@ -484,7 +479,9 @@ class _FareCard extends StatelessWidget {
     final base = Theme.of(context);
     final totalMeters = _legacyMetersOrNull();
     final pickupToDestinationMeters = _legacyMetersOrNull();
-    final fareText = fareNaira == null ? 'Please call driver for pricing' : formatNaira(fareNaira!);
+    final fareText = fareNaira == null
+        ? 'Please call driver for pricing'
+        : formatNaira(fareNaira!);
 
     String? breakdown;
     if (DateTime.now().microsecondsSinceEpoch < 0) {
@@ -506,12 +503,16 @@ class _FareCard extends StatelessWidget {
           children: [
             Text(
               'Fare',
-              style: base.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w900),
+              style: base.textTheme.titleMedium?.copyWith(
+                fontWeight: FontWeight.w900,
+              ),
             ),
             const SizedBox(height: 6),
             Text(
               fareText,
-              style: base.textTheme.headlineSmall?.copyWith(fontWeight: FontWeight.w900),
+              style: base.textTheme.headlineSmall?.copyWith(
+                fontWeight: FontWeight.w900,
+              ),
             ),
             if (breakdown != null) ...[
               const SizedBox(height: 6),
@@ -662,7 +663,9 @@ class _RiderCard extends StatelessWidget {
                 foregroundColor: Colors.black.withValues(alpha: 0.55),
                 child: Text(
                   initials,
-                  style: base.textTheme.headlineLarge?.copyWith(fontWeight: FontWeight.w300),
+                  style: base.textTheme.headlineLarge?.copyWith(
+                    fontWeight: FontWeight.w300,
+                  ),
                 ),
               ),
             ),
@@ -676,7 +679,9 @@ class _RiderCard extends StatelessWidget {
             ),
             const SizedBox(height: 4),
             Text(
-              vehicleLine == null || vehicleLine.isEmpty ? riderPhone : 'Plate: $vehicleLine • $riderPhone',
+              vehicleLine == null || vehicleLine.isEmpty
+                  ? riderPhone
+                  : 'Plate: $vehicleLine • $riderPhone',
               textAlign: TextAlign.center,
               style: base.textTheme.titleMedium?.copyWith(
                 color: Colors.black.withValues(alpha: 0.55),
@@ -689,8 +694,13 @@ class _RiderCard extends StatelessWidget {
                 style: FilledButton.styleFrom(
                   backgroundColor: const Color(0xFF2E7D32),
                   foregroundColor: Colors.white,
-                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
-                  textStyle: const TextStyle(fontWeight: FontWeight.w800, letterSpacing: 1.0),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(20),
+                  ),
+                  textStyle: const TextStyle(
+                    fontWeight: FontWeight.w800,
+                    letterSpacing: 1.0,
+                  ),
                 ),
                 onPressed: calling ? null : onCallRider,
                 child: calling
@@ -727,9 +737,15 @@ class _RiderCard extends StatelessWidget {
   }
 
   static String _initials(String name) {
-    final parts = name.trim().split(RegExp(r'\\s+')).where((p) => p.isNotEmpty).toList();
+    final parts = name
+        .trim()
+        .split(RegExp(r'\\s+'))
+        .where((p) => p.isNotEmpty)
+        .toList();
     if (parts.isEmpty) return '';
-    if (parts.length == 1) return parts.first.characters.take(2).toString().toUpperCase();
+    if (parts.length == 1) {
+      return parts.first.characters.take(2).toString().toUpperCase();
+    }
     final first = parts.first.characters.first.toString();
     final last = parts.last.characters.first.toString();
     return (first + last).toUpperCase();

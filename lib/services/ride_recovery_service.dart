@@ -16,60 +16,122 @@ import 'sync_service.dart';
 class RideRecoveryService {
   bool _recovering = false;
   String? _startupKey;
+  _RideRecoveryRequest? _pendingRecovery;
+  Future<bool>? _activeRecoveryFuture;
 
-  Future<void> recoverStartup(BuildContext context) async {
+  Future<bool> recoverStartup(BuildContext context) async {
     final controller = context.read<AppController>();
     final auth = context.read<AuthService?>();
     final userId = auth?.currentUser?.uid;
     final userType = controller.userType;
     final profile = controller.profile;
-    if (userId == null || userType == null || profile == null) return;
+    if (userId == null || userType == null || profile == null) return false;
 
     final key = '$userId|${userType.name}';
-    if (_startupKey == key) return;
+    if (_startupKey == key) return false;
     _startupKey = key;
-    await _recover(context);
+    return _recover(context);
   }
 
-  Future<void> recoverFromNotification(
+  Future<bool> recoverFromNotification(
     BuildContext context, {
     required String rideId,
   }) async {
-    await _recover(context, preferredRideId: rideId, force: true);
+    return _recover(context, preferredRideId: rideId, force: true);
   }
 
   void reset() {
     _startupKey = null;
   }
 
-  Future<void> _recover(
+  Future<bool> _recover(
     BuildContext context, {
     String? preferredRideId,
     bool force = false,
   }) async {
-    if (_recovering) return;
+    final request = _RideRecoveryRequest(
+      preferredRideId: preferredRideId,
+      force: force,
+    );
+    if (_recovering) {
+      _queuePendingRecovery(request);
+      return await (_activeRecoveryFuture ?? Future<bool>.value(false));
+    }
+
+    final recovery = _drainRecoveries(context, request);
+    _activeRecoveryFuture = recovery;
+    return recovery;
+  }
+
+  Future<bool> _drainRecoveries(
+    BuildContext context,
+    _RideRecoveryRequest initial,
+  ) async {
+    _recovering = true;
+    var next = initial;
+    var recoveredAny = false;
+    try {
+      while (context.mounted) {
+        final recovered = await _recoverOnce(
+          context,
+          preferredRideId: next.preferredRideId,
+          force: next.force,
+        );
+        recoveredAny = recoveredAny || recovered;
+        final pending = _pendingRecovery;
+        if (pending == null) break;
+        _pendingRecovery = null;
+        next = pending;
+      }
+      return recoveredAny;
+    } finally {
+      _recovering = false;
+      _activeRecoveryFuture = null;
+    }
+  }
+
+  Future<bool> _recoverOnce(
+    BuildContext context, {
+    String? preferredRideId,
+    bool force = false,
+  }) async {
     final controller = context.read<AppController>();
     final auth = context.read<AuthService?>();
     final navigator = Navigator.of(context);
     final userId = auth?.currentUser?.uid;
-    if (userId == null || controller.userType == null || controller.profile == null) return;
+    if (userId == null ||
+        controller.userType == null ||
+        controller.profile == null) {
+      return false;
+    }
 
     _recovering = true;
     try {
       switch (controller.userType!) {
         case UserType.student:
-          final recovered = await _resolveStudentRide(context, preferredRideId: preferredRideId);
-          if (recovered == null) return;
-          if (!context.mounted) return;
+          final recovered = await _resolveStudentRide(
+            context,
+            preferredRideId: preferredRideId,
+          );
+          if (recovered == null) return false;
+          if (!context.mounted) return false;
           final route = recovered.status == RideRequest.statusWaiting
-              ? MaterialPageRoute(builder: (_) => WaitingForDriverScreen(requestId: recovered.id))
-              : MaterialPageRoute(builder: (_) => RideMatchedScreen(requestId: recovered.id));
+              ? MaterialPageRoute(
+                  builder: (_) =>
+                      WaitingForDriverScreen(requestId: recovered.id),
+                )
+              : MaterialPageRoute(
+                  builder: (_) => RideMatchedScreen(requestId: recovered.id),
+                );
           await navigator.push(route);
-          break;
+          return true;
         case UserType.rider:
-          final recovered = await _resolveRiderRide(context, preferredRideId: preferredRideId);
-          if (recovered == null) return;
-          if (!context.mounted) return;
+          final recovered = await _resolveRiderRide(
+            context,
+            preferredRideId: preferredRideId,
+          );
+          if (recovered == null) return false;
+          if (!context.mounted) return false;
           await navigator.push(
             MaterialPageRoute(
               builder: (_) => ActiveRideScreen(
@@ -80,12 +142,13 @@ class RideRecoveryService {
                 fareNaira: recovered.fareNaira,
                 driverToPickupMeters: recovered.driverToPickupMeters,
                 routeBaseFareNaira: recovered.routeBaseFareNaira,
-                driverPickupSurchargeNaira: recovered.driverPickupSurchargeNaira,
+                driverPickupSurchargeNaira:
+                    recovered.driverPickupSurchargeNaira,
                 fareMessage: recovered.fareMessage,
               ),
             ),
           );
-          break;
+          return true;
       }
     } finally {
       _recovering = false;
@@ -93,6 +156,12 @@ class RideRecoveryService {
         _startupKey = '$userId|${controller.userType!.name}';
       }
     }
+  }
+
+  void _queuePendingRecovery(_RideRecoveryRequest request) {
+    final current = _pendingRecovery;
+    if (current != null && current.force && !request.force) return;
+    _pendingRecovery = request;
   }
 
   Future<RideRequest?> _resolveStudentRide(
@@ -106,7 +175,9 @@ class RideRecoveryService {
     final session = sessions.current;
     final requestedRideId = _normalize(preferredRideId);
     final sessionRideId =
-        session != null && session.role == RideSessionRole.student ? session.rideId.trim() : null;
+        session != null && session.role == RideSessionRole.student
+        ? session.rideId.trim()
+        : null;
     final rideId = requestedRideId ?? sessionRideId;
 
     if (rideId != null && rideId.isNotEmpty) {
@@ -114,8 +185,9 @@ class RideRecoveryService {
     }
     await sync.syncPending();
 
-    RideRequest? request =
-        rideId == null || rideId.isEmpty ? null : (sync.cached(rideId) ?? await sync.load(rideId));
+    RideRequest? request = rideId == null || rideId.isEmpty
+        ? null
+        : (sync.cached(rideId) ?? await sync.load(rideId));
     if (online) {
       final snapshot = await _tryFetchCurrentStudentRide(rideService);
       if (snapshot != null) {
@@ -152,7 +224,9 @@ class RideRecoveryService {
     final rideService = context.read<RideService>();
     final online = context.read<AppController>().isOnline;
     final session = sessions.current;
-    final existing = session?.role == RideSessionRole.rider ? session?.riderActiveData : null;
+    final existing = session?.role == RideSessionRole.rider
+        ? session?.riderActiveData
+        : null;
     RideStatusSnapshot? snapshot;
 
     if (online) {
@@ -194,7 +268,9 @@ class RideRecoveryService {
     return existing;
   }
 
-  Future<RideStatusSnapshot?> _tryFetchCurrentStudentRide(RideService rideService) async {
+  Future<RideStatusSnapshot?> _tryFetchCurrentStudentRide(
+    RideService rideService,
+  ) async {
     try {
       return await rideService.fetchCurrentRide();
     } catch (_) {
@@ -202,7 +278,9 @@ class RideRecoveryService {
     }
   }
 
-  Future<RideStatusSnapshot?> _tryFetchCurrentDriverRide(RideService rideService) async {
+  Future<RideStatusSnapshot?> _tryFetchCurrentDriverRide(
+    RideService rideService,
+  ) async {
     try {
       return await rideService.fetchCurrentDriverRide();
     } catch (_) {
@@ -214,8 +292,10 @@ class RideRecoveryService {
     RideStatusSnapshot snapshot,
     RiderActiveSessionData? existing,
   ) {
-    final pickupName = _normalize(snapshot.pickupName) ?? existing?.offer.pickupName;
-    final destinationName = _normalize(snapshot.destinationName) ?? existing?.offer.destinationName;
+    final pickupName =
+        _normalize(snapshot.pickupName) ?? existing?.offer.pickupName;
+    final destinationName =
+        _normalize(snapshot.destinationName) ?? existing?.offer.destinationName;
     final pickupLat = snapshot.pickupLat ?? existing?.offer.pickupLat;
     final pickupLng = snapshot.pickupLng ?? existing?.offer.pickupLng;
     final destLat = snapshot.destLat ?? existing?.offer.destLat;
@@ -238,26 +318,34 @@ class RideRecoveryService {
       destLat: destLat,
       destLng: destLng,
       destinationName: destinationName,
-      scheduledTimeLabel: _normalize(snapshot.scheduledTimeLabel) ?? existing?.offer.scheduledTimeLabel,
+      scheduledTimeLabel:
+          _normalize(snapshot.scheduledTimeLabel) ??
+          existing?.offer.scheduledTimeLabel,
     );
 
     return RiderActiveSessionData(
       offer: offer,
       studentName: _normalize(snapshot.studentName) ?? existing?.studentName,
       studentPhone: _normalize(snapshot.studentPhone) ?? existing?.studentPhone,
-      scheduledTimeLabel: _normalize(snapshot.scheduledTimeLabel) ?? existing?.scheduledTimeLabel,
+      scheduledTimeLabel:
+          _normalize(snapshot.scheduledTimeLabel) ??
+          existing?.scheduledTimeLabel,
       fareNaira: snapshot.fareNaira ?? existing?.fareNaira,
-      driverToPickupMeters: snapshot.driverToPickupMeters ?? existing?.driverToPickupMeters,
-      routeBaseFareNaira: snapshot.routeBaseFareNaira ?? existing?.routeBaseFareNaira,
+      driverToPickupMeters:
+          snapshot.driverToPickupMeters ?? existing?.driverToPickupMeters,
+      routeBaseFareNaira:
+          snapshot.routeBaseFareNaira ?? existing?.routeBaseFareNaira,
       driverPickupSurchargeNaira:
-          snapshot.driverPickupSurchargeNaira ?? existing?.driverPickupSurchargeNaira,
+          snapshot.driverPickupSurchargeNaira ??
+          existing?.driverPickupSurchargeNaira,
       fareMessage: _normalize(snapshot.fareMessage) ?? existing?.fareMessage,
     );
   }
 
   bool _isTerminalStatus(String status) {
     final normalized = status.trim().toLowerCase();
-    return normalized == RideRequest.statusCompleted || normalized == RideRequest.statusCancelled;
+    return normalized == RideRequest.statusCompleted ||
+        normalized == RideRequest.statusCancelled;
   }
 
   bool _isRiderActiveStatus(String status) {
@@ -272,4 +360,14 @@ class RideRecoveryService {
     if (trimmed == null || trimmed.isEmpty) return null;
     return trimmed;
   }
+}
+
+class _RideRecoveryRequest {
+  const _RideRecoveryRequest({
+    required this.preferredRideId,
+    required this.force,
+  });
+
+  final String? preferredRideId;
+  final bool force;
 }

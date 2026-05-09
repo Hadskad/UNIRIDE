@@ -221,17 +221,19 @@ class _UnirideRootState extends State<UnirideRoot> with WidgetsBindingObserver {
         ),
         createdAt: _optionalMessageData(message, 'createdAt'),
       );
-      _routeFromNotificationPayload(payload);
+      unawaited(_routeFromNotificationPayload(payload));
     });
   }
 
   void _onLocalNotificationTapped(NotificationRoutePayload payload) {
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      _routeFromNotificationPayload(payload);
+      unawaited(_routeFromNotificationPayload(payload));
     });
   }
 
-  void _routeFromNotificationPayload(NotificationRoutePayload payload) {
+  Future<void> _routeFromNotificationPayload(
+    NotificationRoutePayload payload,
+  ) async {
     final rideId = payload.rideId.trim();
     final type = payload.type.trim();
     if (rideId.isEmpty || type.isEmpty) return;
@@ -251,16 +253,26 @@ class _UnirideRootState extends State<UnirideRoot> with WidgetsBindingObserver {
         notificationIdentity: payload.notificationIdentity,
         createdAt: _parsePayloadDateTime(payload.createdAt),
       );
-      unawaited(driverOffers.recoverNow(reason: RecoveryReason.notification));
-      unawaited(showDriverRequestsBottomSheet(navContext));
+      await driverOffers.recoverNow(reason: RecoveryReason.notification);
+      if (!mounted) return;
+      final latestContext = widget.navigatorKey.currentContext;
+      if (latestContext == null) return;
+      if (!latestContext.mounted) return;
+      await showDriverRequestsBottomSheet(latestContext);
       return;
     }
 
-    unawaited(
-      navContext.read<RideRecoveryService>().recoverFromNotification(
-        navContext,
-        rideId: rideId,
-      ),
+    await navContext.read<RideRecoveryService>().recoverFromNotification(
+      navContext,
+      rideId: rideId,
+    );
+    if (!mounted) return;
+    final latestContext = widget.navigatorKey.currentContext;
+    if (latestContext == null) return;
+    if (!latestContext.mounted) return;
+    await latestContext.read<RideRealtimeService>().recoverNow(
+      reason: RecoveryReason.notification,
+      rideIdOverride: rideId,
     );
   }
 

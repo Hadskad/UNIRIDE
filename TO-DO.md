@@ -83,43 +83,55 @@ where id = 'park';
 flutter run --flavor staging --dart-define=APP_ENV=staging --dart-define=UNIRIDE_API_BASE_URL=https://uniride-api-staging.onrender.com --dart-define=UNIRIDE_SUPABASE_URL=https://yzpqfwrjnhojxowqpyko.supabase.co --dart-define=UNIRIDE_SUPABASE_PUBLISHABLE_KEY=sb_publishable_SVQ8ZdV0yCH2TTZIOZtBtg_vIWl3jbL
 
 
-Highest-Leverage Fixes
+Recommended Stage 9 Phases
 
-Make /health cheap.
+Phase 9.1: Harden RideRealtimeService Before Screen Cutover
 
-Render health checks should not hit Supabase deeply every time.
-Change /health to return process-level health only.
-Add /health/deep or /ops/health for DB/outbox/worker diagnostics.
-Throttle worker runtime status writes.
+Remove quiet-channel stale behavior for ride state where silence is normal.
+Do not force resubscribe on harmless resume if topic is unchanged and channel is healthy.
+Add explicit subscribe status diagnostics like we did for driver offers.
+Add controlled fallback/recovery reasons: cold_start, app_resume, notification, channel_error, timed_out, closed, network_reconnect, auth_refresh, manual_refresh.
+Acceptance: ride-state channel can stay subscribed quietly without triggering false recovery loops.
 
-Right now the runtime reporter can write on idle, batch claimed, reconciled, processed, and errors.
-Keep immediate writes for startup/error/stop.
-Rate-limit normal heartbeat/status updates to maybe every 30-60s.
-This directly reduces upsert_worker_runtime_status volume.
-Throttle driver.availability.refreshed events.
 
-Do not enqueue this worker event on every accepted location post.
-Enqueue only when one of these happens: driver just came online, significant movement bucket changed, previous availability refresh is older than a threshold, or there are waiting rides needing catch-up.
-Use a dedupe key bucket like driver.availability.refreshed:<driverId>:<minuteBucket> instead of <receivedAt>.
-Disable legacy side effects once worker realtime is trusted.
 
-HYBRID_LEGACY_SIDE_EFFECTS_ENABLED=true is still in staging config.
-Keeping legacy side effects on can duplicate matching/notification paths and inflate DB calls.
-After Stage 8 validation, set it to false for staging, then production when ready.
-Keep polling fallback recovery-only.
 
-Driver offer polling should not run continuously while realtime is healthy.
-Student ride polling should back off and stop at terminal states.
-Active ride polling every 10s is okay early, but Stage 9 should reduce it via realtime + recovery snapshots.
-Consider event-driven worker wakeup.
+Phase 9.2: Student Waiting Flow Cutover
 
-Best long-term fix: avoid pure polling of the outbox.
-Use Postgres LISTEN/NOTIFY or another wakeup mechanism so the worker sleeps without repeatedly calling claim_outbox_batch.
-Keep periodic polling as backup, e.g. every 30-60s.
-Recommended Execution
+Keep WaitingForDriverScreen as UI/navigation only.
+Let RideRealtimeService push ride.search_progress, ride.accepted, ride.cancelled, and ride.completed into SyncService.
+Keep manual refresh and recovery fallback.
+Remove or disable _pollTimer only after realtime + fallback is proven.
+Acceptance: waiting-to-matched transition happens through realtime, while snapshot recovery still works.
 
-First implement cheap /health and runtime reporter throttling. Low risk, immediate DB call reduction.
-Then throttle driver.availability.refreshed; this is the biggest domain-specific multiplier.
-Then disable legacy side effects in staging and retest Stage 8.
-After that, reset pg_stat_statements and compare calls/minute before moving broader production traffic.
-I would start with items 1 and 2 because they are safest and unlikely to change product behavior.
+
+Phase 9.3: Student Matched Flow Cutover
+
+Make RideMatchedScreen consume SyncService state updated by realtime.
+Handle ride.waiting by navigating back to waiting.
+Handle ride.cancelled and ride.completed exactly as today.
+Remove the matched-screen polling timer only after behavior parity is verified.
+Acceptance: matched-to-waiting, matched-to-cancelled, and matched-to-completed transitions work without screen polling.
+
+
+Phase 9.4: Driver Active-Ride Cutover
+
+Make ActiveRideScreen subscribe through RideRealtimeService using the current active ride session.
+Move the 10s _statusTimer behavior into centralized recovery/fallback logic.
+Preserve complete/cancel actions, session clearing, fare updates, and unassignment handling.
+Acceptance: driver active ride exits correctly on waiting, cancelled, or completed, and fare/student details update from realtime or recovery snapshot.
+Phase 9.5: Notification And Lifecycle Recovery
+
+Ensure notification taps always call authoritative recovery first, then attach/reconcile realtime.
+Ensure app resume triggers snapshot recovery only when needed, not forced channel churn.
+Ensure auth refresh/network reconnect causes controlled recovery and resubscribe.
+Acceptance: locked-screen notification open restores the correct ride state even if websocket was disconnected.
+
+
+Phase 9.6: Remove Screen-Owned Polling
+
+Remove waiting-screen timer.
+Remove matched-screen timer.
+Remove active-ride 10s timer.
+Keep manual refresh and centralized recovery.
+Acceptance: no screen owns periodic ride-state polling; fallback is centralized in RideRealtimeService/recovery services.
