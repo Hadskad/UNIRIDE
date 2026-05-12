@@ -12,6 +12,8 @@ const {
 const DRIVER_AVAILABILITY_REFRESH_MIN_INTERVAL_MS_DEFAULT = 30_000;
 const DRIVER_AVAILABILITY_REFRESH_MOVEMENT_METERS_DEFAULT = 150;
 const DRIVER_STALE_MS_DEFAULT = 90_000;
+const AVAILABLE_RIDES_SNAPSHOT_LIMIT_DEFAULT = 100;
+const AVAILABLE_RIDES_SNAPSHOT_LIMIT_MAX = 500;
 
 function asNumber(value) {
   if (typeof value === "number" && Number.isFinite(value)) return value;
@@ -372,11 +374,76 @@ function postDriverLocation({
   };
 }
 
-function getAvailableRides({ rides }) {
+function snapshotLimitFromQuery(value) {
+  const requested = asPositiveInt(value) ?? AVAILABLE_RIDES_SNAPSHOT_LIMIT_DEFAULT;
+  return Math.min(AVAILABLE_RIDES_SNAPSHOT_LIMIT_MAX, requested);
+}
+
+function driverOfferToAvailableRideSnapshot(offer) {
+  if (!offer) return null;
+  const rideId = asNonEmptyString(offer.rideId);
+  const offerId = asNonEmptyString(offer.id);
+  if (!rideId || !offerId) return null;
+
+  return {
+    id: rideId,
+    offerId,
+    pickupName: offer.pickupName,
+    pickupLat: offer.pickupLat,
+    pickupLng: offer.pickupLng,
+    destLat: offer.destLat,
+    destLng: offer.destLng,
+    destinationName: offer.destinationName,
+    scheduledTimeLabel: offer.scheduledTimeLabel ?? null,
+    driverId: offer.driverId ?? null,
+    eventId: `snapshot:${offerId}`,
+    notificationIdentity: offerId,
+    offerIdentitySource: "hybrid_snapshot",
+    createdAt: offer.createdAt ?? null,
+  };
+}
+
+function getAvailableRides({ rides, workflow, hybridFlags, logger }) {
   return async (req, res) => {
+    const driverId = (req.user?.uid ?? "").toString().trim();
+    const flags = resolveHybridFlags(hybridFlags);
+
+    if (flags?.driverOffersSnapshotSource === "hybrid") {
+      if (!driverId) {
+        return res.status(401).json({ error: "Authentication required." });
+      }
+
+      const listPendingByDriverId = workflow?.driverOffers?.listPendingByDriverId;
+      if (typeof listPendingByDriverId !== "function") {
+        logger?.error?.({
+          event: "available_rides_hybrid_snapshot_unavailable",
+          driverId,
+        });
+        return res.status(500).json({ error: "Driver offer snapshots are unavailable." });
+      }
+
+      try {
+        const offers = await listPendingByDriverId({
+          driverId,
+          limit: snapshotLimitFromQuery(req.query.limit),
+        });
+        return res.status(200).json(
+          (offers ?? [])
+            .map(driverOfferToAvailableRideSnapshot)
+            .filter(Boolean)
+        );
+      } catch (e) {
+        logger?.error?.({
+          event: "available_rides_hybrid_snapshot_failed",
+          driverId,
+          err: String(e),
+        });
+        return res.status(500).json({ error: "Failed to load available rides." });
+      }
+    }
+
     const lat = asNumber(req.query.lat);
     const lng = asNumber(req.query.lng);
-    const driverId = (req.user?.uid ?? "").toString().trim();
 
     if (lat == null || lng == null) {
       return res
@@ -433,4 +500,5 @@ function getAvailableRides({ rides }) {
 module.exports = {
   postDriverLocation,
   getAvailableRides,
+  driverOfferToAvailableRideSnapshot,
 };

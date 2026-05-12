@@ -162,6 +162,41 @@ class DriverOfferDeliveryMetadata {
 
 const Object _metadataUnset = Object();
 
+@immutable
+class DriverOfferForegroundAlert {
+  const DriverOfferForegroundAlert({
+    required this.rideId,
+    required this.offerId,
+    required this.eventId,
+    required this.driverId,
+    required this.notificationIdentity,
+    required this.pickupName,
+    required this.destinationName,
+    required this.createdAt,
+  });
+
+  final String rideId;
+  final String offerId;
+  final String eventId;
+  final String? driverId;
+  final String? notificationIdentity;
+  final String pickupName;
+  final String destinationName;
+  final DateTime? createdAt;
+
+  String get title => 'New ride request';
+
+  String get body {
+    final pickup = pickupName.trim();
+    final destination = destinationName.trim();
+    if (pickup.isNotEmpty && destination.isNotEmpty) {
+      return '$pickup to $destination';
+    }
+    if (pickup.isNotEmpty) return 'Pickup: $pickup';
+    return 'A nearby student needs a ride right now.';
+  }
+}
+
 class DriverOffersRealtimeService extends ChangeNotifier {
   static const bool _fallbackPollingEnabled = bool.fromEnvironment(
     'UNIRIDE_DRIVER_OFFERS_POLLING_FALLBACK_ENABLED',
@@ -210,6 +245,7 @@ class DriverOffersRealtimeService extends ChangeNotifier {
   final Map<String, RideOffer> _shadowOffersByRideId = {};
   final Map<String, DriverOfferDeliveryMetadata> _deliveryMetadataByOfferKey =
       {};
+  final List<DriverOfferForegroundAlert> _pendingForegroundAlerts = [];
   final Set<String> _processedDeliveryEventIds = {};
   final Set<String> _realtimeRemovedRideIds = {};
   RealtimeHealthState _health = RealtimeHealthState.disconnected;
@@ -310,6 +346,16 @@ class DriverOffersRealtimeService extends ChangeNotifier {
   String get lastPollingDeliveryMessage => _fallbackPollingEnabled
       ? _fallbackPollingService.lastPollingDeliveryMessage
       : 'polling_fallback_disabled';
+
+  List<DriverOfferForegroundAlert> takePendingForegroundAlerts() {
+    if (_pendingForegroundAlerts.isEmpty) return const [];
+    final pending = List<DriverOfferForegroundAlert>.from(
+      _pendingForegroundAlerts,
+      growable: false,
+    );
+    _pendingForegroundAlerts.clear();
+    return pending;
+  }
 
   bool shouldShowForegroundFcmOfferNotification({
     required String rideId,
@@ -678,6 +724,15 @@ class DriverOffersRealtimeService extends ChangeNotifier {
             _lastEventAt = DateTime.now();
             switch (event.type) {
               case DriverOfferEventType.created:
+                final shouldQueueForegroundAlert =
+                    !_hasSeenOfferDelivery(
+                      rideId: event.rideId,
+                      offerId: event.offerId,
+                      eventId: event.eventId,
+                      driverId: event.driverId,
+                      notificationIdentity: event.offer?.notificationIdentity,
+                    ) &&
+                    event.offer != null;
                 _realtimeRemovedRideIds.remove(event.rideId);
                 final offer = event.offer;
                 if (offer != null) {
@@ -693,6 +748,9 @@ class DriverOffersRealtimeService extends ChangeNotifier {
                   offerIdentitySource:
                       event.offer?.offerIdentitySource ?? 'realtime',
                 );
+                if (shouldQueueForegroundAlert && offer != null) {
+                  _queueForegroundAlert(event: event, offer: offer);
+                }
                 break;
               case DriverOfferEventType.withdrawn:
               case DriverOfferEventType.acceptedElsewhere:
@@ -1239,6 +1297,78 @@ class DriverOffersRealtimeService extends ChangeNotifier {
       action: 'updated',
       source: source,
       metadata: _deliveryMetadataByOfferKey[offerKey]!,
+    );
+  }
+
+  bool _hasSeenOfferDelivery({
+    required String rideId,
+    required String offerId,
+    String? eventId,
+    String? driverId,
+    String? notificationIdentity,
+  }) {
+    final normalizedRideId = rideId.trim();
+    if (normalizedRideId.isEmpty) return true;
+    final normalizedOfferId = _normalizeOfferId(
+      rideId: normalizedRideId,
+      offerId: offerId,
+    );
+    final normalizedEventId = _normalizeEventId(
+      eventId: eventId,
+      offerId: normalizedOfferId,
+    );
+    final offerKey = _offerKey(
+      rideId: normalizedRideId,
+      offerId: normalizedOfferId,
+      driverId: driverId,
+      notificationIdentity: notificationIdentity,
+    );
+    return _deliveryMetadataByOfferKey.containsKey(offerKey) ||
+        _findExistingOfferKey(
+              rideId: normalizedRideId,
+              offerId: normalizedOfferId,
+              driverId: driverId,
+              notificationIdentity: notificationIdentity,
+              eventId: normalizedEventId,
+            ) !=
+            null ||
+        _shadowOffersByRideId.containsKey(normalizedRideId) ||
+        _fallbackPollingService.offers.any(
+          (offer) => offer.id == normalizedRideId,
+        ) ||
+        (normalizedEventId != null &&
+            _processedDeliveryEventIds.contains(normalizedEventId));
+  }
+
+  void _queueForegroundAlert({
+    required DriverOfferEvent event,
+    required RideOffer offer,
+  }) {
+    final normalizedRideId = event.rideId.trim();
+    final normalizedOfferId = _normalizeOfferId(
+      rideId: normalizedRideId,
+      offerId: event.offerId,
+    );
+    if (normalizedRideId.isEmpty || normalizedOfferId.isEmpty) return;
+    if (_pendingForegroundAlerts.any(
+      (alert) =>
+          alert.rideId == normalizedRideId ||
+          alert.offerId == normalizedOfferId ||
+          alert.eventId == event.eventId,
+    )) {
+      return;
+    }
+    _pendingForegroundAlerts.add(
+      DriverOfferForegroundAlert(
+        rideId: normalizedRideId,
+        offerId: normalizedOfferId,
+        eventId: event.eventId,
+        driverId: _optionalTrim(event.driverId),
+        notificationIdentity: offer.notificationIdentity,
+        pickupName: offer.pickupName,
+        destinationName: offer.destinationName,
+        createdAt: event.createdAt,
+      ),
     );
   }
 

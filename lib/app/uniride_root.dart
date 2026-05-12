@@ -40,6 +40,8 @@ class _UnirideRootState extends State<UnirideRoot> with WidgetsBindingObserver {
   StreamSubscription<NotificationRoutePayload>? _localNotificationTapSub;
   StreamSubscription? _authSub;
   ConnectivityService? _connectivity;
+  DriverOffersRealtimeService? _driverOffersRealtime;
+  AppLifecycleState _lifecycleState = AppLifecycleState.resumed;
 
   String? _latestFcmToken;
   String? _lastFirestoreSyncKey;
@@ -53,6 +55,16 @@ class _UnirideRootState extends State<UnirideRoot> with WidgetsBindingObserver {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       unawaited(_initFcm());
     });
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final driverOffers = context.read<DriverOffersRealtimeService>();
+    if (identical(_driverOffersRealtime, driverOffers)) return;
+    _driverOffersRealtime?.removeListener(_handleDriverOfferAlertsChanged);
+    _driverOffersRealtime = driverOffers;
+    _driverOffersRealtime?.addListener(_handleDriverOfferAlertsChanged);
   }
 
   Future<void> _initFcm() async {
@@ -117,6 +129,7 @@ class _UnirideRootState extends State<UnirideRoot> with WidgetsBindingObserver {
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    _lifecycleState = state;
     if (state == AppLifecycleState.resumed) {
       unawaited(_refreshTokenAndRegister());
       unawaited(context.read<DriverOffersRealtimeService>().handleAppResumed());
@@ -131,6 +144,10 @@ class _UnirideRootState extends State<UnirideRoot> with WidgetsBindingObserver {
 
     if (rideId.isNotEmpty && type.isNotEmpty && type != 'new_ride_request') {
       _refreshRideStatus(rideId);
+    }
+
+    if (type == 'ride_accepted') {
+      return;
     }
 
     if (type == 'new_ride_request') {
@@ -205,6 +222,68 @@ class _UnirideRootState extends State<UnirideRoot> with WidgetsBindingObserver {
         ),
       ),
     );
+  }
+
+  void _handleDriverOfferAlertsChanged() {
+    final alerts = _driverOffersRealtime?.takePendingForegroundAlerts();
+    if (alerts == null || alerts.isEmpty) return;
+    for (final alert in alerts) {
+      unawaited(_showRealtimeRideRequestAlert(alert));
+    }
+  }
+
+  Future<void> _showRealtimeRideRequestAlert(
+    DriverOfferForegroundAlert alert,
+  ) async {
+    if (_lifecycleState != AppLifecycleState.resumed) return;
+
+    final navContext = widget.navigatorKey.currentContext;
+    if (navContext == null) return;
+
+    final controller = navContext.read<AppController>();
+    if (controller.userType != UserType.rider) return;
+
+    final localNotifications = navContext.read<LocalNotificationService>();
+    final messenger = ScaffoldMessenger.maybeOf(navContext);
+    final payload = NotificationRoutePayload(
+      rideId: alert.rideId,
+      type: 'new_ride_request',
+      offerId: alert.offerId,
+      driverId: alert.driverId,
+      eventId: alert.eventId,
+      notificationIdentity: alert.notificationIdentity,
+      createdAt: alert.createdAt?.millisecondsSinceEpoch.toString(),
+    );
+    final shown = await _tryShowRealtimeRideRequestNotification(
+      localNotifications: localNotifications,
+      payload: payload,
+      alert: alert,
+    );
+    if (shown) return;
+
+    if (!mounted || messenger == null) return;
+    messenger.showSnackBar(
+      SnackBar(content: Text('${alert.title}\n${alert.body}')),
+    );
+  }
+
+  Future<bool> _tryShowRealtimeRideRequestNotification({
+    required LocalNotificationService localNotifications,
+    required NotificationRoutePayload payload,
+    required DriverOfferForegroundAlert alert,
+  }) async {
+    try {
+      return await localNotifications.showForegroundRideRequestAlert(
+        payload: payload,
+        title: alert.title,
+        body: alert.body,
+      );
+    } catch (error) {
+      debugPrint(
+        '[UnirideRoot] realtime ride request foreground alert failed: $error',
+      );
+      return false;
+    }
   }
 
   void _onOpenedFromNotification(RemoteMessage message) {
@@ -413,6 +492,7 @@ class _UnirideRootState extends State<UnirideRoot> with WidgetsBindingObserver {
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _connectivity?.removeListener(_handleConnectivityChange);
+    _driverOffersRealtime?.removeListener(_handleDriverOfferAlertsChanged);
     _tokenSub?.cancel();
     _foregroundSub?.cancel();
     _openedSub?.cancel();

@@ -183,6 +183,42 @@ class LocalNotificationService {
         ? message.notification!.body!.trim()
         : 'A nearby student needs a ride right now.';
 
+    await _showRideRequestNotification(
+      payload: payload,
+      title: title,
+      body: body,
+    );
+    return true;
+  }
+
+  Future<bool> showForegroundRideRequestAlert({
+    required NotificationRoutePayload payload,
+    String? title,
+    String? body,
+  }) async {
+    await init();
+
+    if (payload.rideId.trim().isEmpty || payload.type.trim().isEmpty) {
+      return false;
+    }
+
+    await _showRideRequestNotification(
+      payload: payload,
+      title: title?.trim().isNotEmpty == true
+          ? title!.trim()
+          : 'New ride request',
+      body: body?.trim().isNotEmpty == true
+          ? body!.trim()
+          : 'A nearby student needs a ride right now.',
+    );
+    return true;
+  }
+
+  Future<void> _showRideRequestNotification({
+    required NotificationRoutePayload payload,
+    required String title,
+    required String body,
+  }) async {
     final details = NotificationDetails(
       android: AndroidNotificationDetails(
         kRideRequestsChannelId,
@@ -213,7 +249,6 @@ class LocalNotificationService {
       notificationDetails: details,
       payload: payload.toJson(),
     );
-    return true;
   }
 
   Future<void> showDriverAlertTestNotification() async {

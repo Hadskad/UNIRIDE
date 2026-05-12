@@ -847,6 +847,17 @@ function createSqliteStores({ logger } = {}) {
     WHERE rideId = ?
     ORDER BY createdAt ASC, id ASC
   `);
+  const pendingDriverOffersByDriverId = db.prepare(`
+    SELECT offers.*
+    FROM driver_offers AS offers
+    JOIN rides AS rides
+      ON rides.id = offers.rideId
+    WHERE offers.driverId = ?
+      AND offers.status = 'pending'
+      AND rides.status = 'waiting'
+    ORDER BY offers.createdAt DESC, offers.id DESC
+    LIMIT ?
+  `);
   const driverOfferById = db.prepare(`
     SELECT *
     FROM driver_offers
@@ -2178,6 +2189,18 @@ function createSqliteStores({ logger } = {}) {
       async listByRideId(rideId) {
         if (!rideId) return [];
         return driverOffersByRideId.all(rideId).map(driverOfferFromDb).filter(Boolean);
+      },
+      async listPendingByDriverId({ driverId, limit }) {
+        const safeDriverId = (driverId ?? "").toString().trim();
+        if (!safeDriverId) return [];
+        const safeLimit =
+          typeof limit === "number" && Number.isFinite(limit)
+            ? Math.min(500, Math.max(1, Math.trunc(limit)))
+            : 100;
+        return pendingDriverOffersByDriverId
+          .all(safeDriverId, safeLimit)
+          .map(driverOfferFromDb)
+          .filter(Boolean);
       },
     },
     rideSearchState: {

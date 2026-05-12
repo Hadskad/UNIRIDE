@@ -366,3 +366,83 @@ test("postDriverLocation enqueues availability refresh when a driver goes online
     ctx.cleanup();
   }
 });
+
+test("getAvailableRides returns hybrid driver offer snapshots without spatial scanning", async () => {
+  let listWaitingRidesCalled = false;
+  const handler = driverController.getAvailableRides({
+    rides: {
+      async listWaitingRides() {
+        listWaitingRidesCalled = true;
+        return [];
+      },
+    },
+    workflow: {
+      driverOffers: {
+        async listPendingByDriverId({ driverId, limit }) {
+          assert.equal(driverId, "driver_snapshot");
+          assert.equal(limit, 100);
+          return [
+            {
+              id: "offer_snapshot_1",
+              rideId: "ride_snapshot_1",
+              driverId,
+              status: "pending",
+              searchStep: 1,
+              distanceMeters: 250,
+              pickupName: "Female Hostel",
+              pickupLat: 11.855,
+              pickupLng: 13.152,
+              destinationName: "Library",
+              destLat: 11.86,
+              destLng: 13.16,
+              scheduledTimeLabel: null,
+              createdAt: 1234,
+              updatedAt: 1234,
+            },
+          ];
+        },
+      },
+    },
+    hybridFlags: {
+      driverOffersSnapshotSource: "hybrid",
+    },
+    logger: createTestLogger(),
+  });
+
+  const response = await invokeHandler(handler, {
+    query: {},
+    user: { uid: "driver_snapshot" },
+  });
+
+  assert.equal(response.statusCode, 200);
+  assert.equal(listWaitingRidesCalled, false);
+  assert.deepEqual(response.body, [
+    {
+      id: "ride_snapshot_1",
+      offerId: "offer_snapshot_1",
+      pickupName: "Female Hostel",
+      pickupLat: 11.855,
+      pickupLng: 13.152,
+      destLat: 11.86,
+      destLng: 13.16,
+      destinationName: "Library",
+      scheduledTimeLabel: null,
+      driverId: "driver_snapshot",
+      eventId: "snapshot:offer_snapshot_1",
+      notificationIdentity: "offer_snapshot_1",
+      offerIdentitySource: "hybrid_snapshot",
+      createdAt: 1234,
+    },
+  ]);
+});
+
+test("driverOfferToAvailableRideSnapshot rejects malformed offers", () => {
+  assert.equal(driverController.driverOfferToAvailableRideSnapshot(null), null);
+  assert.equal(
+    driverController.driverOfferToAvailableRideSnapshot({
+      id: "",
+      rideId: "ride_1",
+    }),
+    null
+  );
+});

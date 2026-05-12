@@ -26,6 +26,7 @@ class WaitingForDriverScreen extends StatefulWidget {
 
 class _WaitingForDriverScreenState extends State<WaitingForDriverScreen> {
   bool _pushedMatched = false;
+  bool _announcedMatchedAcceptance = false;
   bool _handledCompletion = false;
   bool _clearedCancelledSession = false;
   bool _resolvingMissingRequest = false;
@@ -119,6 +120,16 @@ class _WaitingForDriverScreenState extends State<WaitingForDriverScreen> {
         if (!mounted) return;
         final sessions = context.read<RideSessionService>();
         final navigator = Navigator.of(context);
+        if (!_announcedMatchedAcceptance) {
+          _announcedMatchedAcceptance = true;
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text(
+                'Your ride has been accepted. A driver is heading your way.',
+              ),
+            ),
+          );
+        }
         await sessions.saveStudentMatched(request.id);
         if (!mounted) return;
         await navigator.pushReplacement(

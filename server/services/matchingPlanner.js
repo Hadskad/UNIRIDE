@@ -85,12 +85,25 @@ async function listAvailableDriversWithinRadius({
       : STALE_DRIVER_MS_DEFAULT;
   const safeRadius = asPositiveNumber(radiusMeters, 1000);
   const safeLimit = Math.max(1, Math.trunc(asPositiveNumber(limit, 5000)));
+  const sinceMs = now - staleMs;
+
+  if (typeof driverLocations.listAvailableWithinRadius === "function") {
+    const candidates = await driverLocations.listAvailableWithinRadius({
+      pickupLat,
+      pickupLng,
+      radiusMeters: safeRadius,
+      sinceMs,
+      limit: safeLimit,
+    });
+
+    return normalizeDriverDistanceMatches(candidates, safeRadius);
+  }
 
   const dLat = degreesLatForMeters(safeRadius);
   const dLng = degreesLngForMeters(safeRadius, pickupLat);
 
   const candidates = await driverLocations.listAvailableSinceInBounds({
-    sinceMs: now - staleMs,
+    sinceMs,
     minLat: pickupLat - dLat,
     maxLat: pickupLat + dLat,
     minLng: pickupLng - dLng,
@@ -112,6 +125,23 @@ async function listAvailableDriversWithinRadius({
         distanceMeters,
       });
     }
+  }
+
+  return normalizeDriverDistanceMatches(matches, safeRadius);
+}
+
+function normalizeDriverDistanceMatches(candidates, radiusMeters) {
+  const safeRadius = asPositiveNumber(radiusMeters, 1000);
+  const matches = [];
+  for (const candidate of candidates ?? []) {
+    const driverId = (candidate?.driverId ?? "").toString().trim();
+    const distanceMeters = asNumber(candidate?.distanceMeters);
+    if (!driverId || distanceMeters == null || distanceMeters < 0) continue;
+    if (distanceMeters > safeRadius) continue;
+    matches.push({
+      driverId,
+      distanceMeters,
+    });
   }
 
   matches.sort((left, right) => left.distanceMeters - right.distanceMeters);
@@ -142,5 +172,6 @@ module.exports = {
   asPositiveNumber,
   buildNotificationSweepConfig,
   listAvailableDriversWithinRadius,
+  normalizeDriverDistanceMatches,
   summarizeRideNotificationStep,
 };

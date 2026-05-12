@@ -388,7 +388,12 @@ async function main() {
     "/available-rides",
     availableRidesLimiter,
     requireRider,
-    driverController.getAvailableRides({ rides: stores.rides })
+    driverController.getAvailableRides({
+      rides: stores.rides,
+      workflow: stores.workflow,
+      hybridFlags,
+      logger,
+    })
   );
 
   app.post(

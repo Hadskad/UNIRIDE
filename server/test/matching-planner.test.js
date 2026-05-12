@@ -1,0 +1,46 @@
+const test = require("node:test");
+const assert = require("node:assert/strict");
+
+const {
+  listAvailableDriversWithinRadius,
+} = require("../services/matchingPlanner");
+
+test("listAvailableDriversWithinRadius uses the PostGIS radius store path when available", async () => {
+  const calls = [];
+  const result = await listAvailableDriversWithinRadius({
+    driverLocations: {
+      async listAvailableWithinRadius(args) {
+        calls.push(args);
+        return [
+          { driverId: "driver-far", distanceMeters: 900 },
+          { driverId: "driver-near", distanceMeters: 100 },
+          { driverId: "driver-outside", distanceMeters: 1001 },
+          { driverId: "", distanceMeters: 50 },
+        ];
+      },
+      async listAvailableSinceInBounds() {
+        throw new Error("legacy bounding-box path should not be used");
+      },
+    },
+    pickupLat: 11.85,
+    pickupLng: 13.16,
+    radiusMeters: 1000,
+    nowMs: 100000,
+    staleDriverMs: 90000,
+    limit: 50,
+  });
+
+  assert.deepEqual(calls, [
+    {
+      pickupLat: 11.85,
+      pickupLng: 13.16,
+      radiusMeters: 1000,
+      sinceMs: 10000,
+      limit: 50,
+    },
+  ]);
+  assert.deepEqual(result, [
+    { driverId: "driver-near", distanceMeters: 100 },
+    { driverId: "driver-far", distanceMeters: 900 },
+  ]);
+});

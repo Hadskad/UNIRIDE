@@ -44,7 +44,7 @@ services:
       - key: HYBRID_RIDE_STATE_REALTIME_SERVER_ENABLED
         value: "true"
       - key: HYBRID_DRIVER_OFFERS_SNAPSHOT_SOURCE
-        value: "legacy"
+        value: "hybrid"
       - key: HYBRID_RIDE_PROGRESS_SOURCE
         value: "hybrid"
       - key: SUPABASE_URL
@@ -122,7 +122,7 @@ services:
       - key: HYBRID_RIDE_STATE_REALTIME_SERVER_ENABLED
         value: "true"
       - key: HYBRID_DRIVER_OFFERS_SNAPSHOT_SOURCE
-        value: "legacy"
+        value: "hybrid"
       - key: HYBRID_RIDE_PROGRESS_SOURCE
         value: "legacy"
       - key: SUPABASE_URL

@@ -48,12 +48,29 @@ function toBool(value, defaultValue) {
 }
 
 function rideToDb(ride) {
+  const pickupLat = asNumber(ride.pickupLat);
+  const pickupLng = asNumber(ride.pickupLng);
+  if (
+    pickupLat == null ||
+    pickupLng == null ||
+    pickupLat < -90 ||
+    pickupLat > 90 ||
+    pickupLng < -180 ||
+    pickupLng > 180
+  ) {
+    throw new Error("Invalid ride pickup coordinates.");
+  }
+
   return {
     id: ride.id,
     pickup_id: ride.pickupId ?? null,
     pickup_name: ride.pickupName,
-    pickup_lat: ride.pickupLat,
-    pickup_lng: ride.pickupLng,
+    pickup_lat: pickupLat,
+    pickup_lng: pickupLng,
+    pickup_geog: ridePickupGeographyEwkt({
+      pickupLat,
+      pickupLng,
+    }),
     destination_id: ride.destinationId ?? null,
     dest_lat: ride.destLat,
     dest_lng: ride.destLng,
@@ -80,6 +97,10 @@ function rideToDb(ride) {
     created_at: ride.createdAt,
     updated_at: ride.updatedAt,
   };
+}
+
+function ridePickupGeographyEwkt({ pickupLat, pickupLng }) {
+  return `SRID=4326;POINT(${pickupLng} ${pickupLat})`;
 }
 
 function rideFromDb(row) {
@@ -156,14 +177,25 @@ function managedLocationFromDb(row) {
 }
 
 function driverLocationToDb(item) {
+  const lat = asNumber(item.lat);
+  const lng = asNumber(item.lng);
+  if (lat == null || lng == null || lat < -90 || lat > 90 || lng < -180 || lng > 180) {
+    throw new Error("Invalid driver location coordinates.");
+  }
+
   return {
     driver_id: item.driverId,
-    lat: item.lat,
-    lng: item.lng,
+    lat,
+    lng,
+    location_geog: driverLocationGeographyEwkt({ lat, lng }),
     sampled_at: item.sampledAt ?? null,
     updated_at: item.updatedAt,
     available: toBool(item.available, true),
   };
+}
+
+function driverLocationGeographyEwkt({ lat, lng }) {
+  return `SRID=4326;POINT(${lng} ${lat})`;
 }
 
 function driverLocationFromDb(row) {
@@ -175,6 +207,17 @@ function driverLocationFromDb(row) {
     sampledAt: row.sampled_at ?? null,
     updatedAt: row.updated_at,
     available: toBool(row.available, true),
+  };
+}
+
+function availableDriverWithinRadiusFromRpc(row) {
+  if (!row) return null;
+  const driverId = asNonEmptyString(row.driver_id ?? row.driverId);
+  const distanceMeters = asNumber(row.distance_meters ?? row.distanceMeters);
+  if (!driverId || distanceMeters == null || distanceMeters < 0) return null;
+  return {
+    driverId,
+    distanceMeters,
   };
 }
 
@@ -674,6 +717,16 @@ async function createSupabaseStores({ supabaseUrl, serviceKey, logger } = {}) {
       if (error) throw error;
       return (data ?? []).map(driverLocationFromDb).filter(Boolean);
     },
+    async listAvailableWithinRadius({ pickupLat, pickupLng, radiusMeters, sinceMs, limit }) {
+      const data = await callApiRpc("list_available_drivers_within_radius", {
+        p_pickup_lat: pickupLat,
+        p_pickup_lng: pickupLng,
+        p_radius_meters: radiusMeters,
+        p_since_ms: sinceMs,
+        p_limit: limit,
+      });
+      return (data ?? []).map(availableDriverWithinRadiusFromRpc).filter(Boolean);
+    },
   };
 
   const rideNotifications = {
@@ -1131,6 +1184,13 @@ async function createSupabaseStores({ supabaseUrl, serviceKey, logger } = {}) {
         });
         return (data ?? []).map(driverOfferFromDb).filter(Boolean);
       },
+      async listPendingByDriverId({ driverId, limit }) {
+        const data = await callApiRpc("list_pending_driver_offers", {
+          p_driver_id: driverId,
+          p_limit: limit,
+        });
+        return (data ?? []).map(driverOfferFromDb).filter(Boolean);
+      },
     },
     rideSearchState: {
       async getByRideId(rideId) {
@@ -1228,5 +1288,10 @@ module.exports = {
   createSupabaseStores,
   isUniqueViolation,
   asNonEmptyString,
+  availableDriverWithinRadiusFromRpc,
+  driverLocationGeographyEwkt,
+  driverLocationToDb,
   driverOfferDraftToRpcJson,
+  ridePickupGeographyEwkt,
+  rideToDb,
 };
