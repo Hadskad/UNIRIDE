@@ -48,6 +48,7 @@ class DriverOffersPollingService extends ChangeNotifier
   bool _homeVisible = false;
   bool _sheetVisible = false;
   bool _refreshInFlight = false;
+  Future<void>? _refreshInFlightFuture;
   bool _activeRefreshSchedulesNext = false;
   bool _refreshQueued = false;
   bool _queuedResetBackoff = false;
@@ -73,7 +74,9 @@ class DriverOffersPollingService extends ChangeNotifier
   void attachHomeView() {
     if (_homeVisible) return;
     _homeVisible = true;
-    _triggerImmediateRefresh(resetBackoff: true, showLoading: !_hasData);
+    unawaited(
+      _triggerImmediateRefresh(resetBackoff: true, showLoading: !_hasData),
+    );
   }
 
   void detachHomeView() {
@@ -85,7 +88,9 @@ class DriverOffersPollingService extends ChangeNotifier
   void attachSheetView() {
     if (_sheetVisible) return;
     _sheetVisible = true;
-    _triggerImmediateRefresh(resetBackoff: true, showLoading: !_hasData);
+    unawaited(
+      _triggerImmediateRefresh(resetBackoff: true, showLoading: !_hasData),
+    );
   }
 
   void detachSheetView() {
@@ -95,17 +100,17 @@ class DriverOffersPollingService extends ChangeNotifier
   }
 
   Future<void> refreshNow({bool resetBackoff = true}) async {
-    _triggerImmediateRefresh(resetBackoff: resetBackoff, showLoading: true);
-    if (_refreshInFlight || _refreshQueued) {
-      return;
-    }
+    await _triggerImmediateRefresh(
+      resetBackoff: resetBackoff,
+      showLoading: true,
+    );
   }
 
   Future<void> refreshSnapshotNow({
     bool resetBackoff = true,
     bool showLoading = true,
   }) async {
-    _triggerImmediateRefresh(
+    await _triggerImmediateRefresh(
       resetBackoff: resetBackoff,
       showLoading: showLoading,
       requireVisibleConsumer: false,
@@ -113,10 +118,47 @@ class DriverOffersPollingService extends ChangeNotifier
     );
   }
 
+  Future<bool> refreshSnapshotWhenReady({
+    bool resetBackoff = true,
+    bool showLoading = true,
+    Duration timeout = const Duration(seconds: 15),
+    Duration retryDelay = const Duration(milliseconds: 500),
+  }) async {
+    final deadline = DateTime.now().add(timeout);
+    var loadingSet = false;
+
+    while (!_canFetchSnapshot(requireVisibleConsumer: false)) {
+      if (DateTime.now().isAfter(deadline)) {
+        if (loadingSet && _loading) {
+          _loading = false;
+          notifyListeners();
+        }
+        return false;
+      }
+
+      if (showLoading && !_loading) {
+        _loading = true;
+        _error = null;
+        loadingSet = true;
+        notifyListeners();
+      }
+
+      await Future<void>.delayed(retryDelay);
+    }
+
+    await refreshSnapshotNow(
+      resetBackoff: resetBackoff,
+      showLoading: showLoading,
+    );
+    return true;
+  }
+
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (_isLifecycleActive(state)) {
-      _triggerImmediateRefresh(resetBackoff: true, showLoading: !_hasData);
+      unawaited(
+        _triggerImmediateRefresh(resetBackoff: true, showLoading: !_hasData),
+      );
       return;
     }
 
@@ -131,7 +173,9 @@ class DriverOffersPollingService extends ChangeNotifier
     _lastOnline = _controller.isOnline;
 
     if (becameAvailable || cameOnline) {
-      _triggerImmediateRefresh(resetBackoff: true, showLoading: !_hasData);
+      unawaited(
+        _triggerImmediateRefresh(resetBackoff: true, showLoading: !_hasData),
+      );
       return;
     }
 
@@ -144,7 +188,9 @@ class DriverOffersPollingService extends ChangeNotifier
     _lastHasActiveRide = hasActiveRide;
 
     if (endedActiveRide) {
-      _triggerImmediateRefresh(resetBackoff: true, showLoading: !_hasData);
+      unawaited(
+        _triggerImmediateRefresh(resetBackoff: true, showLoading: !_hasData),
+      );
       return;
     }
 
@@ -170,7 +216,9 @@ class DriverOffersPollingService extends ChangeNotifier
     final lastFetchLat = _lastFetchLat;
     final lastFetchLng = _lastFetchLng;
     if (lastFetchLat == null || lastFetchLng == null) {
-      _triggerImmediateRefresh(resetBackoff: true, showLoading: !_hasData);
+      unawaited(
+        _triggerImmediateRefresh(resetBackoff: true, showLoading: !_hasData),
+      );
       return;
     }
 
@@ -183,7 +231,7 @@ class DriverOffersPollingService extends ChangeNotifier
       return;
     }
 
-    _triggerImmediateRefresh(resetBackoff: true, showLoading: false);
+    unawaited(_triggerImmediateRefresh(resetBackoff: true, showLoading: false));
   }
 
   void _reconcilePolling() {
@@ -208,7 +256,7 @@ class DriverOffersPollingService extends ChangeNotifier
     _scheduleNextPoll();
   }
 
-  void _triggerImmediateRefresh({
+  Future<void> _triggerImmediateRefresh({
     required bool resetBackoff,
     required bool showLoading,
     bool requireVisibleConsumer = true,
@@ -217,7 +265,7 @@ class DriverOffersPollingService extends ChangeNotifier
     if (!_canFetchSnapshot(requireVisibleConsumer: requireVisibleConsumer)) {
       _cancelScheduledPoll();
       _clearOffersState();
-      return;
+      return Future<void>.value();
     }
 
     if (resetBackoff) {
@@ -232,15 +280,22 @@ class DriverOffersPollingService extends ChangeNotifier
           _queuedRequireVisibleConsumer && requireVisibleConsumer;
       _queuedScheduleNext =
           _queuedScheduleNext || scheduleNext || _activeRefreshSchedulesNext;
-      return;
+      return _refreshInFlightFuture ?? Future<void>.value();
     }
-    unawaited(
-      _fetchOffers(
-        showLoading: showLoading,
-        requireVisibleConsumer: requireVisibleConsumer,
-        scheduleNext: scheduleNext,
-      ),
+    final future = _fetchOffers(
+      showLoading: showLoading,
+      requireVisibleConsumer: requireVisibleConsumer,
+      scheduleNext: scheduleNext,
     );
+    _refreshInFlightFuture = future;
+    unawaited(
+      future.whenComplete(() {
+        if (identical(_refreshInFlightFuture, future)) {
+          _refreshInFlightFuture = null;
+        }
+      }),
+    );
+    return future;
   }
 
   Future<void> _fetchOffers({

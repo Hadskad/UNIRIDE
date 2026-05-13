@@ -2,7 +2,11 @@ const {
   buildNotificationSweepConfig,
   listAvailableDriversWithinRadius,
 } = require("../../services/matchingPlanner");
-const { buildRideWaitingPayload, dispatchSearchOffers } = require("./shared");
+const {
+  buildRideWaitingPayload,
+  dispatchSearchOffers,
+  publishCriticalRideState,
+} = require("./shared");
 
 async function rideRequeuedHandler(event, context) {
   const payload = event?.payloadJson ?? {};
@@ -13,10 +17,13 @@ async function rideRequeuedHandler(event, context) {
   const searchState = await context.stores.workflow.rideSearchState.getByRideId(rideId);
   if (!searchState || searchState.status !== "searching") return;
 
-  await context.realtimePublisher.publishRideState({
+  await publishCriticalRideState(context, {
     rideId,
     event: "ride.waiting",
-    payload: buildRideWaitingPayload(rideId, searchState),
+    payload: buildRideWaitingPayload(ride, searchState, {
+      eventId: event?.id ?? null,
+      actorId: payload.driverId ?? null,
+    }),
   });
 
   const nowMs = context.now();

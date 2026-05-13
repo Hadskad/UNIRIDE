@@ -35,6 +35,9 @@ async function createRealtimePublisher({
       async publishRideState() {
         return { ok: true, skipped: true };
       },
+      async publishRideStateOrThrow() {
+        return { ok: true, skipped: true };
+      },
     };
   }
 
@@ -58,6 +61,10 @@ async function createRealtimePublisher({
     };
   }
 
+  function isSuccessfulRealtimeResponse(response) {
+    return response === "ok" || response?.ok === true || response?.success === true;
+  }
+
   async function publish({ topic, event, payload }) {
     const channel = supabase.channel(topic, {
       config: {
@@ -72,15 +79,18 @@ async function createRealtimePublisher({
         payload,
       });
 
-      logger?.info?.({
-        event: "realtime_broadcast_sent",
+      const ok = isSuccessfulRealtimeResponse(response);
+      logger?.[ok ? "info" : "error"]?.({
+        event: ok ? "realtime_broadcast_sent" : "realtime_broadcast_rejected",
         topic,
         realtimeEvent: event,
         ...traceFieldsFromPayload(payload),
         response,
       });
 
-      return { ok: true, response };
+      return ok
+        ? { ok: true, response }
+        : { ok: false, error: `Realtime broadcast returned ${response}`, response };
     } catch (error) {
       logger?.error?.({
         event: "realtime_broadcast_failed",
@@ -111,6 +121,19 @@ async function createRealtimePublisher({
         event,
         payload,
       });
+    },
+    async publishRideStateOrThrow({ rideId, event, payload }) {
+      const result = await publish({
+        topic: `ride:${rideId}:state`,
+        event,
+        payload,
+      });
+      if (!result?.ok) {
+        throw new Error(
+          `Failed to publish ride state ${event} for ride ${rideId}: ${result?.error ?? "unknown"}`
+        );
+      }
+      return result;
     },
   };
 }

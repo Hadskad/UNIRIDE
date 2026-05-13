@@ -14,6 +14,7 @@ import '../services/ride_realtime_service.dart';
 import '../services/ride_session_service.dart';
 import '../services/sync_service.dart';
 import '../ui/formatters.dart';
+import '../widgets/ride_realtime_diagnostics_banner.dart';
 import 'waiting_for_driver_screen.dart';
 
 class RideMatchedScreen extends StatefulWidget {
@@ -94,7 +95,9 @@ class _RideMatchedScreenState extends State<RideMatchedScreen> {
           await navigator.pushReplacement(
             MaterialPageRoute(builder: (_) => const PaywallPlaceholderScreen()),
           );
+          return;
         }
+        await navigator.maybePop();
       });
     }
 
@@ -148,6 +151,12 @@ class _RideMatchedScreenState extends State<RideMatchedScreen> {
   }
 
   Future<void> _ensureMatchedSessionAndRecover() async {
+    await _ensureMatchedSession();
+    if (!mounted) return;
+    await _refreshNow(reason: RecoveryReason.coldStart);
+  }
+
+  Future<void> _ensureMatchedSession() async {
     final sessions = context.read<RideSessionService>();
     final current = sessions.current;
     if (current == null ||
@@ -156,8 +165,6 @@ class _RideMatchedScreenState extends State<RideMatchedScreen> {
         current.phase != RideSessionPhase.matched) {
       await sessions.saveStudentMatched(widget.requestId);
     }
-    if (!mounted) return;
-    await _refreshNow(reason: RecoveryReason.coldStart);
   }
 
   Future<void> _refreshNow({
@@ -166,6 +173,8 @@ class _RideMatchedScreenState extends State<RideMatchedScreen> {
     if (_refreshInFlight) return;
     setState(() => _refreshInFlight = true);
     try {
+      await _ensureMatchedSession();
+      if (!mounted) return;
       await context.read<RideRealtimeService>().recoverNow(
         reason: reason,
         rideIdOverride: widget.requestId,
@@ -426,6 +435,8 @@ class _RideMatchedView extends StatelessWidget {
                           ),
                         ),
                       ),
+                      const SizedBox(height: 10),
+                      const RideRealtimeDiagnosticsBanner(),
                       const SizedBox(height: 10),
                       _PickupCard(pickupName: pickupName),
                       const SizedBox(height: 16),

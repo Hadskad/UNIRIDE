@@ -3,6 +3,7 @@ const {
   asNumber,
 } = require("../../services/matchingPlanner");
 const { readMatchingConfigFromEnv } = require("../../matchingService");
+const { buildRideStateSnapshot } = require("../../services/rideStateSnapshot");
 
 async function mapWithConcurrency(items, concurrency, mapper) {
   const safeItems = Array.isArray(items) ? items : [];
@@ -74,28 +75,88 @@ function buildOfferWithdrawnPayload(offer) {
   };
 }
 
-function buildRideSearchProgressPayload(rideId, searchState) {
-  return {
-    rideId,
-    status: "waiting",
-    searchProgress: {
-      notifiedDriversCount: searchState?.notifiedDriversCount ?? 0,
-      currentStep: searchState?.currentStep ?? null,
-      maxStep: searchState?.maxStep ?? null,
-      currentRadiusMeters: searchState?.currentRadiusMeters ?? null,
-      maxRadiusMeters: searchState?.maxRadiusMeters ?? null,
-      lastNotifiedAt: searchState?.lastNotifiedAt ?? null,
-      lastNotifiedStep: searchState?.lastNotifiedStep ?? null,
-    },
-  };
+function buildRideStatePayload({ ride, eventType, eventId = null, actorId = null, searchProgress = null }) {
+  return buildRideStateSnapshot(ride, {
+    eventType,
+    eventId,
+    actorId,
+    searchProgress,
+  });
 }
 
-function buildRideWaitingPayload(rideId, searchState) {
-  return {
-    rideId,
-    status: "waiting",
-    searchProgress: buildRideSearchProgressPayload(rideId, searchState).searchProgress,
-  };
+function buildRideSearchProgressPayload(ride, searchState, metadata = {}) {
+  return buildRideStatePayload({
+    ride,
+    eventType: metadata.eventType ?? "ride.search_progress",
+    eventId: metadata.eventId ?? null,
+    actorId: metadata.actorId ?? null,
+    searchProgress: searchState,
+  });
+}
+
+function buildRideWaitingPayload(ride, searchState, metadata = {}) {
+  return buildRideStatePayload({
+    ride,
+    eventType: metadata.eventType ?? "ride.waiting",
+    eventId: metadata.eventId ?? null,
+    actorId: metadata.actorId ?? null,
+    searchProgress: searchState,
+  });
+}
+
+async function publishCriticalRideState(target, message) {
+  const realtimePublisher = target?.realtimePublisher ?? target;
+  const rideStateBroadcasts = target?.stores?.workflow?.rideStateBroadcasts;
+
+  if (
+    message?.event === "ride.accepted" &&
+    message?.payload?.status === "accepted" &&
+    message?.payload?.fareCalculatedAt == null
+  ) {
+    throw new Error(
+      `Accepted ride ${message.rideId} is not finalized for broadcast.`
+    );
+  }
+
+  if (typeof rideStateBroadcasts?.broadcastSnapshot === "function") {
+    const result = await rideStateBroadcasts.broadcastSnapshot({
+      rideId: message.rideId,
+      eventType: message.event,
+      eventId: message.payload?.eventId ?? null,
+      actorId: message.payload?.actorId ?? null,
+    });
+    if (result?.ok !== true) {
+      throw new Error(
+        `Failed to broadcast ride state ${message.event} for ride ${message.rideId}: ${result?.reason ?? "unknown"}`
+      );
+    }
+    return result;
+  }
+
+  if (typeof realtimePublisher?.publishRideStateOrThrow === "function") {
+    return realtimePublisher.publishRideStateOrThrow(message);
+  }
+
+  const result = await realtimePublisher.publishRideState(message);
+  if (!result?.ok) {
+    throw new Error(
+      `Failed to publish ride state ${message.event} for ride ${message.rideId}: ${result?.error ?? "unknown"}`
+    );
+  }
+  return result;
+}
+
+async function runBestEffortSideEffect({ logger, event, details, fn }) {
+  try {
+    return await fn();
+  } catch (error) {
+    logger?.warn?.({
+      event,
+      ...details,
+      err: String(error),
+    });
+    return null;
+  }
 }
 
 async function dispatchSearchOffers({
@@ -174,7 +235,16 @@ async function dispatchSearchOffers({
   await realtimePublisher.publishRideState({
     rideId: ride.id,
     event: "ride.search_progress",
-    payload: buildRideSearchProgressPayload(ride.id, updatedSearchState),
+    payload: buildRideSearchProgressPayload({
+      ...ride,
+      stateVersion:
+        dispatchResult?.rideStateVersion ??
+        updatedSearchState?.rideStateVersion ??
+        ride.stateVersion,
+      updatedAt,
+    }, updatedSearchState, {
+      eventId: `ride.search_progress:${ride.id}:${updatedAt}`,
+    }),
   });
 
   return {
@@ -233,9 +303,12 @@ module.exports = {
   buildOfferCreatedPayload,
   buildOfferWithdrawnPayload,
   buildRideSearchProgressPayload,
+  buildRideStatePayload,
   buildRideWaitingPayload,
   deriveRideSearchWindow,
   deriveRideSearchWindowForStep,
   dispatchSearchOffers,
   mapWithConcurrency,
+  publishCriticalRideState,
+  runBestEffortSideEffect,
 };

@@ -32,6 +32,8 @@ class RideRequest {
     this.fareNaira,
     this.fareMessage,
     this.fareCalculatedAtMs,
+    this.stateVersion,
+    this.remoteUpdatedAtMs,
     this.searchNotifiedDriversCount,
     this.searchCurrentStep,
     this.searchMaxStep,
@@ -80,6 +82,8 @@ class RideRequest {
   final int? fareNaira;
   final String? fareMessage;
   final int? fareCalculatedAtMs;
+  final int? stateVersion;
+  final int? remoteUpdatedAtMs;
   final int? searchNotifiedDriversCount;
   final int? searchCurrentStep;
   final int? searchMaxStep;
@@ -117,6 +121,8 @@ class RideRequest {
     Object? fareNaira = _unset,
     Object? fareMessage = _unset,
     Object? fareCalculatedAtMs = _unset,
+    Object? stateVersion = _unset,
+    Object? remoteUpdatedAtMs = _unset,
     Object? searchNotifiedDriversCount = _unset,
     Object? searchCurrentStep = _unset,
     Object? searchMaxStep = _unset,
@@ -188,6 +194,12 @@ class RideRequest {
       fareCalculatedAtMs: identical(fareCalculatedAtMs, _unset)
           ? this.fareCalculatedAtMs
           : fareCalculatedAtMs as int?,
+      stateVersion: identical(stateVersion, _unset)
+          ? this.stateVersion
+          : stateVersion as int?,
+      remoteUpdatedAtMs: identical(remoteUpdatedAtMs, _unset)
+          ? this.remoteUpdatedAtMs
+          : remoteUpdatedAtMs as int?,
       searchNotifiedDriversCount: identical(searchNotifiedDriversCount, _unset)
           ? this.searchNotifiedDriversCount
           : searchNotifiedDriversCount as int?,
@@ -241,6 +253,8 @@ class RideRequest {
     'fareNaira': fareNaira,
     'fareMessage': fareMessage,
     'fareCalculatedAtMs': fareCalculatedAtMs,
+    'stateVersion': stateVersion,
+    'remoteUpdatedAtMs': remoteUpdatedAtMs,
     'searchNotifiedDriversCount': searchNotifiedDriversCount,
     'searchCurrentStep': searchCurrentStep,
     'searchMaxStep': searchMaxStep,
@@ -321,6 +335,10 @@ class RideRequest {
     final fareNaira = (json['fareNaira'] as num?)?.toInt();
     final fareMessage = (json['fareMessage'] as String?)?.trim();
     final fareCalculatedAtMs = (json['fareCalculatedAtMs'] as num?)?.toInt();
+    final stateVersion =
+        ((json['stateVersion'] ?? json['rideStateVersion']) as num?)?.toInt();
+    final remoteUpdatedAtMs =
+        ((json['remoteUpdatedAtMs'] ?? json['updatedAt']) as num?)?.toInt();
     final searchNotifiedDriversCount =
         (json['searchNotifiedDriversCount'] as num?)?.toInt();
     final searchCurrentStep = (json['searchCurrentStep'] as num?)?.toInt();
@@ -377,6 +395,8 @@ class RideRequest {
           ? null
           : fareMessage,
       fareCalculatedAtMs: fareCalculatedAtMs,
+      stateVersion: stateVersion,
+      remoteUpdatedAtMs: remoteUpdatedAtMs,
       searchNotifiedDriversCount: searchNotifiedDriversCount,
       searchCurrentStep: searchCurrentStep,
       searchMaxStep: searchMaxStep,

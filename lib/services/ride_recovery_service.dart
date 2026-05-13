@@ -256,6 +256,8 @@ class RideRecoveryService {
           routeBaseFareNaira: resolved.routeBaseFareNaira,
           driverPickupSurchargeNaira: resolved.driverPickupSurchargeNaira,
           fareMessage: resolved.fareMessage,
+          stateVersion: snapshot.stateVersion,
+          remoteUpdatedAtMs: snapshot.updatedAt,
         );
       }
       return resolved;
@@ -330,6 +332,8 @@ class RideRecoveryService {
       scheduledTimeLabel:
           _normalize(snapshot.scheduledTimeLabel) ??
           existing?.scheduledTimeLabel,
+      stateVersion: snapshot.stateVersion ?? existing?.stateVersion,
+      remoteUpdatedAtMs: snapshot.updatedAt ?? existing?.remoteUpdatedAtMs,
       fareNaira: snapshot.fareNaira ?? existing?.fareNaira,
       driverToPickupMeters:
           snapshot.driverToPickupMeters ?? existing?.driverToPickupMeters,

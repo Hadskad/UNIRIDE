@@ -12,6 +12,7 @@ import '../models/ride_request.dart';
 import '../models/ride_session.dart';
 import 'connectivity_service.dart';
 import 'ride_service.dart';
+import 'ride_state_ordering.dart';
 import 'ride_session_service.dart';
 import 'supabase_auth_bridge.dart';
 import 'supabase_client_service.dart';
@@ -85,6 +86,7 @@ class RideRealtimeService extends ChangeNotifier {
     _rideSessionService.addListener(_handleDependenciesChanged);
     _connectivity.addListener(_handleConnectivityChanged);
     unawaited(_reconcileSubscription());
+    _reconcileStudentFallbackSupervisor();
     _reconcileRiderActiveRecoveryTimer();
   }
 
@@ -93,6 +95,12 @@ class RideRealtimeService extends ChangeNotifier {
   static const Duration _retryJitterMaxDelay = Duration(seconds: 3);
   static const int _maxRetryBackoffExponent = 5;
   static const Duration _riderActiveRecoveryInterval = Duration(seconds: 10);
+  static const Duration _studentFallbackPollInterval = Duration(seconds: 10);
+  static const Duration _studentFallbackPollJitterMax = Duration(seconds: 5);
+  static const bool _snapshotFallbackEnabled = bool.fromEnvironment(
+    'UNIRIDE_RIDE_STATE_SNAPSHOT_FALLBACK_ENABLED',
+    defaultValue: true,
+  );
 
   final SupabaseClientService _supabase;
   final SupabaseAuthBridge? _authBridge;
@@ -105,6 +113,7 @@ class RideRealtimeService extends ChangeNotifier {
   RealtimeChannel? _channel;
   Timer? _subscribeRetryTimer;
   Timer? _riderActiveRecoveryTimer;
+  Timer? _studentFallbackTimer;
   RealtimeHealthState _health = RealtimeHealthState.disconnected;
   bool _disposed = false;
   bool _hasLiveSubscription = false;
@@ -120,7 +129,11 @@ class RideRealtimeService extends ChangeNotifier {
   String _lastRealtimeDeliveryMessage = 'no_realtime_delivery_observed';
   DateTime? _lastRealtimeFailureAt;
   String _lastRealtimeFailureMessage = 'no_realtime_failure_observed';
+  String _lastSnapshotRecoveryMessage = 'snapshot_recovery_not_attempted';
+  bool _studentFallbackPollInFlight = false;
   String? _lastRiderExitStatus;
+  final Map<String, int> _lastAppliedStateVersionByRideId = {};
+  final Map<String, int> _lastAppliedUpdatedAtByRideId = {};
   _RideRealtimePendingRecovery? _pendingRecovery;
   Completer<void>? _recoveryCompleter;
   int _consecutiveSubscribeFailures = 0;
@@ -140,6 +153,10 @@ class RideRealtimeService extends ChangeNotifier {
   String get lastRealtimeDeliveryMessage => _lastRealtimeDeliveryMessage;
   DateTime? get lastRealtimeFailureAt => _lastRealtimeFailureAt;
   String get lastRealtimeFailureMessage => _lastRealtimeFailureMessage;
+  bool get snapshotFallbackEnabled => _snapshotFallbackEnabled;
+  String get lastSnapshotRecoveryMessage => _lastSnapshotRecoveryMessage;
+  bool get studentFallbackPollingActive =>
+      _studentFallbackTimer != null || _studentFallbackPollInFlight;
   String? get lastRiderExitStatus => _lastRiderExitStatus;
 
   Future<void> handleAppResumed() async {
@@ -199,8 +216,27 @@ class RideRealtimeService extends ChangeNotifier {
       await _reconcileSubscription(forceResubscribe: _shouldForceResubscribe);
     }
 
+    if (request.reason != RecoveryReason.manualRefresh &&
+        _isSubscribedToDesiredRide) {
+      _recordSnapshotRecoverySkipped(rideId, reason: 'realtime_subscribed');
+      return;
+    }
+
     if (!_connectivity.isOnline) {
       _setHealth(RealtimeHealthState.degraded);
+      return;
+    }
+
+    if (!_snapshotFallbackEnabled) {
+      _recordSnapshotRecoverySkipped(
+        rideId,
+        reason: 'snapshot_fallback_disabled',
+      );
+      _setHealth(
+        _shouldSubscribe && !_hasLiveSubscription
+            ? RealtimeHealthState.degraded
+            : RealtimeHealthState.connected,
+      );
       return;
     }
 
@@ -208,10 +244,11 @@ class RideRealtimeService extends ChangeNotifier {
     _setHealth(RealtimeHealthState.recovering);
     try {
       final session = _rideSessionService.current;
-      if (session?.role == RideSessionRole.student) {
-        await _syncService.load(rideId);
-        await _syncService.syncPending();
-        await _syncService.pollStatus(rideId);
+      if (_shouldRunStudentSnapshotRecovery(session, request, rideId)) {
+        await _runStudentSnapshotRecovery(
+          rideId: rideId,
+          source: request.reason.label,
+        );
       } else if (session?.role == RideSessionRole.rider) {
         final snapshot = await _rideService.fetchCurrentDriverRide();
         if (snapshot == null) {
@@ -221,8 +258,10 @@ class RideRealtimeService extends ChangeNotifier {
           return;
         }
         if (_isRiderActiveStatus(snapshot.status)) {
-          _lastRiderExitStatus = null;
-          await _mergeRiderSnapshot(snapshot);
+          if (_shouldApplyRideStateSnapshot(snapshot)) {
+            _lastRiderExitStatus = null;
+            await _mergeRiderSnapshot(snapshot);
+          }
         } else {
           _lastRiderExitStatus = snapshot.status.trim().toLowerCase();
           await _rideSessionService.clear();
@@ -239,6 +278,32 @@ class RideRealtimeService extends ChangeNotifier {
       debugPrint('[RideRealtimeService] recovery failed: $error');
       _setHealth(RealtimeHealthState.degraded);
     }
+  }
+
+  bool _shouldRunStudentSnapshotRecovery(
+    RideSession? session,
+    _RideRealtimePendingRecovery request,
+    String rideId,
+  ) {
+    if (session?.role == RideSessionRole.student) return true;
+    if (session != null) return false;
+
+    final overrideRideId = request.rideIdOverride?.trim();
+    if (overrideRideId == null || overrideRideId.isEmpty) return false;
+    return overrideRideId == rideId;
+  }
+
+  Future<void> _runStudentSnapshotRecovery({
+    required String rideId,
+    required String source,
+  }) async {
+    await _syncService.load(rideId);
+    await _syncService.syncPending();
+    final recovered = await _syncService.pollStatus(rideId);
+    final status = recovered?.status ?? 'unchanged_or_missing';
+    _lastSnapshotRecoveryMessage =
+        'snapshot_recovery_succeeded source=$source rideId=$rideId status=$status';
+    notifyListeners();
   }
 
   void _queuePendingRecovery(_RideRealtimePendingRecovery request) {
@@ -268,6 +333,7 @@ class RideRealtimeService extends ChangeNotifier {
     _rideSessionService.removeListener(_handleDependenciesChanged);
     _connectivity.removeListener(_handleConnectivityChanged);
     _cancelPendingRetry();
+    _cancelStudentFallbackTimer();
     _cancelRiderActiveRecoveryTimer();
     unawaited(_teardownChannel());
     super.dispose();
@@ -275,10 +341,12 @@ class RideRealtimeService extends ChangeNotifier {
 
   void _handleDependenciesChanged() {
     if (_recoverAfterSuccessfulAuthRefreshIfNeeded()) {
+      _reconcileStudentFallbackSupervisor();
       _reconcileRiderActiveRecoveryTimer();
       return;
     }
     unawaited(_reconcileSubscription());
+    _reconcileStudentFallbackSupervisor();
     _reconcileRiderActiveRecoveryTimer();
   }
 
@@ -302,6 +370,7 @@ class RideRealtimeService extends ChangeNotifier {
     } else {
       _setHealth(RealtimeHealthState.degraded);
     }
+    _reconcileStudentFallbackSupervisor();
     _reconcileRiderActiveRecoveryTimer();
   }
 
@@ -329,6 +398,29 @@ class RideRealtimeService extends ChangeNotifier {
         _channel != null &&
         _currentTopic == desiredTopic;
   }
+
+  bool get _isSubscribedToDesiredRide {
+    final desiredTopic = _desiredTopic;
+    return desiredTopic != null &&
+        _channel != null &&
+        _currentTopic == desiredTopic &&
+        _hasLiveSubscription &&
+        _subscriptionState == RideRealtimeSubscriptionState.subscribed &&
+        _health == RealtimeHealthState.connected;
+  }
+
+  bool get _hasStudentRideSession {
+    final session = _rideSessionService.current;
+    return session?.role == RideSessionRole.student &&
+        (session?.rideId.trim().isNotEmpty ?? false);
+  }
+
+  bool get _shouldRunStudentFallbackSupervisor =>
+      !_disposed &&
+      _snapshotFallbackEnabled &&
+      _connectivity.isOnline &&
+      _hasStudentRideSession &&
+      !_isSubscribedToDesiredRide;
 
   bool get _shouldForceResubscribe {
     if (!_hasCurrentDesiredTopicChannel) return true;
@@ -441,6 +533,7 @@ class RideRealtimeService extends ChangeNotifier {
             case RealtimeSubscribeStatus.subscribed:
               _consecutiveSubscribeFailures = 0;
               _cancelPendingRetry();
+              _cancelStudentFallbackTimer();
               _hasLiveSubscription = true;
               _lastEventAt = DateTime.now();
               _setHealth(RealtimeHealthState.connected);
@@ -516,6 +609,9 @@ class RideRealtimeService extends ChangeNotifier {
     if (_disposed) return;
     final session = _rideSessionService.current;
     if (session == null || session.rideId != event.snapshot.rideId) return;
+    if (!_shouldApplyRideStateSnapshot(event.snapshot)) {
+      return;
+    }
 
     if (session.role == RideSessionRole.student) {
       await _syncService.upsertRemoteRide(event.snapshot);
@@ -523,6 +619,37 @@ class RideRealtimeService extends ChangeNotifier {
       await _applyRiderSnapshot(event.snapshot);
     }
     notifyListeners();
+  }
+
+  bool _shouldApplyRideStateSnapshot(RideStatusSnapshot snapshot) {
+    final rideId = snapshot.rideId.trim();
+    if (rideId.isEmpty) return false;
+
+    final shouldApply = RideStateOrdering.shouldApply(
+      currentStateVersion:
+          _lastAppliedStateVersionByRideId[rideId] ??
+          (_rideSessionService.current?.rideId == rideId
+              ? _rideSessionService.current?.stateVersion
+              : null),
+      currentUpdatedAt:
+          _lastAppliedUpdatedAtByRideId[rideId] ??
+          (_rideSessionService.current?.rideId == rideId
+              ? _rideSessionService.current?.remoteUpdatedAtMs
+              : null),
+      incomingStateVersion: snapshot.stateVersion,
+      incomingUpdatedAt: snapshot.updatedAt,
+    );
+    if (!shouldApply) return false;
+
+    final stateVersion = snapshot.stateVersion;
+    if (stateVersion != null) {
+      _lastAppliedStateVersionByRideId[rideId] = stateVersion;
+    }
+    final updatedAt = snapshot.updatedAt;
+    if (updatedAt != null) {
+      _lastAppliedUpdatedAtByRideId[rideId] = updatedAt;
+    }
+    return true;
   }
 
   Future<void> _applyRiderSnapshot(RideStatusSnapshot snapshot) async {
@@ -586,6 +713,8 @@ class RideRealtimeService extends ChangeNotifier {
           snapshot.driverPickupSurchargeNaira ??
           existing?.driverPickupSurchargeNaira,
       fareMessage: _normalize(snapshot.fareMessage) ?? existing?.fareMessage,
+      stateVersion: snapshot.stateVersion,
+      remoteUpdatedAtMs: snapshot.updatedAt,
     );
   }
 
@@ -623,6 +752,7 @@ class RideRealtimeService extends ChangeNotifier {
     );
     _subscribeRetryTimer?.cancel();
     _subscribeRetryTimer = Timer(delay, () {
+      _subscribeRetryTimer = null;
       if (_disposed || !_shouldSubscribe || _desiredTopic != topic) return;
       unawaited(
         _retryFailedSubscription(topic: topic, refreshAuth: refreshAuth),
@@ -694,6 +824,77 @@ class RideRealtimeService extends ChangeNotifier {
     _subscribeRetryTimer = null;
   }
 
+  void _reconcileStudentFallbackSupervisor() {
+    if (!_shouldRunStudentFallbackSupervisor) {
+      _cancelStudentFallbackTimer();
+      return;
+    }
+    _scheduleStudentFallbackPoll();
+  }
+
+  void _scheduleStudentFallbackPoll({Duration? delay}) {
+    if (!_shouldRunStudentFallbackSupervisor || _studentFallbackTimer != null) {
+      return;
+    }
+
+    _studentFallbackTimer = Timer(delay ?? _studentFallbackPollDelay(), () {
+      _studentFallbackTimer = null;
+      unawaited(_runStudentFallbackSupervisorTick());
+    });
+  }
+
+  Future<void> _runStudentFallbackSupervisorTick() async {
+    if (!_shouldRunStudentFallbackSupervisor) return;
+
+    final rideId = _sessionRideId;
+    final desiredTopic = _desiredTopic;
+    if (rideId == null || desiredTopic == null) return;
+
+    if (_subscribeRetryTimer == null &&
+        _health != RealtimeHealthState.connecting &&
+        _subscriptionState != RideRealtimeSubscriptionState.starting) {
+      await _reconcileSubscription(forceResubscribe: _shouldForceResubscribe);
+    }
+
+    if (!_shouldRunStudentFallbackSupervisor) return;
+
+    if (!_studentFallbackPollInFlight) {
+      _studentFallbackPollInFlight = true;
+      try {
+        await _runStudentSnapshotRecovery(
+          rideId: rideId,
+          source: 'fallback_poll',
+        );
+      } catch (error) {
+        _lastSnapshotRecoveryMessage =
+            'snapshot_recovery_failed source=fallback_poll rideId=$rideId error=$error';
+        debugPrint('[RideRealtimeService] $_lastSnapshotRecoveryMessage');
+        notifyListeners();
+        _setHealth(RealtimeHealthState.degraded);
+      } finally {
+        _studentFallbackPollInFlight = false;
+      }
+    }
+
+    if (_shouldRunStudentFallbackSupervisor) {
+      _scheduleStudentFallbackPoll();
+    }
+  }
+
+  Duration _studentFallbackPollDelay() {
+    final jitterMs = _retryJitter.nextInt(
+      _studentFallbackPollJitterMax.inMilliseconds + 1,
+    );
+    return Duration(
+      milliseconds: _studentFallbackPollInterval.inMilliseconds + jitterMs,
+    );
+  }
+
+  void _cancelStudentFallbackTimer() {
+    _studentFallbackTimer?.cancel();
+    _studentFallbackTimer = null;
+  }
+
   void _reconcileRiderActiveRecoveryTimer() {
     if (_disposed || !_connectivity.isOnline || !_hasRiderActiveSession) {
       _cancelRiderActiveRecoveryTimer();
@@ -740,6 +941,16 @@ class RideRealtimeService extends ChangeNotifier {
     }
     _subscriptionState = next;
     _subscriptionMessage = normalized;
+    notifyListeners();
+    _reconcileStudentFallbackSupervisor();
+  }
+
+  void _recordSnapshotRecoverySkipped(String rideId, {required String reason}) {
+    final trigger = _lastRecoveryTrigger?.label ?? 'unknown';
+    final topic = _currentTopic ?? _desiredTopic ?? 'none';
+    final message = '$reason trigger=$trigger topic=$topic rideId=$rideId';
+    _lastSnapshotRecoveryMessage = message;
+    debugPrint('[RideRealtimeService] $message');
     notifyListeners();
   }
 
@@ -826,6 +1037,7 @@ class RideRealtimeService extends ChangeNotifier {
     if (_health == next) return;
     _health = next;
     notifyListeners();
+    _reconcileStudentFallbackSupervisor();
   }
 }
 

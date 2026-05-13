@@ -82,7 +82,7 @@ async function upsertDriver(stores, { driverId, metersFromPickup, updatedAt, ava
   });
 }
 
-function createRealtimeRecorder() {
+function createRealtimeRecorder({ failRideState = false } = {}) {
   const driverOffers = [];
   const rideStates = [];
 
@@ -96,13 +96,22 @@ function createRealtimeRecorder() {
       },
       async publishRideState(message) {
         rideStates.push(message);
-        return { ok: true };
+        return failRideState
+          ? { ok: false, error: "forced ride-state publish failure" }
+          : { ok: true };
+      },
+      async publishRideStateOrThrow(message) {
+        const result = await this.publishRideState(message);
+        if (!result?.ok) {
+          throw new Error(result?.error ?? "forced ride-state publish failure");
+        }
+        return result;
       },
     },
   };
 }
 
-function createFcmRecorder() {
+function createFcmRecorder({ failAccepted = false, failStatus = false } = {}) {
   const rideRequestNotifications = [];
   const acceptedNotifications = [];
   const statusNotifications = [];
@@ -117,10 +126,16 @@ function createFcmRecorder() {
         return { ok: true, sent: 1 };
       },
       async notifyStudentRideAccepted(payload) {
+        if (failAccepted) {
+          throw new Error("forced accepted FCM failure");
+        }
         acceptedNotifications.push(payload);
         return { ok: true, sent: 1 };
       },
       async notifyStudentRideStatus(payload) {
+        if (failStatus) {
+          throw new Error("forced status FCM failure");
+        }
         statusNotifications.push(payload);
         return { ok: true, sent: 1 };
       },
@@ -227,6 +242,7 @@ test("ride.requested creates first-step offers, compatibility marks, and remains
     assert.equal(fcmRecorder.rideRequestNotifications[0].createdAt, nowMs);
     assert.equal(realtimeRecorder.rideStates.length, 1);
     assert.equal(realtimeRecorder.rideStates[0].event, "ride.search_progress");
+    assert.equal(realtimeRecorder.rideStates[0].payload.stateVersion, 1);
 
     const offers = await ctx.stores.workflow.driverOffers.listByRideId("ride_requested_stage5");
     assert.equal(offers.length, 1);
@@ -540,6 +556,15 @@ test("ride.accepted sends the student push and publishes sibling offer withdrawa
       vehicleInfo: "ABC-123",
       updatedAt: nowMs + 1000,
     });
+    await ctx.stores.rides.setFareDetails({
+      rideId: "ride_accept_stage5",
+      driverToPickupMeters: 500,
+      routeBaseFareNaira: 500,
+      driverPickupSurchargeNaira: 100,
+      fareNaira: 600,
+      fareMessage: null,
+      fareCalculatedAt: nowMs + 1500,
+    });
 
     realtimeRecorder.driverOffers.length = 0;
     realtimeRecorder.rideStates.length = 0;
@@ -566,6 +591,60 @@ test("ride.accepted sends the student push and publishes sibling offer withdrawa
     assert.equal(realtimeRecorder.driverOffers[0].event, "offer.accepted_elsewhere");
     assert.equal(realtimeRecorder.rideStates.length, 1);
     assert.equal(realtimeRecorder.rideStates[0].event, "ride.accepted");
+    assert.equal(realtimeRecorder.rideStates[0].payload.status, "accepted");
+    assert.equal(realtimeRecorder.rideStates[0].payload.pickupName, "Female Hostel");
+    assert.equal(realtimeRecorder.rideStates[0].payload.destinationName, "Library");
+    assert.equal(realtimeRecorder.rideStates[0].payload.driverId, "driver_a");
+    assert.equal(realtimeRecorder.rideStates[0].payload.stateVersion, 3);
+    assert.equal(realtimeRecorder.rideStates[0].payload.fareNaira, 600);
+    assert.equal(realtimeRecorder.rideStates[0].payload.eventType, "ride.accepted");
+  } finally {
+    ctx.cleanup();
+  }
+});
+
+test("ride.accepted remains retryable until fare finalization completes the snapshot", async () => {
+  setMatchingEnv();
+  const ctx = createTempSqliteStores();
+  const nowMs = Date.now();
+  const fcmRecorder = createFcmRecorder();
+  const realtimeRecorder = createRealtimeRecorder();
+
+  try {
+    await createRideRequest(ctx.stores, {
+      rideId: "ride_accept_waits_for_fare",
+      createdAt: nowMs - 26000,
+    });
+    await ctx.stores.workflow.rides.claimRideAcceptance({
+      rideId: "ride_accept_waits_for_fare",
+      driverId: "driver_a",
+      driverName: "Driver A",
+      driverPhone: "+2348011111111",
+      vehicleInfo: "ABC-123",
+      updatedAt: nowMs + 1000,
+    });
+
+    await assert.rejects(
+      () =>
+        rideAcceptedHandler(
+          {
+            aggregateId: "ride_accept_waits_for_fare",
+            payloadJson: {
+              rideId: "ride_accept_waits_for_fare",
+              driverId: "driver_a",
+            },
+          },
+          createHandlerContext(ctx.stores, {
+            nowMs: nowMs + 1000,
+            fcmRecorder,
+            realtimeRecorder,
+          })
+        ),
+      /not finalized for broadcast/
+    );
+
+    assert.equal(realtimeRecorder.rideStates.length, 0);
+    assert.equal(fcmRecorder.acceptedNotifications.length, 0);
   } finally {
     ctx.cleanup();
   }
@@ -649,6 +728,10 @@ test("ride.requeued republishes waiting and creates fresh offers after earlier o
     );
 
     assert.equal(realtimeRecorder.rideStates[0]?.event, "ride.waiting");
+    assert.equal(realtimeRecorder.rideStates[0]?.payload.status, "waiting");
+    assert.equal(realtimeRecorder.rideStates[0]?.payload.pickupName, "Female Hostel");
+    assert.equal(realtimeRecorder.rideStates[0]?.payload.stateVersion, 3);
+    assert.equal(realtimeRecorder.rideStates[0]?.payload.eventType, "ride.waiting");
     assert.deepEqual(
       fcmRecorder.rideRequestNotifications.map((item) => item.driverId),
       ["driver_b"]
@@ -730,6 +813,10 @@ test("ride.cancelled sends the student push and withdraws pending offers", async
     assert.ok(realtimeRecorder.driverOffers.every((item) => item.event === "offer.withdrawn"));
     assert.equal(realtimeRecorder.rideStates.length, 1);
     assert.equal(realtimeRecorder.rideStates[0].event, "ride.cancelled");
+    assert.equal(realtimeRecorder.rideStates[0].payload.status, "cancelled");
+    assert.equal(realtimeRecorder.rideStates[0].payload.destinationName, "Library");
+    assert.equal(realtimeRecorder.rideStates[0].payload.stateVersion, 2);
+    assert.equal(realtimeRecorder.rideStates[0].payload.eventType, "ride.cancelled");
   } finally {
     ctx.cleanup();
   }
@@ -801,6 +888,123 @@ test("ride.completed sends the student push and publishes the completed ride sta
     assert.equal(fcmRecorder.statusNotifications[0].status, "completed");
     assert.equal(realtimeRecorder.rideStates.length, 1);
     assert.equal(realtimeRecorder.rideStates[0].event, "ride.completed");
+    assert.equal(realtimeRecorder.rideStates[0].payload.status, "completed");
+    assert.equal(realtimeRecorder.rideStates[0].payload.driverId, "driver_a");
+    assert.equal(realtimeRecorder.rideStates[0].payload.stateVersion, 3);
+    assert.equal(realtimeRecorder.rideStates[0].payload.eventType, "ride.completed");
+  } finally {
+    ctx.cleanup();
+  }
+});
+
+test("ride.completed treats student FCM as best-effort after publishing ride state", async () => {
+  setMatchingEnv();
+  const ctx = createTempSqliteStores();
+  const nowMs = Date.now();
+  const fcmRecorder = createFcmRecorder({ failStatus: true });
+  const realtimeRecorder = createRealtimeRecorder();
+
+  try {
+    await createRideRequest(ctx.stores, {
+      rideId: "ride_complete_fcm_best_effort",
+      createdAt: nowMs - 26000,
+    });
+    await upsertDriver(ctx.stores, {
+      driverId: "driver_a",
+      metersFromPickup: 500,
+      updatedAt: nowMs,
+    });
+    await ctx.stores.workflow.rides.claimRideAcceptance({
+      rideId: "ride_complete_fcm_best_effort",
+      driverId: "driver_a",
+      driverName: "Driver A",
+      driverPhone: "+2348011111111",
+      vehicleInfo: "ABC-123",
+      updatedAt: nowMs + 1000,
+    });
+    await ctx.stores.workflow.rides.completeActiveRide({
+      rideId: "ride_complete_fcm_best_effort",
+      driverId: "driver_a",
+      updatedAt: nowMs + 2000,
+      completedAt: nowMs + 2000,
+    });
+
+    await rideCompletedHandler(
+      {
+        aggregateId: "ride_complete_fcm_best_effort",
+        payloadJson: {
+          rideId: "ride_complete_fcm_best_effort",
+          completedAt: nowMs + 2000,
+        },
+      },
+      createHandlerContext(ctx.stores, {
+        nowMs: nowMs + 2000,
+        fcmRecorder,
+        realtimeRecorder,
+      })
+    );
+
+    assert.equal(realtimeRecorder.rideStates.length, 1);
+    assert.equal(realtimeRecorder.rideStates[0].event, "ride.completed");
+    assert.equal(fcmRecorder.statusNotifications.length, 0);
+  } finally {
+    ctx.cleanup();
+  }
+});
+
+test("ride.completed fails before student FCM when critical ride-state publish fails", async () => {
+  setMatchingEnv();
+  const ctx = createTempSqliteStores();
+  const nowMs = Date.now();
+  const fcmRecorder = createFcmRecorder();
+  const realtimeRecorder = createRealtimeRecorder({ failRideState: true });
+
+  try {
+    await createRideRequest(ctx.stores, {
+      rideId: "ride_complete_broadcast_retry",
+      createdAt: nowMs - 26000,
+    });
+    await upsertDriver(ctx.stores, {
+      driverId: "driver_a",
+      metersFromPickup: 500,
+      updatedAt: nowMs,
+    });
+    await ctx.stores.workflow.rides.claimRideAcceptance({
+      rideId: "ride_complete_broadcast_retry",
+      driverId: "driver_a",
+      driverName: "Driver A",
+      driverPhone: "+2348011111111",
+      vehicleInfo: "ABC-123",
+      updatedAt: nowMs + 1000,
+    });
+    await ctx.stores.workflow.rides.completeActiveRide({
+      rideId: "ride_complete_broadcast_retry",
+      driverId: "driver_a",
+      updatedAt: nowMs + 2000,
+      completedAt: nowMs + 2000,
+    });
+
+    await assert.rejects(
+      () =>
+        rideCompletedHandler(
+          {
+            aggregateId: "ride_complete_broadcast_retry",
+            payloadJson: {
+              rideId: "ride_complete_broadcast_retry",
+              completedAt: nowMs + 2000,
+            },
+          },
+          createHandlerContext(ctx.stores, {
+            nowMs: nowMs + 2000,
+            fcmRecorder,
+            realtimeRecorder,
+          })
+        ),
+      /forced ride-state publish failure/
+    );
+
+    assert.equal(realtimeRecorder.rideStates.length, 1);
+    assert.equal(fcmRecorder.statusNotifications.length, 0);
   } finally {
     ctx.cleanup();
   }
@@ -871,7 +1075,77 @@ test("ride.status_changed publishes the updated active-ride status", async () =>
     assert.equal(realtimeRecorder.rideStates.length, 1);
     assert.equal(realtimeRecorder.rideStates[0].event, "ride.status_changed");
     assert.equal(realtimeRecorder.rideStates[0].payload.status, "picked_up");
+    assert.equal(realtimeRecorder.rideStates[0].payload.pickupName, "Female Hostel");
+    assert.equal(realtimeRecorder.rideStates[0].payload.stateVersion, 3);
+    assert.equal(realtimeRecorder.rideStates[0].payload.eventType, "ride.status_changed");
   } finally {
     ctx.cleanup();
   }
+});
+
+test("critical ride-state handlers prefer database broadcast when available", async () => {
+  const dbBroadcasts = [];
+  const workerPublishes = [];
+  let fcmCount = 0;
+
+  await rideCompletedHandler(
+    {
+      id: "evt_completed_db_broadcast",
+      aggregateId: "ride_db_broadcast",
+      payloadJson: {
+        rideId: "ride_db_broadcast",
+        driverId: "driver_db_broadcast",
+      },
+    },
+    {
+      stores: {
+        rides: {
+          async getRideById() {
+            return {
+              id: "ride_db_broadcast",
+              status: "completed",
+              studentId: "student_db_broadcast",
+              driverId: "driver_db_broadcast",
+              pickupName: "Female Hostel",
+              destinationName: "Library",
+              stateVersion: 5,
+            };
+          },
+        },
+        workflow: {
+          rideStateBroadcasts: {
+            async broadcastSnapshot(payload) {
+              dbBroadcasts.push(payload);
+              return { ok: true };
+            },
+          },
+        },
+      },
+      logger: createTestLogger(),
+      fcmTokens: {},
+      fcmService: {
+        async notifyStudentRideStatus() {
+          fcmCount += 1;
+          return { ok: true };
+        },
+      },
+      realtimePublisher: {
+        async publishRideStateOrThrow(message) {
+          workerPublishes.push(message);
+          return { ok: true };
+        },
+      },
+    }
+  );
+
+  assert.deepEqual(dbBroadcasts, [
+    {
+      rideId: "ride_db_broadcast",
+      eventType: "ride.completed",
+      eventId: "evt_completed_db_broadcast",
+      actorId: "driver_db_broadcast",
+    },
+  ]);
+  assert.equal(workerPublishes.length, 0);
+  assert.equal(fcmCount, 1);
 });

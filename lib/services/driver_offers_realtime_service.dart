@@ -207,6 +207,12 @@ class DriverOffersRealtimeService extends ChangeNotifier {
   static const Duration _retryBaseDelay = Duration(seconds: 1);
   static const Duration _retryMaxDelay = Duration(seconds: 30);
   static const Duration _retryJitterMaxDelay = Duration(seconds: 3);
+  static const Duration _driverFallbackSnapshotPollInterval = Duration(
+    seconds: 10,
+  );
+  static const Duration _driverFallbackSnapshotPollJitterMax = Duration(
+    seconds: 5,
+  );
   static const int _maxRetryBackoffExponent = 5;
 
   DriverOffersRealtimeService({
@@ -230,6 +236,7 @@ class DriverOffersRealtimeService extends ChangeNotifier {
     _connectivity.addListener(_handleConnectivityChanged);
     _fallbackPollingService.addListener(_handleFallbackChanged);
     unawaited(_queueReconcile());
+    _reconcileDriverFallbackSupervisor();
   }
 
   final SupabaseClientService _supabase;
@@ -242,6 +249,7 @@ class DriverOffersRealtimeService extends ChangeNotifier {
 
   RealtimeChannel? _channel;
   Timer? _subscribeRetryTimer;
+  Timer? _driverFallbackSupervisorTimer;
   final Map<String, RideOffer> _shadowOffersByRideId = {};
   final Map<String, DriverOfferDeliveryMetadata> _deliveryMetadataByOfferKey =
       {};
@@ -256,7 +264,11 @@ class DriverOffersRealtimeService extends ChangeNotifier {
   bool _sheetVisible = false;
   bool _fallbackHomeAttached = false;
   bool _fallbackSheetAttached = false;
+  bool _hasLiveSubscription = false;
+  bool _driverFallbackSnapshotInFlight = false;
   bool _initialFallbackSnapshotAttempted = false;
+  bool _pendingNotificationTapRecovery = false;
+  bool _notificationTapRecoveryInFlight = false;
   DriverOffersFallbackMode _fallbackMode = DriverOffersFallbackMode.inactive;
   DriverOffersFallbackActivationReason? _degradedRecoveryReason;
   Future<void>? _reconcileDrainFuture;
@@ -340,6 +352,8 @@ class DriverOffersRealtimeService extends ChangeNotifier {
   String get lastFallbackActivationReason => _lastFallbackActivationReason;
   String get fallbackMode => _fallbackMode.label;
   String get degradedRecoveryReason => _degradedRecoveryReason?.label ?? 'none';
+  bool get driverFallbackSupervisorActive =>
+      _driverFallbackSupervisorTimer != null || _driverFallbackSnapshotInFlight;
   DateTime? get lastPollingDeliveryAt => _fallbackPollingEnabled
       ? _fallbackPollingService.lastPollingDeliveryAt
       : null;
@@ -410,6 +424,7 @@ class DriverOffersRealtimeService extends ChangeNotifier {
       notifiedByFcm: true,
       offerIdentitySource: 'fcm_foreground',
     );
+    notifyListeners();
     return true;
   }
 
@@ -438,6 +453,13 @@ class DriverOffersRealtimeService extends ChangeNotifier {
       notifiedByFcm: true,
       offerIdentitySource: 'fcm_notification_tap',
     );
+    notifyListeners();
+  }
+
+  void markNotificationTapRecoveryPending() {
+    if (_disposed) return;
+    _pendingNotificationTapRecovery = true;
+    unawaited(_recoverPendingNotificationTapAfterSheetReady());
   }
 
   void attachHomeView() {
@@ -460,6 +482,7 @@ class DriverOffersRealtimeService extends ChangeNotifier {
     _sheetVisible = true;
     _reconcileFallbackAttachment();
     unawaited(_refreshInitialFallbackSnapshotIfNeeded());
+    unawaited(_recoverPendingNotificationTapAfterSheetReady());
     notifyListeners();
   }
 
@@ -508,6 +531,31 @@ class DriverOffersRealtimeService extends ChangeNotifier {
     notifyListeners();
   }
 
+  Future<void> _recoverPendingNotificationTapAfterSheetReady() async {
+    if (_disposed ||
+        !_pendingNotificationTapRecovery ||
+        _notificationTapRecoveryInFlight ||
+        !_sheetVisible) {
+      return;
+    }
+
+    _notificationTapRecoveryInFlight = true;
+    _lastRecoveryReason = RecoveryReason.notification;
+    try {
+      _reconcileFallbackAttachment();
+      final recovered = await _refreshFallbackSnapshotWhenReady(
+        reason: DriverOffersFallbackActivationReason.notificationTap,
+        resetBackoff: true,
+      );
+      if (recovered) {
+        _pendingNotificationTapRecovery = false;
+      }
+    } finally {
+      _notificationTapRecoveryInFlight = false;
+      notifyListeners();
+    }
+  }
+
   Future<void> refreshNow({bool resetBackoff = true}) async {
     _reconcileFallbackAttachment();
     await _refreshFallbackSnapshotNow(
@@ -528,6 +576,7 @@ class DriverOffersRealtimeService extends ChangeNotifier {
     _connectivity.removeListener(_handleConnectivityChanged);
     _fallbackPollingService.removeListener(_handleFallbackChanged);
     _detachFallbackPolling();
+    _cancelDriverFallbackSupervisorTimer();
     _cancelPendingRetry();
     unawaited(_teardownChannel());
     super.dispose();
@@ -538,6 +587,7 @@ class DriverOffersRealtimeService extends ChangeNotifier {
       return;
     }
     unawaited(_queueReconcile());
+    _reconcileDriverFallbackSupervisor();
   }
 
   bool _recoverAfterSuccessfulAuthRefreshIfNeeded() {
@@ -568,6 +618,7 @@ class DriverOffersRealtimeService extends ChangeNotifier {
       _setHealth(RealtimeHealthState.degraded);
       _reconcileFallbackAttachment();
     }
+    _reconcileDriverFallbackSupervisor();
   }
 
   bool get _hasActiveRide {
@@ -612,7 +663,17 @@ class DriverOffersRealtimeService extends ChangeNotifier {
 
   bool get _isRealtimeSubscribed =>
       _hasCurrentDesiredTopicChannel &&
+      _hasLiveSubscription &&
+      _subscriptionState == DriverOffersRealtimeSubscriptionState.subscribed &&
       _health == RealtimeHealthState.connected;
+
+  bool get _shouldRunDriverFallbackSupervisor =>
+      !_disposed &&
+      _fallbackPollingEnabled &&
+      _connectivity.isOnline &&
+      _shouldExposeOffers &&
+      _desiredTopic != null &&
+      !_isRealtimeSubscribed;
 
   bool get _shouldRunDegradedRecoveryPolling =>
       _fallbackPollingEnabled &&
@@ -670,6 +731,7 @@ class DriverOffersRealtimeService extends ChangeNotifier {
       await _teardownChannel(clearShadow: true);
       _setHealth(RealtimeHealthState.disconnected);
       _reconcileFallbackAttachment();
+      _reconcileDriverFallbackSupervisor();
       return;
     }
 
@@ -691,6 +753,7 @@ class DriverOffersRealtimeService extends ChangeNotifier {
         DriverOffersRealtimeSubscriptionState.couldNotStart,
         'supabase_client_missing',
       );
+      _reconcileDriverFallbackSupervisor();
       return;
     }
 
@@ -776,6 +839,8 @@ class DriverOffersRealtimeService extends ChangeNotifier {
             case RealtimeSubscribeStatus.subscribed:
               _consecutiveSubscribeFailures = 0;
               _cancelPendingRetry();
+              _cancelDriverFallbackSupervisorTimer();
+              _hasLiveSubscription = true;
               _lastEventAt = DateTime.now();
               _stopDegradedRecoveryPolling();
               _setHealth(RealtimeHealthState.connected);
@@ -791,6 +856,7 @@ class DriverOffersRealtimeService extends ChangeNotifier {
               _recordRealtimeFailure(
                 'RealtimeSubscribeStatus.channelError attempt=$subscribeAttempt topic=$desiredTopic error=$error',
               );
+              _hasLiveSubscription = false;
               _setSubscriptionState(
                 DriverOffersRealtimeSubscriptionState.failed,
                 'RealtimeSubscribeStatus.channelError attempt=$subscribeAttempt topic=$desiredTopic error=$error',
@@ -812,6 +878,7 @@ class DriverOffersRealtimeService extends ChangeNotifier {
               _recordRealtimeFailure(
                 'RealtimeSubscribeStatus.timedOut attempt=$subscribeAttempt topic=$desiredTopic error=$error',
               );
+              _hasLiveSubscription = false;
               _setSubscriptionState(
                 DriverOffersRealtimeSubscriptionState.failed,
                 'RealtimeSubscribeStatus.timedOut attempt=$subscribeAttempt topic=$desiredTopic error=$error',
@@ -833,6 +900,7 @@ class DriverOffersRealtimeService extends ChangeNotifier {
               _recordRealtimeFailure(
                 'RealtimeSubscribeStatus.closed attempt=$subscribeAttempt topic=$desiredTopic error=$error',
               );
+              _hasLiveSubscription = false;
               _setSubscriptionState(
                 DriverOffersRealtimeSubscriptionState.disconnected,
                 'RealtimeSubscribeStatus.closed attempt=$subscribeAttempt topic=$desiredTopic error=$error',
@@ -949,6 +1017,7 @@ class DriverOffersRealtimeService extends ChangeNotifier {
   }
 
   Future<void> _teardownChannel({bool clearShadow = false}) async {
+    _hasLiveSubscription = false;
     final client = _supabase.client;
     final channel = _channel;
     _channel = null;
@@ -974,6 +1043,7 @@ class DriverOffersRealtimeService extends ChangeNotifier {
     if (_health == next) return;
     _health = next;
     _reconcileFallbackAttachment();
+    _reconcileDriverFallbackSupervisor();
     notifyListeners();
   }
 
@@ -989,6 +1059,85 @@ class DriverOffersRealtimeService extends ChangeNotifier {
     _subscriptionState = next;
     _subscriptionMessage = normalized;
     notifyListeners();
+    _reconcileDriverFallbackSupervisor();
+  }
+
+  void _reconcileDriverFallbackSupervisor() {
+    if (!_shouldRunDriverFallbackSupervisor) {
+      _cancelDriverFallbackSupervisorTimer();
+      return;
+    }
+    _scheduleDriverFallbackSupervisorTick(delay: Duration.zero);
+  }
+
+  void _scheduleDriverFallbackSupervisorTick({Duration? delay}) {
+    if (!_shouldRunDriverFallbackSupervisor ||
+        _driverFallbackSupervisorTimer != null) {
+      return;
+    }
+
+    _driverFallbackSupervisorTimer = Timer(
+      delay ?? _driverFallbackSnapshotPollDelay(),
+      () {
+        _driverFallbackSupervisorTimer = null;
+        unawaited(_runDriverFallbackSupervisorTick());
+      },
+    );
+  }
+
+  Future<void> _runDriverFallbackSupervisorTick() async {
+    if (!_shouldRunDriverFallbackSupervisor) return;
+
+    final desiredTopic = _desiredTopic;
+    if (desiredTopic == null) return;
+
+    if (_subscribeRetryTimer == null &&
+        _health != RealtimeHealthState.connecting &&
+        _subscriptionState != DriverOffersRealtimeSubscriptionState.starting) {
+      await _queueReconcile(forceResubscribe: _shouldForceRecoveryResubscribe);
+    }
+
+    if (!_shouldRunDriverFallbackSupervisor) return;
+
+    final visibleDegradedPollingActive =
+        _fallbackMode == DriverOffersFallbackMode.degradedRecoveryPolling &&
+        (_fallbackHomeAttached || _fallbackSheetAttached);
+    if (!_driverFallbackSnapshotInFlight && !visibleDegradedPollingActive) {
+      _driverFallbackSnapshotInFlight = true;
+      try {
+        await _refreshFallbackSnapshotNow(
+          reason: DriverOffersFallbackActivationReason.sequenceGap,
+          resetBackoff: false,
+          allowWhenRealtimeHealthy: true,
+        );
+      } catch (error) {
+        debugPrint(
+          '[DriverOffersRealtimeService] driver fallback supervisor snapshot failed topic=$desiredTopic error=$error',
+        );
+        _setHealth(RealtimeHealthState.degraded);
+      } finally {
+        _driverFallbackSnapshotInFlight = false;
+      }
+    }
+
+    if (_shouldRunDriverFallbackSupervisor) {
+      _scheduleDriverFallbackSupervisorTick();
+    }
+  }
+
+  Duration _driverFallbackSnapshotPollDelay() {
+    final jitterMs = _retryJitter.nextInt(
+      _driverFallbackSnapshotPollJitterMax.inMilliseconds + 1,
+    );
+    return Duration(
+      milliseconds:
+          _driverFallbackSnapshotPollInterval.inMilliseconds + jitterMs,
+    );
+  }
+
+  void _cancelDriverFallbackSupervisorTimer() {
+    _driverFallbackSupervisorTimer?.cancel();
+    _driverFallbackSupervisorTimer = null;
   }
 
   String _notStartedMessage() {
@@ -1105,14 +1254,14 @@ class DriverOffersRealtimeService extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<void> _refreshFallbackSnapshotNow({
+  Future<bool> _refreshFallbackSnapshotNow({
     required DriverOffersFallbackActivationReason reason,
     bool resetBackoff = true,
     bool allowWhenRealtimeHealthy = false,
   }) async {
-    if (_disposed || !_fallbackPollingEnabled) return Future<void>.value();
+    if (_disposed || !_fallbackPollingEnabled) return false;
     if (!allowWhenRealtimeHealthy && _isRealtimeHealthy) {
-      return Future<void>.value();
+      return false;
     }
     final wasDegraded =
         _fallbackMode == DriverOffersFallbackMode.degradedRecoveryPolling;
@@ -1128,6 +1277,32 @@ class DriverOffersRealtimeService extends ChangeNotifier {
         _fallbackMode == DriverOffersFallbackMode.oneShotSnapshot) {
       _setFallbackMode(DriverOffersFallbackMode.inactive);
     }
+    return true;
+  }
+
+  Future<bool> _refreshFallbackSnapshotWhenReady({
+    required DriverOffersFallbackActivationReason reason,
+    bool resetBackoff = true,
+  }) async {
+    if (_disposed || !_fallbackPollingEnabled) return false;
+    final wasDegraded =
+        _fallbackMode == DriverOffersFallbackMode.degradedRecoveryPolling;
+    if (!wasDegraded) {
+      _setFallbackMode(DriverOffersFallbackMode.oneShotSnapshot);
+    }
+    _recordFallbackActivation(reason);
+    final recovered = await _fallbackPollingService.refreshSnapshotWhenReady(
+      resetBackoff: resetBackoff,
+      showLoading: true,
+    );
+    if (recovered) {
+      _recordSnapshotDeliveries();
+    }
+    if (!wasDegraded &&
+        _fallbackMode == DriverOffersFallbackMode.oneShotSnapshot) {
+      _setFallbackMode(DriverOffersFallbackMode.inactive);
+    }
+    return recovered;
   }
 
   bool _shouldStartDegradedRecoveryFor({

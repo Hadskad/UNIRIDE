@@ -8,6 +8,7 @@ import '../models/map_location.dart';
 import '../models/ride_request.dart';
 import '../ui/user_facing_messages.dart';
 import 'connectivity_service.dart';
+import 'ride_state_ordering.dart';
 import 'ride_service.dart';
 import 'student_ride_polling_policy.dart';
 
@@ -90,6 +91,18 @@ class SyncService extends ChangeNotifier {
     if (rideId.isEmpty) return null;
 
     final existing = await _db.getById(rideId);
+    if (existing != null &&
+        !RideStateOrdering.shouldApply(
+          currentStateVersion: existing.stateVersion,
+          currentUpdatedAt: existing.remoteUpdatedAtMs,
+          incomingStateVersion: snapshot.stateVersion,
+          incomingUpdatedAt: snapshot.updatedAt,
+        )) {
+      _cache[rideId] = existing;
+      _rememberRideState(existing);
+      return existing;
+    }
+
     final createdAtMs = snapshot.createdAt;
     final createdAt = createdAtMs == null
         ? existing?.createdAt ?? DateTime.now()
@@ -135,6 +148,8 @@ class SyncService extends ChangeNotifier {
       fareMessage: snapshot.fareMessage ?? existing?.fareMessage,
       fareCalculatedAtMs:
           snapshot.fareCalculatedAt ?? existing?.fareCalculatedAtMs,
+      stateVersion: snapshot.stateVersion ?? existing?.stateVersion,
+      remoteUpdatedAtMs: snapshot.updatedAt ?? existing?.remoteUpdatedAtMs,
       searchNotifiedDriversCount:
           snapshot.searchNotifiedDriversCount ??
           existing?.searchNotifiedDriversCount,
@@ -347,6 +362,15 @@ class SyncService extends ChangeNotifier {
   }
 
   RideRequest _mergeSnapshot(RideRequest current, RideStatusSnapshot snapshot) {
+    if (!RideStateOrdering.shouldApply(
+      currentStateVersion: current.stateVersion,
+      currentUpdatedAt: current.remoteUpdatedAtMs,
+      incomingStateVersion: snapshot.stateVersion,
+      incomingUpdatedAt: snapshot.updatedAt,
+    )) {
+      return current;
+    }
+
     final studentName = snapshot.studentName?.trim();
     final studentPhone = snapshot.studentPhone?.trim();
     final driverId = snapshot.driverId?.trim();
@@ -436,6 +460,9 @@ class SyncService extends ChangeNotifier {
         snapshot.searchLastNotifiedAt ?? current.searchLastNotifiedAtMs;
     final nextSearchLastNotifiedStep =
         snapshot.searchLastNotifiedStep ?? current.searchLastNotifiedStep;
+    final nextStateVersion = snapshot.stateVersion ?? current.stateVersion;
+    final nextRemoteUpdatedAtMs =
+        snapshot.updatedAt ?? current.remoteUpdatedAtMs;
 
     final unchanged =
         current.status == nextStatus &&
@@ -461,7 +488,9 @@ class SyncService extends ChangeNotifier {
         current.searchRadiusMeters == nextSearchRadiusMeters &&
         current.searchMaxRadiusMeters == nextSearchMaxRadiusMeters &&
         current.searchLastNotifiedAtMs == nextSearchLastNotifiedAtMs &&
-        current.searchLastNotifiedStep == nextSearchLastNotifiedStep;
+        current.searchLastNotifiedStep == nextSearchLastNotifiedStep &&
+        current.stateVersion == nextStateVersion &&
+        current.remoteUpdatedAtMs == nextRemoteUpdatedAtMs;
 
     if (unchanged) return current;
 
@@ -483,6 +512,8 @@ class SyncService extends ChangeNotifier {
       fareNaira: nextFareNaira,
       fareMessage: nextFareMessage,
       fareCalculatedAtMs: nextFareCalculatedAtMs,
+      stateVersion: nextStateVersion,
+      remoteUpdatedAtMs: nextRemoteUpdatedAtMs,
       searchNotifiedDriversCount: nextSearchNotifiedDriversCount,
       searchCurrentStep: nextSearchCurrentStep,
       searchMaxStep: nextSearchMaxStep,
@@ -564,10 +595,7 @@ class SyncService extends ChangeNotifier {
 }
 
 class _RideStatusObservation {
-  const _RideStatusObservation({
-    required this.status,
-    required this.changedAt,
-  });
+  const _RideStatusObservation({required this.status, required this.changedAt});
 
   final String status;
   final DateTime changedAt;
@@ -582,7 +610,7 @@ class _RideRequestsDb {
     final dbPath = p.join(dbRoot, 'uniride.db');
     _db = await openDatabase(
       dbPath,
-      version: 7,
+      version: 8,
       onCreate: (db, _) async {
         await db.execute('''
           CREATE TABLE ride_requests (
@@ -620,7 +648,9 @@ class _RideRequestsDb {
             searchRadiusMeters REAL,
             searchMaxRadiusMeters REAL,
             searchLastNotifiedAtMs INTEGER,
-            searchLastNotifiedStep INTEGER
+            searchLastNotifiedStep INTEGER,
+            stateVersion INTEGER,
+            remoteUpdatedAtMs INTEGER
           )
         ''');
       },
@@ -710,6 +740,14 @@ class _RideRequestsDb {
           );
           await db.execute(
             'ALTER TABLE ride_requests ADD COLUMN searchLastNotifiedStep INTEGER',
+          );
+        }
+        if (oldVersion < 8) {
+          await db.execute(
+            'ALTER TABLE ride_requests ADD COLUMN stateVersion INTEGER',
+          );
+          await db.execute(
+            'ALTER TABLE ride_requests ADD COLUMN remoteUpdatedAtMs INTEGER',
           );
         }
       },
@@ -825,6 +863,8 @@ class _RideRequestsDb {
     'fareNaira': r.fareNaira,
     'fareMessage': r.fareMessage,
     'fareCalculatedAtMs': r.fareCalculatedAtMs,
+    'stateVersion': r.stateVersion,
+    'remoteUpdatedAtMs': r.remoteUpdatedAtMs,
     'searchNotifiedDriversCount': r.searchNotifiedDriversCount,
     'searchCurrentStep': r.searchCurrentStep,
     'searchMaxStep': r.searchMaxStep,
@@ -868,6 +908,8 @@ class _RideRequestsDb {
       fareNaira: (row['fareNaira'] as num?)?.toInt(),
       fareMessage: (row['fareMessage'] as String?)?.trim(),
       fareCalculatedAtMs: (row['fareCalculatedAtMs'] as num?)?.toInt(),
+      stateVersion: (row['stateVersion'] as num?)?.toInt(),
+      remoteUpdatedAtMs: (row['remoteUpdatedAtMs'] as num?)?.toInt(),
       searchNotifiedDriversCount: (row['searchNotifiedDriversCount'] as num?)
           ?.toInt(),
       searchCurrentStep: (row['searchCurrentStep'] as num?)?.toInt(),

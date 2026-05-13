@@ -163,6 +163,12 @@ class _UnirideRootState extends State<UnirideRoot> with WidgetsBindingObserver {
               createdAt: _parseMessageDateTime(message, 'createdAt'),
             );
         if (!shouldShow) return;
+        unawaited(
+          navContext.read<DriverOffersRealtimeService>().recoverNow(
+            reason: RecoveryReason.notification,
+            resubscribe: false,
+          ),
+        );
       }
       unawaited(_showDriverRideRequestNotification(message));
       return;
@@ -332,7 +338,7 @@ class _UnirideRootState extends State<UnirideRoot> with WidgetsBindingObserver {
         notificationIdentity: payload.notificationIdentity,
         createdAt: _parsePayloadDateTime(payload.createdAt),
       );
-      await driverOffers.recoverNow(reason: RecoveryReason.notification);
+      driverOffers.markNotificationTapRecoveryPending();
       if (!mounted) return;
       final latestContext = widget.navigatorKey.currentContext;
       if (latestContext == null) return;

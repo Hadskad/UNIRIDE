@@ -1,17 +1,15 @@
-const { buildOfferWithdrawnPayload } = require("./shared");
+const {
+  buildOfferWithdrawnPayload,
+  buildRideStatePayload,
+  publishCriticalRideState,
+  runBestEffortSideEffect,
+} = require("./shared");
 
 async function rideAcceptedHandler(event, context) {
   const payload = event?.payloadJson ?? {};
   const rideId = event?.aggregateId ?? payload.rideId;
   const ride = await context.stores.rides.getRideById(rideId);
   if (!ride) return;
-
-  await context.fcmService.notifyStudentRideAccepted({
-    logger: context.logger,
-    studentId: ride.studentId ?? null,
-    rideId,
-    fcmTokens: context.fcmTokens,
-  });
 
   const offers = await context.stores.workflow.driverOffers.listByRideId(rideId);
   for (const offer of offers ?? []) {
@@ -23,23 +21,28 @@ async function rideAcceptedHandler(event, context) {
     });
   }
 
-  await context.realtimePublisher.publishRideState({
+  await publishCriticalRideState(context, {
     rideId,
     event: "ride.accepted",
-    payload: {
-      rideId,
-      status: "accepted",
-      driverId: ride.driverId ?? null,
-      driverName: ride.driverName ?? null,
-      driverPhone: ride.driverPhone ?? null,
-      vehicleInfo: ride.vehicleInfo ?? null,
-      scheduledTimeLabel: ride.scheduledTimeLabel ?? null,
-      driverToPickupMeters: ride.driverToPickupMeters ?? null,
-      routeBaseFareNaira: ride.routeBaseFareNaira ?? null,
-      driverPickupSurchargeNaira: ride.driverPickupSurchargeNaira ?? null,
-      fareNaira: ride.fareNaira ?? null,
-      fareMessage: ride.fareMessage ?? null,
-    },
+    payload: buildRideStatePayload({
+      ride,
+      eventType: "ride.accepted",
+      eventId: event?.id ?? null,
+      actorId: payload.driverId ?? ride.driverId ?? null,
+    }),
+  });
+
+  await runBestEffortSideEffect({
+    logger: context.logger,
+    event: "ride_accepted_student_fcm_failed",
+    details: { rideId, studentId: ride.studentId ?? null },
+    fn: () =>
+      context.fcmService.notifyStudentRideAccepted({
+        logger: context.logger,
+        studentId: ride.studentId ?? null,
+        rideId,
+        fcmTokens: context.fcmTokens,
+      }),
   });
 }
 

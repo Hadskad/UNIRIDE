@@ -2,10 +2,7 @@ import '../ride_request.dart';
 import '../../services/ride_service.dart';
 
 class RideStateEvent {
-  const RideStateEvent._({
-    required this.eventName,
-    required this.snapshot,
-  });
+  const RideStateEvent._({required this.eventName, required this.snapshot});
 
   final String eventName;
   final RideStatusSnapshot snapshot;
@@ -14,8 +11,9 @@ class RideStateEvent {
     required String eventName,
     required Map<String, dynamic> payload,
   }) {
-    final normalizedRideId =
-        (payload['rideId'] ?? payload['id'] ?? '').toString().trim();
+    final normalizedRideId = (payload['rideId'] ?? payload['id'] ?? '')
+        .toString()
+        .trim();
     final status = (payload['status'] ?? '').toString().trim().toLowerCase();
     if (normalizedRideId.isEmpty || status.isEmpty) return null;
 
@@ -69,16 +67,28 @@ class RideStateEvent {
         vehicleInfo: asTrimmed(payload['vehicleInfo']),
         scheduledTimeLabel: asTrimmed(payload['scheduledTimeLabel']),
         driverToPickupMeters: asDouble(payload['driverToPickupMeters']),
-        pickupToDestinationMeters: asDouble(payload['pickupToDestinationMeters']),
+        pickupToDestinationMeters: asDouble(
+          payload['pickupToDestinationMeters'],
+        ),
         totalMeters: asDouble(payload['totalMeters']),
         routeBaseFareNaira: asInt(payload['routeBaseFareNaira']),
-        driverPickupSurchargeNaira: asInt(payload['driverPickupSurchargeNaira']),
+        driverPickupSurchargeNaira: asInt(
+          payload['driverPickupSurchargeNaira'],
+        ),
         fareNaira: asInt(payload['fareNaira']),
         fareMessage: asTrimmed(payload['fareMessage']),
         fareCalculatedAt: asInt(payload['fareCalculatedAt']),
         createdAt: asInt(payload['createdAt']),
         updatedAt: asInt(payload['updatedAt']),
-        searchNotifiedDriversCount: asInt(searchProgress?['notifiedDriversCount']),
+        eventId: asTrimmed(payload['eventId']),
+        eventType: asTrimmed(payload['eventType']) ?? eventName,
+        stateVersion: asInt(
+          payload['stateVersion'] ?? payload['rideStateVersion'],
+        ),
+        actorId: asTrimmed(payload['actorId']),
+        searchNotifiedDriversCount: asInt(
+          searchProgress?['notifiedDriversCount'],
+        ),
         searchCurrentStep: asInt(searchProgress?['currentStep']),
         searchMaxStep: asInt(searchProgress?['maxStep']),
         searchRadiusMeters: asDouble(searchProgress?['currentRadiusMeters']),
@@ -88,9 +98,6 @@ class RideStateEvent {
       );
     }
 
-    return RideStateEvent._(
-      eventName: eventName,
-      snapshot: buildSnapshot(),
-    );
+    return RideStateEvent._(eventName: eventName, snapshot: buildSnapshot());
   }
 }

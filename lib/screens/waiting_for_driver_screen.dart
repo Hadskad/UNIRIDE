@@ -13,6 +13,7 @@ import '../services/ride_session_service.dart';
 import '../services/ride_realtime_service.dart';
 import '../services/sync_service.dart';
 import '../state/app_controller.dart';
+import '../widgets/ride_realtime_diagnostics_banner.dart';
 import 'ride_matched_screen.dart';
 
 class WaitingForDriverScreen extends StatefulWidget {
@@ -98,7 +99,9 @@ class _WaitingForDriverScreenState extends State<WaitingForDriverScreen> {
           await navigator.pushReplacement(
             MaterialPageRoute(builder: (_) => const PaywallPlaceholderScreen()),
           );
+          return;
         }
+        await navigator.maybePop();
       });
     }
 
@@ -188,6 +191,8 @@ class _WaitingForDriverScreenState extends State<WaitingForDriverScreen> {
                     message: presentation.statusLine,
                   ),
                   const SizedBox(height: 10),
+                  const RideRealtimeDiagnosticsBanner(),
+                  const SizedBox(height: 10),
                   Align(
                     alignment: Alignment.centerLeft,
                     child: TextButton.icon(
@@ -263,13 +268,17 @@ class _WaitingForDriverScreenState extends State<WaitingForDriverScreen> {
   }
 
   Future<void> _ensureWaitingSessionAndRecover() async {
+    await _ensureWaitingSession();
+    if (!mounted) return;
+    await _refreshNow(reason: RecoveryReason.coldStart);
+  }
+
+  Future<void> _ensureWaitingSession() async {
     final sessions = context.read<RideSessionService>();
     final current = sessions.current;
     if (current == null || current.rideId != widget.requestId) {
       await sessions.saveStudentWaiting(widget.requestId);
     }
-    if (!mounted) return;
-    await _refreshNow(reason: RecoveryReason.coldStart);
   }
 
   Future<void> _refreshNow({
@@ -278,6 +287,8 @@ class _WaitingForDriverScreenState extends State<WaitingForDriverScreen> {
     if (_refreshInFlight) return;
     _refreshInFlight = true;
     try {
+      await _ensureWaitingSession();
+      if (!mounted) return;
       await context.read<RideRealtimeService>().recoverNow(
         reason: reason,
         rideIdOverride: widget.requestId,

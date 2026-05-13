@@ -101,6 +101,10 @@ class RideActionService {
             fareNaira: asInt(decoded['fareNaira']),
             fareMessage: (decoded['fareMessage'] as String?)?.trim(),
             fareCalculatedAt: asInt(decoded['fareCalculatedAt']),
+            stateVersion: asInt(
+              decoded['stateVersion'] ?? decoded['rideStateVersion'],
+            ),
+            updatedAt: asInt(decoded['updatedAt']),
           );
         }
       } catch (_) {
@@ -189,6 +193,8 @@ class AcceptRideResult {
     this.fareNaira,
     this.fareMessage,
     this.fareCalculatedAt,
+    this.stateVersion,
+    this.updatedAt,
   });
 
   final bool accepted;
@@ -200,4 +206,6 @@ class AcceptRideResult {
   final int? fareNaira;
   final String? fareMessage;
   final int? fareCalculatedAt;
+  final int? stateVersion;
+  final int? updatedAt;
 }

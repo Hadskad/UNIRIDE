@@ -205,6 +205,7 @@ function createDb() {
       destLng REAL NOT NULL,
       destinationName TEXT NOT NULL,
       status TEXT NOT NULL,
+      rideStateVersion INTEGER NOT NULL DEFAULT 0,
       studentId TEXT,
       studentName TEXT,
       studentPhone TEXT,
@@ -468,6 +469,7 @@ function createDb() {
   };
 
   alterIfMissing("ALTER TABLE rides ADD COLUMN driverToPickupMeters REAL;");
+  alterIfMissing("ALTER TABLE rides ADD COLUMN rideStateVersion INTEGER NOT NULL DEFAULT 0;");
   alterIfMissing("ALTER TABLE rides ADD COLUMN pickupToDestinationMeters REAL;");
   alterIfMissing("ALTER TABLE rides ADD COLUMN totalMeters REAL;");
   alterIfMissing("ALTER TABLE rides ADD COLUMN pickupId TEXT;");
@@ -571,6 +573,7 @@ function createSqliteStores({ logger } = {}) {
         driverName = ?,
         driverPhone = ?,
         vehicleInfo = ?,
+        rideStateVersion = rideStateVersion + 1,
         updatedAt = ?
     WHERE id = ? AND status = 'waiting'
   `);
@@ -579,6 +582,7 @@ function createSqliteStores({ logger } = {}) {
     SET status = ?,
         completedAt = COALESCE(?, completedAt),
         cancelledAt = COALESCE(?, cancelledAt),
+        rideStateVersion = rideStateVersion + 1,
         updatedAt = ?
     WHERE id = ?
   `);
@@ -592,6 +596,7 @@ function createSqliteStores({ logger } = {}) {
         fareNaira = ?,
         fareMessage = ?,
         fareCalculatedAt = ?,
+        rideStateVersion = rideStateVersion + 1,
         updatedAt = ?
     WHERE id = ?
   `);
@@ -612,6 +617,7 @@ function createSqliteStores({ logger } = {}) {
         fareCalculatedAt = NULL,
         completedAt = NULL,
         cancelledAt = NULL,
+        rideStateVersion = rideStateVersion + 1,
         updatedAt = ?
     WHERE id = ? AND status = 'accepted' AND driverId = ?
   `);
@@ -1155,6 +1161,13 @@ function createSqliteStores({ logger } = {}) {
         updatedAt
       );
 
+      db.prepare(`
+        UPDATE rides
+        SET rideStateVersion = rideStateVersion + 1,
+            updatedAt = ?
+        WHERE id = ? AND status = 'waiting'
+      `).run(updatedAt, rideId);
+      const rideAfterSearchUpdate = ridesById.get(rideId);
       const state = rideSearchStateFromDb(rideSearchStateByRideId.get(rideId));
       db.exec("COMMIT");
       return {
@@ -1163,6 +1176,7 @@ function createSqliteStores({ logger } = {}) {
         insertedCount: insertedOffers.length,
         insertedOffers,
         searchState: state,
+        rideStateVersion: rideAfterSearchUpdate?.rideStateVersion ?? null,
       };
     } catch (error) {
       try {
@@ -1421,7 +1435,7 @@ function createSqliteStores({ logger } = {}) {
       fareCalculatedAt,
     }) {
       const now = Date.now();
-      ridesSetFareDetails.run(
+      const result = ridesSetFareDetails.run(
         driverToPickupMeters,
         routeBaseFareNaira ?? null,
         driverPickupSurchargeNaira ?? null,
@@ -1431,6 +1445,22 @@ function createSqliteStores({ logger } = {}) {
         now,
         rideId
       );
+      if (result.changes < 1) return false;
+      const updatedRide = ridesById.get(rideId);
+      enqueueOutboxEvent({
+        aggregateType: "ride",
+        aggregateId: rideId,
+        eventType: "ride.status_changed",
+        payloadJson: {
+          rideId,
+          status: updatedRide?.status ?? "accepted",
+          updatedAt: updatedRide?.updatedAt ?? now,
+          fareCalculatedAt,
+        },
+        dedupeKey: `ride.fare_finalized:${rideId}:${fareCalculatedAt ?? now}`,
+        availableAt: updatedRide?.updatedAt ?? now,
+        createdAt: updatedRide?.updatedAt ?? now,
+      });
       return true;
     },
     async revertAcceptedToWaiting({ rideId, driverId, updatedAt }) {
@@ -1969,6 +1999,7 @@ function createSqliteStores({ logger } = {}) {
         const result = db.prepare(`
           UPDATE rides
           SET status = 'cancelled',
+              rideStateVersion = rideStateVersion + 1,
               updatedAt = ?,
               cancelledAt = ?
           WHERE id = ?
@@ -2028,6 +2059,7 @@ function createSqliteStores({ logger } = {}) {
         const result = db.prepare(`
           UPDATE rides
           SET status = 'completed',
+              rideStateVersion = rideStateVersion + 1,
               updatedAt = ?,
               completedAt = ?
           WHERE id = ?
@@ -2097,6 +2129,7 @@ function createSqliteStores({ logger } = {}) {
         const result = db.prepare(`
           UPDATE rides
           SET status = ?,
+              rideStateVersion = rideStateVersion + 1,
               updatedAt = ?
           WHERE id = ?
             AND driverId = ?

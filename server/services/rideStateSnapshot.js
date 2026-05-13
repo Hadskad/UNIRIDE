@@ -1,0 +1,67 @@
+function buildSearchProgress(searchProgress) {
+  if (!searchProgress) return null;
+  return {
+    notifiedDriversCount: searchProgress.notifiedDriversCount ?? 0,
+    currentStep: searchProgress.currentStep ?? null,
+    maxStep: searchProgress.maxStep ?? null,
+    currentRadiusMeters: searchProgress.currentRadiusMeters ?? null,
+    maxRadiusMeters: searchProgress.maxRadiusMeters ?? null,
+    lastNotifiedAt: searchProgress.lastNotifiedAt ?? null,
+    lastNotifiedStep: searchProgress.lastNotifiedStep ?? null,
+  };
+}
+
+function buildRideStateSnapshot(
+  ride,
+  { searchProgress = null, eventType = null, eventId = null, actorId = null } = {}
+) {
+  const revealStudent = ride?.status !== "waiting";
+  const revealFare = ride?.status !== "waiting";
+
+  return {
+    id: ride.id,
+    rideId: ride.id,
+    pickupId: ride.pickupId ?? null,
+    pickupLat: ride.pickupLat,
+    pickupLng: ride.pickupLng,
+    pickupName: ride.pickupName,
+    destinationId: ride.destinationId ?? null,
+    destLat: ride.destLat,
+    destLng: ride.destLng,
+    destinationName: ride.destinationName,
+    status: ride.status,
+    studentName: revealStudent ? (ride.studentName ?? null) : null,
+    studentPhone: revealStudent ? (ride.studentPhone ?? null) : null,
+    driverId: ride.driverId ?? null,
+    driverName: ride.driverName ?? null,
+    driverPhone: ride.driverPhone ?? null,
+    vehicleInfo: ride.vehicleInfo ?? null,
+    scheduledTimeLabel: ride.scheduledTimeLabel ?? null,
+    driverToPickupMeters: revealFare ? (ride.driverToPickupMeters ?? null) : null,
+    pickupToDestinationMeters: revealFare
+      ? (ride.pickupToDestinationMeters ?? null)
+      : null,
+    totalMeters: revealFare ? (ride.totalMeters ?? null) : null,
+    routeBaseFareNaira: revealFare ? (ride.routeBaseFareNaira ?? null) : null,
+    driverPickupSurchargeNaira: revealFare
+      ? (ride.driverPickupSurchargeNaira ?? null)
+      : null,
+    fareNaira: revealFare ? (ride.fareNaira ?? null) : null,
+    fareMessage: revealFare ? (ride.fareMessage ?? null) : null,
+    fareCalculatedAt: revealFare ? (ride.fareCalculatedAt ?? null) : null,
+    completedAt: ride.completedAt ?? null,
+    cancelledAt: ride.cancelledAt ?? null,
+    createdAt: ride.createdAt ?? null,
+    updatedAt: ride.updatedAt ?? null,
+    stateVersion: ride.stateVersion ?? ride.rideStateVersion ?? 0,
+    eventId,
+    eventType,
+    actorId,
+    searchProgress:
+      ride.status === "waiting" ? buildSearchProgress(searchProgress) : null,
+  };
+}
+
+module.exports = {
+  buildRideStateSnapshot,
+};

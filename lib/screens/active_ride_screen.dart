@@ -21,6 +21,7 @@ import '../state/app_controller.dart';
 import '../ui/formatters.dart';
 import '../ui/user_facing_messages.dart';
 import '../widgets/driver_tracking_panel.dart';
+import '../widgets/ride_realtime_diagnostics_banner.dart';
 
 class ActiveRideScreen extends StatefulWidget {
   const ActiveRideScreen({
@@ -198,6 +199,8 @@ class _ActiveRideScreenState extends State<ActiveRideScreen> {
                                 )
                               : null,
                         ),
+                        const SizedBox(height: 10),
+                        const RideRealtimeDiagnosticsBanner(),
                         const SizedBox(height: 10),
                         DriverTrackingPanel(
                           summary: trackingSummary,

@@ -323,6 +323,8 @@ class _DriverRequestsListState extends State<DriverRequestsList> {
       routeBaseFareNaira: result.routeBaseFareNaira,
       driverPickupSurchargeNaira: result.driverPickupSurchargeNaira,
       fareMessage: result.fareMessage,
+      stateVersion: result.stateVersion,
+      remoteUpdatedAtMs: result.updatedAt,
     );
 
     await navigator.push(

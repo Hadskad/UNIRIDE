@@ -9,6 +9,7 @@ const {
   shouldUseHybridWorkflow,
   shouldRunLegacySideEffects,
 } = require("./hybridFlags");
+const { buildRideStateSnapshot } = require("./services/rideStateSnapshot");
 
 const ALLOWED_STATUSES = new Set([
   "waiting",
@@ -574,6 +575,7 @@ function acceptRide({
 
     // Fare is calculated and locked at acceptance time.
     let fareDetails = null;
+    let acceptedStateEventQueued = false;
     try {
       const driverLoc = await driverLocations?.getByDriverId?.(driverId);
       const storedDriverLat = asNumber(driverLoc?.lat);
@@ -624,17 +626,50 @@ function acceptRide({
         fareCalculatedAt: now,
       };
 
-      await rides?.setFareDetails?.({
+      const fareDetailsWritten = await rides?.setFareDetails?.({
         rideId,
         ...fareDetails,
       });
+      acceptedStateEventQueued = fareDetailsWritten === true;
 
-      accepted = {
+      accepted = (await rides.getRideById(rideId)) ?? {
         ...accepted,
         ...fareDetails,
       };
     } catch (e) {
       logger?.error?.({ event: "fare_calculation_failed", rideId, driverId, err: String(e) });
+    }
+
+    if (
+      !acceptedStateEventQueued &&
+      shouldUseHybridWorkflow(flags) &&
+      typeof workflow?.outbox?.enqueueEvent === "function"
+    ) {
+      try {
+        const acceptedAt = accepted?.updatedAt ?? now;
+        await workflow.outbox.enqueueEvent({
+          aggregateType: "ride",
+          aggregateId: rideId,
+          eventType: "ride.accepted",
+          payloadJson: {
+            rideId,
+            driverId,
+            acceptedAt,
+            fareCalculatedAt: accepted?.fareCalculatedAt ?? null,
+          },
+          dedupeKey: `ride.accepted:${rideId}:${driverId}`,
+          availableAt: acceptedAt,
+          createdAt: acceptedAt,
+        });
+        acceptedStateEventQueued = true;
+      } catch (e) {
+        logger?.error?.({
+          event: "ride_accepted_outbox_enqueue_failed",
+          rideId,
+          driverId,
+          err: String(e),
+        });
+      }
     }
 
     if (shouldRunLegacySideEffects(flags)) {
@@ -664,6 +699,8 @@ function acceptRide({
       fareNaira: accepted.fareNaira ?? null,
       fareMessage: accepted.fareMessage ?? null,
       fareCalculatedAt: accepted.fareCalculatedAt ?? null,
+      updatedAt: accepted.updatedAt ?? null,
+      stateVersion: accepted.stateVersion ?? null,
     });
   };
 }
@@ -785,36 +822,7 @@ async function buildRideSearchProgress({ ride, rideNotifications, workflow, hybr
 }
 
 function toRideStatusResponse(ride, { searchProgress = null } = {}) {
-  const revealStudent = ride.status !== "waiting";
-  const revealFare = ride.status !== "waiting";
-
-  return {
-    id: ride.id,
-    rideId: ride.id,
-    pickupLat: ride.pickupLat,
-    pickupLng: ride.pickupLng,
-    pickupName: ride.pickupName,
-    destLat: ride.destLat,
-    destLng: ride.destLng,
-    destinationName: ride.destinationName,
-    status: ride.status,
-    studentName: revealStudent ? (ride.studentName ?? null) : null,
-    studentPhone: revealStudent ? (ride.studentPhone ?? null) : null,
-    driverId: ride.driverId ?? null,
-    driverName: ride.driverName ?? null,
-    driverPhone: ride.driverPhone ?? null,
-    vehicleInfo: ride.vehicleInfo ?? null,
-    scheduledTimeLabel: ride.scheduledTimeLabel ?? null,
-    driverToPickupMeters: revealFare ? (ride.driverToPickupMeters ?? null) : null,
-    routeBaseFareNaira: revealFare ? (ride.routeBaseFareNaira ?? null) : null,
-    driverPickupSurchargeNaira: revealFare ? (ride.driverPickupSurchargeNaira ?? null) : null,
-    fareNaira: revealFare ? (ride.fareNaira ?? null) : null,
-    fareMessage: revealFare ? (ride.fareMessage ?? null) : null,
-    fareCalculatedAt: revealFare ? (ride.fareCalculatedAt ?? null) : null,
-    createdAt: ride.createdAt ?? null,
-    updatedAt: ride.updatedAt ?? null,
-    searchProgress: ride.status === "waiting" ? searchProgress : null,
-  };
+  return buildRideStateSnapshot(ride, { searchProgress });
 }
 
 function updateRideStatus({ rides, workflow, logger, notificationService, fcmTokens, hybridFlags }) {

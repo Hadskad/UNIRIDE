@@ -136,6 +136,7 @@ function rideFromDb(row) {
     cancelledAt: row.cancelled_at ?? null,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
+    stateVersion: row.ride_state_version ?? row.state_version ?? 0,
   };
 }
 
@@ -439,36 +440,26 @@ async function createSupabaseStores({ supabaseUrl, serviceKey, logger } = {}) {
       return (data ?? []).map(rideFromDb).filter(Boolean);
     },
     async acceptRide({ rideId, driverId, driverName, driverPhone, vehicleInfo, updatedAt }) {
-      const { data, error } = await supabase
-        .from("rides")
-        .update({
-          status: "accepted",
-          driver_id: driverId,
-          driver_name: driverName,
-          driver_phone: driverPhone,
-          vehicle_info: vehicleInfo,
-          updated_at: updatedAt,
-        })
-        .eq("id", rideId)
-        .eq("status", "waiting")
-        .select("*");
-      if (error) throw error;
-      return Array.isArray(data) && data.length > 0 ? rideFromDb(data[0]) : null;
+      const result = await callApiRpc("legacy_accept_ride", {
+        p_ride_id: rideId,
+        p_driver_id: driverId,
+        p_driver_name: driverName,
+        p_driver_phone: driverPhone,
+        p_vehicle_info: vehicleInfo,
+        p_updated_at: updatedAt,
+      });
+      if (result?.ok !== true) return null;
+      return rides.getRideById(rideId);
     },
     async updateRideStatus({ rideId, status, updatedAt, completedAt, cancelledAt }) {
-      const update = {
-        status,
-        updated_at: updatedAt,
-      };
-      if (completedAt != null) update.completed_at = completedAt;
-      if (cancelledAt != null) update.cancelled_at = cancelledAt;
-
-      const { error } = await supabase
-        .from("rides")
-        .update(update)
-        .eq("id", rideId);
-      if (error) throw error;
-      return true;
+      const result = await callApiRpc("legacy_update_ride_status", {
+        p_ride_id: rideId,
+        p_status: status,
+        p_updated_at: updatedAt,
+        p_completed_at: completedAt ?? null,
+        p_cancelled_at: cancelledAt ?? null,
+      });
+      return result?.ok === true;
     },
     async countCompletedRidesByStudent(studentId) {
       const id = asNonEmptyString(studentId);
@@ -545,48 +536,25 @@ async function createSupabaseStores({ supabaseUrl, serviceKey, logger } = {}) {
       fareCalculatedAt,
     }) {
       const now = Date.now();
-      const { error } = await supabase
-        .from("rides")
-        .update({
-          driver_to_pickup_meters: driverToPickupMeters ?? null,
-          pickup_to_destination_meters: null,
-          total_meters: null,
-          route_base_fare_naira: routeBaseFareNaira ?? null,
-          driver_pickup_surcharge_naira: driverPickupSurchargeNaira ?? null,
-          fare_naira: fareNaira ?? null,
-          fare_message: fareMessage ?? null,
-          fare_calculated_at: fareCalculatedAt ?? null,
-          updated_at: now,
-        })
-        .eq("id", rideId);
-      if (error) throw error;
-      return true;
+      const result = await callApiRpc("set_ride_fare_details", {
+        p_ride_id: rideId,
+        p_driver_to_pickup_meters: driverToPickupMeters ?? null,
+        p_route_base_fare_naira: routeBaseFareNaira ?? null,
+        p_driver_pickup_surcharge_naira: driverPickupSurchargeNaira ?? null,
+        p_fare_naira: fareNaira ?? null,
+        p_fare_message: fareMessage ?? null,
+        p_fare_calculated_at: fareCalculatedAt ?? null,
+        p_updated_at: now,
+      });
+      return result?.ok === true;
     },
     async revertAcceptedToWaiting({ rideId, driverId, updatedAt }) {
-      const { data, error } = await supabase
-        .from("rides")
-        .update({
-          status: "waiting",
-          driver_id: null,
-          driver_name: null,
-          driver_phone: null,
-          vehicle_info: null,
-          driver_to_pickup_meters: null,
-          pickup_to_destination_meters: null,
-          total_meters: null,
-          route_base_fare_naira: null,
-          driver_pickup_surcharge_naira: null,
-          fare_naira: null,
-          fare_message: null,
-          fare_calculated_at: null,
-          updated_at: updatedAt,
-        })
-        .eq("id", rideId)
-        .eq("status", "accepted")
-        .eq("driver_id", driverId)
-        .select("id");
-      if (error) throw error;
-      return Array.isArray(data) && data.length > 0;
+      const result = await callApiRpc("legacy_revert_accepted_to_waiting", {
+        p_ride_id: rideId,
+        p_driver_id: driverId,
+        p_updated_at: updatedAt,
+      });
+      return result?.ok === true;
     },
   };
 
@@ -1236,6 +1204,7 @@ async function createSupabaseStores({ supabaseUrl, serviceKey, logger } = {}) {
         return {
           ok: result?.ok === true,
           rideId: result?.rideId ?? rideId,
+          rideStateVersion: result?.rideStateVersion ?? null,
           insertedCount: Number(result?.insertedCount ?? 0),
           insertedOffers: Array.isArray(result?.insertedOffers)
             ? result.insertedOffers.map((item) => ({
@@ -1260,6 +1229,16 @@ async function createSupabaseStores({ supabaseUrl, serviceKey, logger } = {}) {
             : [],
           searchState: result?.searchState ?? null,
         };
+      },
+    },
+    rideStateBroadcasts: {
+      async broadcastSnapshot({ rideId, eventType, eventId = null, actorId = null }) {
+        return callApiRpc("broadcast_ride_state_snapshot", {
+          p_ride_id: rideId,
+          p_event_type: eventType,
+          p_event_id: eventId,
+          p_actor_id: actorId,
+        });
       },
     },
   };

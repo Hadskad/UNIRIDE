@@ -80,11 +80,230 @@ where id = 'park';
 
 
 
-flutter run --flavor staging --dart-define=APP_ENV=staging --dart-define=UNIRIDE_API_BASE_URL=https://uniride-api-staging.onrender.com --dart-define=UNIRIDE_SUPABASE_URL=https://yzpqfwrjnhojxowqpyko.supabase.co --dart-define=UNIRIDE_SUPABASE_PUBLISHABLE_KEY=sb_publishable_SVQ8ZdV0yCH2TTZIOZtBtg_vIWl3jbL
+flutter run --flavor staging --dart-define=APP_ENV=staging --dart-define=UNIRIDE_API_BASE_URL=https://uniride-api-staging.onrender.com --dart-define=UNIRIDE_SUPABASE_URL=https://yzpqfwrjnhojxowqpyko.supabase.co --dart-define=UNIRIDE_SUPABASE_PUBLISHABLE_KEY=sb_publishable_SVQ8ZdV0yCH2TTZIOZtBtg_vIWl3jbL --dart-define=UNIRIDE_DRIVER_OFFERS_POLLING_FALLBACK_ENABLED=false
+
 
 
 FOR RLS, DO NOT STORE SUBSCRIPTION STATUS AND RATE LIMIT(IF ANY) ON THE SAME TABLE WHERE USERS CAN READ AND WRITE THEIR OWN DATA
 ADD RATE LIMIT TO BACKEND
+
+---------------------------------------------------------------.
+1. Make ride-state broadcast failure retryable
+Current goal: if ride-state delivery fails, the outbox event should not be marked processed.
+
+Plan:
+
+Change publishRideState to have a strict mode, for example publishRideStateOrThrow.
+
+Update rideAccepted, rideCancelled, rideCompleted, rideRequeued, and rideStatusChanged handlers to fail the worker event when critical ride-state broadcast fails.
+
+Avoid duplicate FCM side effects during retries:
+Either treat FCM as best-effort and do not fail the outbox because of FCM.
+Or move FCM to its own deduped outbox event.
+
+Add worker tests proving:
+successful publish marks outbox processed
+failed publish leaves event retryable
+FCM is not repeatedly spammed because broadcast failed
+
+This is the first safety upgrade because it fixes the current “broadcast failed but outbox processed” gap.
+
+2. Move ride-state broadcast to database-side Broadcast
+Best target: publish critical ride-state messages through realtime.send() from Postgres, not worker channel.send.
+
+Plan:
+
+Add SQL function, for example:
+api.broadcast_ride_state_snapshot(
+  p_ride_id text,
+  p_event_type text,
+  p_event_id text,
+  p_actor_id text
+)
+Function should:
+load canonical ride snapshot from public.rides
+include version/order fields
+call realtime.send(payload, event, 'ride:<id>:state', true)
+Keep channels private because current clients subscribe with private channel config.
+Keep existing RLS topic authorization aligned with ride:<rideId>:state.
+Worker handlers call this RPC instead of realtimePublisher.publishRideState.
+If the RPC fails, the worker throws and outbox retries.
+Important acceptance nuance: current acceptance writes the ride, then later calculates fare details. We should avoid broadcasting ride.accepted before the accepted snapshot is complete. Either move fare finalization into the acceptance transaction or delay/enqueue the accepted broadcast only after fare details are persisted.
+
+3. Add monotonic ride-state ordering
+Plan:
+
+Add ride_state_version bigint not null default 0 to public.rides.
+Every authoritative state mutation increments it:
+ride_state_version = ride_state_version + 1
+Include these in every ride-state payload and /ride-status response:
+rideId
+status
+updatedAt
+eventId
+eventType
+stateVersion
+actorId
+Client stores last applied stateVersion per ride.
+Client applies event only when:
+incoming.stateVersion > local.stateVersion
+If version is missing from old payloads, fallback to updatedAt, but prefer version when present.
+Add tests for out-of-order events: completed version 5 must not be overwritten by delayed accepted version 4.
+
+4. Broadcast full authoritative snapshots
+Plan:
+
+Create one canonical ride snapshot shape used by:
+/ride-status/:id
+database broadcast payloads
+fallback polling
+replay/reconciliation
+Include full fields, not just { rideId, status }:
+pickup/destination
+driver details
+student details where allowed
+fare fields
+route/fare metadata
+timestamps
+stateVersion
+event metadata
+Refactor current worker payloads so ride.cancelled, ride.completed, ride.status_changed, and ride.waiting stop sending minimal snapshots.
+This reduces “event arrived but UI could not update fully” cases.
+
+5. Add subscribed reconciliation
+Realtime should remain fast-path, but snapshot should verify correctness.
+
+Plan:
+
+Student side:
+keep current fallback when not subscribed
+add low-frequency subscribed reconcile, for example every 20-30 seconds while ride is non-terminal
+call /ride-status/:id
+apply only if snapshot version is newer
+Driver active ride side:
+keep existing rider active recovery behavior
+also apply version checks
+On foreground app resume, notification tap, and after critical action response, force one snapshot reconcile.
+This should be light, not aggressive polling.
+
+
+
+-----------------------------------------------------------------.
+
+
+I created a ride request on the student side on one device and then accepted it on another device. The UI did not transition to a ride matched screen, but the channel was subscribed. I waited for a bit if the student UI was going to change but it didn't, so I had to manually click the Refresh latest state button before the UI updated to the ride matched screen. Is there any loophole in the current implementation that made the subscribed channel not catch the updated status and then update the screen? 
+
+I created the request on the student side and then accepted on the driver side, After accepting, the student's UI updated and showed that the ride was marched, driver screen also transitioned to active ride. I then cancelled the ride from the driver's UI. on the student's UI, that request was cancelled and the request went back to the waiting screen on the student's UI. After that, I tried to accept the same request again on the driver side. The driver's screen transitioned to active, but the student's screen did not show that the ride has been accepted. 
+
+ ------------------------------------------------------------.
+
+
+Driver-Side Verification
+Use two devices: driver Android app + student app/web. Run staging with correct Supabase/API env.
+
+Driver channel subscribes.
+Confirm driver home shows subscribed for driver:<driverUid>:offers.
+
+New request arrives by realtime.
+Create one ride request. Confirm driver UI delivery source becomes realtime, not pollingFallback.
+
+Foreground alert works.
+Keep driver app foreground on home screen. Create request. Confirm local alert/custom sound fires even when realtime delivers first.
+
+Request sheet dedupes correctly.
+Open View Requests. Confirm the ride appears once only.
+
+FCM + realtime duplicate protection works.
+If both push and realtime arrive, confirm only one visible notification/alert and one offer row.
+
+Accept ride works.
+Accept request. Confirm driver moves to active ride screen/session correctly.
+
+Other pending offers withdraw.
+With two drivers online, driver A accepts. Confirm driver B’s request disappears or shows accepted elsewhere.
+
+Realtime-only test.
+Run with:
+
+--dart-define=UNIRIDE_DRIVER_OFFERS_POLLING_FALLBACK_ENABLED=false
+Create request. Confirm it still appears via realtime.
+
+Fallback test.
+Run with fallback enabled. Temporarily break realtime/network, then create or recover request. Confirm fallback activates with explicit reason, not quiet-channel silence.
+
+Reconnect test.
+Disable network, restore it. Confirm channel retries, resubscribes, and fallback stops after realtime is healthy.
+
+Background/locked-screen test.
+Lock driver phone. Create request. Confirm FCM notification arrives. Tap it. Confirm requests sheet opens and request appears once.
+
+Logout/account switch.
+Log out driver, log in as another driver. Confirm old channel/offers do not survive.
+
+Backend trace.
+In worker logs for one ride, confirm:
+
+ride.requested processed
+realtime_broadcast_sent topic=driver:<uid>:offers realtimeEvent=offer.created
+fcm_multicast_sent type=new_ride_request
+
+
+
+Student-Side Verification
+Use student Android app + driver Android app.
+
+Student ride-state channel subscribes.
+Create a request and confirm RideRealtimeService subscribes to ride:<rideId>:state.
+
+Waiting search progress updates.
+While waiting, confirm search/progress updates arrive without screen-owned polling.
+
+Waiting -> matched realtime transition.
+Driver accepts. Confirm student moves from waiting to matched from ride-state update.
+
+No premature FCM snackbar.
+If ride_accepted FCM arrives first, confirm snackbar/navigation happens only after authoritative state is applied.
+
+Matched -> waiting transition.
+Driver cancels/unassigns/requeues if supported. Confirm student returns to waiting correctly.
+
+Matched -> cancelled.
+Cancel ride from driver/admin/student supported path. Confirm student exits matched/waiting correctly.
+
+Matched/active -> completed.
+Complete ride. Confirm student sees completed flow and session clears/paywall entitlement refresh happens if applicable.
+
+---.
+Manual refresh still works.
+Tap manual refresh on waiting/matched. Confirm snapshot recovery updates state.
+
+Notification tap recovery.
+Lock student phone. Trigger accepted/cancelled/completed update. Tap notification. Confirm app opens to correct ride state.
+
+Network reconnect recovery.
+Disable student network during driver action, restore network. Confirm snapshot/realtime recovery catches up.
+
+App resume recovery.
+Background student app during driver accept/cancel/complete, then resume. Confirm state repairs without channel churn.
+
+Auth refresh/session continuity.
+Keep app open long enough for token refresh or force refresh/login cycle. Confirm ride channel recovers/resubscribes.
+
+Logout/account switch.
+Log out student during active ride state, log in as another student. Confirm old ride subscription/state does not leak.
+
+Backend trace.
+For one accepted ride, confirm worker logs:
+
+ride.accepted processed
+realtime_broadcast_sent topic=ride:<rideId>:state realtimeEvent=ride.accepted
+fcm_multicast_sent type=ride_accepted
+Pass condition: driver offers and student ride-state transitions arrive by realtime when healthy, recover by snapshot/FCM when unhealthy, and never duplicate UI rows, notifications, or stale sessions.
+
+
+
+
+
 
 Migration Plan
 

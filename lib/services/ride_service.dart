@@ -55,6 +55,10 @@ class RideStatusSnapshot {
     this.fareCalculatedAt,
     this.createdAt,
     this.updatedAt,
+    this.eventId,
+    this.eventType,
+    this.stateVersion,
+    this.actorId,
     this.searchNotifiedDriversCount,
     this.searchCurrentStep,
     this.searchMaxStep,
@@ -92,6 +96,10 @@ class RideStatusSnapshot {
   final int? fareCalculatedAt;
   final int? createdAt;
   final int? updatedAt;
+  final String? eventId;
+  final String? eventType;
+  final int? stateVersion;
+  final String? actorId;
   final int? searchNotifiedDriversCount;
   final int? searchCurrentStep;
   final int? searchMaxStep;
@@ -443,6 +451,12 @@ class RideService {
       fareCalculatedAt: asInt(decoded['fareCalculatedAt']),
       createdAt: asInt(decoded['createdAt']),
       updatedAt: asInt(decoded['updatedAt']),
+      eventId: asTrimmedString(decoded['eventId']),
+      eventType: asTrimmedString(decoded['eventType']),
+      stateVersion: asInt(
+        decoded['stateVersion'] ?? decoded['rideStateVersion'],
+      ),
+      actorId: asTrimmedString(decoded['actorId']),
       searchNotifiedDriversCount: asInt(
         searchProgress?['notifiedDriversCount'],
       ),

@@ -5,6 +5,7 @@ const Database = require("better-sqlite3");
 
 const { createSqliteStores } = require("../storage/sqliteStores");
 const { createWorkerLoop } = require("../worker/loop");
+const rideCompletedHandler = require("../worker/handlers/rideCompleted");
 const { createTempSqliteStores, createTestLogger } = require("../test-support/helpers");
 
 function withDbPath(dbPath, fn) {
@@ -258,6 +259,165 @@ test("worker loop passes hybridFlags into handleEvent context", async () => {
   await loop.run();
 
   assert.equal(capturedContext?.hybridFlags, hybridFlags);
+});
+
+test("worker loop marks ride-state event processed after successful critical broadcast", async () => {
+  const completed = [];
+  const failed = [];
+  let claimCount = 0;
+  let fcmCount = 0;
+  let loop;
+
+  const event = {
+    id: "evt_ride_completed_broadcast_ok",
+    aggregateType: "ride",
+    aggregateId: "ride_broadcast_ok",
+    eventType: "ride.completed",
+    payloadJson: { rideId: "ride_broadcast_ok" },
+    attemptCount: 1,
+    availableAt: 1_000,
+    createdAt: 1_000,
+  };
+  const stores = {
+    rides: {
+      async getRideById() {
+        return {
+          id: "ride_broadcast_ok",
+          studentId: "student_1",
+        };
+      },
+    },
+    workflow: {
+      outbox: {
+        async claimBatch() {
+          claimCount += 1;
+          return claimCount === 1 ? [event] : [];
+        },
+        async completeEvent(args) {
+          completed.push(args);
+          return { ok: true, eventId: args.eventId };
+        },
+        async failEvent(args) {
+          failed.push(args);
+          return { ok: true, eventId: args.eventId };
+        },
+      },
+    },
+  };
+
+  loop = createWorkerLoop({
+    logger: createTestLogger(),
+    stores,
+    workerId: "worker_ride_state_ok",
+    now: () => 20_000,
+    idleJitterRatio: 0,
+    sleep: async () => {
+      loop.requestStop();
+    },
+    handleEvent: async (outboxEvent, context) =>
+      rideCompletedHandler(outboxEvent, {
+        ...context,
+        fcmTokens: {},
+        fcmService: {
+          async notifyStudentRideStatus() {
+            fcmCount += 1;
+          },
+        },
+        realtimePublisher: {
+          async publishRideStateOrThrow() {
+            return { ok: true };
+          },
+        },
+      }),
+  });
+
+  await loop.run();
+
+  assert.equal(completed.length, 1);
+  assert.equal(completed[0].eventId, event.id);
+  assert.equal(failed.length, 0);
+  assert.equal(fcmCount, 1);
+});
+
+test("worker loop leaves ride-state event retryable when critical broadcast fails", async () => {
+  const completed = [];
+  const failed = [];
+  let claimCount = 0;
+  let fcmCount = 0;
+  let loop;
+
+  const event = {
+    id: "evt_ride_completed_broadcast_fail",
+    aggregateType: "ride",
+    aggregateId: "ride_broadcast_fail",
+    eventType: "ride.completed",
+    payloadJson: { rideId: "ride_broadcast_fail" },
+    attemptCount: 1,
+    availableAt: 1_000,
+    createdAt: 1_000,
+  };
+  const stores = {
+    rides: {
+      async getRideById() {
+        return {
+          id: "ride_broadcast_fail",
+          studentId: "student_1",
+        };
+      },
+    },
+    workflow: {
+      outbox: {
+        async claimBatch() {
+          claimCount += 1;
+          return claimCount === 1 ? [event] : [];
+        },
+        async completeEvent(args) {
+          completed.push(args);
+          return { ok: true, eventId: args.eventId };
+        },
+        async failEvent(args) {
+          failed.push(args);
+          return { ok: true, eventId: args.eventId };
+        },
+      },
+    },
+  };
+
+  loop = createWorkerLoop({
+    logger: createTestLogger(),
+    stores,
+    workerId: "worker_ride_state_fail",
+    now: () => 20_000,
+    errorBackoffMs: 5_000,
+    idleJitterRatio: 0,
+    sleep: async () => {
+      loop.requestStop();
+    },
+    handleEvent: async (outboxEvent, context) =>
+      rideCompletedHandler(outboxEvent, {
+        ...context,
+        fcmTokens: {},
+        fcmService: {
+          async notifyStudentRideStatus() {
+            fcmCount += 1;
+          },
+        },
+        realtimePublisher: {
+          async publishRideStateOrThrow() {
+            throw new Error("forced critical broadcast failure");
+          },
+        },
+      }),
+  });
+
+  await loop.run();
+
+  assert.equal(completed.length, 0);
+  assert.equal(failed.length, 1);
+  assert.equal(failed[0].eventId, event.id);
+  assert.equal(failed[0].availableAt, 25_000);
+  assert.match(failed[0].lastError, /forced critical broadcast failure/);
+  assert.equal(fcmCount, 0);
 });
 
 test("sqlite outbox wrappers mirror complete and fail ownership semantics", async () => {

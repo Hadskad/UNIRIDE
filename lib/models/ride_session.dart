@@ -10,6 +10,8 @@ class RiderActiveSessionData {
     this.studentName,
     this.studentPhone,
     this.scheduledTimeLabel,
+    this.stateVersion,
+    this.remoteUpdatedAtMs,
     this.fareNaira,
     this.driverToPickupMeters,
     this.routeBaseFareNaira,
@@ -21,6 +23,8 @@ class RiderActiveSessionData {
   final String? studentName;
   final String? studentPhone;
   final String? scheduledTimeLabel;
+  final int? stateVersion;
+  final int? remoteUpdatedAtMs;
   final int? fareNaira;
   final double? driverToPickupMeters;
   final int? routeBaseFareNaira;
@@ -28,25 +32,27 @@ class RiderActiveSessionData {
   final String? fareMessage;
 
   Map<String, dynamic> toJson() => {
-        'offer': {
-          'id': offer.id,
-          'pickupName': offer.pickupName,
-          'pickupLat': offer.pickupLat,
-          'pickupLng': offer.pickupLng,
-          'destLat': offer.destLat,
-          'destLng': offer.destLng,
-          'destinationName': offer.destinationName,
-          'scheduledTimeLabel': offer.scheduledTimeLabel,
-        },
-        'studentName': studentName,
-        'studentPhone': studentPhone,
-        'scheduledTimeLabel': scheduledTimeLabel,
-        'fareNaira': fareNaira,
-        'driverToPickupMeters': driverToPickupMeters,
-        'routeBaseFareNaira': routeBaseFareNaira,
-        'driverPickupSurchargeNaira': driverPickupSurchargeNaira,
-        'fareMessage': fareMessage,
-      };
+    'offer': {
+      'id': offer.id,
+      'pickupName': offer.pickupName,
+      'pickupLat': offer.pickupLat,
+      'pickupLng': offer.pickupLng,
+      'destLat': offer.destLat,
+      'destLng': offer.destLng,
+      'destinationName': offer.destinationName,
+      'scheduledTimeLabel': offer.scheduledTimeLabel,
+    },
+    'studentName': studentName,
+    'studentPhone': studentPhone,
+    'scheduledTimeLabel': scheduledTimeLabel,
+    'stateVersion': stateVersion,
+    'remoteUpdatedAtMs': remoteUpdatedAtMs,
+    'fareNaira': fareNaira,
+    'driverToPickupMeters': driverToPickupMeters,
+    'routeBaseFareNaira': routeBaseFareNaira,
+    'driverPickupSurchargeNaira': driverPickupSurchargeNaira,
+    'fareMessage': fareMessage,
+  };
 
   factory RiderActiveSessionData.fromJson(Map<String, dynamic> json) {
     final offerJson = (json['offer'] is Map)
@@ -74,6 +80,8 @@ class RiderActiveSessionData {
       studentName: asTrimmedString(json['studentName']),
       studentPhone: asTrimmedString(json['studentPhone']),
       scheduledTimeLabel: asTrimmedString(json['scheduledTimeLabel']),
+      stateVersion: asInt(json['stateVersion']),
+      remoteUpdatedAtMs: asInt(json['remoteUpdatedAtMs']),
       fareNaira: asInt(json['fareNaira']),
       driverToPickupMeters: asDouble(json['driverToPickupMeters']),
       routeBaseFareNaira: asInt(json['routeBaseFareNaira']),
@@ -89,6 +97,8 @@ class RideSession {
     required this.role,
     required this.phase,
     required this.updatedAtMs,
+    this.stateVersion,
+    this.remoteUpdatedAtMs,
     this.riderActiveData,
   });
 
@@ -96,15 +106,19 @@ class RideSession {
   final RideSessionRole role;
   final RideSessionPhase phase;
   final int updatedAtMs;
+  final int? stateVersion;
+  final int? remoteUpdatedAtMs;
   final RiderActiveSessionData? riderActiveData;
 
   Map<String, dynamic> toJson() => {
-        'rideId': rideId,
-        'role': role.name,
-        'phase': phase.name,
-        'updatedAtMs': updatedAtMs,
-        'riderActiveData': riderActiveData?.toJson(),
-      };
+    'rideId': rideId,
+    'role': role.name,
+    'phase': phase.name,
+    'updatedAtMs': updatedAtMs,
+    'stateVersion': stateVersion,
+    'remoteUpdatedAtMs': remoteUpdatedAtMs,
+    'riderActiveData': riderActiveData?.toJson(),
+  };
 
   factory RideSession.fromJson(Map<String, dynamic> json) {
     RideSessionRole parseRole(Object? value) {
@@ -126,14 +140,26 @@ class RideSession {
     final riderData = riderDataRaw is Map<String, dynamic>
         ? RiderActiveSessionData.fromJson(riderDataRaw)
         : riderDataRaw is Map
-            ? RiderActiveSessionData.fromJson(riderDataRaw.cast<String, dynamic>())
-            : null;
+        ? RiderActiveSessionData.fromJson(riderDataRaw.cast<String, dynamic>())
+        : null;
 
     return RideSession(
       rideId: (json['rideId'] ?? '').toString(),
       role: parseRole(json['role']),
       phase: parsePhase(json['phase']),
-      updatedAtMs: (json['updatedAtMs'] as num?)?.toInt() ?? DateTime.now().millisecondsSinceEpoch,
+      updatedAtMs:
+          (json['updatedAtMs'] as num?)?.toInt() ??
+          DateTime.now().millisecondsSinceEpoch,
+      stateVersion:
+          (json['stateVersion'] as num?)?.toInt() ??
+          (riderDataRaw is Map
+              ? (riderDataRaw['stateVersion'] as num?)?.toInt()
+              : null),
+      remoteUpdatedAtMs:
+          (json['remoteUpdatedAtMs'] as num?)?.toInt() ??
+          (riderDataRaw is Map
+              ? (riderDataRaw['remoteUpdatedAtMs'] as num?)?.toInt()
+              : null),
       riderActiveData: riderData,
     );
   }

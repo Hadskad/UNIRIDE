@@ -5,9 +5,7 @@ import '../models/ride_session.dart';
 import 'local_storage.dart';
 
 class RideSessionService extends ChangeNotifier {
-  RideSessionService({
-    required LocalStorage storage,
-  }) : _storage = storage;
+  RideSessionService({required LocalStorage storage}) : _storage = storage;
 
   static const _keyRideSession = 'ride.currentSession';
 
@@ -50,23 +48,35 @@ class RideSessionService extends ChangeNotifier {
     String? studentName,
     String? studentPhone,
     String? scheduledTimeLabel,
+    int? stateVersion,
+    int? remoteUpdatedAtMs,
     int? fareNaira,
     double? driverToPickupMeters,
     int? routeBaseFareNaira,
     int? driverPickupSurchargeNaira,
     String? fareMessage,
   }) {
+    final existing = _current?.rideId == offer.id ? _current : null;
+    final nextStateVersion = stateVersion ?? existing?.stateVersion;
+    final nextRemoteUpdatedAtMs =
+        remoteUpdatedAtMs ?? existing?.remoteUpdatedAtMs;
+
     return _save(
       RideSession(
         rideId: offer.id,
         role: RideSessionRole.rider,
         phase: RideSessionPhase.active,
         updatedAtMs: DateTime.now().millisecondsSinceEpoch,
+        stateVersion: nextStateVersion,
+        remoteUpdatedAtMs: nextRemoteUpdatedAtMs,
         riderActiveData: RiderActiveSessionData(
           offer: offer,
           studentName: _normalize(studentName),
           studentPhone: _normalize(studentPhone),
-          scheduledTimeLabel: _normalize(scheduledTimeLabel) ?? offer.scheduledTimeLabel,
+          scheduledTimeLabel:
+              _normalize(scheduledTimeLabel) ?? offer.scheduledTimeLabel,
+          stateVersion: nextStateVersion,
+          remoteUpdatedAtMs: nextRemoteUpdatedAtMs,
           fareNaira: fareNaira,
           driverToPickupMeters: driverToPickupMeters,
           routeBaseFareNaira: routeBaseFareNaira,
