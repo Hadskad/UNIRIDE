@@ -76,6 +76,7 @@ test("publishRideState sends one REST broadcast message to the ride topic", asyn
       {
         topic: "ride:ride_live:state",
         event: "driver.location_updated",
+        private: true,
         payload: {
           rideId: "ride_live",
           driverId: "driver_1",
@@ -117,6 +118,7 @@ test("publishDriverOffer sends one REST broadcast message to the driver topic", 
       {
         topic: "driver:driver_1:offers",
         event: "offer.created",
+        private: true,
         payload: { offerId: "offer_1" },
       },
     ],

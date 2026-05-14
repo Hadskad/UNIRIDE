@@ -2,6 +2,16 @@ import '../driver_location.dart';
 import '../ride_request.dart';
 import '../../services/ride_service.dart';
 
+class RideStateBroadcastPayload {
+  const RideStateBroadcastPayload({
+    required this.eventName,
+    required this.payload,
+  });
+
+  final String eventName;
+  final Map<String, dynamic> payload;
+}
+
 class RideStateEvent {
   const RideStateEvent._({
     required this.eventName,
@@ -14,6 +24,41 @@ class RideStateEvent {
   final String rideId;
   final RideStatusSnapshot? snapshot;
   final DriverLocation? driverLocation;
+
+  static RideStateBroadcastPayload? decodeBroadcastPayload(
+    Map<String, dynamic> broadcastPayload,
+  ) {
+    var eventName = (broadcastPayload['event'] ?? '').toString().trim();
+    Map<String, dynamic>? payload;
+
+    final nestedPayload = broadcastPayload['payload'];
+    if (nestedPayload is Map) {
+      payload = Map<String, dynamic>.from(nestedPayload);
+    } else {
+      final data = broadcastPayload['data'];
+      if (data is Map) {
+        final dataMap = Map<String, dynamic>.from(data);
+        if (eventName.isEmpty) {
+          eventName = (dataMap['event'] ?? dataMap['type'] ?? '')
+              .toString()
+              .trim();
+        }
+        final dataPayload = dataMap['payload'];
+        payload = dataPayload is Map
+            ? Map<String, dynamic>.from(dataPayload)
+            : dataMap;
+      } else {
+        payload = Map<String, dynamic>.from(broadcastPayload);
+      }
+    }
+
+    if (eventName.isEmpty) {
+      eventName = (payload['event'] ?? '').toString().trim();
+    }
+    if (eventName.isEmpty) return null;
+
+    return RideStateBroadcastPayload(eventName: eventName, payload: payload);
+  }
 
   static RideStateEvent? fromBroadcast({
     required String eventName,

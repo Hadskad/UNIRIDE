@@ -518,21 +518,31 @@ class RideRealtimeService extends ChangeNotifier {
           event: '*',
           callback: (payload) {
             if (_disposed || !identical(_channel, channel)) return;
-            final eventName = (payload['event'] ?? '').toString().trim();
-            final payloadMap = payload['payload'] is Map
-                ? Map<String, dynamic>.from(payload['payload'] as Map)
-                : <String, dynamic>{};
+            final decoded = RideStateEvent.decodeBroadcastPayload(payload);
+            if (decoded == null) {
+              _recordRealtimeFailure(
+                'ride_state_broadcast_unrecognized payloadKeys=${_payloadKeys(payload)}',
+              );
+              notifyListeners();
+              return;
+            }
             final event = RideStateEvent.fromBroadcast(
-              eventName: eventName,
-              payload: payloadMap,
+              eventName: decoded.eventName,
+              payload: decoded.payload,
             );
-            if (event == null) return;
+            if (event == null) {
+              _recordRealtimeFailure(
+                'ride_state_broadcast_ignored event=${decoded.eventName} payloadKeys=${_payloadKeys(decoded.payload)}',
+              );
+              notifyListeners();
+              return;
+            }
             _lastEventAt = DateTime.now();
             final snapshot = event.snapshot;
             _recordRealtimeDelivery(
               snapshot == null
-                  ? 'ride_state_broadcast_received event=$eventName rideId=${event.rideId}'
-                  : 'ride_state_broadcast_received event=$eventName rideId=${snapshot.rideId} status=${snapshot.status}',
+                  ? 'ride_state_broadcast_received event=${decoded.eventName} rideId=${event.rideId}'
+                  : 'ride_state_broadcast_received event=${decoded.eventName} rideId=${snapshot.rideId} status=${snapshot.status}',
             );
             unawaited(_applyRideEvent(event));
           },
@@ -621,7 +631,20 @@ class RideRealtimeService extends ChangeNotifier {
   Future<void> _applyRideEvent(RideStateEvent event) async {
     if (_disposed) return;
     final session = _rideSessionService.current;
-    if (session == null || session.rideId != event.rideId) return;
+    if (session == null) {
+      _recordRealtimeFailure(
+        'ride_state_broadcast_ignored event=${event.eventName} rideId=${event.rideId} reason=no_active_session',
+      );
+      notifyListeners();
+      return;
+    }
+    if (session.rideId != event.rideId) {
+      _recordRealtimeFailure(
+        'ride_state_broadcast_ignored event=${event.eventName} rideId=${event.rideId} reason=ride_mismatch currentRideId=${session.rideId}',
+      );
+      notifyListeners();
+      return;
+    }
 
     final driverLocation = event.driverLocation;
     if (driverLocation != null) {
@@ -656,6 +679,11 @@ class RideRealtimeService extends ChangeNotifier {
       return;
     }
     _activeDriverLocation = next;
+  }
+
+  String _payloadKeys(Map<String, dynamic> payload) {
+    final keys = payload.keys.map((key) => key.toString()).toList()..sort();
+    return keys.isEmpty ? 'none' : keys.join(',');
   }
 
   int _locationTimestamp(DriverLocation location) {

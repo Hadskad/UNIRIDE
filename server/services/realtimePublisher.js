@@ -85,8 +85,8 @@ async function createRealtimePublisher({
     DEFAULT_REST_BROADCAST_TIMEOUT_MS
   );
 
-  async function publish({ topic, event, payload }) {
-    const message = { topic, event, payload };
+  async function publish({ topic, event, payload, privateChannel = true }) {
+    const message = { topic, event, payload, private: privateChannel };
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), requestTimeoutMs);
     timer.unref?.();

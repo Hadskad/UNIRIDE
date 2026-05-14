@@ -40,5 +40,48 @@ void main() {
 
       expect(event, isNull);
     });
+
+    test('decodes Supabase broadcast envelope payloads', () {
+      final decoded = RideStateEvent.decodeBroadcastPayload(const {
+        'event': 'driver.location_updated',
+        'payload': {
+          'rideId': 'ride_1',
+          'driverId': 'driver_1',
+          'lat': 11.855,
+          'lng': 13.165,
+        },
+      });
+
+      expect(decoded, isNotNull);
+      expect(decoded!.eventName, 'driver.location_updated');
+      expect(decoded.payload['rideId'], 'ride_1');
+      expect(decoded.payload['driverId'], 'driver_1');
+    });
+
+    test('decodes top-level broadcast payloads', () {
+      final decoded = RideStateEvent.decodeBroadcastPayload(const {
+        'event': 'driver.location_updated',
+        'rideId': 'ride_1',
+        'driverId': 'driver_1',
+        'lat': 11.855,
+        'lng': 13.165,
+      });
+
+      expect(decoded, isNotNull);
+      final event = RideStateEvent.fromBroadcast(
+        eventName: decoded!.eventName,
+        payload: decoded.payload,
+      );
+      expect(event, isNotNull);
+      expect(event!.driverLocation?.driverId, 'driver_1');
+    });
+
+    test('rejects broadcast payloads without an event name', () {
+      final decoded = RideStateEvent.decodeBroadcastPayload(const {
+        'payload': {'rideId': 'ride_1', 'driverId': 'driver_1'},
+      });
+
+      expect(decoded, isNull);
+    });
   });
 }
