@@ -1,11 +1,19 @@
+import '../driver_location.dart';
 import '../ride_request.dart';
 import '../../services/ride_service.dart';
 
 class RideStateEvent {
-  const RideStateEvent._({required this.eventName, required this.snapshot});
+  const RideStateEvent._({
+    required this.eventName,
+    required this.rideId,
+    this.snapshot,
+    this.driverLocation,
+  });
 
   final String eventName;
-  final RideStatusSnapshot snapshot;
+  final String rideId;
+  final RideStatusSnapshot? snapshot;
+  final DriverLocation? driverLocation;
 
   static RideStateEvent? fromBroadcast({
     required String eventName,
@@ -14,32 +22,56 @@ class RideStateEvent {
     final normalizedRideId = (payload['rideId'] ?? payload['id'] ?? '')
         .toString()
         .trim();
+    if (normalizedRideId.isEmpty) return null;
+
+    double? asDouble(Object? value) {
+      if (value is num) return value.toDouble();
+      return double.tryParse((value ?? '').toString());
+    }
+
+    int? asInt(Object? value) {
+      if (value is int) return value;
+      if (value is num) return value.toInt();
+      return int.tryParse((value ?? '').toString());
+    }
+
+    String? asTrimmed(Object? value) {
+      final trimmed = (value ?? '').toString().trim();
+      return trimmed.isEmpty ? null : trimmed;
+    }
+
+    if (eventName == 'driver.location_updated') {
+      final driverId = asTrimmed(payload['driverId']);
+      final lat = asDouble(payload['lat']);
+      final lng = asDouble(payload['lng']);
+      if (driverId == null || lat == null || lng == null) return null;
+      return RideStateEvent._(
+        eventName: eventName,
+        rideId: normalizedRideId,
+        driverLocation: DriverLocation(
+          driverId: driverId,
+          lat: lat,
+          lng: lng,
+          available: true,
+          sampledAtMs: asInt(payload['sampledAt'] ?? payload['sampledAtMs']),
+          accuracyMeters: asDouble(payload['accuracyMeters']),
+          receivedAtMs: asInt(payload['updatedAt'] ?? payload['receivedAtMs']),
+        ),
+      );
+    }
+
     final status = (payload['status'] ?? '').toString().trim().toLowerCase();
-    if (normalizedRideId.isEmpty || status.isEmpty) return null;
+    if (status.isEmpty) return null;
 
     final searchProgressRaw = payload['searchProgress'];
     final searchProgress = searchProgressRaw is Map
         ? searchProgressRaw.cast<Object?, Object?>()
         : null;
 
-    RideStatusSnapshot buildSnapshot() {
-      double? asDouble(Object? value) {
-        if (value is num) return value.toDouble();
-        return double.tryParse((value ?? '').toString());
-      }
-
-      int? asInt(Object? value) {
-        if (value is int) return value;
-        if (value is num) return value.toInt();
-        return int.tryParse((value ?? '').toString());
-      }
-
-      String? asTrimmed(Object? value) {
-        final trimmed = (value ?? '').toString().trim();
-        return trimmed.isEmpty ? null : trimmed;
-      }
-
-      return RideStatusSnapshot(
+    return RideStateEvent._(
+      eventName: eventName,
+      rideId: normalizedRideId,
+      snapshot: RideStatusSnapshot(
         rideId: normalizedRideId,
         status: switch (status) {
           RideRequest.statusWaiting ||
@@ -81,7 +113,7 @@ class RideStateEvent {
         createdAt: asInt(payload['createdAt']),
         updatedAt: asInt(payload['updatedAt']),
         eventId: asTrimmed(payload['eventId']),
-        eventType: asTrimmed(payload['eventType']) ?? eventName,
+        eventType: asTrimmed(payload['eventType']),
         stateVersion: asInt(
           payload['stateVersion'] ?? payload['rideStateVersion'],
         ),
@@ -95,9 +127,7 @@ class RideStateEvent {
         searchMaxRadiusMeters: asDouble(searchProgress?['maxRadiusMeters']),
         searchLastNotifiedAt: asInt(searchProgress?['lastNotifiedAt']),
         searchLastNotifiedStep: asInt(searchProgress?['lastNotifiedStep']),
-      );
-    }
-
-    return RideStateEvent._(eventName: eventName, snapshot: buildSnapshot());
+      ),
+    );
   }
 }

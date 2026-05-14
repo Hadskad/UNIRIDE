@@ -131,6 +131,7 @@ function postDriverLocation({
   notificationService,
   fcmTokens,
   hybridFlags,
+  realtimePublisher,
 }) {
   return async (req, res) => {
     const body = req.body ?? {};
@@ -138,6 +139,7 @@ function postDriverLocation({
     const lat = asNumber(body.lat);
     const lng = asNumber(body.lng);
     const sampledAtMs = asPositiveInt(body.sampledAtMs);
+    const accuracyMeters = asNumber(body.accuracyMeters);
     const isKeepalive = asBooleanOrDefault(body.isKeepalive, false);
     const heartbeatAtMs = asPositiveInt(body.heartbeatAtMs);
     const available = asBooleanOrDefault(body.available, true);
@@ -350,6 +352,59 @@ function postDriverLocation({
       });
     }
 
+    if (
+      flags?.broadcastPublishEnabled === true &&
+      flags?.rideStateRealtimeServerEnabled === true &&
+      freshnessUpdated &&
+      effectiveAvailable &&
+      effectiveLat != null &&
+      effectiveLng != null &&
+      typeof realtimePublisher?.publishRideState === "function"
+    ) {
+      try {
+        const activeRide = await rides?.getLatestActiveRideByDriver?.(driverId, [
+          "accepted",
+          "picked_up",
+          "in_progress",
+          "__unmatched_status__",
+        ]);
+        if (activeRide?.id && activeRide.driverId === driverId) {
+          const payload = {
+            rideId: activeRide.id,
+            driverId,
+            lat: effectiveLat,
+            lng: effectiveLng,
+            accuracyMeters:
+              accuracyMeters != null && accuracyMeters >= 0
+                ? accuracyMeters
+                : null,
+            sampledAt: effectiveSampledAt ?? null,
+            updatedAt: effectiveReceivedAt ?? receivedAt,
+          };
+          const result = await realtimePublisher.publishRideState({
+            rideId: activeRide.id,
+            event: "driver.location_updated",
+            payload,
+          });
+          logger?.[result?.ok ? "info" : "warn"]?.({
+            event: result?.ok
+              ? "driver_location_realtime_published"
+              : "driver_location_realtime_publish_failed",
+            rideId: activeRide.id,
+            driverId,
+            realtimeEvent: "driver.location_updated",
+            error: result?.error ?? null,
+          });
+        }
+      } catch (err) {
+        logger?.warn?.({
+          event: "driver_location_realtime_publish_failed",
+          driverId,
+          err: String(err),
+        });
+      }
+    }
+
     return res.status(200).json({
       ok: true,
       driverId,
@@ -366,6 +421,8 @@ function postDriverLocation({
       effectiveLat,
       effectiveLng,
       effectiveAvailable,
+      effectiveAccuracyMeters:
+        accuracyMeters != null && accuracyMeters >= 0 ? accuracyMeters : null,
       effectiveReceivedAt,
       effectiveSampledAtMs: effectiveSampledAt,
       effectiveIsKeepalive: isKeepalive,

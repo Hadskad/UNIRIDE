@@ -34,6 +34,7 @@ function createRideHandlers(stores) {
     }),
     getRideStatus: rideController.getRideStatus({
       rides: stores.rides,
+      driverLocations: stores.driverLocations,
     }),
   };
 }
@@ -447,6 +448,53 @@ test("getRideStatus hides fare while waiting and reveals manual pricing after ac
     assert.equal(afterAcceptance.statusCode, 200);
     assert.equal(afterAcceptance.body?.fareNaira, null);
     assert.equal(afterAcceptance.body?.fareMessage, "Please call driver for pricing");
+  } finally {
+    ctx.cleanup();
+  }
+});
+
+test("getRideStatus includes the assigned driver's latest location after acceptance", async () => {
+  const ctx = createTempSqliteStores();
+  try {
+    const handlers = createRideHandlers(ctx.stores);
+    const now = Date.now();
+    const created = await invokeHandler(handlers.createRideRequest, {
+      body: buildRideBody({ id: "ride_driver_location_snapshot" }),
+      user: { uid: "student_1" },
+    });
+    assert.equal(created.statusCode, 201);
+
+    await ctx.stores.driverLocations.upsertLocation({
+      driverId: "driver_1",
+      lat: 11.851,
+      lng: 13.161,
+      sampledAt: now - 5000,
+      updatedAt: now - 4000,
+      available: true,
+    });
+
+    const accepted = await invokeHandler(handlers.acceptRide, {
+      body: {
+        rideId: "ride_driver_location_snapshot",
+        driverId: "driver_1",
+        driverName: "Driver One",
+        driverPhone: "+2348011111111",
+        vehicleInfo: "ABC-123",
+      },
+      user: { uid: "driver_1" },
+    });
+    assert.equal(accepted.statusCode, 200);
+
+    const afterAcceptance = await invokeHandler(handlers.getRideStatus, {
+      params: { rideId: "ride_driver_location_snapshot" },
+      user: { uid: "student_1" },
+    });
+    assert.equal(afterAcceptance.statusCode, 200);
+    assert.equal(afterAcceptance.body?.driverLocation?.driverId, "driver_1");
+    assert.equal(afterAcceptance.body?.driverLocation?.lat, 11.851);
+    assert.equal(afterAcceptance.body?.driverLocation?.lng, 13.161);
+    assert.equal(afterAcceptance.body?.driverLocation?.sampledAt, now - 5000);
+    assert.equal(afterAcceptance.body?.driverLocation?.updatedAt, now - 4000);
   } finally {
     ctx.cleanup();
   }

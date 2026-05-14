@@ -27,6 +27,7 @@ const notificationService = require("./notificationService");
 const { readHybridFlags, shouldRunLegacySideEffects } = require("./hybridFlags");
 const { createStores } = require("./storage");
 const { createFlutterwaveClient } = require("./flutterwaveClient");
+const { createRealtimePublisher } = require("./services/realtimePublisher");
 
 const ONE_MINUTE_MS = 60 * 1000;
 
@@ -69,6 +70,14 @@ function createRateLimiter({ max, keyGenerator }) {
 async function main() {
   const { mode, stores } = await createStores({ logger });
   const hybridFlags = readHybridFlags();
+  const realtimePublisher = await createRealtimePublisher({
+    supabaseUrl: process.env.SUPABASE_URL,
+    serviceKey: process.env.SUPABASE_SERVICE_ROLE_KEY,
+    logger,
+    enabled:
+      hybridFlags.broadcastPublishEnabled &&
+      hybridFlags.rideStateRealtimeServerEnabled,
+  });
   const flutterwave =
     (process.env.FLW_SECRET_KEY ?? "").toString().trim().length > 0
       ? createFlutterwaveClient({
@@ -264,6 +273,7 @@ async function main() {
     requireStudent,
     rideController.getCurrentRide({
       rides: stores.rides,
+      driverLocations: stores.driverLocations,
     })
   );
   app.get(
@@ -272,6 +282,7 @@ async function main() {
     requireRider,
     rideController.getCurrentDriverRide({
       rides: stores.rides,
+      driverLocations: stores.driverLocations,
     })
   );
   app.post(
@@ -338,6 +349,7 @@ async function main() {
       rideNotifications: stores.rideNotifications,
       workflow: stores.workflow,
       hybridFlags,
+      driverLocations: stores.driverLocations,
     })
   );
   app.post(
@@ -382,6 +394,7 @@ async function main() {
       notificationService,
       fcmTokens: stores.fcmTokens,
       hybridFlags,
+      realtimePublisher,
     })
   );
   app.get(

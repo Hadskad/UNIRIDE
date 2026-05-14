@@ -68,8 +68,10 @@ class DriverLocationService extends ChangeNotifier {
   static const _uiWarningThresholdMs = 45 * 1000;
   static const _matchingCutoffMs = 90 * 1000;
   static const _recoveryFollowUpDelay = Duration(seconds: 5);
-  static const _keepAliveCheckInterval = Duration(seconds: 15);
-  static const _keepAlivePostAgeMs = 30 * 1000;
+  static const _onlineIdleKeepAliveCheckInterval = Duration(seconds: 15);
+  static const _activeRideKeepAliveCheckInterval = Duration(seconds: 5);
+  static const _onlineIdleKeepAlivePostAgeMs = 30 * 1000;
+  static const _activeRideKeepAlivePostAgeMs = 5 * 1000;
 
   final Uri? _apiBaseUri;
   final LocalStorage _storage;
@@ -377,6 +379,7 @@ class DriverLocationService extends ChangeNotifier {
     }
     if (_running) {
       await _startOrRestartPositionStreamIfNeeded(forceRestart: true);
+      _restartKeepAliveTimer();
     }
     notifyListeners();
   }
@@ -702,7 +705,7 @@ class DriverLocationService extends ChangeNotifier {
         accuracy: LocationAccuracy.high,
         distanceFilter: _trackingMode == DriverTrackingMode.activeRide ? 8 : 15,
         intervalDuration: Duration(
-          seconds: _trackingMode == DriverTrackingMode.activeRide ? 6 : 12,
+          seconds: _trackingMode == DriverTrackingMode.activeRide ? 5 : 12,
         ),
         foregroundNotificationConfig: const ForegroundNotificationConfig(
           notificationTitle: 'Driver location sharing is active',
@@ -1007,6 +1010,14 @@ class DriverLocationService extends ChangeNotifier {
     });
   }
 
+  void _restartKeepAliveTimer() {
+    _keepAliveTimer?.cancel();
+    _keepAliveTimer = null;
+    if (_onlineDesired && _driverId != null) {
+      _ensureKeepAliveTimer();
+    }
+  }
+
   Future<void> _persistPendingPost(DriverLocation location) async {
     await _storage.setJsonMap(_pendingPostKey, location.toStorageJson());
   }
@@ -1068,6 +1079,15 @@ class DriverLocationService extends ChangeNotifier {
     );
     await _postLocation(keepalive, force: true);
   }
+
+  int get _keepAlivePostAgeMs => _trackingMode == DriverTrackingMode.activeRide
+      ? _activeRideKeepAlivePostAgeMs
+      : _onlineIdleKeepAlivePostAgeMs;
+
+  Duration get _keepAliveCheckInterval =>
+      _trackingMode == DriverTrackingMode.activeRide
+      ? _activeRideKeepAliveCheckInterval
+      : _onlineIdleKeepAliveCheckInterval;
 
   Future<DriverLocation?> _candidateForKeepAlive() async {
     final current = _location;

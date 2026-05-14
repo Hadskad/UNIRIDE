@@ -1,14 +1,18 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:latlong2/latlong.dart';
 import 'package:provider/provider.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../app/uniride_theme.dart';
 import '../features/paywall/paywall_placeholder_screen.dart';
+import '../map/offline_map_view.dart';
+import '../models/map_location.dart';
 import '../models/realtime/recovery_reason.dart';
 import '../models/ride_request.dart';
 import '../models/ride_session.dart';
+import '../services/pickup_service.dart';
 import '../services/ride_entitlement_service.dart';
 import '../services/ride_realtime_service.dart';
 import '../services/ride_session_service.dart';
@@ -55,6 +59,8 @@ class _RideMatchedScreenState extends State<RideMatchedScreen> {
   Widget build(BuildContext context) {
     final sync = context.watch<SyncService>();
     final request = sync.cached(widget.requestId);
+    final pickupService = context.watch<PickupService>();
+    final rideRealtime = context.watch<RideRealtimeService>();
 
     if (request == null) {
       return const Scaffold(
@@ -75,6 +81,10 @@ class _RideMatchedScreenState extends State<RideMatchedScreen> {
     final routeBaseFareNaira = request.routeBaseFareNaira;
     final driverPickupSurchargeNaira = request.driverPickupSurchargeNaira;
     final fareMessage = request.fareMessage;
+    final driverLocation = rideRealtime.activeDriverLocation;
+    final driverPoint = driverLocation == null
+        ? null
+        : LatLng(driverLocation.lat, driverLocation.lng);
 
     final canCancel =
         request.status != RideRequest.statusCompleted &&
@@ -138,6 +148,9 @@ class _RideMatchedScreenState extends State<RideMatchedScreen> {
       routeBaseFareNaira: routeBaseFareNaira,
       driverPickupSurchargeNaira: driverPickupSurchargeNaira,
       fareMessage: fareMessage,
+      hubLocations: pickupService.hubLocations,
+      customLocations: pickupService.customLocations,
+      driverPoint: driverPoint,
       calling: _calling,
       versionText: widget.versionText,
       canCancel: canCancel,
@@ -317,6 +330,9 @@ class _RideMatchedView extends StatelessWidget {
     required this.routeBaseFareNaira,
     required this.driverPickupSurchargeNaira,
     required this.fareMessage,
+    required this.hubLocations,
+    required this.customLocations,
+    required this.driverPoint,
     this.vehicleInfo,
     this.onCallRider,
     this.onCancelRide,
@@ -336,6 +352,9 @@ class _RideMatchedView extends StatelessWidget {
   final int? routeBaseFareNaira;
   final int? driverPickupSurchargeNaira;
   final String? fareMessage;
+  final List<MapLocation> hubLocations;
+  final List<MapLocation> customLocations;
+  final LatLng? driverPoint;
   final String? vehicleInfo;
   final VoidCallback? onCallRider;
   final VoidCallback? onCancelRide;
@@ -438,7 +457,12 @@ class _RideMatchedView extends StatelessWidget {
                       const SizedBox(height: 10),
                       const RideRealtimeDiagnosticsBanner(),
                       const SizedBox(height: 10),
-                      _PickupCard(pickupName: pickupName),
+                      _RideMapCard(
+                        pickupName: pickupName,
+                        hubLocations: hubLocations,
+                        customLocations: customLocations,
+                        driverPoint: driverPoint,
+                      ),
                       const SizedBox(height: 16),
                       _FareCard(
                         fareNaira: fareNaira,
@@ -586,10 +610,18 @@ double? _legacyMetersOrNull() {
   return null;
 }
 
-class _PickupCard extends StatelessWidget {
-  const _PickupCard({required this.pickupName});
+class _RideMapCard extends StatelessWidget {
+  const _RideMapCard({
+    required this.pickupName,
+    required this.hubLocations,
+    required this.customLocations,
+    required this.driverPoint,
+  });
 
   final String pickupName;
+  final List<MapLocation> hubLocations;
+  final List<MapLocation> customLocations;
+  final LatLng? driverPoint;
 
   @override
   Widget build(BuildContext context) {
@@ -602,29 +634,47 @@ class _PickupCard extends StatelessWidget {
         borderRadius: BorderRadius.circular(26),
         border: Border.all(color: Colors.white.withValues(alpha: 0.14)),
       ),
-      child: Center(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Container(
-              width: 72,
-              height: 72,
-              decoration: const BoxDecoration(
-                color: UnirideTheme.splashGold,
-                shape: BoxShape.circle,
+      clipBehavior: Clip.antiAlias,
+      child: Stack(
+        fit: StackFit.expand,
+        children: [
+          OfflineMapView(
+            hubLocations: hubLocations,
+            customLocations: customLocations,
+            enableInternalUserTracking: true,
+            externalDriverPoint: driverPoint,
+            externalDriverLabel: 'Driver',
+            enablePickupSelection: false,
+          ),
+          Positioned(
+            left: 12,
+            right: 12,
+            bottom: 12,
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                color: Colors.black.withValues(alpha: 0.62),
+                borderRadius: BorderRadius.circular(16),
+                border: Border.all(color: Colors.white.withValues(alpha: 0.20)),
+              ),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 14,
+                  vertical: 10,
+                ),
+                child: Text(
+                  'Pickup: $pickupName',
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  textAlign: TextAlign.center,
+                  style: base.textTheme.titleMedium?.copyWith(
+                    color: Colors.white,
+                    fontWeight: FontWeight.w800,
+                  ),
+                ),
               ),
             ),
-            const SizedBox(height: 14),
-            Text(
-              'Pickup: $pickupName',
-              textAlign: TextAlign.center,
-              style: base.textTheme.titleLarge?.copyWith(
-                color: Colors.white,
-                fontWeight: FontWeight.w700,
-              ),
-            ),
-          ],
-        ),
+          ),
+        ],
       ),
     );
   }

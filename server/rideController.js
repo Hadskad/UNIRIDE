@@ -416,7 +416,20 @@ function getRideEntitlement({ rides, entitlements, subscriptions }) {
   };
 }
 
-function getRideStatus({ rides, rideNotifications, workflow, hybridFlags }) {
+async function loadAssignedDriverLocation({ ride, driverLocations }) {
+  const driverId = asNonEmptyString(ride?.driverId);
+  if (!driverId || typeof driverLocations?.getByDriverId !== "function") {
+    return null;
+  }
+  try {
+    const location = await driverLocations.getByDriverId(driverId);
+    return location?.driverId === driverId ? location : null;
+  } catch (_) {
+    return null;
+  }
+}
+
+function getRideStatus({ rides, rideNotifications, workflow, hybridFlags, driverLocations }) {
   return async (req, res) => {
     const rideId = (req.params.rideId ?? "").toString().trim();
     const userId = req.user?.uid ?? null;
@@ -449,11 +462,18 @@ function getRideStatus({ rides, rideNotifications, workflow, hybridFlags }) {
       }
     }
 
-    return res.status(200).json(toRideStatusResponse(ride, { searchProgress }));
+    const driverLocation = await loadAssignedDriverLocation({
+      ride,
+      driverLocations,
+    });
+
+    return res.status(200).json(
+      toRideStatusResponse(ride, { searchProgress, driverLocation })
+    );
   };
 }
 
-function getCurrentRide({ rides }) {
+function getCurrentRide({ rides, driverLocations }) {
   return async (req, res) => {
     const studentId = req.user?.uid ?? null;
     if (!studentId) {
@@ -467,13 +487,18 @@ function getCurrentRide({ rides }) {
       return res.status(500).json({ error: "Failed to load current ride." });
     }
 
+    const driverLocation = await loadAssignedDriverLocation({
+      ride,
+      driverLocations,
+    });
+
     return res.status(200).json({
-      ride: ride ? toRideStatusResponse(ride) : null,
+      ride: ride ? toRideStatusResponse(ride, { driverLocation }) : null,
     });
   };
 }
 
-function getCurrentDriverRide({ rides }) {
+function getCurrentDriverRide({ rides, driverLocations }) {
   return async (req, res) => {
     const driverId = req.user?.uid ?? null;
     if (!driverId) {
@@ -487,8 +512,13 @@ function getCurrentDriverRide({ rides }) {
       return res.status(500).json({ error: "Failed to load current driver ride." });
     }
 
+    const driverLocation = await loadAssignedDriverLocation({
+      ride,
+      driverLocations,
+    });
+
     return res.status(200).json({
-      ride: ride ? toRideStatusResponse(ride) : null,
+      ride: ride ? toRideStatusResponse(ride, { driverLocation }) : null,
     });
   };
 }
@@ -821,8 +851,11 @@ async function buildRideSearchProgress({ ride, rideNotifications, workflow, hybr
   };
 }
 
-function toRideStatusResponse(ride, { searchProgress = null } = {}) {
-  return buildRideStateSnapshot(ride, { searchProgress });
+function toRideStatusResponse(
+  ride,
+  { searchProgress = null, driverLocation = null } = {}
+) {
+  return buildRideStateSnapshot(ride, { searchProgress, driverLocation });
 }
 
 function updateRideStatus({ rides, workflow, logger, notificationService, fcmTokens, hybridFlags }) {

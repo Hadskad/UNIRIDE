@@ -1,24 +1,62 @@
-async function loadSupabaseCreateClient() {
-  try {
-    const pkg = require("@supabase/supabase-js");
-    if (pkg && typeof pkg.createClient === "function") return pkg.createClient;
-  } catch (error) {
-    if (
-      error &&
-      typeof error === "object" &&
-      (error.code === "ERR_REQUIRE_ESM" || `${error}`.includes("ERR_REQUIRE_ESM"))
-    ) {
-      // Fall through to dynamic import.
-    } else {
-      throw error;
-    }
-  }
+const DEFAULT_REST_BROADCAST_TIMEOUT_MS = 5_000;
+const MAX_LOGGED_RESPONSE_BODY_CHARS = 500;
 
-  const mod = await import("@supabase/supabase-js");
-  if (!mod || typeof mod.createClient !== "function") {
-    throw new Error("Failed to load @supabase/supabase-js createClient.");
+function createNoopPublisher() {
+  return {
+    async publishDriverOffer() {
+      return { ok: true, skipped: true };
+    },
+    async publishRideState() {
+      return { ok: true, skipped: true };
+    },
+    async publishRideStateOrThrow() {
+      return { ok: true, skipped: true };
+    },
+  };
+}
+
+function normalizeSupabaseUrl(value) {
+  const trimmed = (value ?? "").toString().trim();
+  if (!trimmed) return null;
+  return trimmed.replace(/\/+$/, "");
+}
+
+function asPositiveInteger(value, fallback) {
+  const parsed = Number(value);
+  if (!Number.isFinite(parsed)) return fallback;
+  const normalized = Math.trunc(parsed);
+  return normalized > 0 ? normalized : fallback;
+}
+
+function traceFieldsFromPayload(payload) {
+  if (!payload || typeof payload !== "object") return {};
+  return {
+    eventId: payload.eventId ?? null,
+    offerId: payload.offerId ?? null,
+    rideId: payload.rideId ?? null,
+    driverId: payload.driverId ?? null,
+    notificationIdentity: payload.notificationIdentity ?? null,
+  };
+}
+
+function truncateForLog(value) {
+  const text = (value ?? "").toString();
+  if (text.length <= MAX_LOGGED_RESPONSE_BODY_CHARS) return text;
+  return `${text.slice(0, MAX_LOGGED_RESPONSE_BODY_CHARS)}...`;
+}
+
+async function readResponseBody(response) {
+  if (!response || typeof response.text !== "function") return "";
+  try {
+    return await response.text();
+  } catch (_) {
+    return "";
   }
-  return mod.createClient;
+}
+
+function buildBroadcastEndpoint(supabaseUrl) {
+  const normalized = normalizeSupabaseUrl(supabaseUrl);
+  return normalized ? `${normalized}/realtime/v1/api/broadcast` : null;
 }
 
 async function createRealtimePublisher({
@@ -26,84 +64,80 @@ async function createRealtimePublisher({
   serviceKey,
   logger,
   enabled = false,
+  fetchImpl = globalThis.fetch,
+  timeoutMs = DEFAULT_REST_BROADCAST_TIMEOUT_MS,
 } = {}) {
-  if (!enabled) {
-    return {
-      async publishDriverOffer() {
-        return { ok: true, skipped: true };
-      },
-      async publishRideState() {
-        return { ok: true, skipped: true };
-      },
-      async publishRideStateOrThrow() {
-        return { ok: true, skipped: true };
-      },
-    };
+  if (!enabled) return createNoopPublisher();
+
+  const endpoint = buildBroadcastEndpoint(supabaseUrl);
+  const key = (serviceKey ?? "").toString().trim();
+  if (!endpoint || !key) {
+    throw new Error(
+      "Realtime REST publisher requires SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY."
+    );
+  }
+  if (typeof fetchImpl !== "function") {
+    throw new Error("Realtime REST publisher requires a fetch implementation.");
   }
 
-  const createClient = await loadSupabaseCreateClient();
-  const supabase = createClient(supabaseUrl, serviceKey, {
-    auth: {
-      persistSession: false,
-      autoRefreshToken: false,
-      detectSessionInUrl: false,
-    },
-  });
-
-  function traceFieldsFromPayload(payload) {
-    if (!payload || typeof payload !== "object") return {};
-    return {
-      eventId: payload.eventId ?? null,
-      offerId: payload.offerId ?? null,
-      rideId: payload.rideId ?? null,
-      driverId: payload.driverId ?? null,
-      notificationIdentity: payload.notificationIdentity ?? null,
-    };
-  }
-
-  function isSuccessfulRealtimeResponse(response) {
-    return response === "ok" || response?.ok === true || response?.success === true;
-  }
+  const requestTimeoutMs = asPositiveInteger(
+    timeoutMs,
+    DEFAULT_REST_BROADCAST_TIMEOUT_MS
+  );
 
   async function publish({ topic, event, payload }) {
-    const channel = supabase.channel(topic, {
-      config: {
-        private: true,
-      },
-    });
+    const message = { topic, event, payload };
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), requestTimeoutMs);
+    timer.unref?.();
 
     try {
-      const response = await channel.send({
-        type: "broadcast",
-        event,
-        payload,
+      const response = await fetchImpl(endpoint, {
+        method: "POST",
+        headers: {
+          apikey: key,
+          authorization: `Bearer ${key}`,
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({ messages: [message] }),
+        signal: controller.signal,
       });
+      const responseBody = await readResponseBody(response);
+      const ok = response?.ok === true;
+      const statusCode = response?.status ?? null;
 
-      const ok = isSuccessfulRealtimeResponse(response);
       logger?.[ok ? "info" : "error"]?.({
-        event: ok ? "realtime_broadcast_sent" : "realtime_broadcast_rejected",
+        event: ok ? "realtime_rest_broadcast_sent" : "realtime_rest_broadcast_rejected",
         topic,
         realtimeEvent: event,
+        statusCode,
+        responseBody: truncateForLog(responseBody),
         ...traceFieldsFromPayload(payload),
-        response,
       });
 
       return ok
-        ? { ok: true, response }
-        : { ok: false, error: `Realtime broadcast returned ${response}`, response };
+        ? { ok: true, statusCode, responseBody }
+        : {
+            ok: false,
+            statusCode,
+            responseBody,
+            error: `Realtime REST broadcast returned HTTP ${statusCode ?? "unknown"}`,
+          };
     } catch (error) {
+      const timedOut = error?.name === "AbortError";
+      const messageText = timedOut
+        ? `Realtime REST broadcast timed out after ${requestTimeoutMs}ms`
+        : String(error);
       logger?.error?.({
-        event: "realtime_broadcast_failed",
+        event: "realtime_rest_broadcast_failed",
         topic,
         realtimeEvent: event,
         ...traceFieldsFromPayload(payload),
-        err: String(error),
+        err: messageText,
       });
-      return { ok: false, error: String(error) };
+      return { ok: false, error: messageText };
     } finally {
-      try {
-        await supabase.removeChannel(channel);
-      } catch (_) {}
+      clearTimeout(timer);
     }
   }
 
@@ -140,4 +174,5 @@ async function createRealtimePublisher({
 
 module.exports = {
   createRealtimePublisher,
+  buildBroadcastEndpoint,
 };

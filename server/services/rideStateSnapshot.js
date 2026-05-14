@@ -11,12 +11,41 @@ function buildSearchProgress(searchProgress) {
   };
 }
 
+function buildDriverLocation(driverLocation) {
+  if (!driverLocation) return null;
+  return {
+    driverId: driverLocation.driverId ?? null,
+    lat: driverLocation.lat ?? null,
+    lng: driverLocation.lng ?? null,
+    sampledAt: driverLocation.sampledAt ?? null,
+    updatedAt: driverLocation.updatedAt ?? null,
+    accuracyMeters: driverLocation.accuracyMeters ?? null,
+  };
+}
+
+const DRIVER_LOCATION_VISIBLE_STATUSES = new Set([
+  "accepted",
+  "picked_up",
+  "in_progress",
+]);
+
 function buildRideStateSnapshot(
   ride,
-  { searchProgress = null, eventType = null, eventId = null, actorId = null } = {}
+  {
+    searchProgress = null,
+    eventType = null,
+    eventId = null,
+    actorId = null,
+    driverLocation = null,
+  } = {}
 ) {
   const revealStudent = ride?.status !== "waiting";
   const revealFare = ride?.status !== "waiting";
+  const revealDriverLocation =
+    DRIVER_LOCATION_VISIBLE_STATUSES.has(ride?.status) &&
+    driverLocation &&
+    ride?.driverId &&
+    driverLocation.driverId === ride.driverId;
 
   return {
     id: ride.id,
@@ -57,6 +86,9 @@ function buildRideStateSnapshot(
     eventId,
     eventType,
     actorId,
+    driverLocation: revealDriverLocation
+      ? buildDriverLocation(driverLocation)
+      : null,
     searchProgress:
       ride.status === "waiting" ? buildSearchProgress(searchProgress) : null,
   };
@@ -64,4 +96,5 @@ function buildRideStateSnapshot(
 
 module.exports = {
   buildRideStateSnapshot,
+  buildDriverLocation,
 };

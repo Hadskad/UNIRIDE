@@ -4,6 +4,7 @@ import 'dart:async';
 
 import 'package:firebase_auth/firebase_auth.dart';
 
+import '../models/driver_location.dart';
 import '../models/ride_request.dart';
 
 class RideServiceException implements Exception {
@@ -59,6 +60,7 @@ class RideStatusSnapshot {
     this.eventType,
     this.stateVersion,
     this.actorId,
+    this.driverLocation,
     this.searchNotifiedDriversCount,
     this.searchCurrentStep,
     this.searchMaxStep,
@@ -100,6 +102,7 @@ class RideStatusSnapshot {
   final String? eventType;
   final int? stateVersion;
   final String? actorId;
+  final DriverLocation? driverLocation;
   final int? searchNotifiedDriversCount;
   final int? searchCurrentStep;
   final int? searchMaxStep;
@@ -422,6 +425,17 @@ class RideService {
 
     final searchProgressRaw = decoded['searchProgress'];
     final searchProgress = searchProgressRaw is Map ? searchProgressRaw : null;
+    final driverLocationRaw = decoded['driverLocation'];
+    DriverLocation? driverLocation;
+    if (driverLocationRaw is Map) {
+      try {
+        driverLocation = DriverLocation.fromJson(
+          driverLocationRaw.cast<String, dynamic>(),
+        );
+      } catch (_) {
+        driverLocation = null;
+      }
+    }
 
     return RideStatusSnapshot(
       rideId: rideId,
@@ -457,6 +471,7 @@ class RideService {
         decoded['stateVersion'] ?? decoded['rideStateVersion'],
       ),
       actorId: asTrimmedString(decoded['actorId']),
+      driverLocation: driverLocation,
       searchNotifiedDriversCount: asInt(
         searchProgress?['notifiedDriversCount'],
       ),

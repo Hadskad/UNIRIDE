@@ -33,6 +33,9 @@ class OfflineMapView extends StatefulWidget {
     this.externalUserPoint,
     this.externalUserAccuracyMeters,
     this.externalLocationError,
+    this.externalDriverPoint,
+    this.externalDriverLabel = 'Driver',
+    this.enablePickupSelection = true,
   });
 
   final String assetMbtilesPath;
@@ -52,6 +55,9 @@ class OfflineMapView extends StatefulWidget {
   final LatLng? externalUserPoint;
   final double? externalUserAccuracyMeters;
   final String? externalLocationError;
+  final LatLng? externalDriverPoint;
+  final String externalDriverLabel;
+  final bool enablePickupSelection;
 
   @override
   State<OfflineMapView> createState() => _OfflineMapViewState();
@@ -168,7 +174,9 @@ class _OfflineMapViewState extends State<OfflineMapView> {
               kind: PickupMarkerKind.hub,
               label: l.name,
               isSelected: isSelected,
-              onTap: () => _onMarkerTap(context, l),
+              onTap: widget.enablePickupSelection
+                  ? () => _onMarkerTap(context, l)
+                  : null,
             ),
           );
         }).toList();
@@ -184,7 +192,9 @@ class _OfflineMapViewState extends State<OfflineMapView> {
               kind: PickupMarkerKind.custom,
               label: l.name,
               isSelected: isSelected,
-              onTap: () => _onMarkerTap(context, l),
+              onTap: widget.enablePickupSelection
+                  ? () => _onMarkerTap(context, l)
+                  : null,
             ),
           );
         }).toList();
@@ -202,6 +212,20 @@ class _OfflineMapViewState extends State<OfflineMapView> {
                     kind: PickupMarkerKind.draft,
                     label: 'New pickup point',
                     onTap: null,
+                  ),
+                ),
+              ];
+        final driverPoint = widget.externalDriverPoint;
+        final driverMarkers = driverPoint == null
+            ? const <Marker>[]
+            : [
+                Marker(
+                  point: driverPoint,
+                  width: 88,
+                  height: 76,
+                  alignment: Alignment.bottomCenter,
+                  child: _DriverLocationMarker(
+                    label: widget.externalDriverLabel,
                   ),
                 ),
               ];
@@ -241,6 +265,8 @@ class _OfflineMapViewState extends State<OfflineMapView> {
                 MarkerLayer(markers: hubMarkers),
                 MarkerLayer(markers: customMarkers),
                 if (draftMarkers.isNotEmpty) MarkerLayer(markers: draftMarkers),
+                if (driverMarkers.isNotEmpty)
+                  MarkerLayer(markers: driverMarkers),
                 if (userPoint != null)
                   CircleLayer(
                     circles: [
@@ -298,6 +324,7 @@ class _OfflineMapViewState extends State<OfflineMapView> {
   }
 
   Future<void> _onMarkerTap(BuildContext context, MapLocation location) async {
+    if (!widget.enablePickupSelection) return;
     widget.onSelectPickup?.call(location);
     await showModalBottomSheet<void>(
       context: context,
@@ -550,6 +577,49 @@ class _LocationMessageBanner extends StatelessWidget {
           ],
         ),
       ),
+    );
+  }
+}
+
+class _DriverLocationMarker extends StatelessWidget {
+  const _DriverLocationMarker({required this.label});
+
+  final String label;
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Container(
+          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+          decoration: BoxDecoration(
+            color: Colors.black.withValues(alpha: 0.72),
+            borderRadius: BorderRadius.circular(999),
+            border: Border.all(color: Colors.white.withValues(alpha: 0.35)),
+          ),
+          child: Text(
+            label,
+            style: Theme.of(context).textTheme.labelSmall?.copyWith(
+              color: Colors.white,
+              fontWeight: FontWeight.w900,
+            ),
+          ),
+        ),
+        const SizedBox(height: 4),
+        const Icon(
+          Icons.location_pin,
+          color: Color(0xFFFFC83D),
+          size: 42,
+          shadows: [
+            Shadow(
+              color: Color(0x66000000),
+              blurRadius: 8,
+              offset: Offset(0, 3),
+            ),
+          ],
+        ),
+      ],
     );
   }
 }

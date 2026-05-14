@@ -147,6 +147,10 @@ internal class DriverTrackingCoordinator(
         if (snapshot.serviceRunning && blockingStatus() == null) {
             startLocationUpdates(mode)
         }
+        if (snapshot.serviceRunning) {
+            cancelKeepAliveLoop()
+            ensureKeepAliveLoop()
+        }
         return stateStore.readSnapshot()
     }
 
@@ -451,7 +455,7 @@ internal class DriverTrackingCoordinator(
         keepAliveJob =
             scope.launch {
                 while (isActive) {
-                    delay(KEEP_ALIVE_CHECK_INTERVAL_MS)
+                    delay(keepAliveCheckIntervalMs(stateStore.readSnapshot().mode))
                     maybeSendKeepAlive()
                 }
             }
@@ -471,7 +475,7 @@ internal class DriverTrackingCoordinator(
         val referenceTime =
             snapshot.lastAckAtMs ?: snapshot.lastPostAttemptAtMs ?: snapshot.lastSampledAtMs
         if (referenceTime != null &&
-            System.currentTimeMillis() - referenceTime < KEEP_ALIVE_POST_AGE_MS
+            System.currentTimeMillis() - referenceTime < keepAlivePostAgeMs(snapshot.mode)
         ) {
             return
         }
@@ -592,8 +596,22 @@ internal class DriverTrackingCoordinator(
             DriverTrackingMode.ACTIVE_RIDE ->
                 when (movementState) {
                     MovementState.MOVING -> PostCadence(postIntervalMs = 5_000L)
-                    MovementState.STATIONARY -> PostCadence(postIntervalMs = 10_000L)
+                    MovementState.STATIONARY -> PostCadence(postIntervalMs = 5_000L)
                 }
+        }
+    }
+
+    private fun keepAlivePostAgeMs(mode: DriverTrackingMode): Long {
+        return when (mode) {
+            DriverTrackingMode.ONLINE_IDLE -> ONLINE_IDLE_KEEP_ALIVE_POST_AGE_MS
+            DriverTrackingMode.ACTIVE_RIDE -> ACTIVE_RIDE_KEEP_ALIVE_POST_AGE_MS
+        }
+    }
+
+    private fun keepAliveCheckIntervalMs(mode: DriverTrackingMode): Long {
+        return when (mode) {
+            DriverTrackingMode.ONLINE_IDLE -> ONLINE_IDLE_KEEP_ALIVE_CHECK_INTERVAL_MS
+            DriverTrackingMode.ACTIVE_RIDE -> ACTIVE_RIDE_KEEP_ALIVE_CHECK_INTERVAL_MS
         }
     }
 
@@ -728,8 +746,10 @@ internal class DriverTrackingCoordinator(
     }
 
     private companion object {
-        const val KEEP_ALIVE_CHECK_INTERVAL_MS = 15_000L
-        const val KEEP_ALIVE_POST_AGE_MS = 30_000L
+        const val ONLINE_IDLE_KEEP_ALIVE_CHECK_INTERVAL_MS = 15_000L
+        const val ACTIVE_RIDE_KEEP_ALIVE_CHECK_INTERVAL_MS = 5_000L
+        const val ONLINE_IDLE_KEEP_ALIVE_POST_AGE_MS = 30_000L
+        const val ACTIVE_RIDE_KEEP_ALIVE_POST_AGE_MS = 5_000L
         const val STATIONARY_THRESHOLD_MS = 60_000L
         const val MOVEMENT_DISTANCE_THRESHOLD_METERS = 25f
     }

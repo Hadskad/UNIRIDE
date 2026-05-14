@@ -7,6 +7,7 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 import '../models/realtime/realtime_health_state.dart';
 import '../models/realtime/recovery_reason.dart';
 import '../models/realtime/ride_state_event.dart';
+import '../models/driver_location.dart';
 import '../models/ride_offer.dart';
 import '../models/ride_request.dart';
 import '../models/ride_session.dart';
@@ -130,6 +131,7 @@ class RideRealtimeService extends ChangeNotifier {
   DateTime? _lastRealtimeFailureAt;
   String _lastRealtimeFailureMessage = 'no_realtime_failure_observed';
   String _lastSnapshotRecoveryMessage = 'snapshot_recovery_not_attempted';
+  DriverLocation? _activeDriverLocation;
   bool _studentFallbackPollInFlight = false;
   String? _lastRiderExitStatus;
   final Map<String, int> _lastAppliedStateVersionByRideId = {};
@@ -155,6 +157,7 @@ class RideRealtimeService extends ChangeNotifier {
   String get lastRealtimeFailureMessage => _lastRealtimeFailureMessage;
   bool get snapshotFallbackEnabled => _snapshotFallbackEnabled;
   String get lastSnapshotRecoveryMessage => _lastSnapshotRecoveryMessage;
+  DriverLocation? get activeDriverLocation => _activeDriverLocation;
   bool get studentFallbackPollingActive =>
       _studentFallbackTimer != null || _studentFallbackPollInFlight;
   String? get lastRiderExitStatus => _lastRiderExitStatus;
@@ -253,6 +256,7 @@ class RideRealtimeService extends ChangeNotifier {
         final snapshot = await _rideService.fetchCurrentDriverRide();
         if (snapshot == null) {
           _lastRiderExitStatus = null;
+          _activeDriverLocation = null;
           await _rideSessionService.clear();
           _setHealth(RealtimeHealthState.disconnected);
           return;
@@ -261,9 +265,11 @@ class RideRealtimeService extends ChangeNotifier {
           if (_shouldApplyRideStateSnapshot(snapshot)) {
             _lastRiderExitStatus = null;
             await _mergeRiderSnapshot(snapshot);
+            _mergeDriverLocation(snapshot.driverLocation);
           }
         } else {
           _lastRiderExitStatus = snapshot.status.trim().toLowerCase();
+          _activeDriverLocation = null;
           await _rideSessionService.clear();
           _setHealth(RealtimeHealthState.disconnected);
           return;
@@ -299,8 +305,11 @@ class RideRealtimeService extends ChangeNotifier {
   }) async {
     await _syncService.load(rideId);
     await _syncService.syncPending();
-    final recovered = await _syncService.pollStatus(rideId);
-    final status = recovered?.status ?? 'unchanged_or_missing';
+    RideRequest? recovered;
+    final snapshot = await _rideService.fetchRideStatus(rideId: rideId);
+    recovered = await _syncService.upsertRemoteRide(snapshot);
+    _mergeDriverLocation(snapshot.driverLocation);
+    final status = recovered?.status ?? snapshot.status;
     _lastSnapshotRecoveryMessage =
         'snapshot_recovery_succeeded source=$source rideId=$rideId status=$status';
     notifyListeners();
@@ -465,6 +474,7 @@ class RideRealtimeService extends ChangeNotifier {
       );
       await _teardownChannel();
       _activeRideId = null;
+      _activeDriverLocation = null;
       _setHealth(RealtimeHealthState.disconnected);
       return;
     }
@@ -518,8 +528,11 @@ class RideRealtimeService extends ChangeNotifier {
             );
             if (event == null) return;
             _lastEventAt = DateTime.now();
+            final snapshot = event.snapshot;
             _recordRealtimeDelivery(
-              'ride_state_broadcast_received event=$eventName rideId=${event.snapshot.rideId} status=${event.snapshot.status}',
+              snapshot == null
+                  ? 'ride_state_broadcast_received event=$eventName rideId=${event.rideId}'
+                  : 'ride_state_broadcast_received event=$eventName rideId=${snapshot.rideId} status=${snapshot.status}',
             );
             unawaited(_applyRideEvent(event));
           },
@@ -608,17 +621,45 @@ class RideRealtimeService extends ChangeNotifier {
   Future<void> _applyRideEvent(RideStateEvent event) async {
     if (_disposed) return;
     final session = _rideSessionService.current;
-    if (session == null || session.rideId != event.snapshot.rideId) return;
-    if (!_shouldApplyRideStateSnapshot(event.snapshot)) {
+    if (session == null || session.rideId != event.rideId) return;
+
+    final driverLocation = event.driverLocation;
+    if (driverLocation != null) {
+      _mergeDriverLocation(driverLocation);
+      _lastRealtimeDeliveryAt = DateTime.now();
+      _lastRealtimeDeliveryMessage =
+          'driver_location_updated rideId=${event.rideId} sampledAt=${driverLocation.sampledAtMs ?? 'unknown'}';
+      notifyListeners();
+      return;
+    }
+
+    final snapshot = event.snapshot;
+    if (snapshot == null) return;
+    if (!_shouldApplyRideStateSnapshot(snapshot)) {
       return;
     }
 
     if (session.role == RideSessionRole.student) {
-      await _syncService.upsertRemoteRide(event.snapshot);
+      await _syncService.upsertRemoteRide(snapshot);
+      _mergeDriverLocation(snapshot.driverLocation);
     } else if (session.role == RideSessionRole.rider) {
-      await _applyRiderSnapshot(event.snapshot);
+      await _applyRiderSnapshot(snapshot);
     }
     notifyListeners();
+  }
+
+  void _mergeDriverLocation(DriverLocation? next) {
+    if (next == null) return;
+    final current = _activeDriverLocation;
+    if (current != null &&
+        _locationTimestamp(next) < _locationTimestamp(current)) {
+      return;
+    }
+    _activeDriverLocation = next;
+  }
+
+  int _locationTimestamp(DriverLocation location) {
+    return location.receivedAtMs ?? location.sampledAtMs ?? 0;
   }
 
   bool _shouldApplyRideStateSnapshot(RideStatusSnapshot snapshot) {
@@ -656,10 +697,12 @@ class RideRealtimeService extends ChangeNotifier {
     if (_isRiderActiveStatus(snapshot.status)) {
       _lastRiderExitStatus = null;
       await _mergeRiderSnapshot(snapshot);
+      _mergeDriverLocation(snapshot.driverLocation);
       return;
     }
 
     _lastRiderExitStatus = snapshot.status.trim().toLowerCase();
+    _activeDriverLocation = null;
     await _rideSessionService.clear();
     _setHealth(RealtimeHealthState.disconnected);
   }
