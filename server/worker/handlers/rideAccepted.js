@@ -1,25 +1,19 @@
 const {
   buildOfferWithdrawnPayload,
   buildRideStatePayload,
+  mapWithConcurrency,
   publishCriticalRideState,
+  publishDriverOfferBestEffort,
   runBestEffortSideEffect,
 } = require("./shared");
+
+const OFFER_WITHDRAWAL_CONCURRENCY = 10;
 
 async function rideAcceptedHandler(event, context) {
   const payload = event?.payloadJson ?? {};
   const rideId = event?.aggregateId ?? payload.rideId;
   const ride = await context.stores.rides.getRideById(rideId);
   if (!ride) return;
-
-  const offers = await context.stores.workflow.driverOffers.listByRideId(rideId);
-  for (const offer of offers ?? []) {
-    if (offer.driverId === ride.driverId || offer.status !== "withdrawn") continue;
-    await context.realtimePublisher.publishDriverOffer({
-      driverId: offer.driverId,
-      event: "offer.accepted_elsewhere",
-      payload: buildOfferWithdrawnPayload(offer),
-    });
-  }
 
   await publishCriticalRideState(context, {
     rideId,
@@ -31,6 +25,31 @@ async function rideAcceptedHandler(event, context) {
       actorId: payload.driverId ?? ride.driverId ?? null,
     }),
   });
+
+  const offers = await context.stores.workflow.driverOffers.listByRideId(rideId);
+  const withdrawnOffers = (offers ?? []).filter(
+    (offer) => offer.driverId !== ride.driverId && offer.status === "withdrawn"
+  );
+  await mapWithConcurrency(
+    withdrawnOffers,
+    OFFER_WITHDRAWAL_CONCURRENCY,
+    async (offer) =>
+      publishDriverOfferBestEffort({
+        realtimePublisher: context.realtimePublisher,
+        logger: context.logger,
+        logEvent: "offer_accepted_elsewhere_broadcast_failed",
+        details: {
+          rideId,
+          driverId: offer.driverId,
+          offerId: offer.id,
+        },
+        message: {
+          driverId: offer.driverId,
+          event: "offer.accepted_elsewhere",
+          payload: buildOfferWithdrawnPayload(offer),
+        },
+      })
+  );
 
   await runBestEffortSideEffect({
     logger: context.logger,

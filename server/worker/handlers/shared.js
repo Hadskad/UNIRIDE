@@ -108,16 +108,6 @@ async function publishCriticalRideState(target, message) {
   const realtimePublisher = target?.realtimePublisher ?? target;
   const rideStateBroadcasts = target?.stores?.workflow?.rideStateBroadcasts;
 
-  if (
-    message?.event === "ride.accepted" &&
-    message?.payload?.status === "accepted" &&
-    message?.payload?.fareCalculatedAt == null
-  ) {
-    throw new Error(
-      `Accepted ride ${message.rideId} is not finalized for broadcast.`
-    );
-  }
-
   if (typeof rideStateBroadcasts?.broadcastSnapshot === "function") {
     const result = await rideStateBroadcasts.broadcastSnapshot({
       rideId: message.rideId,
@@ -144,6 +134,43 @@ async function publishCriticalRideState(target, message) {
     );
   }
   return result;
+}
+
+async function publishDriverOfferStrict(realtimePublisher, message) {
+  if (typeof realtimePublisher?.publishDriverOfferOrThrow === "function") {
+    return realtimePublisher.publishDriverOfferOrThrow(message);
+  }
+
+  const result = await realtimePublisher.publishDriverOffer(message);
+  if (!result?.ok) {
+    throw new Error(
+      `Failed to publish driver offer ${message.event} for driver ${message.driverId}: ${result?.error ?? "unknown"}`
+    );
+  }
+  return result;
+}
+
+async function publishDriverOfferBestEffort({
+  realtimePublisher,
+  logger,
+  logEvent,
+  details,
+  message,
+}) {
+  return runBestEffortSideEffect({
+    logger,
+    event: logEvent,
+    details,
+    fn: async () => {
+      const result = await realtimePublisher.publishDriverOffer(message);
+      if (!result?.ok) {
+        throw new Error(
+          `Failed to publish driver offer ${message.event} for driver ${message.driverId}: ${result?.error ?? "unknown"}`
+        );
+      }
+      return result;
+    },
+  });
 }
 
 async function runBestEffortSideEffect({ logger, event, details, fn }) {
@@ -213,22 +240,33 @@ async function dispatchSearchOffers({
 
   await mapWithConcurrency(insertedOffers, fcmConcurrency, async (offer) => {
     const offerPayload = buildOfferCreatedPayload(offer);
-    await fcmService.sendRideRequestNotificationToDriver({
-      driverId: offer.driverId,
-      rideId: ride.id,
-      offerId: offer.id,
-      eventId: offerPayload.eventId,
-      pickupName: ride.pickupName,
-      destinationName: ride.destinationName,
-      createdAt: offer.createdAt,
-      logger,
-      fcmTokens,
-    });
-
-    await realtimePublisher.publishDriverOffer({
+    await publishDriverOfferStrict(realtimePublisher, {
       driverId: offer.driverId,
       event: "offer.created",
       payload: offerPayload,
+    });
+
+    await runBestEffortSideEffect({
+      logger,
+      event: "driver_offer_fcm_failed",
+      details: {
+        rideId: ride.id,
+        driverId: offer.driverId,
+        offerId: offer.id,
+        eventId: offerPayload.eventId,
+      },
+      fn: () =>
+        fcmService.sendRideRequestNotificationToDriver({
+          driverId: offer.driverId,
+          rideId: ride.id,
+          offerId: offer.id,
+          eventId: offerPayload.eventId,
+          pickupName: ride.pickupName,
+          destinationName: ride.destinationName,
+          createdAt: offer.createdAt,
+          logger,
+          fcmTokens,
+        }),
     });
   });
 
@@ -310,5 +348,7 @@ module.exports = {
   dispatchSearchOffers,
   mapWithConcurrency,
   publishCriticalRideState,
+  publishDriverOfferBestEffort,
+  publishDriverOfferStrict,
   runBestEffortSideEffect,
 };

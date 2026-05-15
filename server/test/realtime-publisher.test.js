@@ -33,6 +33,16 @@ test("createRealtimePublisher disabled mode skips network publishing", async () 
   assert.equal(result.ok, true);
   assert.equal(result.skipped, true);
   assert.equal(calls, 0);
+
+  const driverOfferResult = await publisher.publishDriverOfferOrThrow({
+    driverId: "driver_1",
+    event: "offer.created",
+    payload: { offerId: "offer_1" },
+  });
+
+  assert.equal(driverOfferResult.ok, true);
+  assert.equal(driverOfferResult.skipped, true);
+  assert.equal(calls, 0);
 });
 
 test("publishRideState sends one REST broadcast message to the ride topic", async () => {
@@ -147,6 +157,31 @@ test("publishRideStateOrThrow throws when REST broadcast is rejected", async () 
         payload: { rideId: "ride_1" },
       }),
     /Realtime REST broadcast returned HTTP 500/
+  );
+});
+
+test("publishDriverOfferOrThrow throws when REST broadcast is rejected", async () => {
+  const publisher = await createRealtimePublisher({
+    enabled: true,
+    supabaseUrl: "https://example.supabase.co",
+    serviceKey: "service_role_secret",
+    fetchImpl: async () => ({
+      ok: false,
+      status: 503,
+      async text() {
+        return "temporarily unavailable";
+      },
+    }),
+  });
+
+  await assert.rejects(
+    () =>
+      publisher.publishDriverOfferOrThrow({
+        driverId: "driver_1",
+        event: "offer.created",
+        payload: { offerId: "offer_1" },
+      }),
+    /Realtime REST broadcast returned HTTP 503/
   );
 });
 

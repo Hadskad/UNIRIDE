@@ -700,13 +700,15 @@ class DriverLocationService extends ChangeNotifier {
   }
 
   LocationSettings _streamLocationSettings() {
+    final activeRide = _trackingMode == DriverTrackingMode.activeRide;
+    final accuracy = activeRide ? LocationAccuracy.best : LocationAccuracy.high;
+    final distanceFilter = activeRide ? 1 : 15;
+
     return switch (defaultTargetPlatform) {
       TargetPlatform.android => AndroidSettings(
-        accuracy: LocationAccuracy.high,
-        distanceFilter: _trackingMode == DriverTrackingMode.activeRide ? 8 : 15,
-        intervalDuration: Duration(
-          seconds: _trackingMode == DriverTrackingMode.activeRide ? 5 : 12,
-        ),
+        accuracy: accuracy,
+        distanceFilter: distanceFilter,
+        intervalDuration: Duration(seconds: activeRide ? 5 : 12),
         foregroundNotificationConfig: const ForegroundNotificationConfig(
           notificationTitle: 'Driver location sharing is active',
           notificationText:
@@ -718,14 +720,11 @@ class DriverLocationService extends ChangeNotifier {
         ),
       ),
       TargetPlatform.iOS => AppleSettings(
-        accuracy: LocationAccuracy.high,
-        distanceFilter: _trackingMode == DriverTrackingMode.activeRide ? 8 : 15,
+        accuracy: accuracy,
+        distanceFilter: distanceFilter,
         pauseLocationUpdatesAutomatically: false,
       ),
-      _ => LocationSettings(
-        accuracy: LocationAccuracy.high,
-        distanceFilter: _trackingMode == DriverTrackingMode.activeRide ? 8 : 15,
-      ),
+      _ => LocationSettings(accuracy: accuracy, distanceFilter: distanceFilter),
     };
   }
 

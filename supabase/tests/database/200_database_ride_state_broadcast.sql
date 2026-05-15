@@ -1,6 +1,6 @@
 begin;
 
-select extensions.plan(8);
+select extensions.plan(10);
 
 select extensions.isnt(
   to_regprocedure('api.broadcast_ride_state_snapshot(text,text,text,text)'),
@@ -49,6 +49,34 @@ select extensions.is(
   'claim acceptance durably enqueues accepted event for retry'
 );
 
+select extensions.is(
+  api.broadcast_ride_state_snapshot(
+    'ride_state_broadcast_test',
+    'ride.accepted',
+    'evt_broadcast_pending_test',
+    'driver_broadcast'
+  )->>'topic',
+  'ride:ride_state_broadcast_test:state',
+  'accepted broadcast succeeds before fare finalization'
+);
+
+select extensions.is(
+  (
+    select count(*)::integer
+      from realtime.messages
+     where topic = 'ride:ride_state_broadcast_test:state'
+       and event = 'ride.accepted'
+       and extension = 'broadcast'
+       and private is true
+       and payload->>'rideId' = 'ride_state_broadcast_test'
+       and payload->>'stateVersion' = '1'
+       and payload->>'fareNaira' is null
+       and payload->>'fareCalculatedAt' is null
+  ),
+  1,
+  'accepted broadcast stores pending fare snapshot'
+);
+
 select api.set_ride_fare_details(
   'ride_state_broadcast_test',
   250.0,
@@ -74,12 +102,12 @@ select extensions.is(
 select extensions.is(
   api.broadcast_ride_state_snapshot(
     'ride_state_broadcast_test',
-    'ride.accepted',
-    'evt_broadcast_test',
+    'ride.status_changed',
+    'evt_broadcast_fare_test',
     'driver_broadcast'
   )->>'topic',
   'ride:ride_state_broadcast_test:state',
-  'broadcast RPC returns the private ride-state topic'
+  'fare finalization broadcast returns the private ride-state topic'
 );
 
 select extensions.is(
@@ -87,7 +115,7 @@ select extensions.is(
     select count(*)::integer
       from realtime.messages
      where topic = 'ride:ride_state_broadcast_test:state'
-       and event = 'ride.accepted'
+       and event = 'ride.status_changed'
        and extension = 'broadcast'
        and private is true
        and payload->>'rideId' = 'ride_state_broadcast_test'
@@ -95,7 +123,7 @@ select extensions.is(
        and payload->>'fareNaira' = '600'
   ),
   1,
-  'broadcast RPC stores one private realtime message with the canonical accepted snapshot'
+  'fare finalization broadcast stores one private realtime message with the finalized snapshot'
 );
 
 select extensions.is(
@@ -103,7 +131,7 @@ select extensions.is(
     select payload->>'studentName'
       from realtime.messages
      where topic = 'ride:ride_state_broadcast_test:state'
-       and event = 'ride.accepted'
+       and event = 'ride.status_changed'
      order by inserted_at desc
      limit 1
   ),

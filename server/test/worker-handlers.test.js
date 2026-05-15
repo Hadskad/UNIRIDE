@@ -82,20 +82,38 @@ async function upsertDriver(stores, { driverId, metersFromPickup, updatedAt, ava
   });
 }
 
-function createRealtimeRecorder({ failRideState = false } = {}) {
+function createRealtimeRecorder({
+  failDriverOffer = false,
+  failDriverOfferEvents = [],
+  failRideState = false,
+} = {}) {
   const driverOffers = [];
   const rideStates = [];
+  const sequence = [];
+  const failedDriverOfferEvents = new Set(failDriverOfferEvents);
 
   return {
     driverOffers,
     rideStates,
+    sequence,
     publisher: {
       async publishDriverOffer(message) {
         driverOffers.push(message);
-        return { ok: true };
+        sequence.push({ type: "driverOffer", event: message.event });
+        return failDriverOffer || failedDriverOfferEvents.has(message.event)
+          ? { ok: false, error: "forced driver-offer publish failure" }
+          : { ok: true };
+      },
+      async publishDriverOfferOrThrow(message) {
+        const result = await this.publishDriverOffer(message);
+        if (!result?.ok) {
+          throw new Error(result?.error ?? "forced driver-offer publish failure");
+        }
+        return result;
       },
       async publishRideState(message) {
         rideStates.push(message);
+        sequence.push({ type: "rideState", event: message.event });
         return failRideState
           ? { ok: false, error: "forced ride-state publish failure" }
           : { ok: true };
@@ -111,7 +129,7 @@ function createRealtimeRecorder({ failRideState = false } = {}) {
   };
 }
 
-function createFcmRecorder({ failAccepted = false, failStatus = false } = {}) {
+function createFcmRecorder({ failAccepted = false, failRideRequest = false, failStatus = false } = {}) {
   const rideRequestNotifications = [];
   const acceptedNotifications = [];
   const statusNotifications = [];
@@ -122,6 +140,9 @@ function createFcmRecorder({ failAccepted = false, failStatus = false } = {}) {
     statusNotifications,
     service: {
       async sendRideRequestNotificationToDriver(payload) {
+        if (failRideRequest) {
+          throw new Error("forced ride-request FCM failure");
+        }
         rideRequestNotifications.push(payload);
         return { ok: true, sent: 1 };
       },
@@ -265,6 +286,100 @@ test("ride.requested creates first-step offers, compatibility marks, and remains
       fcmRecorder.rideRequestNotifications.map((item) => item.driverId),
       ["driver_near"]
     );
+  } finally {
+    ctx.cleanup();
+  }
+});
+
+test("ride.requested leaves offer delivery retryable when driver-offer realtime fails", async () => {
+  setMatchingEnv();
+  const ctx = createTempSqliteStores();
+  const nowMs = Date.now();
+  const fcmRecorder = createFcmRecorder();
+  const realtimeRecorder = createRealtimeRecorder({ failDriverOffer: true });
+
+  try {
+    await createRideRequest(ctx.stores, {
+      rideId: "ride_requested_offer_realtime_fail",
+      createdAt: nowMs,
+    });
+    await upsertDriver(ctx.stores, {
+      driverId: "driver_realtime_fail",
+      metersFromPickup: 600,
+      updatedAt: nowMs,
+    });
+
+    await assert.rejects(
+      () =>
+        rideRequestedHandler(
+          {
+            aggregateId: "ride_requested_offer_realtime_fail",
+            payloadJson: { rideId: "ride_requested_offer_realtime_fail" },
+          },
+          createHandlerContext(ctx.stores, {
+            nowMs,
+            fcmRecorder,
+            realtimeRecorder,
+          })
+        ),
+      /forced driver-offer publish failure/
+    );
+
+    assert.equal(realtimeRecorder.driverOffers.length, 1);
+    assert.equal(realtimeRecorder.driverOffers[0].event, "offer.created");
+    assert.equal(fcmRecorder.rideRequestNotifications.length, 0);
+
+    const offers = await ctx.stores.workflow.driverOffers.listByRideId(
+      "ride_requested_offer_realtime_fail"
+    );
+    assert.equal(offers.length, 1);
+    assert.equal(offers[0].driverId, "driver_realtime_fail");
+    assert.equal(offers[0].status, "pending");
+  } finally {
+    ctx.cleanup();
+  }
+});
+
+test("ride.requested treats driver-offer FCM as best-effort after realtime succeeds", async () => {
+  setMatchingEnv();
+  const ctx = createTempSqliteStores();
+  const nowMs = Date.now();
+  const fcmRecorder = createFcmRecorder({ failRideRequest: true });
+  const realtimeRecorder = createRealtimeRecorder();
+
+  try {
+    await createRideRequest(ctx.stores, {
+      rideId: "ride_requested_offer_fcm_fail",
+      createdAt: nowMs,
+    });
+    await upsertDriver(ctx.stores, {
+      driverId: "driver_fcm_fail",
+      metersFromPickup: 600,
+      updatedAt: nowMs,
+    });
+
+    await rideRequestedHandler(
+      {
+        aggregateId: "ride_requested_offer_fcm_fail",
+        payloadJson: { rideId: "ride_requested_offer_fcm_fail" },
+      },
+      createHandlerContext(ctx.stores, {
+        nowMs,
+        fcmRecorder,
+        realtimeRecorder,
+      })
+    );
+
+    assert.equal(realtimeRecorder.driverOffers.length, 1);
+    assert.equal(realtimeRecorder.driverOffers[0].event, "offer.created");
+    assert.equal(fcmRecorder.rideRequestNotifications.length, 0);
+
+    const offers = await ctx.stores.workflow.driverOffers.listByRideId(
+      "ride_requested_offer_fcm_fail"
+    );
+    assert.equal(offers.length, 1);
+    assert.equal(offers[0].driverId, "driver_fcm_fail");
+    assert.equal(offers[0].status, "pending");
   } finally {
     ctx.cleanup();
   }
@@ -556,18 +671,10 @@ test("ride.accepted sends the student push and publishes sibling offer withdrawa
       vehicleInfo: "ABC-123",
       updatedAt: nowMs + 1000,
     });
-    await ctx.stores.rides.setFareDetails({
-      rideId: "ride_accept_stage5",
-      driverToPickupMeters: 500,
-      routeBaseFareNaira: 500,
-      driverPickupSurchargeNaira: 100,
-      fareNaira: 600,
-      fareMessage: null,
-      fareCalculatedAt: nowMs + 1500,
-    });
 
     realtimeRecorder.driverOffers.length = 0;
     realtimeRecorder.rideStates.length = 0;
+    realtimeRecorder.sequence.length = 0;
 
     await rideAcceptedHandler(
       {
@@ -590,20 +697,102 @@ test("ride.accepted sends the student push and publishes sibling offer withdrawa
     assert.equal(realtimeRecorder.driverOffers[0].driverId, "driver_b");
     assert.equal(realtimeRecorder.driverOffers[0].event, "offer.accepted_elsewhere");
     assert.equal(realtimeRecorder.rideStates.length, 1);
+    assert.deepEqual(
+      realtimeRecorder.sequence.map((item) => item.event),
+      ["ride.accepted", "offer.accepted_elsewhere"]
+    );
     assert.equal(realtimeRecorder.rideStates[0].event, "ride.accepted");
     assert.equal(realtimeRecorder.rideStates[0].payload.status, "accepted");
     assert.equal(realtimeRecorder.rideStates[0].payload.pickupName, "Female Hostel");
     assert.equal(realtimeRecorder.rideStates[0].payload.destinationName, "Library");
     assert.equal(realtimeRecorder.rideStates[0].payload.driverId, "driver_a");
-    assert.equal(realtimeRecorder.rideStates[0].payload.stateVersion, 3);
-    assert.equal(realtimeRecorder.rideStates[0].payload.fareNaira, 600);
+    assert.equal(realtimeRecorder.rideStates[0].payload.stateVersion, 2);
+    assert.equal(realtimeRecorder.rideStates[0].payload.fareNaira, null);
+    assert.equal(realtimeRecorder.rideStates[0].payload.fareCalculatedAt, null);
     assert.equal(realtimeRecorder.rideStates[0].payload.eventType, "ride.accepted");
   } finally {
     ctx.cleanup();
   }
 });
 
-test("ride.accepted remains retryable until fare finalization completes the snapshot", async () => {
+test("ride.accepted treats sibling offer-withdrawal broadcasts as best-effort after ride state", async () => {
+  setMatchingEnv();
+  const ctx = createTempSqliteStores();
+  const nowMs = Date.now();
+  const fcmRecorder = createFcmRecorder();
+  const realtimeRecorder = createRealtimeRecorder({
+    failDriverOfferEvents: ["offer.accepted_elsewhere"],
+  });
+
+  try {
+    await createRideRequest(ctx.stores, {
+      rideId: "ride_accept_withdrawal_best_effort",
+      createdAt: nowMs - 26000,
+    });
+    await upsertDriver(ctx.stores, {
+      driverId: "driver_a",
+      metersFromPickup: 500,
+      updatedAt: nowMs,
+    });
+    await upsertDriver(ctx.stores, {
+      driverId: "driver_b",
+      metersFromPickup: 1500,
+      updatedAt: nowMs,
+    });
+    await rideRequestedHandler(
+      {
+        aggregateId: "ride_accept_withdrawal_best_effort",
+        payloadJson: { rideId: "ride_accept_withdrawal_best_effort" },
+      },
+      createHandlerContext(ctx.stores, {
+        nowMs,
+        fcmRecorder,
+        realtimeRecorder,
+      })
+    );
+    await ctx.stores.workflow.rides.claimRideAcceptance({
+      rideId: "ride_accept_withdrawal_best_effort",
+      driverId: "driver_a",
+      driverName: "Driver A",
+      driverPhone: "+2348011111111",
+      vehicleInfo: "ABC-123",
+      updatedAt: nowMs + 1000,
+    });
+
+    realtimeRecorder.driverOffers.length = 0;
+    realtimeRecorder.rideStates.length = 0;
+    realtimeRecorder.sequence.length = 0;
+
+    await rideAcceptedHandler(
+      {
+        aggregateId: "ride_accept_withdrawal_best_effort",
+        payloadJson: {
+          rideId: "ride_accept_withdrawal_best_effort",
+          driverId: "driver_a",
+        },
+      },
+      createHandlerContext(ctx.stores, {
+        nowMs: nowMs + 1000,
+        fcmRecorder,
+        realtimeRecorder,
+      })
+    );
+
+    assert.equal(realtimeRecorder.rideStates.length, 1);
+    assert.equal(realtimeRecorder.rideStates[0].event, "ride.accepted");
+    assert.equal(realtimeRecorder.driverOffers.length, 1);
+    assert.equal(realtimeRecorder.driverOffers[0].event, "offer.accepted_elsewhere");
+    assert.deepEqual(
+      realtimeRecorder.sequence.map((item) => item.event),
+      ["ride.accepted", "offer.accepted_elsewhere"]
+    );
+    assert.equal(fcmRecorder.acceptedNotifications.length, 1);
+  } finally {
+    ctx.cleanup();
+  }
+});
+
+test("ride.accepted broadcasts immediately while fare finalization is pending", async () => {
   setMatchingEnv();
   const ctx = createTempSqliteStores();
   const nowMs = Date.now();
@@ -624,27 +813,27 @@ test("ride.accepted remains retryable until fare finalization completes the snap
       updatedAt: nowMs + 1000,
     });
 
-    await assert.rejects(
-      () =>
-        rideAcceptedHandler(
-          {
-            aggregateId: "ride_accept_waits_for_fare",
-            payloadJson: {
-              rideId: "ride_accept_waits_for_fare",
-              driverId: "driver_a",
-            },
-          },
-          createHandlerContext(ctx.stores, {
-            nowMs: nowMs + 1000,
-            fcmRecorder,
-            realtimeRecorder,
-          })
-        ),
-      /not finalized for broadcast/
+    await rideAcceptedHandler(
+      {
+        aggregateId: "ride_accept_waits_for_fare",
+        payloadJson: {
+          rideId: "ride_accept_waits_for_fare",
+          driverId: "driver_a",
+        },
+      },
+      createHandlerContext(ctx.stores, {
+        nowMs: nowMs + 1000,
+        fcmRecorder,
+        realtimeRecorder,
+      })
     );
 
-    assert.equal(realtimeRecorder.rideStates.length, 0);
-    assert.equal(fcmRecorder.acceptedNotifications.length, 0);
+    assert.equal(realtimeRecorder.rideStates.length, 1);
+    assert.equal(realtimeRecorder.rideStates[0].event, "ride.accepted");
+    assert.equal(realtimeRecorder.rideStates[0].payload.status, "accepted");
+    assert.equal(realtimeRecorder.rideStates[0].payload.fareNaira, null);
+    assert.equal(realtimeRecorder.rideStates[0].payload.fareCalculatedAt, null);
+    assert.equal(fcmRecorder.acceptedNotifications.length, 1);
   } finally {
     ctx.cleanup();
   }
@@ -791,6 +980,7 @@ test("ride.cancelled sends the student push and withdraws pending offers", async
 
     realtimeRecorder.driverOffers.length = 0;
     realtimeRecorder.rideStates.length = 0;
+    realtimeRecorder.sequence.length = 0;
 
     await rideCancelledHandler(
       {
@@ -812,11 +1002,85 @@ test("ride.cancelled sends the student push and withdraws pending offers", async
     assert.equal(realtimeRecorder.driverOffers.length, 2);
     assert.ok(realtimeRecorder.driverOffers.every((item) => item.event === "offer.withdrawn"));
     assert.equal(realtimeRecorder.rideStates.length, 1);
+    assert.deepEqual(
+      realtimeRecorder.sequence.map((item) => item.event),
+      ["ride.cancelled", "offer.withdrawn", "offer.withdrawn"]
+    );
     assert.equal(realtimeRecorder.rideStates[0].event, "ride.cancelled");
     assert.equal(realtimeRecorder.rideStates[0].payload.status, "cancelled");
     assert.equal(realtimeRecorder.rideStates[0].payload.destinationName, "Library");
     assert.equal(realtimeRecorder.rideStates[0].payload.stateVersion, 2);
     assert.equal(realtimeRecorder.rideStates[0].payload.eventType, "ride.cancelled");
+  } finally {
+    ctx.cleanup();
+  }
+});
+
+test("ride.cancelled treats offer-withdrawal broadcasts as best-effort after ride state", async () => {
+  setMatchingEnv();
+  const ctx = createTempSqliteStores();
+  const nowMs = Date.now();
+  const fcmRecorder = createFcmRecorder();
+  const realtimeRecorder = createRealtimeRecorder({
+    failDriverOfferEvents: ["offer.withdrawn"],
+  });
+
+  try {
+    await createRideRequest(ctx.stores, {
+      rideId: "ride_cancel_withdrawal_best_effort",
+      createdAt: nowMs - 26000,
+    });
+    await upsertDriver(ctx.stores, {
+      driverId: "driver_a",
+      metersFromPickup: 500,
+      updatedAt: nowMs,
+    });
+    await rideRequestedHandler(
+      {
+        aggregateId: "ride_cancel_withdrawal_best_effort",
+        payloadJson: { rideId: "ride_cancel_withdrawal_best_effort" },
+      },
+      createHandlerContext(ctx.stores, {
+        nowMs,
+        fcmRecorder,
+        realtimeRecorder,
+      })
+    );
+    await ctx.stores.workflow.rides.cancelWaitingOrAcceptedRide({
+      rideId: "ride_cancel_withdrawal_best_effort",
+      cancelledBy: "student",
+      updatedAt: nowMs + 1000,
+      cancelledAt: nowMs + 1000,
+    });
+
+    realtimeRecorder.driverOffers.length = 0;
+    realtimeRecorder.rideStates.length = 0;
+    realtimeRecorder.sequence.length = 0;
+
+    await rideCancelledHandler(
+      {
+        aggregateId: "ride_cancel_withdrawal_best_effort",
+        payloadJson: {
+          rideId: "ride_cancel_withdrawal_best_effort",
+          cancelledAt: nowMs + 1000,
+        },
+      },
+      createHandlerContext(ctx.stores, {
+        nowMs: nowMs + 1000,
+        fcmRecorder,
+        realtimeRecorder,
+      })
+    );
+
+    assert.equal(realtimeRecorder.rideStates.length, 1);
+    assert.equal(realtimeRecorder.rideStates[0].event, "ride.cancelled");
+    assert.equal(realtimeRecorder.driverOffers.length, 1);
+    assert.equal(realtimeRecorder.driverOffers[0].event, "offer.withdrawn");
+    assert.deepEqual(
+      realtimeRecorder.sequence.map((item) => item.event),
+      ["ride.cancelled", "offer.withdrawn"]
+    );
+    assert.equal(fcmRecorder.statusNotifications.length, 1);
   } finally {
     ctx.cleanup();
   }

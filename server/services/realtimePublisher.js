@@ -6,6 +6,9 @@ function createNoopPublisher() {
     async publishDriverOffer() {
       return { ok: true, skipped: true };
     },
+    async publishDriverOfferOrThrow() {
+      return { ok: true, skipped: true };
+    },
     async publishRideState() {
       return { ok: true, skipped: true };
     },
@@ -148,6 +151,19 @@ async function createRealtimePublisher({
         event,
         payload,
       });
+    },
+    async publishDriverOfferOrThrow({ driverId, event, payload }) {
+      const result = await publish({
+        topic: `driver:${driverId}:offers`,
+        event,
+        payload,
+      });
+      if (!result?.ok) {
+        throw new Error(
+          `Failed to publish driver offer ${event} for driver ${driverId}: ${result?.error ?? "unknown"}`
+        );
+      }
+      return result;
     },
     async publishRideState({ rideId, event, payload }) {
       return publish({

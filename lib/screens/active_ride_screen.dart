@@ -821,8 +821,11 @@ class _FareCard extends StatelessWidget {
     final pickupToDestinationMeters = _legacyMetersOrNull();
     String? breakdown;
 
+    final hasFareMessage = fareMessage != null && fareMessage!.isNotEmpty;
     final fareText = fareNaira == null
-        ? 'Please call driver for pricing'
+        ? (hasFareMessage
+              ? 'Please call driver for pricing'
+              : 'Calculating fare...')
         : formatNaira(fareNaira!);
 
     if (DateTime.now().microsecondsSinceEpoch < 0) {
@@ -895,7 +898,7 @@ class _FareCard extends StatelessWidget {
                 ),
               ),
             ],
-            if (fareMessage != null && fareMessage!.isNotEmpty) ...[
+            if (hasFareMessage) ...[
               const SizedBox(height: 8),
               Text(
                 fareMessage!,

@@ -103,6 +103,12 @@ class SyncService extends ChangeNotifier {
       return existing;
     }
 
+    final pendingAcceptedFare =
+        snapshot.status.trim().toLowerCase() == RideRequest.statusAccepted &&
+        snapshot.fareCalculatedAt == null &&
+        snapshot.fareNaira == null &&
+        (snapshot.fareMessage == null || snapshot.fareMessage!.trim().isEmpty);
+
     final createdAtMs = snapshot.createdAt;
     final createdAt = createdAtMs == null
         ? existing?.createdAt ?? DateTime.now()
@@ -133,21 +139,32 @@ class SyncService extends ChangeNotifier {
       vehicleInfo: snapshot.vehicleInfo ?? existing?.vehicleInfo,
       scheduledTimeLabel:
           snapshot.scheduledTimeLabel ?? existing?.scheduledTimeLabel,
-      driverToPickupMeters:
-          snapshot.driverToPickupMeters ?? existing?.driverToPickupMeters,
-      pickupToDestinationMeters:
-          snapshot.pickupToDestinationMeters ??
-          existing?.pickupToDestinationMeters,
-      totalMeters: snapshot.totalMeters ?? existing?.totalMeters,
-      routeBaseFareNaira:
-          snapshot.routeBaseFareNaira ?? existing?.routeBaseFareNaira,
-      driverPickupSurchargeNaira:
-          snapshot.driverPickupSurchargeNaira ??
-          existing?.driverPickupSurchargeNaira,
-      fareNaira: snapshot.fareNaira ?? existing?.fareNaira,
-      fareMessage: snapshot.fareMessage ?? existing?.fareMessage,
-      fareCalculatedAtMs:
-          snapshot.fareCalculatedAt ?? existing?.fareCalculatedAtMs,
+      driverToPickupMeters: pendingAcceptedFare
+          ? null
+          : (snapshot.driverToPickupMeters ?? existing?.driverToPickupMeters),
+      pickupToDestinationMeters: pendingAcceptedFare
+          ? null
+          : (snapshot.pickupToDestinationMeters ??
+                existing?.pickupToDestinationMeters),
+      totalMeters: pendingAcceptedFare
+          ? null
+          : (snapshot.totalMeters ?? existing?.totalMeters),
+      routeBaseFareNaira: pendingAcceptedFare
+          ? null
+          : (snapshot.routeBaseFareNaira ?? existing?.routeBaseFareNaira),
+      driverPickupSurchargeNaira: pendingAcceptedFare
+          ? null
+          : (snapshot.driverPickupSurchargeNaira ??
+                existing?.driverPickupSurchargeNaira),
+      fareNaira: pendingAcceptedFare
+          ? null
+          : (snapshot.fareNaira ?? existing?.fareNaira),
+      fareMessage: pendingAcceptedFare
+          ? null
+          : (snapshot.fareMessage ?? existing?.fareMessage),
+      fareCalculatedAtMs: pendingAcceptedFare
+          ? null
+          : (snapshot.fareCalculatedAt ?? existing?.fareCalculatedAtMs),
       stateVersion: snapshot.stateVersion ?? existing?.stateVersion,
       remoteUpdatedAtMs: snapshot.updatedAt ?? existing?.remoteUpdatedAtMs,
       searchNotifiedDriversCount:
@@ -387,6 +404,11 @@ class SyncService extends ChangeNotifier {
 
     final revertedToWaiting =
         shouldUpdateStatus && snapshot.status == RideRequest.statusWaiting;
+    final pendingAcceptedFare =
+        nextStatus == RideRequest.statusAccepted &&
+        snapshot.fareCalculatedAt == null &&
+        snapshot.fareNaira == null &&
+        (snapshot.fareMessage == null || snapshot.fareMessage!.trim().isEmpty);
 
     final nextDriverId = revertedToWaiting
         ? null
@@ -420,30 +442,31 @@ class SyncService extends ChangeNotifier {
         ? current.scheduledTimeLabel
         : scheduledTimeLabel;
 
-    final nextDriverToPickupMeters = revertedToWaiting
+    final clearFareFields = revertedToWaiting || pendingAcceptedFare;
+    final nextDriverToPickupMeters = clearFareFields
         ? null
         : (snapshot.driverToPickupMeters ?? current.driverToPickupMeters);
-    final nextPickupToDestinationMeters = revertedToWaiting
+    final nextPickupToDestinationMeters = clearFareFields
         ? null
         : (snapshot.pickupToDestinationMeters ??
               current.pickupToDestinationMeters);
-    final nextTotalMeters = revertedToWaiting
+    final nextTotalMeters = clearFareFields
         ? null
         : (snapshot.totalMeters ?? current.totalMeters);
-    final nextRouteBaseFareNaira = revertedToWaiting
+    final nextRouteBaseFareNaira = clearFareFields
         ? null
         : (snapshot.routeBaseFareNaira ?? current.routeBaseFareNaira);
-    final nextDriverPickupSurchargeNaira = revertedToWaiting
+    final nextDriverPickupSurchargeNaira = clearFareFields
         ? null
         : (snapshot.driverPickupSurchargeNaira ??
               current.driverPickupSurchargeNaira);
-    final nextFareNaira = revertedToWaiting
+    final nextFareNaira = clearFareFields
         ? null
         : (snapshot.fareNaira ?? current.fareNaira);
-    final nextFareMessage = revertedToWaiting
+    final nextFareMessage = clearFareFields
         ? null
         : (snapshot.fareMessage ?? current.fareMessage);
-    final nextFareCalculatedAtMs = revertedToWaiting
+    final nextFareCalculatedAtMs = clearFareFields
         ? null
         : (snapshot.fareCalculatedAt ?? current.fareCalculatedAtMs);
     final nextSearchNotifiedDriversCount =

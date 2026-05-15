@@ -79,27 +79,6 @@ where id = 'park';
 
 
 
-Look in your API service logs for these events:
-
-driver_location_updated
-driver_location_keepalive_refreshed
-driver_location_realtime_published
-driver_location_realtime_publish_failed
-realtime_rest_broadcast_sent
-realtime_rest_broadcast_rejected
-realtime_rest_broadcast_failed
-What each means:
-
-driver_location_updated: API received and accepted a fresh driver location.
-driver_location_keepalive_refreshed: stationary/keepalive location post accepted.
-driver_location_realtime_published: controller attempted publish for active ride and publisher returned ok.
-realtime_rest_broadcast_sent: REST broadcast to Supabase succeeded.
-driver_location_realtime_publish_failed: active ride publish path failed or returned not-ok.
-realtime_rest_broadcast_rejected: Supabase returned non-2xx.
-realtime_rest_broadcast_failed: network/timeout/exception calling Supabase.
-Also confirm /driver-location is being hit after acceptance. If you see driver_location_updated but never see driver_location_realtime_published, then active-ride detection or flags are the issue.
-
-If you see neither, the driver device is not posting.
 
 
 
@@ -111,6 +90,56 @@ FOR RLS, DO NOT STORE SUBSCRIPTION STATUS AND RATE LIMIT(IF ANY) ON THE SAME TAB
 ADD RATE LIMIT TO BACKEND
 
 ---------------------------------------------------------------
+
+
+
+1. ride.accepted should not wait for fare finalization
+I agree. Better production flow:
+
+Accept ride.
+Immediately broadcast ride.accepted with fareNaira: null, fareCalculatedAt: null, maybe fareStatus: "pending".
+Student/driver UI transitions immediately.
+Fare finalization updates ride, increments ride_state_version, then broadcasts ride.status_changed or ride.fare_finalized.
+UI replaces loading indicator with final fare when the next snapshot arrives.
+This is better than making ride.accepted retry until fare exists, because acceptance is the critical UX transition. Fare is important, but secondary.
+
+2. Driver offer realtime and FCM should run in parallel
+Yes. Current order is suboptimal:
+FCM -> realtime
+
+Better:
+
+Persist offer first.
+Broadcast realtime offer and send FCM in parallel.
+Treat FCM as best-effort.
+Ideally do not let FCM failure delay or fail realtime offer delivery.
+So the driver app can update from realtime immediately, while FCM remains a backup/notification path.
+
+-----
+
+Offer withdrawals and ride-state broadcast can be parallelized
+Yes, but with one rule: critical ride-state broadcast must still control outbox retry.
+For ride.accepted, the student’s accepted state should not wait behind sibling driver offer withdrawals.
+
+Better pattern:
+
+Start offer-withdrawal broadcasts as best-effort side effects.
+Broadcast critical ride state immediately.
+Await/log best-effort side effects without letting them block or fail the critical event.
+FCM remains best-effort after state broadcast.
+For ride.cancelled, same idea: student cancellation state should not wait behind driver offer withdrawal messages.
+
+Recommended adjustment order
+
+Make ride.accepted broadcast immediately, fare pending.
+Add client loading state for pending fare.
+Broadcast driver offers in parallel with FCM.
+Move critical ride-state broadcast before/parallel with offer withdrawal side effects.
+Later, move driver offers and ride.search_progress to DB-side Broadcast too.
+
+
+
+-----------------------------------------------------------------.
 
 5. Add subscribed reconciliation
 Realtime should remain fast-path, but snapshot should verify correctness.

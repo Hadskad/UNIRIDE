@@ -767,6 +767,11 @@ class RideRealtimeService extends ChangeNotifier {
           _normalize(snapshot.scheduledTimeLabel) ??
           existing?.offer.scheduledTimeLabel,
     );
+    final pendingAcceptedFare =
+        snapshot.status.trim().toLowerCase() == RideRequest.statusAccepted &&
+        snapshot.fareCalculatedAt == null &&
+        snapshot.fareNaira == null &&
+        (snapshot.fareMessage == null || snapshot.fareMessage!.trim().isEmpty);
 
     await _rideSessionService.saveRiderActive(
       offer: offer,
@@ -775,15 +780,22 @@ class RideRealtimeService extends ChangeNotifier {
       scheduledTimeLabel:
           _normalize(snapshot.scheduledTimeLabel) ??
           existing?.scheduledTimeLabel,
-      fareNaira: snapshot.fareNaira ?? existing?.fareNaira,
-      driverToPickupMeters:
-          snapshot.driverToPickupMeters ?? existing?.driverToPickupMeters,
-      routeBaseFareNaira:
-          snapshot.routeBaseFareNaira ?? existing?.routeBaseFareNaira,
-      driverPickupSurchargeNaira:
-          snapshot.driverPickupSurchargeNaira ??
-          existing?.driverPickupSurchargeNaira,
-      fareMessage: _normalize(snapshot.fareMessage) ?? existing?.fareMessage,
+      fareNaira: pendingAcceptedFare
+          ? null
+          : (snapshot.fareNaira ?? existing?.fareNaira),
+      driverToPickupMeters: pendingAcceptedFare
+          ? null
+          : (snapshot.driverToPickupMeters ?? existing?.driverToPickupMeters),
+      routeBaseFareNaira: pendingAcceptedFare
+          ? null
+          : (snapshot.routeBaseFareNaira ?? existing?.routeBaseFareNaira),
+      driverPickupSurchargeNaira: pendingAcceptedFare
+          ? null
+          : (snapshot.driverPickupSurchargeNaira ??
+                existing?.driverPickupSurchargeNaira),
+      fareMessage: pendingAcceptedFare
+          ? null
+          : (_normalize(snapshot.fareMessage) ?? existing?.fareMessage),
       stateVersion: snapshot.stateVersion,
       remoteUpdatedAtMs: snapshot.updatedAt,
     );
