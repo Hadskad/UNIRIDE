@@ -3,6 +3,8 @@ import 'dart:io';
 
 import 'package:firebase_auth/firebase_auth.dart';
 
+import '../models/ride_passenger.dart';
+
 class RideActionService {
   RideActionService({required Uri? apiBaseUri, FirebaseAuth? auth})
     : _apiBaseUri = apiBaseUri,
@@ -87,6 +89,7 @@ class RideActionService {
 
           return AcceptRideResult(
             accepted: accepted,
+            passengers: _parsePassengers(decoded['passengers']),
             studentName: studentName == null || studentName.isEmpty
                 ? null
                 : studentName,
@@ -116,6 +119,14 @@ class RideActionService {
     } finally {
       client.close(force: true);
     }
+  }
+
+  List<RidePassenger> _parsePassengers(Object? raw) {
+    if (raw is! List) return const [];
+    return raw
+        .whereType<Map>()
+        .map((item) => RidePassenger.fromJson(item.cast<Object?, Object?>()))
+        .toList();
   }
 
   Future<bool> updateRideStatus({
@@ -185,6 +196,7 @@ class RideActionService {
 class AcceptRideResult {
   const AcceptRideResult({
     required this.accepted,
+    this.passengers = const [],
     this.studentName,
     this.studentPhone,
     this.driverToPickupMeters,
@@ -198,6 +210,7 @@ class AcceptRideResult {
   });
 
   final bool accepted;
+  final List<RidePassenger> passengers;
   final String? studentName;
   final String? studentPhone;
   final double? driverToPickupMeters;

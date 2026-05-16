@@ -1,4 +1,5 @@
 import 'ride_offer.dart';
+import 'ride_passenger.dart';
 
 enum RideSessionRole { student, rider }
 
@@ -17,6 +18,7 @@ class RiderActiveSessionData {
     this.routeBaseFareNaira,
     this.driverPickupSurchargeNaira,
     this.fareMessage,
+    this.passengers = const [],
   });
 
   final RideOffer offer;
@@ -30,6 +32,7 @@ class RiderActiveSessionData {
   final int? routeBaseFareNaira;
   final int? driverPickupSurchargeNaira;
   final String? fareMessage;
+  final List<RidePassenger> passengers;
 
   Map<String, dynamic> toJson() => {
     'offer': {
@@ -41,6 +44,10 @@ class RiderActiveSessionData {
       'destLng': offer.destLng,
       'destinationName': offer.destinationName,
       'scheduledTimeLabel': offer.scheduledTimeLabel,
+      'rideType': offer.rideType,
+      'seatCount': offer.seatCount,
+      'passengerCount': offer.passengerCount,
+      'seatCapacity': offer.seatCapacity,
     },
     'studentName': studentName,
     'studentPhone': studentPhone,
@@ -52,6 +59,7 @@ class RiderActiveSessionData {
     'routeBaseFareNaira': routeBaseFareNaira,
     'driverPickupSurchargeNaira': driverPickupSurchargeNaira,
     'fareMessage': fareMessage,
+    'passengers': passengers.map((passenger) => passenger.toJson()).toList(),
   };
 
   factory RiderActiveSessionData.fromJson(Map<String, dynamic> json) {
@@ -75,6 +83,16 @@ class RiderActiveSessionData {
       return trimmed.isEmpty ? null : trimmed;
     }
 
+    final passengersRaw = json['passengers'];
+    final passengers = passengersRaw is List
+        ? passengersRaw
+              .whereType<Map>()
+              .map(
+                (item) => RidePassenger.fromJson(item.cast<Object?, Object?>()),
+              )
+              .toList()
+        : const <RidePassenger>[];
+
     return RiderActiveSessionData(
       offer: RideOffer.fromJson(offerJson),
       studentName: asTrimmedString(json['studentName']),
@@ -87,6 +105,7 @@ class RiderActiveSessionData {
       routeBaseFareNaira: asInt(json['routeBaseFareNaira']),
       driverPickupSurchargeNaira: asInt(json['driverPickupSurchargeNaira']),
       fareMessage: asTrimmedString(json['fareMessage']),
+      passengers: passengers,
     );
   }
 }

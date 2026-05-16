@@ -11,6 +11,7 @@ import '../app/uniride_theme.dart';
 import '../map/map_controller.dart';
 import '../models/realtime/recovery_reason.dart';
 import '../models/ride_offer.dart';
+import '../models/ride_passenger.dart';
 import '../models/ride_request.dart';
 import '../models/ride_session.dart';
 import '../services/driver_location_service.dart';
@@ -36,6 +37,7 @@ class ActiveRideScreen extends StatefulWidget {
     this.routeBaseFareNaira,
     this.driverPickupSurchargeNaira,
     this.fareMessage,
+    this.passengers = const [],
     this.versionText = 'Uniride',
   });
 
@@ -49,6 +51,7 @@ class ActiveRideScreen extends StatefulWidget {
   final int? routeBaseFareNaira;
   final int? driverPickupSurchargeNaira;
   final String? fareMessage;
+  final List<RidePassenger> passengers;
   final String versionText;
 
   @override
@@ -103,6 +106,26 @@ class _ActiveRideScreenState extends State<ActiveRideScreen> {
     super.dispose();
   }
 
+  List<RidePassenger> _displayPassengers({
+    required RiderActiveSessionData? activeData,
+    required String fallbackName,
+    required String fallbackPhone,
+  }) {
+    if (activeData?.passengers.isNotEmpty == true) {
+      return activeData!.passengers;
+    }
+    if (widget.passengers.isNotEmpty) {
+      return widget.passengers;
+    }
+    return [
+      RidePassenger(
+        studentName: fallbackName,
+        studentPhone: fallbackPhone,
+        seatCount: 1,
+      ),
+    ];
+  }
+
   @override
   Widget build(BuildContext context) {
     final sessions = context.watch<RideSessionService>();
@@ -127,7 +150,6 @@ class _ActiveRideScreenState extends State<ActiveRideScreen> {
     final studentPhone = (activeStudentPhone?.trim().isNotEmpty ?? false)
         ? activeStudentPhone!.trim()
         : '';
-    final canCall = studentPhone.isNotEmpty;
 
     final pickupDetail = (widget.pickupDetail?.trim().isNotEmpty ?? false)
         ? widget.pickupDetail!.trim()
@@ -227,12 +249,13 @@ class _ActiveRideScreenState extends State<ActiveRideScreen> {
                         ],
                         const SizedBox(height: 10),
                         _PassengerCard(
-                          passengerName: studentName,
-                          passengerPhone: studentPhone,
+                          passengers: _displayPassengers(
+                            activeData: activeData,
+                            fallbackName: studentName,
+                            fallbackPhone: studentPhone,
+                          ),
                           calling: _calling,
-                          onCall: (!canCall || _calling)
-                              ? null
-                              : () => _callPhone(studentPhone),
+                          onCall: _calling ? null : _callPhone,
                         ),
                         const SizedBox(height: 12),
                         _PickupCard(
@@ -534,6 +557,7 @@ class _ActiveRideScreenState extends State<ActiveRideScreen> {
       routeBaseFareNaira: _routeBaseFareNaira,
       driverPickupSurchargeNaira: _driverPickupSurchargeNaira,
       fareMessage: _fareMessage,
+      passengers: widget.passengers,
     );
   }
 }
@@ -668,21 +692,18 @@ class _SyncStatusRow extends StatelessWidget {
 
 class _PassengerCard extends StatelessWidget {
   const _PassengerCard({
-    required this.passengerName,
-    required this.passengerPhone,
+    required this.passengers,
     required this.calling,
     required this.onCall,
   });
 
-  final String passengerName;
-  final String passengerPhone;
+  final List<RidePassenger> passengers;
   final bool calling;
-  final VoidCallback? onCall;
+  final ValueChanged<String>? onCall;
 
   @override
   Widget build(BuildContext context) {
     final base = Theme.of(context);
-    final initials = _initials(passengerName);
 
     return Card(
       elevation: 18,
@@ -694,109 +715,128 @@ class _PassengerCard extends StatelessWidget {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            Center(
-              child: Container(
-                width: 74,
-                height: 74,
-                decoration: BoxDecoration(
-                  shape: BoxShape.circle,
-                  color: Colors.black.withValues(alpha: 0.06),
-                  border: Border.all(
-                    color: Colors.black.withValues(alpha: 0.08),
-                  ),
-                ),
-                child: Center(
-                  child: Text(
-                    initials,
-                    style: base.textTheme.headlineMedium?.copyWith(
-                      fontWeight: FontWeight.w400,
-                      color: Colors.black.withValues(alpha: 0.65),
-                    ),
-                  ),
-                ),
-              ),
-            ),
-            const SizedBox(height: 12),
             Text(
-              passengerName,
-              textAlign: TextAlign.center,
-              style: base.textTheme.headlineSmall?.copyWith(
-                fontWeight: FontWeight.w600,
-              ),
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-            ),
-            const SizedBox(height: 4),
-            Wrap(
-              alignment: WrapAlignment.center,
-              crossAxisAlignment: WrapCrossAlignment.center,
-              spacing: 8,
-              runSpacing: 4,
-              children: [
-                Text(
-                  passengerPhone,
-                  textAlign: TextAlign.center,
-                  style: base.textTheme.titleMedium?.copyWith(
-                    color: Colors.black.withValues(alpha: 0.6),
-                    fontWeight: FontWeight.w600,
-                  ),
-                ),
-                Icon(
-                  Icons.call,
-                  size: 18,
-                  color: Colors.black.withValues(alpha: 0.55),
-                ),
-              ],
-            ),
-            const SizedBox(height: 14),
-            SizedBox(
-              height: 52,
-              child: FilledButton.icon(
-                style: FilledButton.styleFrom(
-                  backgroundColor: UnirideTheme.splashGold,
-                  foregroundColor: Colors.black,
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(18),
-                  ),
-                  textStyle: const TextStyle(
-                    fontWeight: FontWeight.w900,
-                    letterSpacing: 0.8,
-                  ),
-                ),
-                onPressed: onCall,
-                icon: calling
-                    ? const SizedBox(
-                        width: 18,
-                        height: 18,
-                        child: CircularProgressIndicator(
-                          strokeWidth: 2,
-                          color: Colors.black,
-                        ),
-                      )
-                    : const Icon(Icons.call),
-                label: const Text('CALL STUDENT'),
+              passengers.length > 1 ? 'Passengers' : 'Passenger',
+              style: base.textTheme.titleMedium?.copyWith(
+                fontWeight: FontWeight.w900,
               ),
             ),
+            const SizedBox(height: 10),
+            for (final passenger in passengers) ...[
+              _PassengerRow(
+                passenger: passenger,
+                calling: calling,
+                onCall: onCall,
+              ),
+              if (passenger != passengers.last)
+                Divider(color: Colors.black.withValues(alpha: 0.08)),
+            ],
           ],
         ),
       ),
     );
   }
+}
 
-  static String _initials(String name) {
-    final parts = name
-        .trim()
-        .split(RegExp(r'\\s+'))
-        .where((p) => p.isNotEmpty)
-        .toList();
-    if (parts.isEmpty || parts.first == '—') return '';
-    if (parts.length == 1) {
-      return parts.first.characters.take(2).toString().toUpperCase();
-    }
-    final first = parts.first.characters.first.toString();
-    final last = parts.last.characters.first.toString();
-    return (first + last).toUpperCase();
+class _PassengerRow extends StatelessWidget {
+  const _PassengerRow({
+    required this.passenger,
+    required this.calling,
+    required this.onCall,
+  });
+
+  final RidePassenger passenger;
+  final bool calling;
+  final ValueChanged<String>? onCall;
+
+  @override
+  Widget build(BuildContext context) {
+    final base = Theme.of(context);
+    final name = (passenger.studentName?.trim().isNotEmpty ?? false)
+        ? passenger.studentName!.trim()
+        : 'Not available';
+    final phone = (passenger.studentPhone?.trim().isNotEmpty ?? false)
+        ? passenger.studentPhone!.trim()
+        : '';
+    final initials = _passengerInitials(name);
+
+    return Row(
+      children: [
+        Container(
+          width: 44,
+          height: 44,
+          decoration: BoxDecoration(
+            shape: BoxShape.circle,
+            color: Colors.black.withValues(alpha: 0.06),
+            border: Border.all(color: Colors.black.withValues(alpha: 0.08)),
+          ),
+          child: Center(
+            child: Text(
+              initials,
+              style: base.textTheme.titleMedium?.copyWith(
+                fontWeight: FontWeight.w700,
+                color: Colors.black.withValues(alpha: 0.65),
+              ),
+            ),
+          ),
+        ),
+        const SizedBox(width: 12),
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                name,
+                style: base.textTheme.titleMedium?.copyWith(
+                  fontWeight: FontWeight.w800,
+                ),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              ),
+              const SizedBox(height: 2),
+              Text(
+                phone.isEmpty ? 'No phone number' : phone,
+                style: base.textTheme.bodyMedium?.copyWith(
+                  color: Colors.black.withValues(alpha: 0.6),
+                  fontWeight: FontWeight.w600,
+                ),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              ),
+            ],
+          ),
+        ),
+        IconButton.filled(
+          tooltip: 'Call passenger',
+          onPressed: phone.isEmpty || calling || onCall == null
+              ? null
+              : () => onCall!(phone),
+          icon: calling
+              ? const SizedBox(
+                  width: 18,
+                  height: 18,
+                  child: CircularProgressIndicator(strokeWidth: 2),
+                )
+              : const Icon(Icons.call),
+        ),
+      ],
+    );
   }
+}
+
+String _passengerInitials(String name) {
+  final parts = name
+      .trim()
+      .split(RegExp(r'\s+'))
+      .where((p) => p.isNotEmpty)
+      .toList();
+  if (parts.isEmpty || parts.first == '-') return '';
+  if (parts.length == 1) {
+    return parts.first.characters.take(2).toString().toUpperCase();
+  }
+  final first = parts.first.characters.first.toString();
+  final last = parts.last.characters.first.toString();
+  return (first + last).toUpperCase();
 }
 
 class _FareCard extends StatelessWidget {
@@ -830,7 +870,7 @@ class _FareCard extends StatelessWidget {
 
     if (DateTime.now().microsecondsSinceEpoch < 0) {
       breakdown = null;
-      'To pickup: ${formatKmFromMeters(driverToPickupMeters!)}  â€¢  Trip: ${formatKmFromMeters(pickupToDestinationMeters!)}';
+      'To pickup: ${formatKmFromMeters(driverToPickupMeters!)} / Trip: ${formatKmFromMeters(pickupToDestinationMeters!)}';
     } else if (DateTime.now().microsecondsSinceEpoch < 0) {
       breakdown = 'Distance: ${formatKmFromMeters(totalMeters!)}';
     }

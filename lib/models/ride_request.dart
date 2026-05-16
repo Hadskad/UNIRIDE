@@ -24,6 +24,10 @@ class RideRequest {
     this.driverPhone,
     this.vehicleInfo,
     this.scheduledTimeLabel,
+    this.rideType = rideTypePrivate,
+    this.seatCount = 1,
+    this.seatCapacity = 1,
+    this.passengerCount = 1,
     this.driverToPickupMeters,
     this.pickupToDestinationMeters,
     this.totalMeters,
@@ -43,6 +47,7 @@ class RideRequest {
     this.searchLastNotifiedStep,
   });
 
+  static const String statusWaitingForMatch = 'waiting_for_match';
   static const String statusWaiting = 'waiting';
   static const String statusAccepted = 'accepted';
   static const String statusArriving = 'arriving';
@@ -50,6 +55,8 @@ class RideRequest {
   static const String statusInProgress = 'in_progress';
   static const String statusCompleted = 'completed';
   static const String statusCancelled = 'cancelled';
+  static const String rideTypePrivate = 'private';
+  static const String rideTypeShared = 'shared';
 
   final String id;
   final String? pickupId;
@@ -73,6 +80,10 @@ class RideRequest {
   final String? driverPhone;
   final String? vehicleInfo;
   final String? scheduledTimeLabel;
+  final String rideType;
+  final int seatCount;
+  final int seatCapacity;
+  final int passengerCount;
 
   final double? driverToPickupMeters;
   final double? pickupToDestinationMeters;
@@ -113,6 +124,10 @@ class RideRequest {
     Object? driverPhone = _unset,
     Object? vehicleInfo = _unset,
     Object? scheduledTimeLabel = _unset,
+    String? rideType,
+    int? seatCount,
+    int? seatCapacity,
+    int? passengerCount,
     Object? driverToPickupMeters = _unset,
     Object? pickupToDestinationMeters = _unset,
     Object? totalMeters = _unset,
@@ -170,6 +185,10 @@ class RideRequest {
       scheduledTimeLabel: identical(scheduledTimeLabel, _unset)
           ? this.scheduledTimeLabel
           : scheduledTimeLabel as String?,
+      rideType: rideType ?? this.rideType,
+      seatCount: seatCount ?? this.seatCount,
+      seatCapacity: seatCapacity ?? this.seatCapacity,
+      passengerCount: passengerCount ?? this.passengerCount,
       driverToPickupMeters: identical(driverToPickupMeters, _unset)
           ? this.driverToPickupMeters
           : driverToPickupMeters as double?,
@@ -245,6 +264,10 @@ class RideRequest {
     'driverPhone': driverPhone,
     'vehicleInfo': vehicleInfo,
     'scheduledTimeLabel': scheduledTimeLabel,
+    'rideType': rideType,
+    'seatCount': seatCount,
+    'seatCapacity': seatCapacity,
+    'passengerCount': passengerCount,
     'driverToPickupMeters': driverToPickupMeters,
     'pickupToDestinationMeters': pickupToDestinationMeters,
     'totalMeters': totalMeters,
@@ -296,19 +319,24 @@ class RideRequest {
     final destinationName = (json['destinationName'] ?? '').toString().trim();
 
     final statusRaw = (json['status'] ?? '').toString().trim().toLowerCase();
-    final status = switch (statusRaw) {
-      statusWaiting ||
-      statusAccepted ||
-      statusArriving ||
-      statusPickedUp ||
-      statusInProgress ||
-      statusCompleted ||
-      statusCancelled => statusRaw,
-      // Back-compat for older request statuses.
-      'queued' || 'pending' => statusWaiting,
-      'assigned' => statusAccepted,
-      _ => statusWaiting,
+    const activeStatuses = {
+      statusWaitingForMatch,
+      statusWaiting,
+      statusAccepted,
+      statusArriving,
+      statusPickedUp,
+      statusInProgress,
+      statusCompleted,
+      statusCancelled,
     };
+    final status = activeStatuses.contains(statusRaw)
+        ? statusRaw
+        : switch (statusRaw) {
+            // Back-compat for older request statuses.
+            'queued' || 'pending' => statusWaiting,
+            'assigned' => statusAccepted,
+            _ => statusWaiting,
+          };
 
     final synced =
         (json['synced'] as bool?) ??
@@ -323,6 +351,13 @@ class RideRequest {
     final driverPhone = (json['driverPhone'] as String?)?.trim();
     final vehicleInfo = (json['vehicleInfo'] as String?)?.trim();
     final scheduledTimeLabel = (json['scheduledTimeLabel'] as String?)?.trim();
+    final rideTypeRaw = (json['rideType'] ?? '').toString().trim();
+    final rideType = rideTypeRaw == rideTypeShared
+        ? rideTypeShared
+        : rideTypePrivate;
+    final seatCount = (json['seatCount'] as num?)?.toInt() ?? 1;
+    final seatCapacity = (json['seatCapacity'] as num?)?.toInt() ?? 1;
+    final passengerCount = (json['passengerCount'] as num?)?.toInt() ?? 1;
 
     final driverToPickupMeters = (json['driverToPickupMeters'] as num?)
         ?.toDouble();
@@ -385,6 +420,10 @@ class RideRequest {
           scheduledTimeLabel == null || scheduledTimeLabel.isEmpty
           ? null
           : scheduledTimeLabel,
+      rideType: rideType,
+      seatCount: seatCount,
+      seatCapacity: seatCapacity,
+      passengerCount: passengerCount,
       driverToPickupMeters: driverToPickupMeters,
       pickupToDestinationMeters: pickupToDestinationMeters,
       totalMeters: totalMeters,

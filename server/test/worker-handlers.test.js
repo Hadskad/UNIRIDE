@@ -71,6 +71,43 @@ async function createRideRequest(stores, { rideId, createdAt, updatedAt = create
   });
 }
 
+async function createSharedRideRequest(
+  stores,
+  {
+    rideId,
+    studentId,
+    studentName = studentId,
+    studentPhone = "+2348000000000",
+    seatCount,
+    createdAt,
+    updatedAt = createdAt,
+  }
+) {
+  return stores.workflow.rides.createRideRequest({
+    rideId,
+    pickupId: "female_hostel",
+    pickupName: "Female Hostel",
+    pickupLat: 11.85,
+    pickupLng: 13.16,
+    destinationId: "library",
+    destLat: 11.86,
+    destLng: 13.17,
+    destinationName: "Library",
+    studentId,
+    studentName,
+    studentPhone,
+    scheduledTimeLabel: "8:30 AM",
+    rideType: "shared",
+    seatCount,
+    seatCapacity: 5,
+    createdAt,
+    updatedAt,
+    stepMeters: 1000,
+    maxMeters: 13000,
+    stepIntervalMs: 25000,
+  });
+}
+
 async function upsertDriver(stores, { driverId, metersFromPickup, updatedAt, available = true }) {
   await stores.driverLocations.upsertLocation({
     driverId,
@@ -715,6 +752,66 @@ test("ride.accepted sends the student push and publishes sibling offer withdrawa
   }
 });
 
+test("ride.accepted fans out shared ride pushes to active passengers", async () => {
+  setMatchingEnv();
+  const ctx = createTempSqliteStores();
+  const nowMs = Date.now();
+  const fcmRecorder = createFcmRecorder();
+  const realtimeRecorder = createRealtimeRecorder();
+
+  try {
+    await createSharedRideRequest(ctx.stores, {
+      rideId: "shared_accept_stage5",
+      studentId: "student_shared_accept_a",
+      seatCount: 3,
+      createdAt: nowMs - 30000,
+    });
+    await createSharedRideRequest(ctx.stores, {
+      rideId: "shared_accept_joiner",
+      studentId: "student_shared_accept_b",
+      seatCount: 2,
+      createdAt: nowMs - 29000,
+    });
+    await ctx.stores.workflow.rides.claimRideAcceptance({
+      rideId: "shared_accept_stage5",
+      driverId: "driver_a",
+      driverName: "Driver A",
+      driverPhone: "+2348011111111",
+      vehicleInfo: "ABC-123",
+      updatedAt: nowMs + 1000,
+    });
+
+    await rideAcceptedHandler(
+      {
+        aggregateId: "shared_accept_stage5",
+        payloadJson: {
+          rideId: "shared_accept_stage5",
+          driverId: "driver_a",
+        },
+      },
+      createHandlerContext(ctx.stores, {
+        nowMs: nowMs + 1000,
+        fcmRecorder,
+        realtimeRecorder,
+      })
+    );
+
+    assert.deepEqual(
+      fcmRecorder.acceptedNotifications
+        .map((notification) => notification.studentId)
+        .sort(),
+      ["student_shared_accept_a", "student_shared_accept_b"]
+    );
+    assert.ok(
+      fcmRecorder.acceptedNotifications.every(
+        (notification) => notification.rideId === "shared_accept_stage5"
+      )
+    );
+  } finally {
+    ctx.cleanup();
+  }
+});
+
 test("ride.accepted treats sibling offer-withdrawal broadcasts as best-effort after ride state", async () => {
   setMatchingEnv();
   const ctx = createTempSqliteStores();
@@ -1016,6 +1113,78 @@ test("ride.cancelled sends the student push and withdraws pending offers", async
   }
 });
 
+test("ride.cancelled fans out shared ride pushes to passengers active at cancellation", async () => {
+  setMatchingEnv();
+  const ctx = createTempSqliteStores();
+  const nowMs = Date.now();
+  const fcmRecorder = createFcmRecorder();
+  const realtimeRecorder = createRealtimeRecorder();
+
+  try {
+    await createSharedRideRequest(ctx.stores, {
+      rideId: "shared_cancel_stage5",
+      studentId: "student_shared_cancel_a",
+      seatCount: 2,
+      createdAt: nowMs - 50000,
+    });
+    await createSharedRideRequest(ctx.stores, {
+      rideId: "shared_cancel_stale",
+      studentId: "student_shared_cancel_stale",
+      seatCount: 1,
+      createdAt: nowMs - 49000,
+    });
+    await ctx.stores.workflow.rides.cancelSharedSeat({
+      rideId: "shared_cancel_stage5",
+      studentId: "student_shared_cancel_stale",
+      updatedAt: nowMs - 48000,
+      cancelledAt: nowMs - 48000,
+    });
+    await createSharedRideRequest(ctx.stores, {
+      rideId: "shared_cancel_joiner",
+      studentId: "student_shared_cancel_b",
+      seatCount: 3,
+      createdAt: nowMs - 47000,
+    });
+    await ctx.stores.workflow.rides.cancelWaitingOrAcceptedRide({
+      rideId: "shared_cancel_stage5",
+      cancelledBy: "student_shared_cancel_a",
+      updatedAt: nowMs + 1000,
+      cancelledAt: nowMs + 1000,
+    });
+
+    await rideCancelledHandler(
+      {
+        aggregateId: "shared_cancel_stage5",
+        payloadJson: {
+          rideId: "shared_cancel_stage5",
+          cancelledAt: nowMs + 1000,
+        },
+      },
+      createHandlerContext(ctx.stores, {
+        nowMs: nowMs + 1000,
+        fcmRecorder,
+        realtimeRecorder,
+      })
+    );
+
+    assert.deepEqual(
+      fcmRecorder.statusNotifications
+        .map((notification) => notification.studentId)
+        .sort(),
+      ["student_shared_cancel_a", "student_shared_cancel_b"]
+    );
+    assert.ok(
+      fcmRecorder.statusNotifications.every(
+        (notification) =>
+          notification.rideId === "shared_cancel_stage5" &&
+          notification.status === "cancelled"
+      )
+    );
+  } finally {
+    ctx.cleanup();
+  }
+});
+
 test("ride.cancelled treats offer-withdrawal broadcasts as best-effort after ride state", async () => {
   setMatchingEnv();
   const ctx = createTempSqliteStores();
@@ -1156,6 +1325,86 @@ test("ride.completed sends the student push and publishes the completed ride sta
     assert.equal(realtimeRecorder.rideStates[0].payload.driverId, "driver_a");
     assert.equal(realtimeRecorder.rideStates[0].payload.stateVersion, 3);
     assert.equal(realtimeRecorder.rideStates[0].payload.eventType, "ride.completed");
+  } finally {
+    ctx.cleanup();
+  }
+});
+
+test("ride.completed fans out shared ride pushes to completed passengers", async () => {
+  setMatchingEnv();
+  const ctx = createTempSqliteStores();
+  const nowMs = Date.now();
+  const fcmRecorder = createFcmRecorder();
+  const realtimeRecorder = createRealtimeRecorder();
+
+  try {
+    await createSharedRideRequest(ctx.stores, {
+      rideId: "shared_complete_stage5",
+      studentId: "student_shared_complete_a",
+      seatCount: 2,
+      createdAt: nowMs - 50000,
+    });
+    await createSharedRideRequest(ctx.stores, {
+      rideId: "shared_complete_stale",
+      studentId: "student_shared_complete_stale",
+      seatCount: 1,
+      createdAt: nowMs - 49000,
+    });
+    await ctx.stores.workflow.rides.cancelSharedSeat({
+      rideId: "shared_complete_stage5",
+      studentId: "student_shared_complete_stale",
+      updatedAt: nowMs - 48000,
+      cancelledAt: nowMs - 48000,
+    });
+    await createSharedRideRequest(ctx.stores, {
+      rideId: "shared_complete_joiner",
+      studentId: "student_shared_complete_b",
+      seatCount: 3,
+      createdAt: nowMs - 47000,
+    });
+    await ctx.stores.workflow.rides.claimRideAcceptance({
+      rideId: "shared_complete_stage5",
+      driverId: "driver_shared_complete",
+      driverName: "Driver Shared",
+      driverPhone: "+2348011111111",
+      vehicleInfo: "ABC-123",
+      updatedAt: nowMs + 1000,
+    });
+    await ctx.stores.workflow.rides.completeActiveRide({
+      rideId: "shared_complete_stage5",
+      driverId: "driver_shared_complete",
+      updatedAt: nowMs + 2000,
+      completedAt: nowMs + 2000,
+    });
+
+    await rideCompletedHandler(
+      {
+        aggregateId: "shared_complete_stage5",
+        payloadJson: {
+          rideId: "shared_complete_stage5",
+          completedAt: nowMs + 2000,
+        },
+      },
+      createHandlerContext(ctx.stores, {
+        nowMs: nowMs + 2000,
+        fcmRecorder,
+        realtimeRecorder,
+      })
+    );
+
+    assert.deepEqual(
+      fcmRecorder.statusNotifications
+        .map((notification) => notification.studentId)
+        .sort(),
+      ["student_shared_complete_a", "student_shared_complete_b"]
+    );
+    assert.ok(
+      fcmRecorder.statusNotifications.every(
+        (notification) =>
+          notification.rideId === "shared_complete_stage5" &&
+          notification.status === "completed"
+      )
+    );
   } finally {
     ctx.cleanup();
   }

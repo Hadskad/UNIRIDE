@@ -323,6 +323,7 @@ class _DriverRequestsListState extends State<DriverRequestsList> {
       routeBaseFareNaira: result.routeBaseFareNaira,
       driverPickupSurchargeNaira: result.driverPickupSurchargeNaira,
       fareMessage: result.fareMessage,
+      passengers: result.passengers,
       stateVersion: result.stateVersion,
       remoteUpdatedAtMs: result.updatedAt,
     );
@@ -339,6 +340,7 @@ class _DriverRequestsListState extends State<DriverRequestsList> {
           routeBaseFareNaira: result.routeBaseFareNaira,
           driverPickupSurchargeNaira: result.driverPickupSurchargeNaira,
           fareMessage: result.fareMessage,
+          passengers: result.passengers,
         ),
       ),
     );
@@ -412,6 +414,15 @@ class _RideOfferCard extends StatelessWidget {
               ),
               const SizedBox(height: 6),
               Text('To pickup: $toPickupText  •  Trip: $tripText'),
+              if (offer.rideType == 'shared') ...[
+                const SizedBox(height: 4),
+                Text(
+                  'Passengers: ${offer.passengerCount} / Seats: ${offer.seatCount}/${offer.seatCapacity}',
+                  style: Theme.of(
+                    context,
+                  ).textTheme.bodyMedium?.copyWith(fontWeight: FontWeight.w800),
+                ),
+              ],
               if (deliveryMetadata != null) ...[
                 const SizedBox(height: 8),
                 _OfferDeliveryDiagnostics(metadata: deliveryMetadata!),

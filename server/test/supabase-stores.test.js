@@ -37,6 +37,10 @@ test("driverOfferDraftToRpcJson maps worker offer drafts to apply_search_dispatc
     dest_lat: 6.2,
     dest_lng: 3.2,
     scheduled_time_label: "Now",
+    ride_type: "private",
+    seat_count: 1,
+    passenger_count: 1,
+    seat_capacity: 1,
     fare_preview_naira: 1200,
     fare_preview_message: "Estimated fare",
   });

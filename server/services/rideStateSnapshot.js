@@ -23,6 +23,18 @@ function buildDriverLocation(driverLocation) {
   };
 }
 
+function buildPassengers(passengers) {
+  return (passengers ?? []).map((passenger) => ({
+    id: passenger.id ?? null,
+    rideId: passenger.rideId ?? null,
+    studentId: passenger.studentId ?? null,
+    studentName: passenger.studentName ?? null,
+    studentPhone: passenger.studentPhone ?? null,
+    seatCount: passenger.seatCount ?? 1,
+    status: passenger.status ?? null,
+  }));
+}
+
 const DRIVER_LOCATION_VISIBLE_STATUSES = new Set([
   "accepted",
   "picked_up",
@@ -37,9 +49,12 @@ function buildRideStateSnapshot(
     eventId = null,
     actorId = null,
     driverLocation = null,
+    passengers = null,
+    includePassengers = false,
   } = {}
 ) {
-  const revealStudent = ride?.status !== "waiting";
+  const revealStudent =
+    (ride?.rideType ?? "private") !== "shared" && ride?.status !== "waiting";
   const revealFare = ride?.status !== "waiting";
   const revealDriverLocation =
     DRIVER_LOCATION_VISIBLE_STATUSES.has(ride?.status) &&
@@ -59,6 +74,12 @@ function buildRideStateSnapshot(
     destLng: ride.destLng,
     destinationName: ride.destinationName,
     status: ride.status,
+    rideType: ride.rideType ?? "private",
+    seatCount: ride.seatCount ?? 1,
+    seatCapacity: ride.seatCapacity ?? 1,
+    passengerCount: ride.passengerCount ?? 1,
+    matchingStatus:
+      ride.status === "waiting_for_match" ? "waiting_for_match" : null,
     studentName: revealStudent ? (ride.studentName ?? null) : null,
     studentPhone: revealStudent ? (ride.studentPhone ?? null) : null,
     driverId: ride.driverId ?? null,
@@ -89,6 +110,7 @@ function buildRideStateSnapshot(
     driverLocation: revealDriverLocation
       ? buildDriverLocation(driverLocation)
       : null,
+    passengers: includePassengers ? buildPassengers(passengers) : null,
     searchProgress:
       ride.status === "waiting" ? buildSearchProgress(searchProgress) : null,
   };

@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
@@ -10,19 +11,62 @@ import '../ui/user_facing_messages.dart';
 import 'connectivity_service.dart';
 import 'ride_state_ordering.dart';
 import 'ride_service.dart';
+import 'shared_route_busy_retry.dart';
+import 'ride_config_service.dart';
 import 'student_ride_polling_policy.dart';
+
+@immutable
+class RideCreateSeats {
+  const RideCreateSeats({required this.seatCount, required this.seatCapacity});
+
+  final int seatCount;
+  final int seatCapacity;
+}
+
+RideCreateSeats resolveRideCreateSeats({
+  required String rideType,
+  required int seatCount,
+  required int sharedRideSeatCapacity,
+}) {
+  final requestedSeats = seatCount < 1 ? 1 : seatCount;
+  if (rideType != RideRequest.rideTypeShared) {
+    return RideCreateSeats(seatCount: 1, seatCapacity: 1);
+  }
+  final capacity = sharedRideSeatCapacity < 1
+      ? kDefaultSharedRideSeatCapacity
+      : sharedRideSeatCapacity;
+  return RideCreateSeats(
+    seatCount: requestedSeats > capacity ? capacity : requestedSeats,
+    seatCapacity: capacity,
+  );
+}
 
 class SyncService extends ChangeNotifier {
   SyncService({
     required ConnectivityService connectivity,
     required RideService rideService,
+    int Function()? sharedRideSeatCapacityProvider,
+    SharedRouteBusyRetryPolicy sharedRouteBusyRetryPolicy =
+        const SharedRouteBusyRetryPolicy(),
+    Future<void> Function(Duration delay)? retryDelay,
+    math.Random? retryRandom,
   }) : _connectivity = connectivity,
-       _rideService = rideService {
+       _rideService = rideService,
+       _sharedRideSeatCapacityProvider =
+           sharedRideSeatCapacityProvider ??
+           (() => kDefaultSharedRideSeatCapacity),
+       _sharedRouteBusyRetryPolicy = sharedRouteBusyRetryPolicy,
+       _retryDelay = retryDelay ?? Future<void>.delayed,
+       _retryRandom = retryRandom ?? math.Random() {
     _connectivity.addListener(_onConnectivityChanged);
   }
 
   final ConnectivityService _connectivity;
   final RideService _rideService;
+  final int Function() _sharedRideSeatCapacityProvider;
+  final SharedRouteBusyRetryPolicy _sharedRouteBusyRetryPolicy;
+  final Future<void> Function(Duration delay) _retryDelay;
+  final math.Random _retryRandom;
   final _RideRequestsDb _db = _RideRequestsDb();
   final Map<String, RideRequest> _cache = {};
   final Map<String, DateTime> _rideFreshAt = {};
@@ -30,6 +74,7 @@ class SyncService extends ChangeNotifier {
 
   bool _initialized = false;
   Future<void>? _activeSync;
+  Timer? _pendingCreateRetryTimer;
   int _pendingNewRequests = 0;
   int _pendingStatusUpdates = 0;
   String? _lastSyncMessage;
@@ -139,6 +184,13 @@ class SyncService extends ChangeNotifier {
       vehicleInfo: snapshot.vehicleInfo ?? existing?.vehicleInfo,
       scheduledTimeLabel:
           snapshot.scheduledTimeLabel ?? existing?.scheduledTimeLabel,
+      rideType:
+          snapshot.rideType ??
+          existing?.rideType ??
+          RideRequest.rideTypePrivate,
+      seatCount: snapshot.seatCount ?? existing?.seatCount ?? 1,
+      seatCapacity: snapshot.seatCapacity ?? existing?.seatCapacity ?? 1,
+      passengerCount: snapshot.passengerCount ?? existing?.passengerCount ?? 1,
       driverToPickupMeters: pendingAcceptedFare
           ? null
           : (snapshot.driverToPickupMeters ?? existing?.driverToPickupMeters),
@@ -198,10 +250,17 @@ class SyncService extends ChangeNotifier {
     String? studentName,
     String? studentPhone,
     String? scheduledTimeLabel,
+    String rideType = RideRequest.rideTypePrivate,
+    int seatCount = 1,
   }) async {
     final now = DateTime.now();
     final trimmedName = studentName?.trim();
     final trimmedPhone = studentPhone?.trim();
+    final seats = resolveRideCreateSeats(
+      rideType: rideType,
+      seatCount: seatCount,
+      sharedRideSeatCapacity: _sharedRideSeatCapacityProvider(),
+    );
     final request = RideRequest(
       id: now.microsecondsSinceEpoch.toString(),
       pickupId: pickup.id,
@@ -216,6 +275,10 @@ class SyncService extends ChangeNotifier {
       status: RideRequest.statusWaiting,
       synced: false,
       statusSynced: true,
+      rideType: rideType,
+      seatCount: seats.seatCount,
+      seatCapacity: seats.seatCapacity,
+      passengerCount: 1,
       studentName: trimmedName == null || trimmedName.isEmpty
           ? null
           : trimmedName,
@@ -234,8 +297,33 @@ class SyncService extends ChangeNotifier {
     notifyListeners();
 
     if (_connectivity.isOnline) {
-      // Fire-and-forget; failure keeps it unsynced.
-      unawaited(syncPending());
+      try {
+        final snapshot = await _sendCreateRideRequest(request);
+        final remote = await upsertRemoteRide(snapshot);
+        if (snapshot.rideId != request.id) {
+          await _db.deleteById(request.id);
+          _cache.remove(request.id);
+          _forgetRideState(request.id);
+          await _refreshPendingCounts();
+        }
+        return remote ?? request.copyWith(synced: true);
+      } on RideServiceException catch (e) {
+        if (e.isSharedRouteBusy) {
+          _setSyncMessage(UserFacingMessages.sharedRideMatchingBusy);
+          _schedulePendingCreateRetry();
+        } else if (e.isInvalidSharedSeatCount) {
+          await _db.deleteById(request.id);
+          _cache.remove(request.id);
+          _forgetRideState(request.id);
+          await _refreshPendingCounts();
+          _setSyncMessage(e.message);
+          rethrow;
+        } else {
+          _setSyncMessage(e.message);
+        }
+      } catch (e) {
+        _setSyncMessage(UserFacingMessages.forNetworkException(e));
+      }
     }
 
     return request;
@@ -285,7 +373,15 @@ class SyncService extends ChangeNotifier {
     for (final r in pending) {
       if (r.status == RideRequest.statusCancelled) continue;
       try {
-        await _rideService.createRideRequest(r);
+        final snapshot = await _sendCreateRideRequest(r);
+        if (snapshot.rideId != r.id) {
+          await _db.deleteById(r.id);
+          _cache.remove(r.id);
+          _forgetRideState(r.id);
+          await upsertRemoteRide(snapshot);
+          changed = true;
+          continue;
+        }
       } on RideServiceException catch (e) {
         if (e.isFreeRideLimitReached) {
           await _db.deleteById(r.id);
@@ -303,6 +399,21 @@ class SyncService extends ChangeNotifier {
           if (e.existingRide != null) {
             await upsertRemoteRide(e.existingRide!);
           }
+          _setSyncMessage(e.message);
+          hadFailure = true;
+          changed = true;
+          continue;
+        }
+        if (e.isSharedRouteBusy) {
+          _setSyncMessage(UserFacingMessages.sharedRideMatchingBusy);
+          _schedulePendingCreateRetry();
+          hadFailure = true;
+          continue;
+        }
+        if (e.isInvalidSharedSeatCount) {
+          await _db.deleteById(r.id);
+          _cache.remove(r.id);
+          _forgetRideState(r.id);
           _setSyncMessage(e.message);
           hadFailure = true;
           changed = true;
@@ -345,6 +456,37 @@ class SyncService extends ChangeNotifier {
     }
     await _refreshPendingCounts();
     if (changed) notifyListeners();
+  }
+
+  Future<RideStatusSnapshot> _sendCreateRideRequest(RideRequest request) async {
+    return retrySharedRouteBusy(
+      operation: () => _rideService.createRideRequest(request),
+      policy: _sharedRouteBusyRetryPolicy,
+      delay: _retryDelay,
+      random: _retryRandom,
+    );
+  }
+
+  void _schedulePendingCreateRetry() {
+    if (!_connectivity.isOnline || _pendingCreateRetryTimer != null) return;
+    final delay = _pendingCreateRetryDelay();
+    _pendingCreateRetryTimer = Timer(delay, () {
+      _pendingCreateRetryTimer = null;
+      if (_connectivity.isOnline) {
+        unawaited(syncPending());
+      }
+    });
+  }
+
+  Duration _pendingCreateRetryDelay() {
+    final ranges = _sharedRouteBusyRetryPolicy.delayRanges;
+    if (ranges.isEmpty) return const Duration(seconds: 5);
+    return ranges.last.choose(_retryRandom);
+  }
+
+  void _cancelPendingCreateRetry() {
+    _pendingCreateRetryTimer?.cancel();
+    _pendingCreateRetryTimer = null;
   }
 
   Future<RideRequest?> pollStatus(String requestId) async {
@@ -441,6 +583,11 @@ class SyncService extends ChangeNotifier {
         (scheduledTimeLabel == null || scheduledTimeLabel.isEmpty)
         ? current.scheduledTimeLabel
         : scheduledTimeLabel;
+    final nextRideType = snapshot.rideType ?? current.rideType;
+    final nextSeatCount = snapshot.seatCount ?? current.seatCount;
+    final nextSeatCapacity = snapshot.seatCapacity ?? current.seatCapacity;
+    final nextPassengerCount =
+        snapshot.passengerCount ?? current.passengerCount;
 
     final clearFareFields = revertedToWaiting || pendingAcceptedFare;
     final nextDriverToPickupMeters = clearFareFields
@@ -493,6 +640,10 @@ class SyncService extends ChangeNotifier {
         current.studentName == nextStudentName &&
         current.studentPhone == nextStudentPhone &&
         current.scheduledTimeLabel == nextScheduledTimeLabel &&
+        current.rideType == nextRideType &&
+        current.seatCount == nextSeatCount &&
+        current.seatCapacity == nextSeatCapacity &&
+        current.passengerCount == nextPassengerCount &&
         current.driverId == nextDriverId &&
         current.driverName == nextDriverName &&
         current.driverPhone == nextDriverPhone &&
@@ -523,6 +674,10 @@ class SyncService extends ChangeNotifier {
       studentName: nextStudentName,
       studentPhone: nextStudentPhone,
       scheduledTimeLabel: nextScheduledTimeLabel,
+      rideType: nextRideType,
+      seatCount: nextSeatCount,
+      seatCapacity: nextSeatCapacity,
+      passengerCount: nextPassengerCount,
       driverId: nextDriverId,
       driverName: nextDriverName,
       driverPhone: nextDriverPhone,
@@ -551,6 +706,7 @@ class SyncService extends ChangeNotifier {
     if (_connectivity.isOnline) {
       unawaited(syncPending());
     } else {
+      _cancelPendingCreateRetry();
       if (_pendingNewRequests > 0 || _pendingStatusUpdates > 0) {
         _setSyncMessage(UserFacingMessages.syncPending);
       }
@@ -564,6 +720,9 @@ class SyncService extends ChangeNotifier {
         nextNew != _pendingNewRequests || nextStatus != _pendingStatusUpdates;
     _pendingNewRequests = nextNew;
     _pendingStatusUpdates = nextStatus;
+    if (_pendingNewRequests == 0) {
+      _cancelPendingCreateRetry();
+    }
     if (changed) notifyListeners();
   }
 
@@ -612,6 +771,7 @@ class SyncService extends ChangeNotifier {
   @override
   void dispose() {
     _connectivity.removeListener(_onConnectivityChanged);
+    _cancelPendingCreateRetry();
     unawaited(_db.close());
     super.dispose();
   }
@@ -633,7 +793,7 @@ class _RideRequestsDb {
     final dbPath = p.join(dbRoot, 'uniride.db');
     _db = await openDatabase(
       dbPath,
-      version: 8,
+      version: 9,
       onCreate: (db, _) async {
         await db.execute('''
           CREATE TABLE ride_requests (
@@ -657,6 +817,10 @@ class _RideRequestsDb {
             driverPhone TEXT,
             vehicleInfo TEXT,
             scheduledTimeLabel TEXT,
+            rideType TEXT NOT NULL DEFAULT 'private',
+            seatCount INTEGER NOT NULL DEFAULT 1,
+            seatCapacity INTEGER NOT NULL DEFAULT 1,
+            passengerCount INTEGER NOT NULL DEFAULT 1,
             driverToPickupMeters REAL,
             pickupToDestinationMeters REAL,
             totalMeters REAL,
@@ -773,6 +937,20 @@ class _RideRequestsDb {
             'ALTER TABLE ride_requests ADD COLUMN remoteUpdatedAtMs INTEGER',
           );
         }
+        if (oldVersion < 9) {
+          await db.execute(
+            "ALTER TABLE ride_requests ADD COLUMN rideType TEXT NOT NULL DEFAULT 'private'",
+          );
+          await db.execute(
+            'ALTER TABLE ride_requests ADD COLUMN seatCount INTEGER NOT NULL DEFAULT 1',
+          );
+          await db.execute(
+            'ALTER TABLE ride_requests ADD COLUMN seatCapacity INTEGER NOT NULL DEFAULT 1',
+          );
+          await db.execute(
+            'ALTER TABLE ride_requests ADD COLUMN passengerCount INTEGER NOT NULL DEFAULT 1',
+          );
+        }
       },
     );
   }
@@ -878,6 +1056,10 @@ class _RideRequestsDb {
     'driverPhone': r.driverPhone,
     'vehicleInfo': r.vehicleInfo,
     'scheduledTimeLabel': r.scheduledTimeLabel,
+    'rideType': r.rideType,
+    'seatCount': r.seatCount,
+    'seatCapacity': r.seatCapacity,
+    'passengerCount': r.passengerCount,
     'driverToPickupMeters': r.driverToPickupMeters,
     'pickupToDestinationMeters': r.pickupToDestinationMeters,
     'totalMeters': r.totalMeters,
@@ -921,6 +1103,10 @@ class _RideRequestsDb {
       driverPhone: (row['driverPhone'] as String?)?.trim(),
       vehicleInfo: (row['vehicleInfo'] as String?)?.trim(),
       scheduledTimeLabel: (row['scheduledTimeLabel'] as String?)?.trim(),
+      rideType: (row['rideType'] ?? RideRequest.rideTypePrivate).toString(),
+      seatCount: (row['seatCount'] as num?)?.toInt() ?? 1,
+      seatCapacity: (row['seatCapacity'] as num?)?.toInt() ?? 1,
+      passengerCount: (row['passengerCount'] as num?)?.toInt() ?? 1,
       driverToPickupMeters: (row['driverToPickupMeters'] as num?)?.toDouble(),
       pickupToDestinationMeters: (row['pickupToDestinationMeters'] as num?)
           ?.toDouble(),

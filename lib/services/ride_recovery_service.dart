@@ -115,7 +115,9 @@ class RideRecoveryService {
           );
           if (recovered == null) return false;
           if (!context.mounted) return false;
-          final route = recovered.status == RideRequest.statusWaiting
+          final route =
+              recovered.status == RideRequest.statusWaiting ||
+                  recovered.status == RideRequest.statusWaitingForMatch
               ? MaterialPageRoute(
                   builder: (_) =>
                       WaitingForDriverScreen(requestId: recovered.id),
@@ -145,6 +147,7 @@ class RideRecoveryService {
                 driverPickupSurchargeNaira:
                     recovered.driverPickupSurchargeNaira,
                 fareMessage: recovered.fareMessage,
+                passengers: recovered.passengers,
               ),
             ),
           );
@@ -208,7 +211,8 @@ class RideRecoveryService {
       return null;
     }
 
-    if (request.status == RideRequest.statusWaiting) {
+    if (request.status == RideRequest.statusWaiting ||
+        request.status == RideRequest.statusWaitingForMatch) {
       await sessions.saveStudentWaiting(request.id);
     } else {
       await sessions.saveStudentMatched(request.id);
@@ -256,6 +260,7 @@ class RideRecoveryService {
           routeBaseFareNaira: resolved.routeBaseFareNaira,
           driverPickupSurchargeNaira: resolved.driverPickupSurchargeNaira,
           fareMessage: resolved.fareMessage,
+          passengers: resolved.passengers,
           stateVersion: snapshot.stateVersion,
           remoteUpdatedAtMs: snapshot.updatedAt,
         );
@@ -323,6 +328,14 @@ class RideRecoveryService {
       scheduledTimeLabel:
           _normalize(snapshot.scheduledTimeLabel) ??
           existing?.offer.scheduledTimeLabel,
+      rideType:
+          _normalize(snapshot.rideType) ??
+          existing?.offer.rideType ??
+          'private',
+      seatCount: snapshot.seatCount ?? existing?.offer.seatCount ?? 1,
+      passengerCount:
+          snapshot.passengerCount ?? existing?.offer.passengerCount ?? 1,
+      seatCapacity: snapshot.seatCapacity ?? existing?.offer.seatCapacity ?? 1,
     );
     final pendingAcceptedFare =
         snapshot.status.trim().toLowerCase() == RideRequest.statusAccepted &&
@@ -355,6 +368,9 @@ class RideRecoveryService {
       fareMessage: pendingAcceptedFare
           ? null
           : (_normalize(snapshot.fareMessage) ?? existing?.fareMessage),
+      passengers: snapshot.passengers.isNotEmpty
+          ? snapshot.passengers
+          : (existing?.passengers ?? const []),
     );
   }
 

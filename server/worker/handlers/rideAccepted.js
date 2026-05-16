@@ -6,6 +6,9 @@ const {
   publishDriverOfferBestEffort,
   runBestEffortSideEffect,
 } = require("./shared");
+const {
+  notifyRideAcceptedStudents,
+} = require("../../services/studentRideNotificationFanout");
 
 const OFFER_WITHDRAWAL_CONCURRENCY = 10;
 
@@ -54,13 +57,15 @@ async function rideAcceptedHandler(event, context) {
   await runBestEffortSideEffect({
     logger: context.logger,
     event: "ride_accepted_student_fcm_failed",
-    details: { rideId, studentId: ride.studentId ?? null },
+    details: { rideId, studentId: ride.studentId ?? null, rideType: ride.rideType ?? "private" },
     fn: () =>
-      context.fcmService.notifyStudentRideAccepted({
+      notifyRideAcceptedStudents({
+        notifier: context.fcmService,
         logger: context.logger,
-        studentId: ride.studentId ?? null,
-        rideId,
         fcmTokens: context.fcmTokens,
+        ride,
+        ridePassengers: context.stores.ridePassengers,
+        concurrency: context.fcmConcurrency,
       }),
   });
 }

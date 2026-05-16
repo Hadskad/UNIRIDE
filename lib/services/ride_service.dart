@@ -5,6 +5,7 @@ import 'dart:async';
 import 'package:firebase_auth/firebase_auth.dart';
 
 import '../models/driver_location.dart';
+import '../models/ride_passenger.dart';
 import '../models/ride_request.dart';
 
 class RideServiceException implements Exception {
@@ -22,6 +23,8 @@ class RideServiceException implements Exception {
 
   bool get isFreeRideLimitReached => code == 'FREE_RIDE_LIMIT_REACHED';
   bool get isActiveRideExists => code == 'ACTIVE_RIDE_EXISTS';
+  bool get isSharedRouteBusy => code == 'SHARED_ROUTE_BUSY';
+  bool get isInvalidSharedSeatCount => code == 'INVALID_SHARED_SEAT_COUNT';
 
   @override
   String toString() => message;
@@ -46,6 +49,11 @@ class RideStatusSnapshot {
     this.driverPhone,
     this.vehicleInfo,
     this.scheduledTimeLabel,
+    this.rideType,
+    this.seatCount,
+    this.seatCapacity,
+    this.passengerCount,
+    this.passengers = const [],
     this.driverToPickupMeters,
     this.pickupToDestinationMeters,
     this.totalMeters,
@@ -87,6 +95,11 @@ class RideStatusSnapshot {
   final String? driverPhone;
   final String? vehicleInfo;
   final String? scheduledTimeLabel;
+  final String? rideType;
+  final int? seatCount;
+  final int? seatCapacity;
+  final int? passengerCount;
+  final List<RidePassenger> passengers;
 
   final double? driverToPickupMeters;
   final double? pickupToDestinationMeters;
@@ -133,7 +146,7 @@ class RideService {
     }
   }
 
-  Future<void> createRideRequest(RideRequest request) async {
+  Future<RideStatusSnapshot> createRideRequest(RideRequest request) async {
     final base = _apiBaseUri;
     if (base == null) {
       throw StateError('RideService is not configured.');
@@ -165,6 +178,8 @@ class RideService {
               'studentPhone': request.studentPhone,
             if (request.scheduledTimeLabel != null)
               'scheduledTimeLabel': request.scheduledTimeLabel,
+            'rideType': request.rideType,
+            'seatCount': request.seatCount,
           }),
         ),
       );
@@ -172,14 +187,15 @@ class RideService {
       final response = await httpRequest.close().timeout(
         const Duration(seconds: 12),
       );
+      final bodyBytes = await response.fold<List<int>>(
+        <int>[],
+        (acc, e) => acc..addAll(e),
+      );
       if (response.statusCode < 200 || response.statusCode >= 300) {
-        final bodyBytes = await response.fold<List<int>>(
-          <int>[],
-          (acc, e) => acc..addAll(e),
-        );
         throw _parseBackendException(response.statusCode, bodyBytes);
       }
-      await response.drain<void>();
+      final decoded = _decodeJsonResponse(response.statusCode, bodyBytes);
+      return _rideStatusSnapshotFromDecoded(decoded.cast<Object?, Object?>());
     } on TimeoutException {
       rethrow;
     } on SocketException {
@@ -274,6 +290,20 @@ class RideService {
     return _fetchCurrentRideEndpoint(endpoint);
   }
 
+  Future<RideStatusSnapshot?> cancelSharedSeat({required String rideId}) {
+    return _postRideActionEndpoint(
+      _cancelSharedSeatEndpoint(_requireBase(), rideId),
+    );
+  }
+
+  Future<RideStatusSnapshot?> switchSharedSeatToPrivate({
+    required String rideId,
+  }) {
+    return _postRideActionEndpoint(
+      _switchSharedSeatToPrivateEndpoint(_requireBase(), rideId),
+    );
+  }
+
   Future<void> updateRideStatus({
     required String rideId,
     required String status,
@@ -339,6 +369,30 @@ class RideService {
     return base.replace(path: path);
   }
 
+  Uri _cancelSharedSeatEndpoint(Uri base, String rideId) {
+    final encoded = Uri.encodeComponent(rideId);
+    final path = base.path.endsWith('/')
+        ? '${base.path}rides/$encoded/cancel-shared-seat'
+        : '${base.path}/rides/$encoded/cancel-shared-seat';
+    return base.replace(path: path);
+  }
+
+  Uri _switchSharedSeatToPrivateEndpoint(Uri base, String rideId) {
+    final encoded = Uri.encodeComponent(rideId);
+    final path = base.path.endsWith('/')
+        ? '${base.path}rides/$encoded/switch-to-private'
+        : '${base.path}/rides/$encoded/switch-to-private';
+    return base.replace(path: path);
+  }
+
+  Uri _requireBase() {
+    final base = _apiBaseUri;
+    if (base == null) {
+      throw StateError('RideService is not configured.');
+    }
+    return base;
+  }
+
   Uri _currentRideEndpoint(Uri base) {
     final path = base.path.endsWith('/')
         ? '${base.path}rides/current'
@@ -372,6 +426,34 @@ class RideService {
       if (ride == null) return null;
       if (ride is! Map) {
         throw const FormatException('Invalid current ride payload.');
+      }
+      return _rideStatusSnapshotFromDecoded(ride.cast<Object?, Object?>());
+    } finally {
+      client.close(force: true);
+    }
+  }
+
+  Future<RideStatusSnapshot?> _postRideActionEndpoint(Uri endpoint) async {
+    final client = HttpClient();
+    try {
+      final request = await client
+          .postUrl(endpoint)
+          .timeout(const Duration(seconds: 8));
+      request.headers.contentType = ContentType.json;
+      await _attachAuth(request);
+      request.add(utf8.encode('{}'));
+      final response = await request.close().timeout(
+        const Duration(seconds: 12),
+      );
+      final bodyBytes = await response.fold<List<int>>(
+        <int>[],
+        (acc, e) => acc..addAll(e),
+      );
+      final decoded = _decodeJsonResponse(response.statusCode, bodyBytes);
+      final ride = decoded['ride'];
+      if (ride == null) return null;
+      if (ride is! Map) {
+        throw const FormatException('Invalid ride action payload.');
       }
       return _rideStatusSnapshotFromDecoded(ride.cast<Object?, Object?>());
     } finally {
@@ -436,6 +518,15 @@ class RideService {
         driverLocation = null;
       }
     }
+    final passengersRaw = decoded['passengers'];
+    final passengers = passengersRaw is List
+        ? passengersRaw
+              .whereType<Map>()
+              .map(
+                (item) => RidePassenger.fromJson(item.cast<Object?, Object?>()),
+              )
+              .toList()
+        : const <RidePassenger>[];
 
     return RideStatusSnapshot(
       rideId: rideId,
@@ -455,6 +546,11 @@ class RideService {
       driverPhone: asTrimmedString(decoded['driverPhone']),
       vehicleInfo: asTrimmedString(decoded['vehicleInfo']),
       scheduledTimeLabel: asTrimmedString(decoded['scheduledTimeLabel']),
+      rideType: asTrimmedString(decoded['rideType']),
+      seatCount: asInt(decoded['seatCount']),
+      seatCapacity: asInt(decoded['seatCapacity']),
+      passengerCount: asInt(decoded['passengerCount']),
+      passengers: passengers,
       driverToPickupMeters: asDouble(decoded['driverToPickupMeters']),
       pickupToDestinationMeters: asDouble(decoded['pickupToDestinationMeters']),
       totalMeters: asDouble(decoded['totalMeters']),

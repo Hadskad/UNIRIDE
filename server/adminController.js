@@ -6,6 +6,9 @@ const {
   shouldUseHybridWorkflow,
   shouldRunLegacySideEffects,
 } = require("./hybridFlags");
+const {
+  notifyRideStatusStudents,
+} = require("./services/studentRideNotificationFanout");
 
 const ADMIN_SECRET_HEADER = "x-uniride-admin-secret";
 const DRIVER_ONLINE_WINDOW_MS = 90 * 1000;
@@ -208,7 +211,15 @@ function listAdminDrivers({ driverLocations, logger }) {
   };
 }
 
-function updateAdminRideStatus({ rides, workflow, logger, notificationService, fcmTokens, hybridFlags }) {
+function updateAdminRideStatus({
+  rides,
+  workflow,
+  ridePassengers,
+  logger,
+  notificationService,
+  fcmTokens,
+  hybridFlags,
+}) {
   return async (req, res) => {
     const authError = requireAdminSecret(req, res);
     if (authError) return authError;
@@ -328,11 +339,12 @@ function updateAdminRideStatus({ rides, workflow, logger, notificationService, f
 
     if (shouldRunLegacySideEffects(flags)) {
       try {
-        await notificationService?.notifyStudentRideStatus?.({
+        await notifyRideStatusStudents({
+          notifier: notificationService,
           logger,
           fcmTokens,
-          studentId: updatedRide?.studentId ?? null,
-          rideId,
+          ride: updatedRide,
+          ridePassengers,
           status,
         });
       } catch (_) {}

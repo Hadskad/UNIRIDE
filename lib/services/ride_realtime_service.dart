@@ -766,6 +766,14 @@ class RideRealtimeService extends ChangeNotifier {
       scheduledTimeLabel:
           _normalize(snapshot.scheduledTimeLabel) ??
           existing?.offer.scheduledTimeLabel,
+      rideType:
+          _normalize(snapshot.rideType) ??
+          existing?.offer.rideType ??
+          'private',
+      seatCount: snapshot.seatCount ?? existing?.offer.seatCount ?? 1,
+      passengerCount:
+          snapshot.passengerCount ?? existing?.offer.passengerCount ?? 1,
+      seatCapacity: snapshot.seatCapacity ?? existing?.offer.seatCapacity ?? 1,
     );
     final pendingAcceptedFare =
         snapshot.status.trim().toLowerCase() == RideRequest.statusAccepted &&
@@ -796,6 +804,9 @@ class RideRealtimeService extends ChangeNotifier {
       fareMessage: pendingAcceptedFare
           ? null
           : (_normalize(snapshot.fareMessage) ?? existing?.fareMessage),
+      passengers: snapshot.passengers.isNotEmpty
+          ? snapshot.passengers
+          : (existing?.passengers ?? const []),
       stateVersion: snapshot.stateVersion,
       remoteUpdatedAtMs: snapshot.updatedAt,
     );

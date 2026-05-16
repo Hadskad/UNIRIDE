@@ -1,6 +1,7 @@
 import 'package:flutter/foundation.dart';
 
 import '../models/ride_offer.dart';
+import '../models/ride_passenger.dart';
 import '../models/ride_session.dart';
 import 'local_storage.dart';
 
@@ -55,6 +56,7 @@ class RideSessionService extends ChangeNotifier {
     int? routeBaseFareNaira,
     int? driverPickupSurchargeNaira,
     String? fareMessage,
+    List<RidePassenger> passengers = const [],
   }) {
     final existing = _current?.rideId == offer.id ? _current : null;
     final nextStateVersion = stateVersion ?? existing?.stateVersion;
@@ -82,6 +84,7 @@ class RideSessionService extends ChangeNotifier {
           routeBaseFareNaira: routeBaseFareNaira,
           driverPickupSurchargeNaira: driverPickupSurchargeNaira,
           fareMessage: _normalize(fareMessage),
+          passengers: passengers,
         ),
       ),
     );

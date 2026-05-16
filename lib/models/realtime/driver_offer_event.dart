@@ -56,6 +56,12 @@ class DriverOfferEvent {
             destLng: _asDouble(payload['destLng']),
             destinationName: (payload['destinationName'] ?? '').toString(),
             scheduledTimeLabel: _asTrimmedString(payload['scheduledTimeLabel']),
+            rideType: _asTrimmedString(payload['rideType']) == 'shared'
+                ? 'shared'
+                : 'private',
+            seatCount: _asInt(payload['seatCount']) ?? 1,
+            passengerCount: _asInt(payload['passengerCount']) ?? 1,
+            seatCapacity: _asInt(payload['seatCapacity']) ?? 1,
             offerId: offerId,
             driverId: driverId.isEmpty ? null : driverId,
             eventId: eventId,
@@ -92,6 +98,12 @@ class DriverOfferEvent {
   static double _asDouble(Object? value) {
     if (value is num) return value.toDouble();
     return double.tryParse((value ?? '').toString()) ?? 0.0;
+  }
+
+  static int? _asInt(Object? value) {
+    if (value is int) return value;
+    if (value is num) return value.toInt();
+    return int.tryParse((value ?? '').toString());
   }
 
   static String? _asTrimmedString(Object? value) {

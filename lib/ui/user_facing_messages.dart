@@ -2,6 +2,9 @@ import 'dart:async';
 import 'dart:io';
 
 class UserFacingMessages {
+  static const String sharedRideMatchingBusy =
+      'Shared ride matching is busy. We will keep retrying shortly.';
+
   static const String noInternet =
       'No internet connection. Check your data/Wi‑Fi and try again.';
 

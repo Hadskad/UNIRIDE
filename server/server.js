@@ -35,6 +35,7 @@ function isPublicRoutePath(path) {
   return (
     path === "/health" ||
     path === "/health/deep" ||
+    path === "/ride-config" ||
     path === "/billing/flutterwave-webhook" ||
     path === "/billing/flutterwave-return" ||
     // Admin remains on the legacy passcode/session path until the later
@@ -178,6 +179,11 @@ async function main() {
       logger,
     })
   );
+  app.get(
+    "/ride-config",
+    publicReadLimiter,
+    rideController.getRideConfig()
+  );
 
   app.post(
     "/billing/flutterwave-webhook",
@@ -219,6 +225,7 @@ async function main() {
     adminController.updateAdminRideStatus({
       rides: stores.rides,
       workflow: stores.workflow,
+      ridePassengers: stores.ridePassengers,
       logger,
       notificationService,
       fcmTokens: stores.fcmTokens,
@@ -282,6 +289,7 @@ async function main() {
     requireRider,
     rideController.getCurrentDriverRide({
       rides: stores.rides,
+      ridePassengers: stores.ridePassengers,
       driverLocations: stores.driverLocations,
     })
   );
@@ -346,10 +354,31 @@ async function main() {
     requireAuthenticated,
     rideController.getRideStatus({
       rides: stores.rides,
+      ridePassengers: stores.ridePassengers,
       rideNotifications: stores.rideNotifications,
       workflow: stores.workflow,
       hybridFlags,
       driverLocations: stores.driverLocations,
+    })
+  );
+  app.post(
+    "/rides/:rideId/cancel-shared-seat",
+    authWriteLimiter,
+    requireStudent,
+    rideController.cancelSharedSeat({
+      rides: stores.rides,
+      workflow: stores.workflow,
+      logger,
+    })
+  );
+  app.post(
+    "/rides/:rideId/switch-to-private",
+    authWriteLimiter,
+    requireStudent,
+    rideController.switchSharedSeatToPrivate({
+      rides: stores.rides,
+      workflow: stores.workflow,
+      logger,
     })
   );
   app.post(
@@ -359,6 +388,7 @@ async function main() {
     rideController.acceptRide({
       rides: stores.rides,
       workflow: stores.workflow,
+      ridePassengers: stores.ridePassengers,
       routeFares: stores.routeFares,
       driverLocations: stores.driverLocations,
       logger,
@@ -374,6 +404,7 @@ async function main() {
     rideController.updateRideStatus({
       rides: stores.rides,
       workflow: stores.workflow,
+      ridePassengers: stores.ridePassengers,
       logger,
       notificationService,
       fcmTokens: stores.fcmTokens,

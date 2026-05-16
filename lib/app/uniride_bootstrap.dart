@@ -26,6 +26,7 @@ import '../services/pickup_service.dart';
 import '../services/ride_service.dart';
 import '../services/ride_action_service.dart';
 import '../services/ride_entitlement_service.dart';
+import '../services/ride_config_service.dart';
 import '../services/ride_realtime_service.dart';
 import '../services/ride_recovery_service.dart';
 import '../services/sync_service.dart';
@@ -115,6 +116,11 @@ class _UnirideBootstrapState extends State<UnirideBootstrap> {
       apiBaseUri: apiBaseUri,
       auth: firebase?.auth,
     );
+    final rideConfigService = RideConfigService(
+      storage: storage,
+      connectivity: connectivity,
+      apiBaseUri: apiBaseUri,
+    );
     final billingService = BillingService(
       apiBaseUri: apiBaseUri,
       auth: firebase?.auth,
@@ -136,6 +142,8 @@ class _UnirideBootstrapState extends State<UnirideBootstrap> {
     final syncService = SyncService(
       connectivity: connectivity,
       rideService: rideService,
+      sharedRideSeatCapacityProvider: () =>
+          rideConfigService.sharedRideSeatCapacity,
     );
     final localNotificationService = LocalNotificationService();
     final notificationSettingsService = NotificationSettingsService();
@@ -147,6 +155,7 @@ class _UnirideBootstrapState extends State<UnirideBootstrap> {
       driverLocationService.init(),
       androidDriverTrackingSnapshotService.init(),
       rideSessionService.init(),
+      rideConfigService.init(),
       localNotificationService.init(),
     ]);
     _setProgress(0.72);
@@ -200,6 +209,7 @@ class _UnirideBootstrapState extends State<UnirideBootstrap> {
       driverRequestService: driverRequestService,
       rideActionService: rideActionService,
       rideEntitlementService: rideEntitlementService,
+      rideConfigService: rideConfigService,
       billingService: billingService,
       accountService: accountService,
       androidDriverTrackingBridge: androidDriverTrackingBridge,
@@ -285,6 +295,9 @@ class _UnirideBootstrapState extends State<UnirideBootstrap> {
             ChangeNotifierProvider<RideEntitlementService>.value(
               value: boot.rideEntitlementService,
             ),
+            ChangeNotifierProvider<RideConfigService>.value(
+              value: boot.rideConfigService,
+            ),
             Provider<BillingService>.value(value: boot.billingService),
             Provider<AccountService>.value(value: boot.accountService),
             Provider<AndroidDriverTrackingBridge>.value(
@@ -360,6 +373,7 @@ class _Bootstrapped {
     required this.driverRequestService,
     required this.rideActionService,
     required this.rideEntitlementService,
+    required this.rideConfigService,
     required this.billingService,
     required this.accountService,
     required this.androidDriverTrackingBridge,
@@ -389,6 +403,7 @@ class _Bootstrapped {
   final DriverRequestService driverRequestService;
   final RideActionService rideActionService;
   final RideEntitlementService rideEntitlementService;
+  final RideConfigService rideConfigService;
   final BillingService billingService;
   final AccountService accountService;
   final AndroidDriverTrackingBridge androidDriverTrackingBridge;
@@ -405,6 +420,7 @@ class _Bootstrapped {
   void dispose() {
     driverOffersRealtimeService.dispose();
     rideRealtimeService.dispose();
+    rideConfigService.dispose();
     supabaseAuthBridge?.dispose();
     unawaited(supabase.dispose());
   }

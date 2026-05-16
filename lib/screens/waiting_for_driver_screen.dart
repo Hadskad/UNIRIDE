@@ -13,6 +13,7 @@ import '../services/ride_session_service.dart';
 import '../services/ride_realtime_service.dart';
 import '../services/sync_service.dart';
 import '../state/app_controller.dart';
+import '../ui/user_facing_messages.dart';
 import '../widgets/ride_realtime_diagnostics_banner.dart';
 import 'ride_matched_screen.dart';
 
@@ -228,6 +229,21 @@ class _WaitingForDriverScreenState extends State<WaitingForDriverScreen> {
                       checkedAt: _lastCheckedAt,
                     ),
                   ],
+                  if (request.status == RideRequest.statusWaitingForMatch) ...[
+                    const SizedBox(height: 14),
+                    _SharedMatchCard(request: request),
+                    const SizedBox(height: 14),
+                    SizedBox(
+                      height: 50,
+                      child: FilledButton(
+                        onPressed: _refreshInFlight
+                            ? null
+                            : () =>
+                                  unawaited(_switchSharedToPrivate(request.id)),
+                        child: const Text('Switch to Private Ride'),
+                      ),
+                    ),
+                  ],
                   const SizedBox(height: 14),
                   _RouteSummaryCard(request: request),
                   const SizedBox(height: 14),
@@ -347,7 +363,8 @@ class _WaitingForDriverScreenState extends State<WaitingForDriverScreen> {
         if (recovered == null || !mounted) return;
         final sessions = context.read<RideSessionService>();
         final navigator = Navigator.of(context);
-        if (recovered.status == RideRequest.statusWaiting) {
+        if (recovered.status == RideRequest.statusWaiting ||
+            recovered.status == RideRequest.statusWaitingForMatch) {
           await sessions.saveStudentWaiting(recovered.id);
         } else {
           await sessions.saveStudentMatched(recovered.id);
@@ -355,7 +372,9 @@ class _WaitingForDriverScreenState extends State<WaitingForDriverScreen> {
         if (!mounted) return;
         await navigator.pushReplacement(
           MaterialPageRoute(
-            builder: (_) => recovered.status == RideRequest.statusWaiting
+            builder: (_) =>
+                recovered.status == RideRequest.statusWaiting ||
+                    recovered.status == RideRequest.statusWaitingForMatch
                 ? WaitingForDriverScreen(requestId: recovered.id)
                 : RideMatchedScreen(requestId: recovered.id),
           ),
@@ -411,6 +430,23 @@ class _WaitingForDriverScreenState extends State<WaitingForDriverScreen> {
     if (!mounted) return;
 
     final sessions = context.read<RideSessionService>();
+    final rideService = context.read<RideService>();
+    final current = sync.cached(requestId) ?? await sync.load(requestId);
+    if (current?.status == RideRequest.statusWaitingForMatch) {
+      try {
+        await rideService.cancelSharedSeat(rideId: requestId);
+      } catch (e) {
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(UserFacingMessages.forNetworkException(e))),
+        );
+        return;
+      }
+      await sessions.clear();
+      if (!mounted) return;
+      Navigator.of(context).maybePop();
+      return;
+    }
     await sync.setStatus(
       requestId: requestId,
       status: RideRequest.statusCancelled,
@@ -428,6 +464,14 @@ class _WaitingForDriverScreenState extends State<WaitingForDriverScreen> {
     final isQueued = !request.synced;
 
     switch (request.status) {
+      case RideRequest.statusWaitingForMatch:
+        return _WaitingPresentation(
+          headline: 'Matching shared ride',
+          subtitle:
+              'We are matching students going from ${request.pickupName} to ${request.destinationName}.',
+          statusLine:
+              'Seats booked: ${request.seatCount}/${request.seatCapacity}',
+        );
       case RideRequest.statusWaiting:
         if (isQueued) {
           return _WaitingPresentation(
@@ -505,6 +549,36 @@ class _WaitingForDriverScreenState extends State<WaitingForDriverScreen> {
           subtitle: 'Current ride status: ${request.status}',
           statusLine: 'Waiting for the latest update.',
         );
+    }
+  }
+
+  Future<void> _switchSharedToPrivate(String requestId) async {
+    if (_refreshInFlight) return;
+    setState(() => _refreshInFlight = true);
+    try {
+      final rideService = context.read<RideService>();
+      final sync = context.read<SyncService>();
+      final sessions = context.read<RideSessionService>();
+      final snapshot = await rideService.switchSharedSeatToPrivate(
+        rideId: requestId,
+      );
+      if (snapshot == null || !mounted) return;
+      final request = await sync.upsertRemoteRide(snapshot);
+      if (request == null || !mounted) return;
+      await sessions.saveStudentWaiting(request.id);
+      if (!mounted) return;
+      await Navigator.of(context).pushReplacement(
+        MaterialPageRoute(
+          builder: (_) => WaitingForDriverScreen(requestId: request.id),
+        ),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(UserFacingMessages.forNetworkException(e))),
+      );
+    } finally {
+      if (mounted) setState(() => _refreshInFlight = false);
     }
   }
 }
@@ -1031,6 +1105,57 @@ class _RouteSummaryCard extends StatelessWidget {
             iconColor: Colors.white,
             label: 'Destination',
             value: request.destinationName,
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _SharedMatchCard extends StatelessWidget {
+  const _SharedMatchCard({required this.request});
+
+  final RideRequest request;
+
+  @override
+  Widget build(BuildContext context) {
+    final seatCapacity = request.seatCapacity <= 0 ? 5 : request.seatCapacity;
+    final progress = (request.seatCount / seatCapacity).clamp(0.0, 1.0);
+
+    return Container(
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: Colors.white.withValues(alpha: 0.08),
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(color: Colors.white.withValues(alpha: 0.14)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            'Shared ride match',
+            style: Theme.of(context).textTheme.titleMedium?.copyWith(
+              color: Colors.white,
+              fontWeight: FontWeight.w900,
+            ),
+          ),
+          const SizedBox(height: 8),
+          Text(
+            'Seats booked: ${request.seatCount}/$seatCapacity',
+            style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+              color: Colors.white.withValues(alpha: 0.9),
+              fontWeight: FontWeight.w800,
+            ),
+          ),
+          const SizedBox(height: 10),
+          ClipRRect(
+            borderRadius: BorderRadius.circular(999),
+            child: LinearProgressIndicator(
+              value: progress,
+              minHeight: 8,
+              color: UnirideTheme.splashGold,
+              backgroundColor: Colors.white.withValues(alpha: 0.14),
+            ),
           ),
         ],
       ),

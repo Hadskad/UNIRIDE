@@ -10,8 +10,13 @@ const {
   shouldRunLegacySideEffects,
 } = require("./hybridFlags");
 const { buildRideStateSnapshot } = require("./services/rideStateSnapshot");
+const {
+  notifyRideAcceptedStudents,
+  notifyRideStatusStudents,
+} = require("./services/studentRideNotificationFanout");
 
 const ALLOWED_STATUSES = new Set([
+  "waiting_for_match",
   "waiting",
   "accepted",
   "picked_up",
@@ -19,8 +24,15 @@ const ALLOWED_STATUSES = new Set([
   "completed",
   "cancelled",
 ]);
-const ACTIVE_RIDE_STATUSES = ["waiting", "accepted", "picked_up", "in_progress"];
+const ACTIVE_RIDE_STATUSES = [
+  "waiting_for_match",
+  "waiting",
+  "accepted",
+  "picked_up",
+  "in_progress",
+];
 const MANUAL_PRICING_MESSAGE = "Please call driver for pricing";
+const SHARED_RIDE_SEAT_CAPACITY_DEFAULT = 5;
 
 function deferBackgroundTask(task) {
   const run = () => {
@@ -108,6 +120,20 @@ function asPositiveInt(value) {
   if (parsed == null) return null;
   const normalized = Math.trunc(parsed);
   return normalized > 0 ? normalized : null;
+}
+
+function readSharedRideSeatCapacity(env = process.env) {
+  return asPositiveInt(env.SHARED_RIDE_SEAT_CAPACITY) ?? SHARED_RIDE_SEAT_CAPACITY_DEFAULT;
+}
+
+function getRideConfig({ env = process.env } = {}) {
+  return (_req, res) => {
+    return res.status(200).json({
+      sharedRide: {
+        seatCapacity: readSharedRideSeatCapacity(env),
+      },
+    });
+  };
 }
 
 function asNonEmptyString(value) {
@@ -208,6 +234,9 @@ function createRideRequest({
     const destinationName = asNonEmptyString(body.destinationName);
     const studentName = asNonEmptyString(body.studentName);
     const studentPhone = asNonEmptyString(body.studentPhone);
+    const rideType = body.rideType === "shared" ? "shared" : "private";
+    const seatCapacity = readSharedRideSeatCapacity();
+    const seatCount = rideType === "shared" ? asPositiveInt(body.seatCount) : 1;
     const scheduleRawProvided = Object.prototype.hasOwnProperty.call(body, "scheduledTimeLabel");
     const scheduleValue = body.scheduledTimeLabel;
     const scheduleMeaningfullyProvided =
@@ -231,6 +260,20 @@ function createRideRequest({
       return res.status(400).json({
         error: "Invalid scheduledTimeLabel. Expected values like 8:30 AM.",
       });
+    }
+    if (rideType === "shared") {
+      if (pickupId == null || destinationId == null) {
+        return res.status(400).json({
+          error: "Shared ride requires fixed pickupId and destinationId.",
+        });
+      }
+      if (seatCount == null || seatCount < 1 || seatCount > seatCapacity) {
+        return res.status(400).json({
+          error: `Shared ride seatCount must be between 1 and ${seatCapacity}.`,
+          code: "INVALID_SHARED_SEAT_COUNT",
+          seatCapacity,
+        });
+      }
     }
     if (studentId != null) {
       try {
@@ -269,6 +312,7 @@ function createRideRequest({
     const now = Date.now();
     const flags = resolveHybridFlags(hybridFlags);
     const matching = readMatchingConfigFromEnv();
+    let createdRideId = id;
     try {
       if (shouldUseHybridWorkflow(flags) && workflow?.rides?.createRideRequest) {
         const result = await workflow.rides.createRideRequest({
@@ -285,6 +329,9 @@ function createRideRequest({
           studentName: studentName ?? null,
           studentPhone: studentPhone ?? null,
           scheduledTimeLabel,
+          rideType,
+          seatCount: seatCount ?? 1,
+          seatCapacity,
           createdAt: now,
           updatedAt: now,
           stepMeters: matching.stepMeters,
@@ -316,8 +363,16 @@ function createRideRequest({
             });
           }
 
+          if (result?.reason === "shared_route_busy") {
+            return res.status(503).json({
+              error: "Shared ride matching is busy for this route. Please retry shortly.",
+              code: "SHARED_ROUTE_BUSY",
+            });
+          }
+
           throw new Error(`workflow_create_failed:${result?.reason ?? "unknown"}`);
         }
+        createdRideId = result.rideId ?? id;
       } else {
         await rides.insertRide({
           id,
@@ -330,6 +385,10 @@ function createRideRequest({
           destLng,
           destinationName,
           status: "waiting",
+          rideType: "private",
+          seatCount: 1,
+          seatCapacity: 1,
+          passengerCount: 1,
           studentId,
           studentName: studentName ?? null,
           studentPhone: studentPhone ?? null,
@@ -370,17 +429,18 @@ function createRideRequest({
 
     logger?.info?.({
       event: "ride_created",
-      rideId: id,
+      rideId: createdRideId,
       studentId,
+      rideType,
       workflow: shouldUseHybridWorkflow(flags) ? "hybrid" : "legacy",
     });
 
     let created = null;
     try {
-      created = await rides.getRideById(id);
+      created = await rides.getRideById(createdRideId);
     } catch (_) {}
 
-    if (shouldRunLegacySideEffects(flags)) {
+    if (created?.status === "waiting" && shouldRunLegacySideEffects(flags)) {
       scheduleInitialRideRequestNotifications({
         logger,
         notificationService,
@@ -391,7 +451,7 @@ function createRideRequest({
         pickupLng,
         pickupName,
         destinationName,
-        rideId: id,
+        rideId: createdRideId,
         createdAt: created?.createdAt ?? now,
       });
     }
@@ -429,7 +489,27 @@ async function loadAssignedDriverLocation({ ride, driverLocations }) {
   }
 }
 
-function getRideStatus({ rides, rideNotifications, workflow, hybridFlags, driverLocations }) {
+async function loadActiveRidePassengers({ ride, ridePassengers }) {
+  if (!ride || ride.rideType !== "shared") return [];
+  if (typeof ridePassengers?.listActiveByRideId !== "function") return [];
+  try {
+    return await ridePassengers.listActiveByRideId(ride.id);
+  } catch (_) {
+    return [];
+  }
+}
+
+async function canUserReadRide({ ride, userId, ridePassengers }) {
+  if (!ride || !userId) return false;
+  if (ride.studentId === userId || ride.driverId === userId) return true;
+  if (ride.rideType !== "shared" || typeof ridePassengers?.listActiveByRideId !== "function") {
+    return false;
+  }
+  const passengers = await loadActiveRidePassengers({ ride, ridePassengers });
+  return passengers.some((passenger) => passenger.studentId === userId);
+}
+
+function getRideStatus({ rides, ridePassengers, rideNotifications, workflow, hybridFlags, driverLocations }) {
   return async (req, res) => {
     const rideId = (req.params.rideId ?? "").toString().trim();
     const userId = req.user?.uid ?? null;
@@ -444,7 +524,7 @@ function getRideStatus({ rides, rideNotifications, workflow, hybridFlags, driver
       return res.status(500).json({ error: "Failed to load ride." });
     }
     if (!ride) return res.status(404).json({ error: "Ride not found." });
-    if (ride.studentId !== userId && ride.driverId !== userId) {
+    if (!(await canUserReadRide({ ride, userId, ridePassengers }))) {
       return res.status(404).json({ error: "Ride not found." });
     }
 
@@ -466,9 +546,15 @@ function getRideStatus({ rides, rideNotifications, workflow, hybridFlags, driver
       ride,
       driverLocations,
     });
+    const passengers = await loadActiveRidePassengers({ ride, ridePassengers });
 
     return res.status(200).json(
-      toRideStatusResponse(ride, { searchProgress, driverLocation })
+      toRideStatusResponse(ride, {
+        searchProgress,
+        driverLocation,
+        passengers,
+        includePassengers: ride.driverId === userId,
+      })
     );
   };
 }
@@ -498,7 +584,7 @@ function getCurrentRide({ rides, driverLocations }) {
   };
 }
 
-function getCurrentDriverRide({ rides, driverLocations }) {
+function getCurrentDriverRide({ rides, ridePassengers, driverLocations }) {
   return async (req, res) => {
     const driverId = req.user?.uid ?? null;
     if (!driverId) {
@@ -516,16 +602,103 @@ function getCurrentDriverRide({ rides, driverLocations }) {
       ride,
       driverLocations,
     });
+    const passengers = await loadActiveRidePassengers({ ride, ridePassengers });
 
     return res.status(200).json({
-      ride: ride ? toRideStatusResponse(ride, { driverLocation }) : null,
+      ride: ride
+        ? toRideStatusResponse(ride, {
+            driverLocation,
+            passengers,
+            includePassengers: true,
+          })
+        : null,
     });
+  };
+}
+
+function cancelSharedSeat({ rides, workflow, logger }) {
+  return async (req, res) => {
+    const rideId = asNonEmptyString(req.params.rideId);
+    const studentId = req.user?.uid ?? null;
+    if (!rideId) return res.status(400).json({ error: "rideId is required." });
+    if (!studentId) return res.status(401).json({ error: "Authentication required." });
+
+    const now = Date.now();
+    try {
+      const result = await workflow?.rides?.cancelSharedSeat?.({
+        rideId,
+        studentId,
+        updatedAt: now,
+        cancelledAt: now,
+      });
+      if (result?.ok !== true) {
+        return res.status(409).json({
+          error: "Shared ride can no longer be cancelled from matching.",
+          reason: result?.reason ?? "unknown",
+        });
+      }
+      const ride = await rides.getRideById(rideId);
+      logger?.info?.({ event: "shared_ride_seat_cancelled", rideId, studentId });
+      return res.status(200).json({
+        ok: true,
+        ride: ride ? toRideStatusResponse(ride) : null,
+      });
+    } catch (e) {
+      logger?.error?.({ event: "shared_ride_cancel_failed", rideId, studentId, err: String(e) });
+      return res.status(500).json({ error: "Failed to cancel shared ride seat." });
+    }
+  };
+}
+
+function switchSharedSeatToPrivate({ rides, workflow, logger }) {
+  return async (req, res) => {
+    const rideId = asNonEmptyString(req.params.rideId);
+    const studentId = req.user?.uid ?? null;
+    if (!rideId) return res.status(400).json({ error: "rideId is required." });
+    if (!studentId) return res.status(401).json({ error: "Authentication required." });
+
+    const now = Date.now();
+    const privateRideId = `ride_${randomUUID()}`;
+    const matching = readMatchingConfigFromEnv();
+    try {
+      const result = await workflow?.rides?.switchSharedSeatToPrivate?.({
+        rideId,
+        privateRideId,
+        studentId,
+        updatedAt: now,
+        cancelledAt: now,
+        stepMeters: matching.stepMeters,
+        maxMeters: matching.maxMeters,
+        stepIntervalMs: matching.stepIntervalMs,
+      });
+      if (result?.ok !== true) {
+        return res.status(409).json({
+          error: "Shared ride can no longer be switched to private.",
+          reason: result?.reason ?? "unknown",
+        });
+      }
+      const privateRide = await rides.getRideById(result.privateRideId ?? privateRideId);
+      logger?.info?.({
+        event: "shared_ride_switched_to_private",
+        rideId,
+        privateRideId: privateRide?.id ?? privateRideId,
+        studentId,
+      });
+      return res.status(200).json({
+        ok: true,
+        ride: privateRide ? toRideStatusResponse(privateRide) : null,
+      });
+    } catch (e) {
+      logger?.error?.({ event: "shared_ride_switch_private_failed", rideId, studentId, err: String(e) });
+      return res.status(500).json({ error: "Failed to switch shared ride to private." });
+    }
   };
 }
 
 function acceptRide({
   rides,
   workflow,
+  ridePassengers,
   routeFares,
   driverLocations,
   logger,
@@ -704,18 +877,29 @@ function acceptRide({
 
     if (shouldRunLegacySideEffects(flags)) {
       try {
-        await notificationService?.notifyStudentRideAccepted?.({
+        await notifyRideAcceptedStudents({
+          notifier: notificationService,
           logger,
           fcmTokens,
-          studentId: accepted?.studentId ?? null,
-          rideId,
+          ride: accepted,
+          ridePassengers,
         });
       } catch (_) {}
     }
 
+    const passengers = await loadActiveRidePassengers({
+      ride: accepted,
+      ridePassengers,
+    });
+
     return res.status(200).json({
       status: "accepted",
       rideId: accepted.id,
+      rideType: accepted.rideType ?? "private",
+      seatCount: accepted.seatCount ?? 1,
+      passengerCount: accepted.passengerCount ?? 1,
+      seatCapacity: accepted.seatCapacity ?? 1,
+      passengers,
       studentName: accepted.studentName ?? null,
       studentPhone: accepted.studentPhone ?? null,
       driverId: accepted.driverId,
@@ -853,12 +1037,30 @@ async function buildRideSearchProgress({ ride, rideNotifications, workflow, hybr
 
 function toRideStatusResponse(
   ride,
-  { searchProgress = null, driverLocation = null } = {}
+  {
+    searchProgress = null,
+    driverLocation = null,
+    passengers = null,
+    includePassengers = false,
+  } = {}
 ) {
-  return buildRideStateSnapshot(ride, { searchProgress, driverLocation });
+  return buildRideStateSnapshot(ride, {
+    searchProgress,
+    driverLocation,
+    passengers,
+    includePassengers,
+  });
 }
 
-function updateRideStatus({ rides, workflow, logger, notificationService, fcmTokens, hybridFlags }) {
+function updateRideStatus({
+  rides,
+  workflow,
+  ridePassengers,
+  logger,
+  notificationService,
+  fcmTokens,
+  hybridFlags,
+}) {
   return async (req, res) => {
     const body = req.body ?? {};
     const rideId = asNonEmptyString(body.rideId);
@@ -935,11 +1137,18 @@ function updateRideStatus({ rides, workflow, logger, notificationService, fcmTok
 
       if (shouldRunLegacySideEffects(flags)) {
         try {
-          await notificationService?.notifyStudentRideStatus?.({
+          const cancelledRide = await rides.getRideById(rideId);
+          await notifyRideStatusStudents({
+            notifier: notificationService,
             logger,
             fcmTokens,
-            studentId: ride.studentId ?? null,
-            rideId,
+            ride: cancelledRide ?? {
+              ...ride,
+              status: "cancelled",
+              cancelledAt: now,
+              updatedAt: now,
+            },
+            ridePassengers,
             status: "cancelled",
           });
         } catch (_) {}
@@ -1060,11 +1269,12 @@ function updateRideStatus({ rides, workflow, logger, notificationService, fcmTok
 
     if (shouldRunLegacySideEffects(flags)) {
       try {
-        await notificationService?.notifyStudentRideStatus?.({
+        await notifyRideStatusStudents({
+          notifier: notificationService,
           logger,
           fcmTokens,
-          studentId: updatedRide?.studentId ?? null,
-          rideId,
+          ride: updatedRide,
+          ridePassengers,
           status,
         });
       } catch (_) {}
@@ -1075,11 +1285,14 @@ function updateRideStatus({ rides, workflow, logger, notificationService, fcmTok
 }
 
 module.exports = {
+  getRideConfig,
   createRideRequest,
   getRideEntitlement,
   getRideStatus,
   getCurrentRide,
   getCurrentDriverRide,
+  cancelSharedSeat,
+  switchSharedSeatToPrivate,
   acceptRide,
   updateRideStatus,
 };

@@ -90,7 +90,7 @@ FOR RLS, DO NOT STORE SUBSCRIPTION STATUS AND RATE LIMIT(IF ANY) ON THE SAME TAB
 ADD RATE LIMIT TO BACKEND
 
 ---------------------------------------------------------------
-
+                       IMPLEMENTED
 
 
 1. ride.accepted should not wait for fare finalization
@@ -134,7 +134,7 @@ Recommended adjustment order
 Make ride.accepted broadcast immediately, fare pending.
 Add client loading state for pending fare.
 Broadcast driver offers in parallel with FCM.
-Move critical ride-state broadcast before/parallel with offer withdrawal side effects.
+Move critical ride-state broadcast before offer withdrawal side effects.
 Later, move driver offers and ride.search_progress to DB-side Broadcast too.
 
 
@@ -184,3 +184,52 @@ Enable PostGIS/hybrid snapshot for /available-rides.
 Remove old bounding-box code only after metrics are clean.
 
 The key rule: keep the existing outbox, search state, offer dedupe, realtime, FCM, requeue, cancellation, and catch-up mechanics. PostGIS should only take over spatial selection and distance ordering.
+
+
+---------------------------------------------------------------.
+               SHARED RIDE FEATURE LOOPHOLES
+              DONE
+Blocker: shared passengers remain active forever after dispatched rides finish.
+
+ride_passengers_active_student_unique_idx only keys on passenger status, not ride status: migration (line 36), SQLite (line 283). Shared passengers are inserted as active, but completion/cancellation paths only update rides, not ride_passengers: sqliteStores.js (line 2588). Result: after completing one shared ride, that student can be blocked from creating any future shared ride by the unique active passenger index.
+
+High: shared ride push notifications still target a single ride.studentId, which is null for shared groups.
+
+The shared group row intentionally stores student_id as null, while passengers live in ride_passengers: migration (line 287). But accepted/completed notification handlers still notify only ride.studentId: rideAccepted.js (line 59), rideCompleted.js (line 29), and legacy controller paths do the same: rideController.js (line 856). Online realtime users may transition, but background/offline shared passengers will miss accepted/completed/cancelled pushes.
+
+High: shared completed rides do not count toward student entitlement/paywall limits.
+
+Completed ride counting only checks rides.studentId: sqliteStores.js (line 783), supabaseStores.js (line 499). Shared groups have no studentId, so shared trips likely do not count for any passenger.
+
+Medium: Supabase route matching can fragment pools under concurrency.
+
+The RPC selects the oldest compatible group with FOR UPDATE SKIP LOCKED: migration (line 259). Under load, if the oldest matching group is locked, another request can skip it and create a new group instead of waiting/retrying. This prevents overfill, but violates the “oldest open shared group” behavior and can leave multiple partially filled groups for the same route.
+
+Medium: mobile seat capacity is hardcoded to 5 while backend capacity is configurable.
+
+The UI generates exactly 5 seat options: ride_request_panel.dart (line 95), and local sync assumes shared capacity 5: sync_service.dart (line 230). If SHARED_RIDE_SEAT_CAPACITY changes, the app can display invalid options or wrong progress.
+
+
+
+What Is Solid
+
+Private ride behavior is largely preserved. Shared request creation, exact pickup/destination matching, cancel, switch-to-private, driver offer metadata, driver accept passenger list, realtime snapshot fields, and polling recovery are all present.
+
+Verification is good:
+
+
+Backend tests pass.
+
+Flutter analyzer passes.
+
+Flutter tests pass.
+
+Supabase DB tests pass.
+
+
+Production Readiness Verdict
+
+Not production-ready yet. The main missing piece is lifecycle ownership for ride_passengers: terminal ride states, notification fanout, entitlement counting, and future ride eligibility all need to treat shared passengers as first-class ride participants, not just matching-time rows.
+-----------------------------------------------------------------.
+
+Great. Now, without making any edits, very strictly audit the end-to-end implementation against the final desired outcome. Audit it for end-to-end functionality, best practice compliance, and production readiness for thousands of concurrent users.

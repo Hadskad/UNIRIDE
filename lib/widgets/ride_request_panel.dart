@@ -13,7 +13,12 @@ class RideRequestPanel extends StatelessWidget {
     required this.scheduleEnabled,
     required this.scheduleOptions,
     required this.selectedScheduleTime,
+    required this.sharedRide,
+    required this.seatCount,
+    required this.sharedSeatCapacity,
     required this.onChangePickup,
+    required this.onSharedRideChanged,
+    required this.onSeatCountChanged,
     required this.onScheduleEnabledChanged,
     required this.onScheduleTimeChanged,
     required this.onSelectedDestination,
@@ -26,7 +31,12 @@ class RideRequestPanel extends StatelessWidget {
   final bool scheduleEnabled;
   final List<String> scheduleOptions;
   final String? selectedScheduleTime;
+  final bool sharedRide;
+  final int seatCount;
+  final int sharedSeatCapacity;
   final VoidCallback onChangePickup;
+  final ValueChanged<bool> onSharedRideChanged;
+  final ValueChanged<int> onSeatCountChanged;
   final ValueChanged<bool> onScheduleEnabledChanged;
   final ValueChanged<String?> onScheduleTimeChanged;
   final ValueChanged<MapLocation> onSelectedDestination;
@@ -35,6 +45,8 @@ class RideRequestPanel extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final canRequest = selectedPickup != null && selectedDestination != null;
+    final seatCapacity = sharedSeatCapacity < 1 ? 1 : sharedSeatCapacity;
+    final selectedSeatCount = seatCount.clamp(1, seatCapacity).toInt();
 
     return Padding(
       padding: const EdgeInsets.fromLTRB(12, 12, 12, 0),
@@ -64,6 +76,39 @@ class RideRequestPanel extends StatelessWidget {
                 destinations: destinationOptions,
               ),
               const SizedBox(height: 10),
+              SegmentedButton<bool>(
+                segments: const [
+                  ButtonSegment(value: false, label: Text('Private')),
+                  ButtonSegment(value: true, label: Text('Shared')),
+                ],
+                selected: {sharedRide},
+                onSelectionChanged: (next) => onSharedRideChanged(next.first),
+              ),
+              if (sharedRide) ...[
+                const SizedBox(height: 10),
+                DropdownButtonFormField<int>(
+                  initialValue: selectedSeatCount,
+                  decoration: InputDecoration(
+                    isDense: true,
+                    labelText: 'Seats',
+                    fillColor: Colors.white.withValues(alpha: 0.94),
+                    border: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                  ),
+                  items: List.generate(
+                    seatCapacity,
+                    (index) => DropdownMenuItem(
+                      value: index + 1,
+                      child: Text('${index + 1} seat${index == 0 ? '' : 's'}'),
+                    ),
+                  ),
+                  onChanged: (value) {
+                    if (value != null) onSeatCountChanged(value);
+                  },
+                ),
+              ],
+              const SizedBox(height: 10),
               Row(
                 children: [
                   Transform.scale(
@@ -79,9 +124,9 @@ class RideRequestPanel extends StatelessWidget {
                     child: Text(
                       'Schedule Ride',
                       style: Theme.of(context).textTheme.titleSmall?.copyWith(
-                            color: Colors.white,
-                            fontWeight: FontWeight.w800,
-                          ),
+                        color: Colors.white,
+                        fontWeight: FontWeight.w800,
+                      ),
                     ),
                   ),
                   if (scheduleEnabled)
@@ -92,7 +137,10 @@ class RideRequestPanel extends StatelessWidget {
                         isExpanded: true,
                         decoration: InputDecoration(
                           isDense: true,
-                          contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                          contentPadding: const EdgeInsets.symmetric(
+                            horizontal: 12,
+                            vertical: 10,
+                          ),
                           fillColor: Colors.white.withValues(alpha: 0.94),
                           border: OutlineInputBorder(
                             borderRadius: BorderRadius.circular(12),

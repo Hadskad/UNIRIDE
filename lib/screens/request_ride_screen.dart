@@ -5,8 +5,11 @@ import 'package:provider/provider.dart';
 import '../app/uniride_theme.dart';
 import '../map/offline_map_view.dart';
 import '../models/map_location.dart';
+import '../models/ride_request.dart';
 import '../services/pickup_service.dart';
+import '../services/ride_config_service.dart';
 import '../services/ride_entitlement_service.dart';
+import '../services/ride_service.dart';
 import '../services/ride_session_service.dart';
 import '../services/sync_service.dart';
 import '../state/app_controller.dart';
@@ -31,6 +34,8 @@ class _RequestRideScreenState extends State<RequestRideScreen> {
   LatLng? _draftPickupPoint;
   bool _scheduleEnabled = false;
   String? _selectedScheduleTime;
+  bool _sharedRide = false;
+  int _seatCount = 1;
   bool _requesting = false;
 
   @override
@@ -38,6 +43,15 @@ class _RequestRideScreenState extends State<RequestRideScreen> {
     final controller = context.watch<AppController>();
     final pickupService = context.watch<PickupService>();
     final sync = context.watch<SyncService>();
+    final rideConfig = context.watch<RideConfigService>();
+    final sharedSeatCapacity = rideConfig.sharedRideSeatCapacity;
+    final effectiveSeatCount = _seatCount.clamp(1, sharedSeatCapacity).toInt();
+    if (_sharedRide && effectiveSeatCount != _seatCount) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        setState(() => _seatCount = effectiveSeatCount);
+      });
+    }
     final destinationLocations = pickupService.hubDestinationLocations;
 
     final base = Theme.of(context);
@@ -128,8 +142,20 @@ class _RequestRideScreenState extends State<RequestRideScreen> {
             scheduleEnabled: _scheduleEnabled,
             scheduleOptions: _scheduleOptions,
             selectedScheduleTime: _selectedScheduleTime,
+            sharedRide: _sharedRide,
+            seatCount: effectiveSeatCount,
+            sharedSeatCapacity: sharedSeatCapacity,
             onChangePickup: () =>
                 _openPickupSearch(context, pickupService.hubPickupLocations),
+            onSharedRideChanged: (value) => setState(() {
+              _sharedRide = value;
+              if (!value) {
+                _seatCount = 1;
+              } else if (_seatCount > sharedSeatCapacity) {
+                _seatCount = sharedSeatCapacity;
+              }
+            }),
+            onSeatCountChanged: (value) => setState(() => _seatCount = value),
             onScheduleEnabledChanged: (enabled) {
               setState(() {
                 _scheduleEnabled = enabled;
@@ -169,6 +195,7 @@ class _RequestRideScreenState extends State<RequestRideScreen> {
     }
 
     final sync = context.read<SyncService>();
+    final rideConfig = context.read<RideConfigService>();
     final entitlement = context.read<RideEntitlementService>();
     final rideSession = context.read<RideSessionService>();
     final app = context.read<AppController>();
@@ -176,9 +203,31 @@ class _RequestRideScreenState extends State<RequestRideScreen> {
     final navigator = Navigator.of(context);
     setState(() => _requesting = true);
     try {
+      if (_sharedRide && !app.isOnline) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Shared rides need internet to match passengers.'),
+          ),
+        );
+        return;
+      }
       if (entitlement.isBlocked && context.mounted) {
         await navigator.pushReplacement(
           MaterialPageRoute(builder: (_) => const PaywallPlaceholderScreen()),
+        );
+        return;
+      }
+      if (_sharedRide && _seatCount > rideConfig.sharedRideSeatCapacity) {
+        await rideConfig.refresh();
+        if (!context.mounted) return;
+        final latestCapacity = rideConfig.sharedRideSeatCapacity;
+        setState(() => _seatCount = latestCapacity);
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              'Shared rides allow up to $latestCapacity seat${latestCapacity == 1 ? '' : 's'}. Choose again.',
+            ),
+          ),
         );
         return;
       }
@@ -188,6 +237,10 @@ class _RequestRideScreenState extends State<RequestRideScreen> {
         studentName: profile?.name,
         studentPhone: profile?.phone,
         scheduledTimeLabel: scheduledTimeLabel,
+        rideType: _sharedRide
+            ? RideRequest.rideTypeShared
+            : RideRequest.rideTypePrivate,
+        seatCount: _seatCount,
       );
       await rideSession.saveStudentWaiting(request.id);
 
@@ -205,6 +258,27 @@ class _RequestRideScreenState extends State<RequestRideScreen> {
           builder: (_) => WaitingForDriverScreen(requestId: request.id),
         ),
       );
+    } on RideServiceException catch (e) {
+      if (e.isInvalidSharedSeatCount) {
+        await rideConfig.refresh();
+        if (!context.mounted) return;
+        final latestCapacity = rideConfig.sharedRideSeatCapacity;
+        setState(
+          () => _seatCount = _seatCount.clamp(1, latestCapacity).toInt(),
+        );
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              'Shared ride capacity changed. Choose up to $latestCapacity seat${latestCapacity == 1 ? '' : 's'}.',
+            ),
+          ),
+        );
+        return;
+      }
+      if (!context.mounted) return;
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text(e.message)));
     } finally {
       if (mounted) {
         setState(() => _requesting = false);

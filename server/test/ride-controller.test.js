@@ -70,6 +70,30 @@ function listOutboxEventTypes(dbPath, aggregateId) {
   }
 }
 
+test("getRideConfig returns the configured shared ride seat capacity", async () => {
+  const handler = rideController.getRideConfig({
+    env: { SHARED_RIDE_SEAT_CAPACITY: "7" },
+  });
+
+  const response = await invokeHandler(handler);
+
+  assert.equal(response.statusCode, 200);
+  assert.deepEqual(response.body, {
+    sharedRide: {
+      seatCapacity: 7,
+    },
+  });
+});
+
+test("getRideConfig falls back to five shared ride seats", async () => {
+  const handler = rideController.getRideConfig({ env: {} });
+
+  const response = await invokeHandler(handler);
+
+  assert.equal(response.statusCode, 200);
+  assert.equal(response.body?.sharedRide?.seatCapacity, 5);
+});
+
 test("createRideRequest is idempotent for the same student and ride id", async () => {
   const ctx = createTempSqliteStores();
   try {
@@ -125,6 +149,35 @@ test("createRideRequest rejects a second active ride for the same student", asyn
     assert.equal(second.body?.code, "ACTIVE_RIDE_EXISTS");
     assert.equal(second.body?.ride?.rideId, "ride_primary");
   } finally {
+    ctx.cleanup();
+  }
+});
+
+test("createRideRequest rejects shared seatCount above configured capacity", async () => {
+  const previousCapacity = process.env.SHARED_RIDE_SEAT_CAPACITY;
+  process.env.SHARED_RIDE_SEAT_CAPACITY = "3";
+  const ctx = createTempSqliteStores();
+  try {
+    const handlers = createRideHandlers(ctx.stores);
+
+    const response = await invokeHandler(handlers.createRideRequest, {
+      body: buildRideBody({
+        id: "oversized_shared_ride",
+        rideType: "shared",
+        seatCount: 4,
+      }),
+      user: { uid: "student_1" },
+    });
+
+    assert.equal(response.statusCode, 400);
+    assert.equal(response.body?.code, "INVALID_SHARED_SEAT_COUNT");
+    assert.equal(response.body?.seatCapacity, 3);
+  } finally {
+    if (previousCapacity == null) {
+      delete process.env.SHARED_RIDE_SEAT_CAPACITY;
+    } else {
+      process.env.SHARED_RIDE_SEAT_CAPACITY = previousCapacity;
+    }
     ctx.cleanup();
   }
 });
@@ -535,6 +588,465 @@ test("createRideRequest in worker-primary mode suppresses legacy fanout and enqu
     assert.deepEqual(listOutboxEventTypes(ctx.dbPath, "ride_worker_primary_create"), [
       "ride.requested",
     ]);
+  } finally {
+    ctx.cleanup();
+  }
+});
+
+test("shared ride requests wait for exact-route seat match before dispatch", async () => {
+  const ctx = createTempSqliteStores();
+  try {
+    const handler = rideController.createRideRequest({
+      rides: ctx.stores.rides,
+      workflow: ctx.stores.workflow,
+      entitlements: ctx.stores.entitlements,
+      subscriptions: ctx.stores.subscriptions,
+      logger: createTestLogger(),
+      notificationService: createTestNotificationService(),
+      driverLocations: ctx.stores.driverLocations,
+      rideNotifications: ctx.stores.rideNotifications,
+      fcmTokens: ctx.stores.fcmTokens,
+      hybridFlags: {
+        outboxWriteEnabled: true,
+        legacySideEffectsEnabled: false,
+      },
+    });
+
+    const first = await invokeHandler(handler, {
+      body: buildRideBody({
+        id: "shared_group",
+        rideType: "shared",
+        seatCount: 3,
+      }),
+      user: { uid: "student_a" },
+    });
+    assert.equal(first.statusCode, 201);
+    assert.equal(first.body?.status, "waiting_for_match");
+    assert.equal(first.body?.rideType, "shared");
+    assert.equal(first.body?.seatCount, 3);
+    assert.deepEqual(listOutboxEventTypes(ctx.dbPath, "shared_group"), []);
+
+    const second = await invokeHandler(handler, {
+      body: buildRideBody({
+        id: "shared_joiner",
+        rideType: "shared",
+        seatCount: 2,
+        studentName: "Bola",
+        studentPhone: "+2348111111111",
+      }),
+      user: { uid: "student_b" },
+    });
+    assert.equal(second.statusCode, 201);
+    assert.equal(second.body?.id, "shared_group");
+    assert.equal(second.body?.status, "waiting");
+    assert.equal(second.body?.seatCount, 5);
+    assert.equal(second.body?.passengerCount, 2);
+    assert.deepEqual(listOutboxEventTypes(ctx.dbPath, "shared_group"), [
+      "ride.requested",
+    ]);
+  } finally {
+    ctx.cleanup();
+  }
+});
+
+test("shared ride cancel and switch-to-private mutate only the requesting passenger", async () => {
+  const ctx = createTempSqliteStores();
+  try {
+    const createHandler = rideController.createRideRequest({
+      rides: ctx.stores.rides,
+      workflow: ctx.stores.workflow,
+      entitlements: ctx.stores.entitlements,
+      subscriptions: ctx.stores.subscriptions,
+      logger: createTestLogger(),
+      notificationService: createTestNotificationService(),
+      driverLocations: ctx.stores.driverLocations,
+      rideNotifications: ctx.stores.rideNotifications,
+      fcmTokens: ctx.stores.fcmTokens,
+      hybridFlags: {
+        outboxWriteEnabled: true,
+        legacySideEffectsEnabled: false,
+      },
+    });
+    const cancelHandler = rideController.cancelSharedSeat({
+      rides: ctx.stores.rides,
+      workflow: ctx.stores.workflow,
+      logger: createTestLogger(),
+    });
+    const switchHandler = rideController.switchSharedSeatToPrivate({
+      rides: ctx.stores.rides,
+      workflow: ctx.stores.workflow,
+      logger: createTestLogger(),
+    });
+
+    const first = await invokeHandler(createHandler, {
+      body: buildRideBody({
+        id: "shared_cancel_group",
+        rideType: "shared",
+        seatCount: 2,
+      }),
+      user: { uid: "student_cancel" },
+    });
+    assert.equal(first.statusCode, 201);
+
+    const second = await invokeHandler(createHandler, {
+      body: buildRideBody({
+        id: "shared_cancel_joiner",
+        rideType: "shared",
+        seatCount: 1,
+        studentName: "Chidi",
+        studentPhone: "+2348222222222",
+      }),
+      user: { uid: "student_stays" },
+    });
+    assert.equal(second.statusCode, 201);
+    assert.equal(second.body?.id, "shared_cancel_group");
+    assert.equal(second.body?.status, "waiting_for_match");
+
+    const cancelled = await invokeHandler(cancelHandler, {
+      params: { rideId: "shared_cancel_group" },
+      user: { uid: "student_cancel" },
+    });
+    assert.equal(cancelled.statusCode, 200);
+    assert.equal(cancelled.body?.ride?.seatCount, 1);
+    assert.equal(cancelled.body?.ride?.passengerCount, 1);
+
+    const privateAfterCancel = await invokeHandler(createHandler, {
+      body: buildRideBody({
+        id: "private_after_cancel",
+        pickupName: "Gate",
+        destinationName: "Senate",
+      }),
+      user: { uid: "student_cancel" },
+    });
+    assert.equal(privateAfterCancel.statusCode, 201);
+    assert.equal(privateAfterCancel.body?.id, "private_after_cancel");
+    assert.equal(privateAfterCancel.body?.status, "waiting");
+
+    const switchSource = await invokeHandler(createHandler, {
+      body: buildRideBody({
+        id: "shared_switch_group",
+        pickupId: "gate_5",
+        pickupName: "Gate 5",
+        destinationId: "complex",
+        destinationName: "Complex",
+        rideType: "shared",
+        seatCount: 2,
+      }),
+      user: { uid: "student_switch" },
+    });
+    assert.equal(switchSource.statusCode, 201);
+    assert.equal(switchSource.body?.status, "waiting_for_match");
+
+    const switched = await invokeHandler(switchHandler, {
+      params: { rideId: "shared_switch_group" },
+      user: { uid: "student_switch" },
+    });
+    assert.equal(switched.statusCode, 200);
+    assert.equal(switched.body?.ride?.status, "waiting");
+    assert.equal(switched.body?.ride?.rideType, "private");
+    assert.equal(switched.body?.ride?.seatCount, 2);
+
+    const oldGroup = await ctx.stores.rides.getRideById("shared_switch_group");
+    assert.equal(oldGroup?.status, "cancelled");
+  } finally {
+    ctx.cleanup();
+  }
+});
+
+test("shared ride completion releases active passenger rows", async () => {
+  const ctx = createTempSqliteStores();
+  try {
+    const createHandler = rideController.createRideRequest({
+      rides: ctx.stores.rides,
+      workflow: ctx.stores.workflow,
+      entitlements: ctx.stores.entitlements,
+      subscriptions: ctx.stores.subscriptions,
+      logger: createTestLogger(),
+      notificationService: createTestNotificationService(),
+      driverLocations: ctx.stores.driverLocations,
+      rideNotifications: ctx.stores.rideNotifications,
+      fcmTokens: ctx.stores.fcmTokens,
+      hybridFlags: {
+        outboxWriteEnabled: true,
+        legacySideEffectsEnabled: false,
+      },
+    });
+    const acceptHandler = rideController.acceptRide({
+      rides: ctx.stores.rides,
+      workflow: ctx.stores.workflow,
+      ridePassengers: ctx.stores.ridePassengers,
+      routeFares: ctx.stores.routeFares,
+      driverLocations: ctx.stores.driverLocations,
+      logger: createTestLogger(),
+      notificationService: createTestNotificationService(),
+      fcmTokens: ctx.stores.fcmTokens,
+      hybridFlags: {
+        outboxWriteEnabled: true,
+        legacySideEffectsEnabled: false,
+      },
+    });
+    const updateHandler = rideController.updateRideStatus({
+      rides: ctx.stores.rides,
+      workflow: ctx.stores.workflow,
+      logger: createTestLogger(),
+      notificationService: createTestNotificationService(),
+      fcmTokens: ctx.stores.fcmTokens,
+      hybridFlags: {
+        outboxWriteEnabled: true,
+        legacySideEffectsEnabled: false,
+      },
+    });
+
+    assert.equal(
+      (
+        await invokeHandler(createHandler, {
+          body: buildRideBody({
+            id: "shared_complete_group",
+            rideType: "shared",
+            seatCount: 3,
+          }),
+          user: { uid: "student_complete_a" },
+        })
+      ).statusCode,
+      201
+    );
+    assert.equal(
+      (
+        await invokeHandler(createHandler, {
+          body: buildRideBody({
+            id: "shared_complete_joiner",
+            rideType: "shared",
+            seatCount: 2,
+          }),
+          user: { uid: "student_complete_b" },
+        })
+      ).body?.status,
+      "waiting"
+    );
+
+    const accepted = await invokeHandler(acceptHandler, {
+      body: {
+        rideId: "shared_complete_group",
+        driverId: "driver_complete",
+        driverName: "Driver Complete",
+        driverPhone: "+2348333333333",
+      },
+      user: { uid: "driver_complete" },
+    });
+    assert.equal(accepted.statusCode, 200);
+    assert.equal(accepted.body?.passengers?.length, 2);
+
+    const completed = await invokeHandler(updateHandler, {
+      body: { rideId: "shared_complete_group", status: "completed" },
+      user: { uid: "driver_complete" },
+    });
+    assert.equal(completed.statusCode, 200);
+
+    assert.deepEqual(
+      await ctx.stores.ridePassengers.listActiveByRideId("shared_complete_group"),
+      []
+    );
+    const passengers = await ctx.stores.ridePassengers.listByRideId(
+      "shared_complete_group"
+    );
+    assert.equal(passengers.length, 2);
+    assert.ok(passengers.every((passenger) => passenger.status === "completed"));
+
+    const nextRide = await invokeHandler(createHandler, {
+      body: buildRideBody({ id: "ride_after_shared_complete" }),
+      user: { uid: "student_complete_a" },
+    });
+    assert.equal(nextRide.statusCode, 201);
+    assert.equal(nextRide.body?.id, "ride_after_shared_complete");
+  } finally {
+    ctx.cleanup();
+  }
+});
+
+test("shared ride cancellation after dispatch releases active passenger rows", async () => {
+  const ctx = createTempSqliteStores();
+  try {
+    const createHandler = rideController.createRideRequest({
+      rides: ctx.stores.rides,
+      workflow: ctx.stores.workflow,
+      entitlements: ctx.stores.entitlements,
+      subscriptions: ctx.stores.subscriptions,
+      logger: createTestLogger(),
+      notificationService: createTestNotificationService(),
+      driverLocations: ctx.stores.driverLocations,
+      rideNotifications: ctx.stores.rideNotifications,
+      fcmTokens: ctx.stores.fcmTokens,
+      hybridFlags: {
+        outboxWriteEnabled: true,
+        legacySideEffectsEnabled: false,
+      },
+    });
+    const updateHandler = rideController.updateRideStatus({
+      rides: ctx.stores.rides,
+      workflow: ctx.stores.workflow,
+      logger: createTestLogger(),
+      notificationService: createTestNotificationService(),
+      fcmTokens: ctx.stores.fcmTokens,
+      hybridFlags: {
+        outboxWriteEnabled: true,
+        legacySideEffectsEnabled: false,
+      },
+    });
+
+    await invokeHandler(createHandler, {
+      body: buildRideBody({
+        id: "shared_cancel_dispatched",
+        rideType: "shared",
+        seatCount: 4,
+      }),
+      user: { uid: "student_cancel_dispatched_a" },
+    });
+    const filled = await invokeHandler(createHandler, {
+      body: buildRideBody({
+        id: "shared_cancel_dispatched_joiner",
+        rideType: "shared",
+        seatCount: 1,
+      }),
+      user: { uid: "student_cancel_dispatched_b" },
+    });
+    assert.equal(filled.body?.status, "waiting");
+
+    const cancelled = await invokeHandler(updateHandler, {
+      body: { rideId: "shared_cancel_dispatched", status: "cancelled" },
+      user: { uid: "student_cancel_dispatched_a" },
+    });
+    assert.equal(cancelled.statusCode, 200);
+
+    assert.deepEqual(
+      await ctx.stores.ridePassengers.listActiveByRideId(
+        "shared_cancel_dispatched"
+      ),
+      []
+    );
+    const passengers = await ctx.stores.ridePassengers.listByRideId(
+      "shared_cancel_dispatched"
+    );
+    assert.equal(passengers.length, 2);
+    assert.ok(passengers.every((passenger) => passenger.status === "cancelled"));
+
+    const nextRide = await invokeHandler(createHandler, {
+      body: buildRideBody({ id: "ride_after_shared_cancel" }),
+      user: { uid: "student_cancel_dispatched_a" },
+    });
+    assert.equal(nextRide.statusCode, 201);
+    assert.equal(nextRide.body?.id, "ride_after_shared_cancel");
+  } finally {
+    ctx.cleanup();
+  }
+});
+
+test("legacy shared ride side effects notify every active passenger", async () => {
+  const ctx = createTempSqliteStores();
+  const acceptedNotifications = [];
+  const statusNotifications = [];
+  const notificationService = {
+    ...createTestNotificationService(),
+    async notifyStudentRideAccepted(payload) {
+      acceptedNotifications.push(payload);
+      return { ok: true, sent: 1 };
+    },
+    async notifyStudentRideStatus(payload) {
+      statusNotifications.push(payload);
+      return { ok: true, sent: 1 };
+    },
+  };
+
+  try {
+    const createHandler = rideController.createRideRequest({
+      rides: ctx.stores.rides,
+      workflow: ctx.stores.workflow,
+      entitlements: ctx.stores.entitlements,
+      subscriptions: ctx.stores.subscriptions,
+      logger: createTestLogger(),
+      notificationService,
+      driverLocations: ctx.stores.driverLocations,
+      rideNotifications: ctx.stores.rideNotifications,
+      fcmTokens: ctx.stores.fcmTokens,
+      hybridFlags: {
+        outboxWriteEnabled: true,
+        legacySideEffectsEnabled: true,
+      },
+    });
+    const acceptHandler = rideController.acceptRide({
+      rides: ctx.stores.rides,
+      workflow: ctx.stores.workflow,
+      ridePassengers: ctx.stores.ridePassengers,
+      routeFares: ctx.stores.routeFares,
+      driverLocations: ctx.stores.driverLocations,
+      logger: createTestLogger(),
+      notificationService,
+      fcmTokens: ctx.stores.fcmTokens,
+      hybridFlags: {
+        outboxWriteEnabled: true,
+        legacySideEffectsEnabled: true,
+      },
+    });
+    const updateHandler = rideController.updateRideStatus({
+      rides: ctx.stores.rides,
+      workflow: ctx.stores.workflow,
+      ridePassengers: ctx.stores.ridePassengers,
+      logger: createTestLogger(),
+      notificationService,
+      fcmTokens: ctx.stores.fcmTokens,
+      hybridFlags: {
+        outboxWriteEnabled: true,
+        legacySideEffectsEnabled: true,
+      },
+    });
+
+    await invokeHandler(createHandler, {
+      body: buildRideBody({
+        id: "shared_legacy_notify",
+        rideType: "shared",
+        seatCount: 3,
+      }),
+      user: { uid: "student_legacy_notify_a" },
+    });
+    await invokeHandler(createHandler, {
+      body: buildRideBody({
+        id: "shared_legacy_notify_joiner",
+        rideType: "shared",
+        seatCount: 2,
+      }),
+      user: { uid: "student_legacy_notify_b" },
+    });
+
+    const accepted = await invokeHandler(acceptHandler, {
+      body: {
+        rideId: "shared_legacy_notify",
+        driverId: "driver_legacy_notify",
+        driverName: "Driver Legacy",
+        driverPhone: "+2348444444444",
+      },
+      user: { uid: "driver_legacy_notify" },
+    });
+    assert.equal(accepted.statusCode, 200);
+    assert.deepEqual(
+      acceptedNotifications.map((notification) => notification.studentId).sort(),
+      ["student_legacy_notify_a", "student_legacy_notify_b"]
+    );
+
+    const completed = await invokeHandler(updateHandler, {
+      body: { rideId: "shared_legacy_notify", status: "completed" },
+      user: { uid: "driver_legacy_notify" },
+    });
+    assert.equal(completed.statusCode, 200);
+    assert.deepEqual(
+      statusNotifications.map((notification) => notification.studentId).sort(),
+      ["student_legacy_notify_a", "student_legacy_notify_b"]
+    );
+    assert.ok(
+      statusNotifications.every(
+        (notification) =>
+          notification.rideId === "shared_legacy_notify" &&
+          notification.status === "completed"
+      )
+    );
   } finally {
     ctx.cleanup();
   }

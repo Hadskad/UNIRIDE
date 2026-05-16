@@ -540,6 +540,10 @@ function getAvailableRides({ rides, workflow, hybridFlags, logger }) {
         destLng: ride.destLng,
         destinationName: ride.destinationName,
         scheduledTimeLabel: ride.scheduledTimeLabel ?? null,
+        rideType: ride.rideType ?? "private",
+        seatCount: ride.seatCount ?? 1,
+        passengerCount: ride.passengerCount ?? 1,
+        seatCapacity: ride.seatCapacity ?? 1,
         driverId: driverId || null,
         eventId: notificationIdentity
           ? `snapshot:${notificationIdentity}`

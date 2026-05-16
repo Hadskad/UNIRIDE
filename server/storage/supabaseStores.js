@@ -76,6 +76,10 @@ function rideToDb(ride) {
     dest_lng: ride.destLng,
     destination_name: ride.destinationName,
     status: ride.status,
+    ride_type: ride.rideType ?? "private",
+    seat_count: ride.seatCount ?? 1,
+    seat_capacity: ride.seatCapacity ?? 1,
+    passenger_count: ride.passengerCount ?? 1,
     student_id: ride.studentId ?? null,
     student_name: ride.studentName ?? null,
     student_phone: ride.studentPhone ?? null,
@@ -116,6 +120,10 @@ function rideFromDb(row) {
     destLng: row.dest_lng,
     destinationName: row.destination_name,
     status: row.status,
+    rideType: row.ride_type ?? "private",
+    seatCount: row.seat_count ?? 1,
+    seatCapacity: row.seat_capacity ?? 1,
+    passengerCount: row.passenger_count ?? 1,
     studentId: row.student_id ?? null,
     studentName: row.student_name ?? null,
     studentPhone: row.student_phone ?? null,
@@ -287,6 +295,10 @@ function driverOfferFromDb(row) {
     destinationName: row.destination_name,
     destLat: row.dest_lat,
     destLng: row.dest_lng,
+    rideType: row.ride_type ?? "private",
+    seatCount: row.seat_count ?? 1,
+    passengerCount: row.passenger_count ?? 1,
+    seatCapacity: row.seat_capacity ?? 1,
     scheduledTimeLabel: row.scheduled_time_label ?? null,
     farePreviewNaira: row.fare_preview_naira ?? null,
     farePreviewMessage: row.fare_preview_message ?? null,
@@ -295,6 +307,21 @@ function driverOfferFromDb(row) {
     acceptedAt: row.accepted_at ?? null,
     dismissedAt: row.dismissed_at ?? null,
     withdrawnAt: row.withdrawn_at ?? null,
+  };
+}
+
+function ridePassengerFromDb(row) {
+  if (!row) return null;
+  return {
+    id: row.id,
+    rideId: row.ride_id,
+    studentId: row.student_id ?? null,
+    studentName: row.student_name ?? null,
+    studentPhone: row.student_phone ?? null,
+    seatCount: row.seat_count ?? 1,
+    status: row.status,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
   };
 }
 
@@ -311,6 +338,10 @@ function driverOfferDraftToRpcJson(offer) {
     dest_lat: offer.destLat,
     dest_lng: offer.destLng,
     scheduled_time_label: offer.scheduledTimeLabel ?? null,
+    ride_type: offer.rideType ?? "private",
+    seat_count: offer.seatCount ?? 1,
+    passenger_count: offer.passengerCount ?? 1,
+    seat_capacity: offer.seatCapacity ?? 1,
     fare_preview_naira: offer.farePreviewNaira ?? null,
     fare_preview_message: offer.farePreviewMessage ?? null,
   };
@@ -487,7 +518,36 @@ async function createSupabaseStores({ supabaseUrl, serviceKey, logger } = {}) {
         .limit(1)
         .maybeSingle();
       if (error) throw error;
-      return rideFromDb(data);
+      const direct = rideFromDb(data);
+
+      const { data: passengerRows, error: passengerError } = await supabase
+        .from("ride_passengers")
+        .select("ride_id")
+        .eq("student_id", id)
+        .eq("status", "active")
+        .limit(20);
+      if (passengerError) throw passengerError;
+
+      const rideIds = (passengerRows ?? [])
+        .map((row) => asNonEmptyString(row?.ride_id))
+        .filter(Boolean);
+      if (rideIds.length === 0) return direct;
+
+      const { data: passengerRides, error: ridesError } = await supabase
+        .from("rides")
+        .select("*")
+        .in("id", rideIds)
+        .in("status", statuses)
+        .order("updated_at", { ascending: false })
+        .order("created_at", { ascending: false })
+        .limit(1);
+      if (ridesError) throw ridesError;
+      const passengerRide = rideFromDb((passengerRides ?? [])[0] ?? null);
+      if (!direct) return passengerRide;
+      if (!passengerRide) return direct;
+      return (passengerRide.updatedAt ?? 0) > (direct.updatedAt ?? 0)
+        ? passengerRide
+        : direct;
     },
     async getLatestActiveRideByDriver(driverId, statuses) {
       const id = asNonEmptyString(driverId);
@@ -591,6 +651,32 @@ async function createSupabaseStores({ supabaseUrl, serviceKey, logger } = {}) {
         .order("name", { ascending: true });
       if (error) throw error;
       return (data ?? []).map(managedLocationFromDb).filter(Boolean);
+    },
+  };
+
+  const ridePassengers = {
+    async listByRideId(rideId) {
+      const id = asNonEmptyString(rideId);
+      if (!id) return [];
+      const { data, error } = await supabase
+        .from("ride_passengers")
+        .select("*")
+        .eq("ride_id", id)
+        .order("created_at", { ascending: true });
+      if (error) throw error;
+      return (data ?? []).map(ridePassengerFromDb).filter(Boolean);
+    },
+    async listActiveByRideId(rideId) {
+      const id = asNonEmptyString(rideId);
+      if (!id) return [];
+      const { data, error } = await supabase
+        .from("ride_passengers")
+        .select("*")
+        .eq("ride_id", id)
+        .eq("status", "active")
+        .order("created_at", { ascending: true });
+      if (error) throw error;
+      return (data ?? []).map(ridePassengerFromDb).filter(Boolean);
     },
   };
 
@@ -1010,6 +1096,9 @@ async function createSupabaseStores({ supabaseUrl, serviceKey, logger } = {}) {
         studentName,
         studentPhone,
         scheduledTimeLabel,
+        rideType = "private",
+        seatCount = 1,
+        seatCapacity = 1,
         createdAt,
         updatedAt,
         stepMeters,
@@ -1030,6 +1119,9 @@ async function createSupabaseStores({ supabaseUrl, serviceKey, logger } = {}) {
           p_student_name: studentName ?? null,
           p_student_phone: studentPhone ?? null,
           p_scheduled_time_label: scheduledTimeLabel ?? null,
+          p_ride_type: rideType,
+          p_seat_count: seatCount,
+          p_seat_capacity: seatCapacity,
           p_created_at: createdAt,
           p_updated_at: updatedAt,
           p_step_meters: stepMeters,
@@ -1098,6 +1190,35 @@ async function createSupabaseStores({ supabaseUrl, serviceKey, logger } = {}) {
           p_driver_id: driverId,
           p_status: status,
           p_updated_at: updatedAt,
+        });
+      },
+      async cancelSharedSeat({ rideId, studentId, updatedAt, cancelledAt }) {
+        return callApiRpc("cancel_shared_seat", {
+          p_ride_id: rideId,
+          p_student_id: studentId,
+          p_updated_at: updatedAt,
+          p_cancelled_at: cancelledAt,
+        });
+      },
+      async switchSharedSeatToPrivate({
+        rideId,
+        privateRideId,
+        studentId,
+        updatedAt,
+        cancelledAt,
+        stepMeters,
+        maxMeters,
+        stepIntervalMs,
+      }) {
+        return callApiRpc("switch_shared_seat_to_private", {
+          p_ride_id: rideId,
+          p_private_ride_id: privateRideId,
+          p_student_id: studentId,
+          p_updated_at: updatedAt,
+          p_cancelled_at: cancelledAt,
+          p_step_meters: stepMeters,
+          p_max_meters: maxMeters,
+          p_step_interval_ms: stepIntervalMs,
         });
       },
     },
@@ -1247,6 +1368,7 @@ async function createSupabaseStores({ supabaseUrl, serviceKey, logger } = {}) {
 
   return {
     rides,
+    ridePassengers,
     pickupPoints,
     managedLocations,
     fcmTokens,

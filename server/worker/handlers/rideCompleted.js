@@ -3,6 +3,9 @@ const {
   publishCriticalRideState,
   runBestEffortSideEffect,
 } = require("./shared");
+const {
+  notifyRideStatusStudents,
+} = require("../../services/studentRideNotificationFanout");
 
 async function rideCompletedHandler(event, context) {
   const payload = event?.payloadJson ?? {};
@@ -24,14 +27,16 @@ async function rideCompletedHandler(event, context) {
   await runBestEffortSideEffect({
     logger: context.logger,
     event: "ride_completed_student_fcm_failed",
-    details: { rideId, studentId: ride.studentId ?? null },
+    details: { rideId, studentId: ride.studentId ?? null, rideType: ride.rideType ?? "private" },
     fn: () =>
-      context.fcmService.notifyStudentRideStatus({
+      notifyRideStatusStudents({
+        notifier: context.fcmService,
         logger: context.logger,
-        studentId: ride.studentId ?? null,
-        rideId,
+        ride,
+        ridePassengers: context.stores.ridePassengers,
         status: "completed",
         fcmTokens: context.fcmTokens,
+        concurrency: context.fcmConcurrency,
       }),
   });
 }

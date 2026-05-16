@@ -143,6 +143,10 @@ class RideStateEvent {
         driverPhone: asTrimmed(payload['driverPhone']),
         vehicleInfo: asTrimmed(payload['vehicleInfo']),
         scheduledTimeLabel: asTrimmed(payload['scheduledTimeLabel']),
+        rideType: asTrimmed(payload['rideType']),
+        seatCount: asInt(payload['seatCount']),
+        seatCapacity: asInt(payload['seatCapacity']),
+        passengerCount: asInt(payload['passengerCount']),
         driverToPickupMeters: asDouble(payload['driverToPickupMeters']),
         pickupToDestinationMeters: asDouble(
           payload['pickupToDestinationMeters'],
