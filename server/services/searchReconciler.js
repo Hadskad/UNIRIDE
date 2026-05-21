@@ -27,15 +27,27 @@ function createSearchReconciler({ limit = 100 } = {}) {
       }
     }
 
+    const offerDeliveryResult =
+      await stores.workflow?.driverOffers?.enqueueMissingCreatedEvents?.({
+        now: currentNow,
+        limit,
+      });
+    const offerDeliveryDueCount = Number(offerDeliveryResult?.dueCount ?? 0);
+    const offerDeliveryEnqueuedCount = Number(offerDeliveryResult?.enqueuedCount ?? 0);
+
     logger?.info?.({
       event: "worker_search_reconciled",
       dueCount: dueStates?.length ?? 0,
       enqueuedCount,
+      offerDeliveryDueCount,
+      offerDeliveryEnqueuedCount,
     });
 
     return {
       dueCount: dueStates?.length ?? 0,
       enqueuedCount,
+      offerDeliveryDueCount,
+      offerDeliveryEnqueuedCount,
     };
   };
 }

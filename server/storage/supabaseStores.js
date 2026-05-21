@@ -274,6 +274,7 @@ function outboxEventFromDb(row) {
     availableAt: row.available_at,
     lockedAt: row.locked_at ?? null,
     lockedBy: row.locked_by ?? null,
+    lockToken: row.lock_token ?? null,
     lastError: row.last_error ?? null,
     createdAt: row.created_at,
     processedAt: row.processed_at ?? null,
@@ -519,6 +520,7 @@ async function createSupabaseStores({ supabaseUrl, serviceKey, logger } = {}) {
         .maybeSingle();
       if (error) throw error;
       const direct = rideFromDb(data);
+      if (direct) return direct;
 
       const { data: passengerRows, error: passengerError } = await supabase
         .from("ride_passengers")
@@ -542,12 +544,7 @@ async function createSupabaseStores({ supabaseUrl, serviceKey, logger } = {}) {
         .order("created_at", { ascending: false })
         .limit(1);
       if (ridesError) throw ridesError;
-      const passengerRide = rideFromDb((passengerRides ?? [])[0] ?? null);
-      if (!direct) return passengerRide;
-      if (!passengerRide) return direct;
-      return (passengerRide.updatedAt ?? 0) > (direct.updatedAt ?? 0)
-        ? passengerRide
-        : direct;
+      return rideFromDb((passengerRides ?? [])[0] ?? null);
     },
     async getLatestActiveRideByDriver(driverId, statuses) {
       const id = asNonEmptyString(driverId);
@@ -1242,31 +1239,43 @@ async function createSupabaseStores({ supabaseUrl, serviceKey, logger } = {}) {
           p_created_at: createdAt,
         });
       },
-      async claimBatch({ workerId, now, limit }) {
+      async claimBatch({ workerId, now, limit, processingLeaseMs }) {
         const data = await callApiRpc("claim_outbox_batch", {
           p_worker_id: workerId,
           p_now: now,
           p_limit: limit,
+          p_processing_timeout_ms: processingLeaseMs,
         });
         return (data ?? []).map(outboxEventFromDb).filter(Boolean);
       },
-      async completeEvent({ eventId, workerId, processedAt }) {
+      async completeEvent({ eventId, workerId, lockToken, processedAt }) {
         return callApiRpc("complete_outbox_event", {
           p_event_id: eventId,
           p_worker_id: workerId,
           p_processed_at: processedAt,
+          p_lock_token: lockToken ?? null,
         });
       },
-      async failEvent({ eventId, workerId, availableAt, lastError }) {
+      async failEvent({ eventId, workerId, lockToken, availableAt, lastError }) {
         return callApiRpc("fail_outbox_event", {
           p_event_id: eventId,
           p_worker_id: workerId,
           p_available_at: availableAt,
           p_last_error: lastError,
+          p_lock_token: lockToken ?? null,
         });
       },
     },
     driverOffers: {
+      async getById(offerId) {
+        const data = await callApiRpc("get_driver_offer_by_id", {
+          p_offer_id: offerId,
+        });
+        if (Array.isArray(data)) {
+          return driverOfferFromDb(data[0] ?? null);
+        }
+        return driverOfferFromDb(data);
+      },
       async listByRideId(rideId) {
         const data = await callApiRpc("list_driver_offers_for_ride", {
           p_ride_id: rideId,
@@ -1279,6 +1288,12 @@ async function createSupabaseStores({ supabaseUrl, serviceKey, logger } = {}) {
           p_limit: limit,
         });
         return (data ?? []).map(driverOfferFromDb).filter(Boolean);
+      },
+      async enqueueMissingCreatedEvents({ now, limit } = {}) {
+        return callApiRpc("enqueue_missing_driver_offer_created_events", {
+          p_now: now,
+          p_limit: limit ?? 500,
+        });
       },
     },
     rideSearchState: {
@@ -1342,6 +1357,10 @@ async function createSupabaseStores({ supabaseUrl, serviceKey, logger } = {}) {
                 destLat: item.destLat,
                 destLng: item.destLng,
                 scheduledTimeLabel: item.scheduledTimeLabel ?? null,
+                rideType: item.rideType ?? "private",
+                seatCount: item.seatCount ?? 1,
+                passengerCount: item.passengerCount ?? 1,
+                seatCapacity: item.seatCapacity ?? 1,
                 farePreviewNaira: item.farePreviewNaira ?? null,
                 farePreviewMessage: item.farePreviewMessage ?? null,
                 createdAt: item.createdAt,

@@ -44,13 +44,13 @@ begin
     'api.update_active_ride_progress(text,text,text,bigint)'
   ) is not null, 'api.update_active_ride_progress must exist';
   assert to_regprocedure(
-    'api.claim_outbox_batch(text,bigint,integer)'
+    'api.claim_outbox_batch(text,bigint,integer,bigint)'
   ) is not null, 'api.claim_outbox_batch must exist';
   assert to_regprocedure(
-    'api.complete_outbox_event(uuid,text,bigint)'
+    'api.complete_outbox_event(uuid,text,bigint,uuid)'
   ) is not null, 'api.complete_outbox_event must exist';
   assert to_regprocedure(
-    'api.fail_outbox_event(uuid,text,bigint,text)'
+    'api.fail_outbox_event(uuid,text,bigint,text,uuid)'
   ) is not null, 'api.fail_outbox_event must exist';
 
   assert has_schema_privilege('service_role', 'api', 'USAGE'),
@@ -87,6 +87,17 @@ do $$
 declare
   v_result jsonb;
   v_event internal.outbox_events%rowtype;
+  v_stale_complete_id uuid := extensions.gen_random_uuid();
+  v_stale_fail_id uuid := extensions.gen_random_uuid();
+  v_fresh_processing_id uuid := extensions.gen_random_uuid();
+  v_old_complete_token uuid := extensions.gen_random_uuid();
+  v_old_fail_token uuid := extensions.gen_random_uuid();
+  v_new_complete_token uuid;
+  v_new_fail_token uuid;
+  v_priority_stale_id uuid := extensions.gen_random_uuid();
+  v_priority_pending_id uuid := extensions.gen_random_uuid();
+  v_priority_old_token uuid := extensions.gen_random_uuid();
+  v_priority_claimed_id uuid;
 begin
   v_result := api.create_ride_request(
     'ride_stage3_a',
@@ -438,8 +449,9 @@ begin
   assert v_event.id is not null, 'claim_outbox_batch must claim at least one event';
   assert v_event.status = 'processing', 'claimed outbox event must move to processing';
   assert v_event.locked_by = 'worker_stage3', 'claimed outbox event must record the worker';
+  assert v_event.lock_token is not null, 'claimed outbox event must record a lock token';
 
-  v_result := api.complete_outbox_event(v_event.id, 'worker_other', 100050);
+  v_result := api.complete_outbox_event(v_event.id, 'worker_other', 100050, v_event.lock_token);
   assert coalesce((v_result->>'ok')::boolean, false) = false
     and v_result->>'reason' = 'not_claimed_by_worker',
     'api.complete_outbox_event must reject a different worker';
@@ -451,7 +463,7 @@ begin
        and locked_by = 'worker_stage3'
   ), 'wrong-worker completion must not mutate the claimed event';
 
-  v_result := api.complete_outbox_event(v_event.id, 'worker_stage3', 100100);
+  v_result := api.complete_outbox_event(v_event.id, 'worker_stage3', 100100, v_event.lock_token);
   assert coalesce((v_result->>'ok')::boolean, false),
     'api.complete_outbox_event must succeed';
   assert exists(
@@ -469,8 +481,9 @@ begin
    limit 1;
 
   assert v_event.id is not null, 'claim_outbox_batch must claim another event';
+  assert v_event.lock_token is not null, 'claimed outbox retry event must record a lock token';
 
-  v_result := api.fail_outbox_event(v_event.id, 'worker_other', 101000, 'wrong worker');
+  v_result := api.fail_outbox_event(v_event.id, 'worker_other', 101000, 'wrong worker', v_event.lock_token);
   assert coalesce((v_result->>'ok')::boolean, false) = false
     and v_result->>'reason' = 'not_claimed_by_worker',
     'api.fail_outbox_event must reject a different worker';
@@ -482,7 +495,7 @@ begin
        and locked_by = 'worker_stage3'
   ), 'wrong-worker failure must not mutate the claimed event';
 
-  v_result := api.fail_outbox_event(v_event.id, 'worker_stage3', 101000, 'forced retry');
+  v_result := api.fail_outbox_event(v_event.id, 'worker_stage3', 101000, 'forced retry', v_event.lock_token);
   assert coalesce((v_result->>'ok')::boolean, false),
     'api.fail_outbox_event must succeed';
   assert exists(
@@ -494,6 +507,113 @@ begin
        and last_error = 'forced retry'
        and locked_by is null
   ), 'fail_outbox_event must reschedule the event';
+
+  insert into internal.outbox_events (
+    id, aggregate_type, aggregate_id, event_type, payload_json, dedupe_key,
+    status, attempt_count, available_at, locked_at, locked_by, lock_token,
+    last_error, created_at, processed_at
+  ) values
+    (
+      v_stale_complete_id, 'ride', 'ride_stale_complete', 'ride.requested',
+      '{}'::jsonb, 'stale_complete_reclaim', 'processing', 1, 0,
+      100000, 'worker_old', v_old_complete_token, null, 100000, null
+    ),
+    (
+      v_stale_fail_id, 'ride', 'ride_stale_fail', 'ride.requested',
+      '{}'::jsonb, 'stale_fail_reclaim', 'processing', 1, 0,
+      100001, 'worker_old', v_old_fail_token, null, 100001, null
+    ),
+    (
+      v_fresh_processing_id, 'ride', 'ride_fresh_processing', 'ride.requested',
+      '{}'::jsonb, 'fresh_processing_not_reclaimed', 'processing', 1, 0,
+      200000, 'worker_fresh', extensions.gen_random_uuid(), null, 200000, null
+    );
+
+  perform api.claim_outbox_batch('worker_reclaim', 250000, 100, 120000);
+
+  select lock_token
+    into v_new_complete_token
+    from internal.outbox_events
+   where id = v_stale_complete_id
+     and status = 'processing'
+     and locked_by = 'worker_reclaim';
+
+  select lock_token
+    into v_new_fail_token
+    from internal.outbox_events
+   where id = v_stale_fail_id
+     and status = 'processing'
+     and locked_by = 'worker_reclaim';
+
+  assert v_new_complete_token is not null
+    and v_new_complete_token <> v_old_complete_token,
+    'stale processing complete event must be reclaimed with a new token';
+  assert v_new_fail_token is not null
+    and v_new_fail_token <> v_old_fail_token,
+    'stale processing fail event must be reclaimed with a new token';
+  assert exists(
+    select 1
+      from internal.outbox_events
+     where id = v_fresh_processing_id
+       and status = 'processing'
+       and locked_by = 'worker_fresh'
+  ), 'fresh processing event must not be reclaimed before timeout';
+
+  v_result := api.complete_outbox_event(
+    v_stale_complete_id, 'worker_old', 260000, v_old_complete_token
+  );
+  assert coalesce((v_result->>'ok')::boolean, false) = false
+    and v_result->>'reason' = 'not_claimed_by_worker',
+    'old lock token must not complete reclaimed event';
+
+  v_result := api.complete_outbox_event(
+    v_stale_complete_id, 'worker_reclaim', 260001, v_new_complete_token
+  );
+  assert coalesce((v_result->>'ok')::boolean, false),
+    'new lock token must complete reclaimed event';
+
+  v_result := api.fail_outbox_event(
+    v_stale_fail_id, 'worker_old', 270000, 'old fail', v_old_fail_token
+  );
+  assert coalesce((v_result->>'ok')::boolean, false) = false
+    and v_result->>'reason' = 'not_claimed_by_worker',
+    'old lock token must not fail reclaimed event';
+
+  v_result := api.fail_outbox_event(
+    v_stale_fail_id, 'worker_reclaim', 270001, 'new fail', v_new_fail_token
+  );
+  assert coalesce((v_result->>'ok')::boolean, false),
+    'new lock token must fail reclaimed event';
+
+  insert into internal.outbox_events (
+    id, aggregate_type, aggregate_id, event_type, payload_json, dedupe_key,
+    status, attempt_count, available_at, locked_at, locked_by, lock_token,
+    last_error, created_at, processed_at
+  ) values
+    (
+      v_priority_pending_id, 'ride', 'ride_priority_pending', 'ride.requested',
+      '{}'::jsonb, 'priority_pending_backlog', 'pending', 0, 0,
+      null, null, null, null, 1, null
+    ),
+    (
+      v_priority_stale_id, 'ride', 'ride_priority_stale', 'ride.requested',
+      '{}'::jsonb, 'priority_stale_reclaim', 'processing', 1, 0,
+      100000, 'worker_priority_old', v_priority_old_token, null, 999999, null
+    );
+
+  select id
+    into v_priority_claimed_id
+    from api.claim_outbox_batch('worker_priority_new', 300000, 1, 120000)
+   limit 1;
+
+  assert v_priority_claimed_id = v_priority_stale_id,
+    'stale processing event must be claimed before older pending backlog when limit is constrained';
+  assert exists(
+    select 1
+      from internal.outbox_events
+     where id = v_priority_pending_id
+       and status = 'pending'
+  ), 'older pending backlog must remain unclaimed when stale reclaim consumes the only claim slot';
 end;
 $$;
 

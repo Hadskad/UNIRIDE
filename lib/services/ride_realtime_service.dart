@@ -14,6 +14,7 @@ import '../models/ride_session.dart';
 import 'connectivity_service.dart';
 import 'ride_service.dart';
 import 'ride_state_ordering.dart';
+import 'ride_recovery_cache_policy.dart';
 import 'ride_session_service.dart';
 import 'supabase_auth_bridge.dart';
 import 'supabase_client_service.dart';
@@ -251,6 +252,7 @@ class RideRealtimeService extends ChangeNotifier {
         await _runStudentSnapshotRecovery(
           rideId: rideId,
           source: request.reason.label,
+          reason: request.reason,
         );
       } else if (session?.role == RideSessionRole.rider) {
         final snapshot = await _rideService.fetchCurrentDriverRide();
@@ -302,9 +304,27 @@ class RideRealtimeService extends ChangeNotifier {
   Future<void> _runStudentSnapshotRecovery({
     required String rideId,
     required String source,
+    required RecoveryReason reason,
   }) async {
     await _syncService.load(rideId);
     await _syncService.syncPending();
+    final cached = _syncService.cached(rideId);
+    final refreshedRecently = _syncService.wasRideRefreshedRecently(
+      rideId,
+      window: RideRecoveryCachePolicy.automaticRecoveryFreshnessWindow,
+    );
+    if (RideRecoveryCachePolicy.shouldUseCachedStudentSnapshot(
+      reason: reason,
+      hasCachedRide: cached != null,
+      refreshedRecently: refreshedRecently,
+    )) {
+      final cachedStatus = cached?.status ?? 'unknown';
+      _lastSnapshotRecoveryMessage =
+          'snapshot_recovery_skipped source=$source rideId=$rideId reason=fresh_cache status=$cachedStatus windowMs=${RideRecoveryCachePolicy.automaticRecoveryFreshnessWindow.inMilliseconds}';
+      notifyListeners();
+      return;
+    }
+
     RideRequest? recovered;
     final snapshot = await _rideService.fetchRideStatus(rideId: rideId);
     recovered = await _syncService.upsertRemoteRide(snapshot);
@@ -958,6 +978,7 @@ class RideRealtimeService extends ChangeNotifier {
         await _runStudentSnapshotRecovery(
           rideId: rideId,
           source: 'fallback_poll',
+          reason: RecoveryReason.workerLagSuspicion,
         );
       } catch (error) {
         _lastSnapshotRecoveryMessage =

@@ -42,10 +42,11 @@ function insertOutboxEvent(dbPath, event) {
         availableAt,
         lockedAt,
         lockedBy,
+        lockToken,
         lastError,
         createdAt,
         processedAt
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).run(
       event.id,
       event.aggregateType,
@@ -58,6 +59,7 @@ function insertOutboxEvent(dbPath, event) {
       event.availableAt,
       event.lockedAt ?? null,
       event.lockedBy ?? null,
+      event.lockToken ?? null,
       event.lastError ?? null,
       event.createdAt,
       event.processedAt ?? null
@@ -107,12 +109,14 @@ test("worker loop exits cleanly after stop request while idle", async () => {
       loop.requestStop();
     },
     idleSleepMs: 3_000,
+    processingLeaseMs: 9_000,
     idleJitterRatio: 0,
   });
 
   await loop.run();
 
   assert.equal(claimCalls.length, 1);
+  assert.equal(claimCalls[0].processingLeaseMs, 9_000);
   assert.equal(sleepCalls.length, 1);
   assert.equal(loop.isStopRequested(), true);
 });
@@ -132,6 +136,7 @@ test("worker loop marks successful events processed and errored events failed", 
       eventType: "ride.requested",
       payloadJson: {},
       attemptCount: 1,
+      lockToken: "token_ok",
       availableAt: 1_000,
       createdAt: 1_000,
     },
@@ -142,6 +147,7 @@ test("worker loop marks successful events processed and errored events failed", 
       eventType: "ride.cancelled",
       payloadJson: {},
       attemptCount: 2,
+      lockToken: "token_fail",
       availableAt: 1_000,
       createdAt: 1_001,
     },
@@ -191,12 +197,14 @@ test("worker loop marks successful events processed and errored events failed", 
     {
       eventId: "evt_ok",
       workerId: "worker_process",
+      lockToken: "token_ok",
       processedAt: 10_000,
     },
   ]);
   assert.equal(failed.length, 1);
   assert.equal(failed[0].eventId, "evt_fail");
   assert.equal(failed[0].workerId, "worker_process");
+  assert.equal(failed[0].lockToken, "token_fail");
   assert.equal(failed[0].availableAt, 15_000);
   assert.match(failed[0].lastError, /forced handler failure/);
 });
@@ -450,11 +458,13 @@ test("sqlite outbox wrappers mirror complete and fail ownership semantics", asyn
     assert.equal(claimed.length, 2);
     assert.equal(claimed[0].status, "processing");
     assert.equal(claimed[0].lockedBy, "worker_sqlite");
+    assert.ok(claimed[0].lockToken);
     assert.equal(claimed[0].attemptCount, 1);
 
     const wrongComplete = await temp.stores.workflow.outbox.completeEvent({
       eventId: "evt_complete",
       workerId: "worker_other",
+      lockToken: claimed.find((event) => event.id === "evt_complete").lockToken,
       processedAt: 3_000,
     });
     assert.deepEqual(wrongComplete, {
@@ -466,6 +476,7 @@ test("sqlite outbox wrappers mirror complete and fail ownership semantics", asyn
     const completed = await temp.stores.workflow.outbox.completeEvent({
       eventId: "evt_complete",
       workerId: "worker_sqlite",
+      lockToken: claimed.find((event) => event.id === "evt_complete").lockToken,
       processedAt: 3_000,
     });
     assert.deepEqual(completed, {
@@ -476,6 +487,7 @@ test("sqlite outbox wrappers mirror complete and fail ownership semantics", asyn
     const wrongFail = await temp.stores.workflow.outbox.failEvent({
       eventId: "evt_fail",
       workerId: "worker_other",
+      lockToken: claimed.find((event) => event.id === "evt_fail").lockToken,
       availableAt: 4_000,
       lastError: "wrong worker",
     });
@@ -488,6 +500,7 @@ test("sqlite outbox wrappers mirror complete and fail ownership semantics", asyn
     const failed = await temp.stores.workflow.outbox.failEvent({
       eventId: "evt_fail",
       workerId: "worker_sqlite",
+      lockToken: claimed.find((event) => event.id === "evt_fail").lockToken,
       availableAt: 4_000,
       lastError: "forced retry",
     });
@@ -543,8 +556,177 @@ test("separate sqlite workers do not double-claim the same outbox event", async 
     const row = getOutboxRow(temp.dbPath, "evt_shared");
     assert.equal(row.status, "processing");
     assert.match(row.lockedBy, /^worker_[ab]$/);
+    assert.ok(row.lockToken);
   } finally {
     secondStores.close();
+    temp.cleanup();
+  }
+});
+
+test("sqlite outbox claims stale processing before older pending backlog", async () => {
+  const temp = createTempSqliteStores();
+
+  try {
+    insertOutboxEvent(temp.dbPath, {
+      id: "evt_older_pending",
+      aggregateType: "ride",
+      aggregateId: "ride_older_pending",
+      eventType: "ride.requested",
+      status: "pending",
+      attemptCount: 0,
+      availableAt: 1_000,
+      createdAt: 1,
+    });
+    insertOutboxEvent(temp.dbPath, {
+      id: "evt_newer_stale",
+      aggregateType: "ride",
+      aggregateId: "ride_newer_stale",
+      eventType: "ride.requested",
+      status: "processing",
+      attemptCount: 1,
+      availableAt: 1_000,
+      lockedAt: 1_000,
+      lockedBy: "worker_old",
+      lockToken: "old_priority_token",
+      createdAt: 999_999,
+    });
+
+    const claimed = await temp.stores.workflow.outbox.claimBatch({
+      workerId: "worker_new",
+      now: 10_000,
+      limit: 1,
+      processingLeaseMs: 5_000,
+    });
+
+    assert.equal(claimed.length, 1);
+    assert.equal(claimed[0].id, "evt_newer_stale");
+    assert.equal(claimed[0].lockedBy, "worker_new");
+    assert.notEqual(claimed[0].lockToken, "old_priority_token");
+
+    const pendingRow = getOutboxRow(temp.dbPath, "evt_older_pending");
+    assert.equal(pendingRow.status, "pending");
+  } finally {
+    temp.cleanup();
+  }
+});
+
+test("sqlite outbox reclaims stale processing events and fences old tokens", async () => {
+  const temp = createTempSqliteStores();
+
+  try {
+    insertOutboxEvent(temp.dbPath, {
+      id: "evt_stale_complete",
+      aggregateType: "ride",
+      aggregateId: "ride_stale_complete",
+      eventType: "ride.requested",
+      status: "processing",
+      attemptCount: 1,
+      availableAt: 1_000,
+      lockedAt: 1_000,
+      lockedBy: "worker_old",
+      lockToken: "old_complete_token",
+      createdAt: 1_000,
+    });
+    insertOutboxEvent(temp.dbPath, {
+      id: "evt_stale_fail",
+      aggregateType: "ride",
+      aggregateId: "ride_stale_fail",
+      eventType: "ride.requested",
+      status: "processing",
+      attemptCount: 1,
+      availableAt: 1_001,
+      lockedAt: 1_001,
+      lockedBy: "worker_old",
+      lockToken: "old_fail_token",
+      createdAt: 1_001,
+    });
+    insertOutboxEvent(temp.dbPath, {
+      id: "evt_fresh_processing",
+      aggregateType: "ride",
+      aggregateId: "ride_fresh_processing",
+      eventType: "ride.requested",
+      status: "processing",
+      attemptCount: 1,
+      availableAt: 1_002,
+      lockedAt: 9_500,
+      lockedBy: "worker_fresh",
+      lockToken: "fresh_token",
+      createdAt: 1_002,
+    });
+
+    const claimed = await temp.stores.workflow.outbox.claimBatch({
+      workerId: "worker_new",
+      now: 10_000,
+      limit: 10,
+      processingLeaseMs: 5_000,
+    });
+
+    assert.deepEqual(
+      claimed.map((event) => event.id).sort(),
+      ["evt_stale_complete", "evt_stale_fail"]
+    );
+
+    const reclaimedComplete = claimed.find((event) => event.id === "evt_stale_complete");
+    const reclaimedFail = claimed.find((event) => event.id === "evt_stale_fail");
+    assert.equal(reclaimedComplete.lockedBy, "worker_new");
+    assert.notEqual(reclaimedComplete.lockToken, "old_complete_token");
+    assert.equal(reclaimedComplete.attemptCount, 2);
+    assert.equal(reclaimedFail.lockedBy, "worker_new");
+    assert.notEqual(reclaimedFail.lockToken, "old_fail_token");
+    assert.equal(reclaimedFail.attemptCount, 2);
+
+    const freshRow = getOutboxRow(temp.dbPath, "evt_fresh_processing");
+    assert.equal(freshRow.lockedBy, "worker_fresh");
+    assert.equal(freshRow.lockToken, "fresh_token");
+
+    const oldComplete = await temp.stores.workflow.outbox.completeEvent({
+      eventId: "evt_stale_complete",
+      workerId: "worker_old",
+      lockToken: "old_complete_token",
+      processedAt: 11_000,
+    });
+    assert.deepEqual(oldComplete, {
+      ok: false,
+      reason: "not_claimed_by_worker",
+      eventId: "evt_stale_complete",
+    });
+
+    const newComplete = await temp.stores.workflow.outbox.completeEvent({
+      eventId: "evt_stale_complete",
+      workerId: "worker_new",
+      lockToken: reclaimedComplete.lockToken,
+      processedAt: 11_001,
+    });
+    assert.deepEqual(newComplete, {
+      ok: true,
+      eventId: "evt_stale_complete",
+    });
+
+    const oldFail = await temp.stores.workflow.outbox.failEvent({
+      eventId: "evt_stale_fail",
+      workerId: "worker_old",
+      lockToken: "old_fail_token",
+      availableAt: 12_000,
+      lastError: "old failure",
+    });
+    assert.deepEqual(oldFail, {
+      ok: false,
+      reason: "not_claimed_by_worker",
+      eventId: "evt_stale_fail",
+    });
+
+    const newFail = await temp.stores.workflow.outbox.failEvent({
+      eventId: "evt_stale_fail",
+      workerId: "worker_new",
+      lockToken: reclaimedFail.lockToken,
+      availableAt: 12_001,
+      lastError: "new failure",
+    });
+    assert.deepEqual(newFail, {
+      ok: true,
+      eventId: "evt_stale_fail",
+    });
+  } finally {
     temp.cleanup();
   }
 });

@@ -77,6 +77,20 @@ begin
        and driver_id = 'driver_stage5_a'
        and status = 'pending'
   ), 'apply_search_dispatch must create pending offers';
+  assert (
+    select count(*)
+      from internal.outbox_events
+     where event_type = 'driver_offer.created'
+       and aggregate_type = 'driver_offer'
+       and dedupe_key like 'driver_offer.created:%'
+  ) = 2, 'apply_search_dispatch must enqueue one durable delivery event per inserted offer';
+  assert exists(
+    select 1
+      from internal.outbox_events
+     where event_type = 'driver_offer.created'
+       and payload_json->>'rideId' = 'ride_stage5_a'
+       and payload_json->>'driverId' = 'driver_stage5_a'
+  ), 'driver offer delivery event payload must identify the ride and driver';
 
   v_result := api.apply_search_dispatch(
     'ride_stage5_a',
@@ -105,6 +119,28 @@ begin
   );
   assert (v_result->>'insertedCount')::integer = 0,
     'apply_search_dispatch retries must not duplicate offers';
+  assert (
+    select count(*)
+      from internal.outbox_events
+     where event_type = 'driver_offer.created'
+  ) = 2, 'apply_search_dispatch retries must not duplicate delivery events';
+
+  delete from internal.outbox_events
+   where event_type = 'driver_offer.created'
+     and payload_json->>'driverId' = 'driver_stage5_b';
+
+  v_result := api.enqueue_missing_driver_offer_created_events(3500, 100);
+  assert coalesce((v_result->>'ok')::boolean, false),
+    'api.enqueue_missing_driver_offer_created_events must succeed';
+  assert (v_result->>'dueCount')::integer = 1,
+    'api.enqueue_missing_driver_offer_created_events must find missing pending offer deliveries';
+  assert (v_result->>'enqueuedCount')::integer = 1,
+    'api.enqueue_missing_driver_offer_created_events must enqueue missing offer deliveries';
+  assert (
+    select count(*)
+      from internal.outbox_events
+     where event_type = 'driver_offer.created'
+  ) = 2, 'missing offer delivery reconciliation must restore the deleted delivery event';
 
   select *
     into v_state
@@ -183,6 +219,88 @@ begin
   );
   assert (v_result->>'insertedCount')::integer = 1,
     'apply_search_dispatch must allow a new row after a prior offer was withdrawn';
+  assert (
+    select count(*)
+      from internal.outbox_events
+     where event_type = 'driver_offer.created'
+  ) = 3, 'a new offer after withdrawal must receive its own durable delivery event';
+
+  v_result := api.create_ride_request(
+    'ride_stage5_conflict_safe',
+    'female_hostel',
+    'Female Hostel',
+    11.85,
+    13.16,
+    'library',
+    11.86,
+    13.17,
+    'Library',
+    'student_stage5_conflict',
+    'Ada Conflict',
+    '+2348000000001',
+    '8:45 AM',
+    8000,
+    8000,
+    8000,
+    5000,
+    10000
+  );
+  assert coalesce((v_result->>'ok')::boolean, false),
+    'api.create_ride_request must succeed for conflict-safe dispatch test';
+
+  v_result := api.apply_search_dispatch(
+    'ride_stage5_conflict_safe',
+    'searching',
+    1,
+    1000,
+    18000,
+    9000,
+    null,
+    1,
+    9000,
+    jsonb_build_array(
+      jsonb_build_object(
+        'driver_id', 'driver_stage5_conflict',
+        'search_step', 1,
+        'distance_meters', 450,
+        'pickup_name', 'Female Hostel',
+        'pickup_lat', 11.85,
+        'pickup_lng', 13.16,
+        'destination_name', 'Library',
+        'dest_lat', 11.86,
+        'dest_lng', 13.17,
+        'scheduled_time_label', '8:45 AM'
+      ),
+      jsonb_build_object(
+        'driver_id', 'driver_stage5_conflict',
+        'search_step', 1,
+        'distance_meters', 450,
+        'pickup_name', 'Female Hostel',
+        'pickup_lat', 11.85,
+        'pickup_lng', 13.16,
+        'destination_name', 'Library',
+        'dest_lat', 11.86,
+        'dest_lng', 13.17,
+        'scheduled_time_label', '8:45 AM'
+      )
+    )
+  );
+  assert (v_result->>'insertedCount')::integer = 1,
+    'apply_search_dispatch must ignore duplicate pending offer conflicts without failing';
+  assert (
+    select count(*)
+      from internal.driver_offers
+     where ride_id = 'ride_stage5_conflict_safe'
+       and driver_id = 'driver_stage5_conflict'
+       and status = 'pending'
+  ) = 1, 'conflict-safe dispatch must create only one pending offer for a ride-driver pair';
+  assert (
+    select count(*)
+      from internal.outbox_events
+     where event_type = 'driver_offer.created'
+       and payload_json->>'rideId' = 'ride_stage5_conflict_safe'
+       and payload_json->>'driverId' = 'driver_stage5_conflict'
+  ) = 1, 'conflict-safe dispatch must enqueue only one delivery event for the inserted offer';
 end;
 $$;
 

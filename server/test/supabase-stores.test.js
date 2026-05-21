@@ -1,14 +1,59 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
+const Module = require("node:module");
 
 const {
   availableDriverWithinRadiusFromRpc,
+  createSupabaseStores,
   driverLocationGeographyEwkt,
   driverLocationToDb,
   driverOfferDraftToRpcJson,
   ridePickupGeographyEwkt,
   rideToDb,
 } = require("../storage/supabaseStores");
+
+async function withMockedSupabaseClient(fakeSupabase, fn) {
+  const originalLoad = Module._load;
+  Module._load = function patchedLoad(request, parent, isMain) {
+    if (request === "@supabase/supabase-js") {
+      return {
+        createClient() {
+          return fakeSupabase;
+        },
+      };
+    }
+    return originalLoad.call(this, request, parent, isMain);
+  };
+
+  try {
+    return await fn();
+  } finally {
+    Module._load = originalLoad;
+  }
+}
+
+function createResolvedQuery(result) {
+  return {
+    select() {
+      return this;
+    },
+    eq() {
+      return this;
+    },
+    in() {
+      return this;
+    },
+    order() {
+      return this;
+    },
+    limit() {
+      return this;
+    },
+    async maybeSingle() {
+      return result;
+    },
+  };
+}
 
 test("driverOfferDraftToRpcJson maps worker offer drafts to apply_search_dispatch payload", () => {
   const payload = driverOfferDraftToRpcJson({
@@ -111,6 +156,51 @@ test("availableDriverWithinRadiusFromRpc maps PostGIS RPC rows", () => {
     }),
     null
   );
+});
+
+test("getLatestActiveRideByStudent skips passenger lookup when direct active ride exists", async () => {
+  const queriedTables = [];
+  const directRide = {
+    id: "ride-direct",
+    pickup_name: "Female Hostel",
+    pickup_lat: 11.85,
+    pickup_lng: 13.16,
+    dest_lat: 11.86,
+    dest_lng: 13.17,
+    destination_name: "Library",
+    status: "waiting",
+    student_id: "student-1",
+    created_at: 1000,
+    updated_at: 2000,
+  };
+  const fakeSupabase = {
+    from(table) {
+      queriedTables.push(table);
+      if (table === "ride_passengers") {
+        throw new Error("ride_passengers should not be queried when direct ride exists.");
+      }
+      assert.equal(table, "rides");
+      return createResolvedQuery({ data: directRide, error: null });
+    },
+    schema() {
+      throw new Error("RPC schema should not be used in this test.");
+    },
+  };
+
+  await withMockedSupabaseClient(fakeSupabase, async () => {
+    const stores = await createSupabaseStores({
+      supabaseUrl: "https://example.supabase.co",
+      serviceKey: "service-role-key",
+    });
+
+    const ride = await stores.rides.getLatestActiveRideByStudent("student-1", [
+      "waiting",
+      "accepted",
+    ]);
+
+    assert.equal(ride?.id, "ride-direct");
+    assert.deepEqual(queriedTables, ["rides"]);
+  });
 });
 
 test("rideToDb writes a PostGIS pickup geography point from lng/lat", () => {

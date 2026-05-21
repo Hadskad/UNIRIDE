@@ -86,4 +86,35 @@ void main() {
 
     expect(find.text('2 seats'), findsOneWidget);
   });
+
+  testWidgets('shared ride hides schedule controls', (tester) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: RideRequestPanel(
+            selectedPickup: null,
+            selectedDestination: null,
+            destinationOptions: const [],
+            scheduleEnabled: true,
+            scheduleOptions: const ['8:30 AM'],
+            selectedScheduleTime: '8:30 AM',
+            sharedRide: true,
+            seatCount: 1,
+            sharedSeatCapacity: 3,
+            onChangePickup: () {},
+            onSharedRideChanged: (_) {},
+            onSeatCountChanged: (_) {},
+            onScheduleEnabledChanged: (_) {},
+            onScheduleTimeChanged: (_) {},
+            onSelectedDestination: (_) {},
+            onRequestRide: () {},
+          ),
+        ),
+      ),
+    );
+
+    expect(find.text('Schedule Ride'), findsNothing);
+    expect(find.byType(Switch), findsNothing);
+    expect(find.text('8:30 AM'), findsNothing);
+  });
 }

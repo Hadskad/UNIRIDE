@@ -154,6 +154,10 @@ class _RequestRideScreenState extends State<RequestRideScreen> {
               } else if (_seatCount > sharedSeatCapacity) {
                 _seatCount = sharedSeatCapacity;
               }
+              if (value) {
+                _scheduleEnabled = false;
+                _selectedScheduleTime = null;
+              }
             }),
             onSeatCountChanged: (value) => setState(() => _seatCount = value),
             onScheduleEnabledChanged: (enabled) {

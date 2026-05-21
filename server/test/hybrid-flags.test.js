@@ -47,6 +47,7 @@ test("worker event category flags gate request and ride-state handlers separatel
   assert.equal(isWorkerEventTypeEnabled(flags, "ride.requested"), false);
   assert.equal(isWorkerEventTypeEnabled(flags, "search.expansion_due"), false);
   assert.equal(isWorkerEventTypeEnabled(flags, "driver.availability.refreshed"), false);
+  assert.equal(isWorkerEventTypeEnabled(flags, "driver_offer.created"), false);
   assert.equal(isWorkerEventTypeEnabled(flags, "ride.accepted"), false);
   assert.equal(isWorkerEventTypeEnabled(flags, "ride.requeued"), false);
   assert.equal(isWorkerEventTypeEnabled(flags, "ride.cancelled"), false);

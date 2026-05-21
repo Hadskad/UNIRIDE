@@ -204,11 +204,7 @@ async function dispatchSearchOffers({
   updatedAt,
   lastExpandedAt = null,
   stores,
-  logger,
-  fcmService,
-  fcmTokens,
   realtimePublisher,
-  fcmConcurrency,
 }) {
   const offerDrafts = (candidates ?? []).map((candidate) =>
     buildOfferDraft({
@@ -234,49 +230,6 @@ async function dispatchSearchOffers({
 
   const insertedOffers = dispatchResult?.insertedOffers ?? [];
   const updatedSearchState = dispatchResult?.searchState ?? searchState;
-
-  if (insertedOffers.length > 0) {
-    await stores.rideNotifications.upsertMany(
-      insertedOffers.map((offer) => ({
-        rideId: offer.rideId,
-        driverId: offer.driverId,
-        lastNotifiedStep: offer.searchStep,
-        lastNotifiedAt: updatedAt,
-      }))
-    );
-  }
-
-  await mapWithConcurrency(insertedOffers, fcmConcurrency, async (offer) => {
-    const offerPayload = buildOfferCreatedPayload(offer);
-    await publishDriverOfferStrict(realtimePublisher, {
-      driverId: offer.driverId,
-      event: "offer.created",
-      payload: offerPayload,
-    });
-
-    await runBestEffortSideEffect({
-      logger,
-      event: "driver_offer_fcm_failed",
-      details: {
-        rideId: ride.id,
-        driverId: offer.driverId,
-        offerId: offer.id,
-        eventId: offerPayload.eventId,
-      },
-      fn: () =>
-        fcmService.sendRideRequestNotificationToDriver({
-          driverId: offer.driverId,
-          rideId: ride.id,
-          offerId: offer.id,
-          eventId: offerPayload.eventId,
-          pickupName: ride.pickupName,
-          destinationName: ride.destinationName,
-          createdAt: offer.createdAt,
-          logger,
-          fcmTokens,
-        }),
-    });
-  });
 
   await realtimePublisher.publishRideState({
     rideId: ride.id,

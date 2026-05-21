@@ -26,6 +26,7 @@ function outboxEventFromDb(row) {
     availableAt: row.availableAt,
     lockedAt: row.lockedAt ?? null,
     lockedBy: row.lockedBy ?? null,
+    lockToken: row.lockToken ?? null,
     lastError: row.lastError ?? null,
     createdAt: row.createdAt,
     processedAt: row.processedAt ?? null,
@@ -435,6 +436,9 @@ function createDb() {
       ON driver_offers(driverId, status, createdAt DESC);
     CREATE INDEX IF NOT EXISTS driver_offers_ride_status_created_idx
       ON driver_offers(rideId, status, createdAt DESC);
+    CREATE INDEX IF NOT EXISTS driver_offers_pending_created_idx
+      ON driver_offers(createdAt, id)
+      WHERE status = 'pending';
     CREATE UNIQUE INDEX IF NOT EXISTS driver_offers_active_unique_idx
       ON driver_offers(rideId, driverId)
       WHERE status = 'pending';
@@ -472,6 +476,7 @@ function createDb() {
       availableAt INTEGER NOT NULL,
       lockedAt INTEGER,
       lockedBy TEXT,
+      lockToken TEXT,
       lastError TEXT,
       createdAt INTEGER NOT NULL,
       processedAt INTEGER
@@ -479,6 +484,9 @@ function createDb() {
 
     CREATE INDEX IF NOT EXISTS outbox_events_status_available_created_idx
       ON outbox_events(status, availableAt, createdAt);
+    CREATE INDEX IF NOT EXISTS outbox_events_processing_locked_created_idx
+      ON outbox_events(lockedAt, createdAt)
+      WHERE status = 'processing';
     CREATE INDEX IF NOT EXISTS outbox_events_aggregate_idx
       ON outbox_events(aggregateType, aggregateId, createdAt DESC);
     CREATE UNIQUE INDEX IF NOT EXISTS outbox_events_dedupe_key_unique_idx
@@ -545,6 +553,7 @@ function createDb() {
   alterIfMissing("ALTER TABLE driver_offers ADD COLUMN passengerCount INTEGER NOT NULL DEFAULT 1;");
   alterIfMissing("ALTER TABLE driver_offers ADD COLUMN seatCapacity INTEGER NOT NULL DEFAULT 1;");
   alterIfMissing("ALTER TABLE driver_locations ADD COLUMN sampledAt INTEGER;");
+  alterIfMissing("ALTER TABLE outbox_events ADD COLUMN lockToken TEXT;");
 
   db.prepare(`
     INSERT INTO app_config (key, valueInt, updatedAt)
@@ -1036,6 +1045,19 @@ function createSqliteStores({ logger } = {}) {
     WHERE id = ?
     LIMIT 1
   `);
+  const missingDriverOfferCreatedEventCandidates = db.prepare(`
+    SELECT offers.*
+    FROM driver_offers AS offers
+    JOIN rides AS rides
+      ON rides.id = offers.rideId
+    LEFT JOIN outbox_events AS events
+      ON events.dedupeKey = 'driver_offer.created:' || offers.id
+    WHERE offers.status = 'pending'
+      AND rides.status = 'waiting'
+      AND events.id IS NULL
+    ORDER BY offers.createdAt ASC, offers.id ASC
+    LIMIT ?
+  `);
   const driverOfferPendingByRideDriver = db.prepare(`
     SELECT *
     FROM driver_offers
@@ -1167,10 +1189,11 @@ function createSqliteStores({ logger } = {}) {
       availableAt,
       lockedAt,
       lockedBy,
+      lockToken,
       lastError,
       createdAt,
       processedAt
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `);
   const outboxByDedupeKey = db.prepare(`
     SELECT *
@@ -1179,23 +1202,42 @@ function createSqliteStores({ logger } = {}) {
     ORDER BY createdAt DESC, id DESC
     LIMIT 1
   `);
-  const outboxClaimBatch = ({ workerId, now, limit }) => {
+  const outboxClaimBatch = ({ workerId, now, limit, processingLeaseMs }) => {
     const safeWorkerId = (workerId ?? "").toString().trim();
     const safeLimit = typeof limit === "number" && Number.isFinite(limit) ? Math.trunc(limit) : 0;
     if (!safeWorkerId || safeLimit <= 0) return [];
 
     const safeNow = typeof now === "number" && Number.isFinite(now) ? Math.trunc(now) : Date.now();
+    const safeProcessingLeaseMs =
+      typeof processingLeaseMs === "number" && Number.isFinite(processingLeaseMs) && processingLeaseMs > 0
+        ? Math.trunc(processingLeaseMs)
+        : 120_000;
 
     db.exec("BEGIN IMMEDIATE");
     try {
-      const candidates = outboxClaimCandidates.all(safeNow, safeLimit);
+      const staleBefore = safeNow - safeProcessingLeaseMs;
+      const staleCandidates = outboxStaleClaimCandidates.all(staleBefore, safeLimit);
       const claimed = [];
 
-      for (const candidate of candidates) {
-        const result = outboxClaimById.run(safeNow, safeWorkerId, candidate.id);
+      for (const candidate of staleCandidates) {
+        const lockToken = randomUUID();
+        const result = outboxClaimById.run(safeNow, safeWorkerId, lockToken, candidate.id, staleBefore);
         if (result.changes > 0) {
           const row = outboxById.get(candidate.id);
           if (row) claimed.push(outboxEventFromDb(row));
+        }
+      }
+
+      const remaining = safeLimit - claimed.length;
+      if (remaining > 0) {
+        const readyCandidates = outboxReadyClaimCandidates.all(safeNow, remaining);
+        for (const candidate of readyCandidates) {
+          const lockToken = randomUUID();
+          const result = outboxClaimById.run(safeNow, safeWorkerId, lockToken, candidate.id, staleBefore);
+          if (result.changes > 0) {
+            const row = outboxById.get(candidate.id);
+            if (row) claimed.push(outboxEventFromDb(row));
+          }
         }
       }
 
@@ -1234,6 +1276,7 @@ function createSqliteStores({ logger } = {}) {
         null,
         null,
         null,
+        null,
         createdAt,
         null
       );
@@ -1253,6 +1296,58 @@ function createSqliteStores({ logger } = {}) {
           eventId: existing?.id ?? null,
         };
       }
+      throw error;
+    }
+  };
+  const enqueueDriverOfferCreatedEvent = (offer, createdAt) => {
+    if (!offer?.id || !offer?.rideId || !offer?.driverId) {
+      return {
+        ok: false,
+        eventId: null,
+      };
+    }
+    return enqueueOutboxEvent({
+      aggregateType: "driver_offer",
+      aggregateId: offer.id,
+      eventType: "driver_offer.created",
+      payloadJson: {
+        rideId: offer.rideId,
+        offerId: offer.id,
+        driverId: offer.driverId,
+      },
+      dedupeKey: `driver_offer.created:${offer.id}`,
+      availableAt: createdAt,
+      createdAt,
+    });
+  };
+  const enqueueMissingDriverOfferCreatedEvents = ({ now, limit }) => {
+    const safeNow = typeof now === "number" && Number.isFinite(now) ? Math.trunc(now) : Date.now();
+    const safeLimit =
+      typeof limit === "number" && Number.isFinite(limit)
+        ? Math.min(1000, Math.max(1, Math.trunc(limit)))
+        : 500;
+
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      const candidates = missingDriverOfferCreatedEventCandidates
+        .all(safeLimit)
+        .map(driverOfferFromDb)
+        .filter(Boolean);
+      let enqueuedCount = 0;
+      for (const offer of candidates) {
+        const result = enqueueDriverOfferCreatedEvent(offer, safeNow);
+        if (result?.ok) enqueuedCount += 1;
+      }
+      db.exec("COMMIT");
+      return {
+        ok: true,
+        dueCount: candidates.length,
+        enqueuedCount,
+      };
+    } catch (error) {
+      try {
+        db.exec("ROLLBACK");
+      } catch (_) {}
       throw error;
     }
   };
@@ -1306,9 +1401,11 @@ function createSqliteStores({ logger } = {}) {
           null
         );
 
-        insertedOffers.push(
-          driverOfferFromDb(driverOfferById.get(createdId))
-        );
+        const insertedOffer = driverOfferFromDb(driverOfferById.get(createdId));
+        if (insertedOffer) {
+          enqueueDriverOfferCreatedEvent(insertedOffer, updatedAt);
+          insertedOffers.push(insertedOffer);
+        }
       }
 
       const existingState = rideSearchStateByRideId.get(rideId);
@@ -1372,13 +1469,23 @@ function createSqliteStores({ logger } = {}) {
       availableAt,
       lockedAt,
       lockedBy,
+      lockToken,
       lastError,
       createdAt,
       processedAt
     FROM outbox_events
     WHERE id = ?
   `);
-  const outboxClaimCandidates = db.prepare(`
+  const outboxStaleClaimCandidates = db.prepare(`
+    SELECT id
+    FROM outbox_events
+    WHERE status = 'processing'
+      AND lockedAt IS NOT NULL
+      AND lockedAt <= ?
+    ORDER BY lockedAt ASC, createdAt ASC
+    LIMIT ?
+  `);
+  const outboxReadyClaimCandidates = db.prepare(`
     SELECT id
     FROM outbox_events
     WHERE status IN ('pending', 'failed')
@@ -1391,19 +1498,30 @@ function createSqliteStores({ logger } = {}) {
     SET status = 'processing',
         lockedAt = ?,
         lockedBy = ?,
+        lockToken = ?,
         attemptCount = attemptCount + 1,
         lastError = NULL
     WHERE id = ?
-      AND status IN ('pending', 'failed')
+      AND (
+        status IN ('pending', 'failed')
+        OR (
+          status = 'processing'
+          AND lockedAt IS NOT NULL
+          AND lockedAt <= ?
+        )
+      )
   `);
   const outboxComplete = db.prepare(`
     UPDATE outbox_events
     SET status = 'processed',
         processedAt = ?,
         lockedAt = NULL,
-        lockedBy = NULL
+        lockedBy = NULL,
+        lockToken = NULL
     WHERE id = ?
       AND lockedBy = ?
+      AND lockToken = ?
+      AND status = 'processing'
   `);
   const outboxFail = db.prepare(`
     UPDATE outbox_events
@@ -1412,9 +1530,12 @@ function createSqliteStores({ logger } = {}) {
         lastError = ?,
         lockedAt = NULL,
         lockedBy = NULL,
+        lockToken = NULL,
         processedAt = NULL
     WHERE id = ?
       AND lockedBy = ?
+      AND lockToken = ?
+      AND status = 'processing'
   `);
   const workerRuntimeStatusByWorkerId = db.prepare(`
     SELECT *
@@ -1572,10 +1693,8 @@ function createSqliteStores({ logger } = {}) {
       const params = [studentId, ...statuses];
       while (params.length < 6) params.push("__unmatched_status__");
       const direct = ridesLatestActiveByStudent.get(...params) ?? null;
-      const passenger = activePassengerByStudent.get(studentId) ?? null;
-      if (!direct) return passenger;
-      if (!passenger) return direct;
-      return (passenger.updatedAt ?? 0) > (direct.updatedAt ?? 0) ? passenger : direct;
+      if (direct) return direct;
+      return activePassengerByStudent.get(studentId) ?? null;
     },
     async getLatestActiveRideByDriver(driverId, statuses) {
       if (!driverId || !Array.isArray(statuses) || statuses.length !== 4) return null;
@@ -2728,11 +2847,11 @@ function createSqliteStores({ logger } = {}) {
           createdAt,
         });
       },
-      async claimBatch({ workerId, now, limit }) {
-        return outboxClaimBatch({ workerId, now, limit });
+      async claimBatch({ workerId, now, limit, processingLeaseMs }) {
+        return outboxClaimBatch({ workerId, now, limit, processingLeaseMs });
       },
-      async completeEvent({ eventId, workerId, processedAt }) {
-        const result = outboxComplete.run(processedAt, eventId, workerId);
+      async completeEvent({ eventId, workerId, lockToken, processedAt }) {
+        const result = outboxComplete.run(processedAt, eventId, workerId, lockToken ?? null);
         if (result.changes < 1) {
           return {
             ok: false,
@@ -2745,8 +2864,8 @@ function createSqliteStores({ logger } = {}) {
           eventId,
         };
       },
-      async failEvent({ eventId, workerId, availableAt, lastError }) {
-        const result = outboxFail.run(availableAt, lastError ?? null, eventId, workerId);
+      async failEvent({ eventId, workerId, lockToken, availableAt, lastError }) {
+        const result = outboxFail.run(availableAt, lastError ?? null, eventId, workerId, lockToken ?? null);
         if (result.changes < 1) {
           return {
             ok: false,
@@ -2761,6 +2880,10 @@ function createSqliteStores({ logger } = {}) {
       },
     },
     driverOffers: {
+      async getById(offerId) {
+        if (!offerId) return null;
+        return driverOfferFromDb(driverOfferById.get(offerId) ?? null);
+      },
       async listByRideId(rideId) {
         if (!rideId) return [];
         return driverOffersByRideId.all(rideId).map(driverOfferFromDb).filter(Boolean);
@@ -2776,6 +2899,9 @@ function createSqliteStores({ logger } = {}) {
           .all(safeDriverId, safeLimit)
           .map(driverOfferFromDb)
           .filter(Boolean);
+      },
+      async enqueueMissingCreatedEvents({ now, limit } = {}) {
+        return enqueueMissingDriverOfferCreatedEvents({ now, limit });
       },
     },
     rideSearchState: {

@@ -13,10 +13,12 @@ class PaywallPlaceholderScreen extends StatefulWidget {
   const PaywallPlaceholderScreen({super.key});
 
   @override
-  State<PaywallPlaceholderScreen> createState() => _PaywallPlaceholderScreenState();
+  State<PaywallPlaceholderScreen> createState() =>
+      _PaywallPlaceholderScreenState();
 }
 
-class _PaywallPlaceholderScreenState extends State<PaywallPlaceholderScreen> with WidgetsBindingObserver {
+class _PaywallPlaceholderScreenState extends State<PaywallPlaceholderScreen>
+    with WidgetsBindingObserver {
   bool _busy = false;
   bool _awaitingCheckoutReturn = false;
   String? _billingEmailHint;
@@ -77,7 +79,9 @@ class _PaywallPlaceholderScreenState extends State<PaywallPlaceholderScreen> wit
                     decoration: BoxDecoration(
                       color: const Color(0xFF111318),
                       borderRadius: BorderRadius.circular(24),
-                      border: Border.all(color: Colors.white.withValues(alpha: 0.08)),
+                      border: Border.all(
+                        color: Colors.white.withValues(alpha: 0.08),
+                      ),
                       boxShadow: [
                         BoxShadow(
                           color: Colors.black.withValues(alpha: 0.28),
@@ -121,7 +125,9 @@ class _PaywallPlaceholderScreenState extends State<PaywallPlaceholderScreen> wit
                         SizedBox(
                           height: 54,
                           child: FilledButton(
-                            onPressed: _busy ? null : () => _handleSubscribe(amountNaira),
+                            onPressed: _busy
+                                ? null
+                                : () => _handleSubscribe(amountNaira),
                             style: FilledButton.styleFrom(
                               backgroundColor: Colors.white,
                               foregroundColor: Colors.black,
@@ -137,7 +143,9 @@ class _PaywallPlaceholderScreenState extends State<PaywallPlaceholderScreen> wit
                                 ? const SizedBox(
                                     width: 18,
                                     height: 18,
-                                    child: CircularProgressIndicator(strokeWidth: 2.2),
+                                    child: CircularProgressIndicator(
+                                      strokeWidth: 2.2,
+                                    ),
                                   )
                                 : const Text('Subscribe'),
                           ),
@@ -184,12 +192,16 @@ class _PaywallPlaceholderScreenState extends State<PaywallPlaceholderScreen> wit
       final status = await billing.fetchStatus();
       if (!mounted) return;
       setState(() {
-        _billingEmailHint = status.billingEmail ?? (fallbackEmail?.isEmpty ?? true ? null : fallbackEmail);
+        _billingEmailHint =
+            status.billingEmail ??
+            (fallbackEmail?.isEmpty ?? true ? null : fallbackEmail);
       });
     } catch (_) {
       if (!mounted) return;
       setState(() {
-        _billingEmailHint = fallbackEmail?.isEmpty ?? true ? null : fallbackEmail;
+        _billingEmailHint = fallbackEmail?.isEmpty ?? true
+            ? null
+            : fallbackEmail;
       });
     }
   }
@@ -205,15 +217,24 @@ class _PaywallPlaceholderScreenState extends State<PaywallPlaceholderScreen> wit
     setState(() => _busy = true);
 
     try {
-      final session = await billing.createSubscribeSession(billingEmail: billingEmail);
+      final session = await billing.createSubscribeSession(
+        billingEmail: billingEmail,
+      );
       if (!mounted) return;
 
-      final opened = await launchUrl(session.checkoutUrl, mode: LaunchMode.externalApplication);
+      final opened = await launchUrl(
+        session.checkoutUrl,
+        mode: LaunchMode.externalApplication,
+      );
       if (!mounted) return;
 
       if (!opened) {
         messenger.showSnackBar(
-          const SnackBar(content: Text('Could not open Flutterwave checkout. Please try again.')),
+          const SnackBar(
+            content: Text(
+              'Could not open Flutterwave checkout. Please try again.',
+            ),
+          ),
         );
         return;
       }
@@ -232,13 +253,13 @@ class _PaywallPlaceholderScreenState extends State<PaywallPlaceholderScreen> wit
       );
     } on BillingServiceException catch (e) {
       if (!mounted) return;
-      messenger.showSnackBar(
-        SnackBar(content: Text(e.message)),
-      );
+      messenger.showSnackBar(SnackBar(content: Text(e.message)));
     } catch (_) {
       if (!mounted) return;
       messenger.showSnackBar(
-        const SnackBar(content: Text('Could not start billing right now. Please try again.')),
+        const SnackBar(
+          content: Text('Could not start billing right now. Please try again.'),
+        ),
       );
     } finally {
       if (mounted) {
@@ -250,7 +271,7 @@ class _PaywallPlaceholderScreenState extends State<PaywallPlaceholderScreen> wit
   Future<void> _refreshEntitlementAfterCheckout() async {
     final navigator = Navigator.of(context);
     final entitlementService = context.read<RideEntitlementService>();
-    final latest = await entitlementService.refresh();
+    final latest = await entitlementService.refresh(force: true);
     if (!mounted) return;
 
     final blocked = latest?.blocked ?? entitlementService.isBlocked;
@@ -308,7 +329,10 @@ class _PaywallPlaceholderScreenState extends State<PaywallPlaceholderScreen> wit
                     onSubmitted: (_) {
                       final parsed = _validateEmail(controller.text);
                       if (parsed == null) {
-                        setDialogState(() => validationError = 'Enter a valid email address.');
+                        setDialogState(
+                          () =>
+                              validationError = 'Enter a valid email address.',
+                        );
                         return;
                       }
                       Navigator.of(dialogContext).pop(parsed);
@@ -325,7 +349,9 @@ class _PaywallPlaceholderScreenState extends State<PaywallPlaceholderScreen> wit
                   onPressed: () {
                     final parsed = _validateEmail(controller.text);
                     if (parsed == null) {
-                      setDialogState(() => validationError = 'Enter a valid email address.');
+                      setDialogState(
+                        () => validationError = 'Enter a valid email address.',
+                      );
                       return;
                     }
                     Navigator.of(dialogContext).pop(parsed);

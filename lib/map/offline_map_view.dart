@@ -7,6 +7,7 @@ import 'package:geolocator/geolocator.dart';
 import 'package:latlong2/latlong.dart';
 
 import '../models/map_location.dart';
+import '../ui/manual_retry_throttle.dart';
 import '../ui/user_facing_messages.dart';
 import 'campus_locations.dart';
 import 'map_controller.dart';
@@ -77,10 +78,14 @@ class _OfflineMapViewState extends State<OfflineMapView> {
   String? _locationError;
   late final String _locateHeroTag =
       'offlineMapLocateMe_${identityHashCode(this)}';
+  late final ManualRetryController _mapLoadRetry = ManualRetryController();
+  late final ManualRetryController _locationRetry = ManualRetryController();
 
   @override
   void initState() {
     super.initState();
+    _mapLoadRetry.addListener(_handleRetryStateChanged);
+    _locationRetry.addListener(_handleRetryStateChanged);
     _resetController();
     if (widget.enableInternalUserTracking) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -95,6 +100,7 @@ class _OfflineMapViewState extends State<OfflineMapView> {
     if (oldWidget.assetMbtilesPath != widget.assetMbtilesPath ||
         oldWidget.minZoom != widget.minZoom ||
         oldWidget.maxZoom != widget.maxZoom) {
+      _mapLoadRetry.reset();
       _resetController();
     }
     if (oldWidget.enableInternalUserTracking &&
@@ -111,16 +117,37 @@ class _OfflineMapViewState extends State<OfflineMapView> {
     }
   }
 
+  void _handleRetryStateChanged() {
+    if (mounted) setState(() {});
+  }
+
   void _resetController() {
+    _tileConfigFuture = _createTileConfigFuture();
+  }
+
+  Future<OfflineMapTileConfig> _createTileConfigFuture() {
     _controller?.dispose();
     final controller = OfflineMapController(
       assetMbtilesPath: widget.assetMbtilesPath,
     );
     _controller = controller;
-    _tileConfigFuture = controller.initTileConfig(
+    return controller.initTileConfig(
       requestedMinZoom: widget.minZoom,
       requestedMaxZoom: widget.maxZoom,
     );
+  }
+
+  Future<void> _retryTileConfig() async {
+    await _mapLoadRetry.run(() async {
+      final retryFuture = _createTileConfigFuture();
+      setState(() => _tileConfigFuture = retryFuture);
+      try {
+        await retryFuture;
+        return true;
+      } catch (_) {
+        return false;
+      }
+    });
   }
 
   @override
@@ -138,9 +165,11 @@ class _OfflineMapViewState extends State<OfflineMapView> {
             message:
                 '${UserFacingMessages.mapMissing}\n\nMissing: ${widget.assetMbtilesPath}',
             action: TextButton.icon(
-              onPressed: () => setState(_resetController),
+              onPressed: _mapLoadRetry.canRun
+                  ? () => unawaited(_retryTileConfig())
+                  : null,
               icon: const Icon(Icons.refresh),
-              label: const Text('Retry'),
+              label: Text(_mapLoadRetry.buttonLabel('Retry')),
             ),
           );
         }
@@ -310,10 +339,12 @@ class _OfflineMapViewState extends State<OfflineMapView> {
                 top: 12,
                 child: _LocationMessageBanner(
                   message: locationError,
+                  retryLabel: _locationRetry.buttonLabel('Enable'),
+                  showRetry: widget.enableInternalUserTracking,
                   onRetry: widget.enableInternalUserTracking
-                      ? () => unawaited(
-                          _initUserLocationTracking(forcePrompt: true),
-                        )
+                      ? _locationRetry.canRun
+                            ? () => unawaited(_retryUserLocationTracking())
+                            : null
                       : null,
                 ),
               ),
@@ -346,6 +377,8 @@ class _OfflineMapViewState extends State<OfflineMapView> {
     unawaited(_positionSub?.cancel());
     _positionSub = null;
     _controller?.dispose();
+    _mapLoadRetry.dispose();
+    _locationRetry.dispose();
     _mapController.dispose();
     super.dispose();
   }
@@ -390,15 +423,23 @@ class _OfflineMapViewState extends State<OfflineMapView> {
     });
   }
 
-  Future<void> _initUserLocationTracking({bool forcePrompt = false}) async {
-    final allowed = await _ensureLocationPermission(forcePrompt: forcePrompt);
-    if (!allowed) return;
-
-    await _refreshSingleFix();
-    await _startPositionStream();
+  Future<void> _retryUserLocationTracking() async {
+    await _locationRetry.run(
+      () => _initUserLocationTracking(forcePrompt: true),
+    );
   }
 
-  Future<void> _refreshSingleFix() async {
+  Future<bool> _initUserLocationTracking({bool forcePrompt = false}) async {
+    final allowed = await _ensureLocationPermission(forcePrompt: forcePrompt);
+    if (!allowed) return false;
+
+    final hasFix = await _refreshSingleFix();
+    if (!hasFix) return false;
+    await _startPositionStream();
+    return true;
+  }
+
+  Future<bool> _refreshSingleFix() async {
     try {
       final position = await Geolocator.getCurrentPosition(
         locationSettings: const LocationSettings(
@@ -406,7 +447,7 @@ class _OfflineMapViewState extends State<OfflineMapView> {
           timeLimit: Duration(seconds: 20),
         ),
       );
-      if (!mounted) return;
+      if (!mounted) return false;
       final point = LatLng(position.latitude, position.longitude);
       setState(() {
         _userPoint = point;
@@ -414,12 +455,14 @@ class _OfflineMapViewState extends State<OfflineMapView> {
         _locationError = null;
       });
       _maybeCenterOnFirstFix(point);
+      return true;
     } catch (_) {
-      if (!mounted) return;
+      if (!mounted) return false;
       setState(() {
         _locationError =
             'Could not get your location. Please enable location and try again.';
       });
+      return false;
     }
   }
 
@@ -544,9 +587,16 @@ class _OfflineMapViewState extends State<OfflineMapView> {
 }
 
 class _LocationMessageBanner extends StatelessWidget {
-  const _LocationMessageBanner({required this.message, this.onRetry});
+  const _LocationMessageBanner({
+    required this.message,
+    required this.retryLabel,
+    required this.showRetry,
+    this.onRetry,
+  });
 
   final String message;
+  final String retryLabel;
+  final bool showRetry;
   final VoidCallback? onRetry;
 
   @override
@@ -570,9 +620,9 @@ class _LocationMessageBanner extends StatelessWidget {
                 ),
               ),
             ),
-            if (onRetry != null) ...[
+            if (showRetry) ...[
               const SizedBox(width: 8),
-              TextButton(onPressed: onRetry, child: const Text('Enable')),
+              TextButton(onPressed: onRetry, child: Text(retryLabel)),
             ],
           ],
         ),

@@ -12,6 +12,7 @@ import '../services/driver_request_service.dart';
 import '../services/ride_action_service.dart';
 import '../services/ride_session_service.dart';
 import '../state/app_controller.dart';
+import '../ui/manual_retry_throttle.dart';
 import '../ui/user_facing_messages.dart';
 import '../widgets/driver_tracking_panel.dart';
 import '../widgets/state_panel.dart';
@@ -29,10 +30,13 @@ class _DriverRequestsListState extends State<DriverRequestsList> {
 
   DriverOffersRealtimeService? _offersRealtime;
   String? _acceptingRideId;
+  late final ManualRetryController _manualRefreshRetry =
+      ManualRetryController();
 
   @override
   void initState() {
     super.initState();
+    _manualRefreshRetry.addListener(_handleRetryStateChanged);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       final offersRealtime = context.read<DriverOffersRealtimeService>();
@@ -43,8 +47,13 @@ class _DriverRequestsListState extends State<DriverRequestsList> {
 
   @override
   void dispose() {
+    _manualRefreshRetry.dispose();
     _offersRealtime?.detachSheetView();
     super.dispose();
+  }
+
+  void _handleRetryStateChanged() {
+    if (mounted) setState(() {});
   }
 
   @override
@@ -70,11 +79,14 @@ class _DriverRequestsListState extends State<DriverRequestsList> {
             ),
           ),
           TextButton.icon(
-            onPressed: (offersRealtime.loading || !controller.driverAvailable)
+            onPressed:
+                (offersRealtime.loading ||
+                    !controller.driverAvailable ||
+                    !_manualRefreshRetry.canRun)
                 ? null
-                : () => unawaited(offersRealtime.refreshNow()),
+                : () => unawaited(_manualRefreshOffers(offersRealtime)),
             icon: const Icon(Icons.refresh),
-            label: const Text('Refresh'),
+            label: Text(_manualRefreshRetry.buttonLabel('Refresh')),
           ),
         ],
       ),
@@ -192,9 +204,11 @@ class _DriverRequestsListState extends State<DriverRequestsList> {
               title: 'Could not load requests',
               message: error,
               action: TextButton.icon(
-                onPressed: () => unawaited(offersRealtime.refreshNow()),
+                onPressed: _manualRefreshRetry.canRun
+                    ? () => unawaited(_manualRefreshOffers(offersRealtime))
+                    : null,
                 icon: const Icon(Icons.refresh),
-                label: const Text('Retry'),
+                label: Text(_manualRefreshRetry.buttonLabel('Retry')),
               ),
             ),
           ),
@@ -265,6 +279,15 @@ class _DriverRequestsListState extends State<DriverRequestsList> {
         ),
       ],
     );
+  }
+
+  Future<void> _manualRefreshOffers(
+    DriverOffersRealtimeService offersRealtime,
+  ) async {
+    await _manualRefreshRetry.run(() async {
+      await offersRealtime.refreshNow();
+      return offersRealtime.error == null;
+    });
   }
 
   Future<void> _acceptRide({

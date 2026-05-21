@@ -108,62 +108,64 @@ class RideRequestPanel extends StatelessWidget {
                   },
                 ),
               ],
-              const SizedBox(height: 10),
-              Row(
-                children: [
-                  Transform.scale(
-                    scale: 0.86,
-                    child: Switch(
-                      value: scheduleEnabled,
-                      onChanged: onScheduleEnabledChanged,
-                      materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                    ),
-                  ),
-                  const SizedBox(width: 4),
-                  Expanded(
-                    child: Text(
-                      'Schedule Ride',
-                      style: Theme.of(context).textTheme.titleSmall?.copyWith(
-                        color: Colors.white,
-                        fontWeight: FontWeight.w800,
+              if (!sharedRide) ...[
+                const SizedBox(height: 10),
+                Row(
+                  children: [
+                    Transform.scale(
+                      scale: 0.86,
+                      child: Switch(
+                        value: scheduleEnabled,
+                        onChanged: onScheduleEnabledChanged,
+                        materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
                       ),
                     ),
-                  ),
-                  if (scheduleEnabled)
-                    SizedBox(
-                      width: 150,
-                      child: DropdownButtonFormField<String>(
-                        initialValue: selectedScheduleTime,
-                        isExpanded: true,
-                        decoration: InputDecoration(
-                          isDense: true,
-                          contentPadding: const EdgeInsets.symmetric(
-                            horizontal: 12,
-                            vertical: 10,
-                          ),
-                          fillColor: Colors.white.withValues(alpha: 0.94),
-                          border: OutlineInputBorder(
-                            borderRadius: BorderRadius.circular(12),
-                            borderSide: BorderSide.none,
-                          ),
+                    const SizedBox(width: 4),
+                    Expanded(
+                      child: Text(
+                        'Schedule Ride',
+                        style: Theme.of(context).textTheme.titleSmall?.copyWith(
+                          color: Colors.white,
+                          fontWeight: FontWeight.w800,
                         ),
-                        hint: const Text('Time'),
-                        items: scheduleOptions
-                            .map(
-                              (value) => DropdownMenuItem<String>(
-                                value: value,
-                                child: Text(
-                                  value,
-                                  overflow: TextOverflow.ellipsis,
-                                ),
-                              ),
-                            )
-                            .toList(),
-                        onChanged: onScheduleTimeChanged,
                       ),
                     ),
-                ],
-              ),
+                    if (scheduleEnabled)
+                      SizedBox(
+                        width: 150,
+                        child: DropdownButtonFormField<String>(
+                          initialValue: selectedScheduleTime,
+                          isExpanded: true,
+                          decoration: InputDecoration(
+                            isDense: true,
+                            contentPadding: const EdgeInsets.symmetric(
+                              horizontal: 12,
+                              vertical: 10,
+                            ),
+                            fillColor: Colors.white.withValues(alpha: 0.94),
+                            border: OutlineInputBorder(
+                              borderRadius: BorderRadius.circular(12),
+                              borderSide: BorderSide.none,
+                            ),
+                          ),
+                          hint: const Text('Time'),
+                          items: scheduleOptions
+                              .map(
+                                (value) => DropdownMenuItem<String>(
+                                  value: value,
+                                  child: Text(
+                                    value,
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                ),
+                              )
+                              .toList(),
+                          onChanged: onScheduleTimeChanged,
+                        ),
+                      ),
+                  ],
+                ),
+              ],
               const SizedBox(height: 12),
               SizedBox(
                 height: 48,

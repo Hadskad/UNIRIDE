@@ -14,6 +14,7 @@ import '../models/user_profile.dart';
 import '../features/onboarding/profile_screen.dart';
 import '../features/onboarding/user_type_screen.dart';
 import '../services/ride_entitlement_service.dart';
+import '../ui/manual_retry_throttle.dart';
 import '../features/rider/rider_home.dart';
 import '../features/student/student_home.dart';
 import '../state/app_controller.dart';
@@ -72,7 +73,8 @@ class UnirideShell extends StatelessWidget {
                         controller.profile?.id != user.uid ||
                         controller.profile?.name != userDoc.name ||
                         controller.profile?.phone != userDoc.phone ||
-                        controller.profile?.plateNumber != userDoc.plateNumber) {
+                        controller.profile?.plateNumber !=
+                            userDoc.plateNumber) {
                       WidgetsBinding.instance.addPostFrameCallback((_) {
                         controller.hydrateFromRemote(
                           type: nextType,
@@ -87,7 +89,8 @@ class UnirideShell extends StatelessWidget {
                     }
 
                     WidgetsBinding.instance.addPostFrameCallback((_) {
-                      final entitlement = context.read<RideEntitlementService>();
+                      final entitlement = context
+                          .read<RideEntitlementService>();
                       if (nextType == UserType.student) {
                         unawaited(entitlement.refresh());
                       } else {
@@ -225,19 +228,33 @@ class _ClaimReadyGate extends StatefulWidget {
 
 class _ClaimReadyGateState extends State<_ClaimReadyGate> {
   late Future<void> _verification;
+  late final ManualRetryController _claimSyncRetry = ManualRetryController();
 
   @override
   void initState() {
     super.initState();
+    _claimSyncRetry.addListener(_handleRetryStateChanged);
     _verification = _verifyClaims();
+  }
+
+  @override
+  void dispose() {
+    _claimSyncRetry.dispose();
+    super.dispose();
   }
 
   @override
   void didUpdateWidget(covariant _ClaimReadyGate oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.user.uid != widget.user.uid || oldWidget.userDoc.role != widget.userDoc.role) {
+    if (oldWidget.user.uid != widget.user.uid ||
+        oldWidget.userDoc.role != widget.userDoc.role) {
+      _claimSyncRetry.reset();
       _verification = _verifyClaims();
     }
+  }
+
+  void _handleRetryStateChanged() {
+    if (mounted) setState(() {});
   }
 
   Future<void> _verifyClaims() async {
@@ -271,11 +288,13 @@ class _ClaimReadyGateState extends State<_ClaimReadyGate> {
               : 'Your account role could not be verified yet.';
           return _ClaimSyncError(
             message: message,
-            onRetry: () {
-              setState(() {
-                _verification = _verifyClaims();
-              });
-            },
+            retryLabel: _claimSyncRetry.buttonLabel(
+              'Try again',
+              runningLabel: 'Checking...',
+            ),
+            onRetry: _claimSyncRetry.canRun
+                ? () => unawaited(_retryClaimVerification())
+                : null,
             onSignOut: widget.authService.signOut,
           );
         }
@@ -283,6 +302,21 @@ class _ClaimReadyGateState extends State<_ClaimReadyGate> {
         return widget.child;
       },
     );
+  }
+
+  Future<void> _retryClaimVerification() async {
+    await _claimSyncRetry.run(() async {
+      final nextVerification = _verifyClaims();
+      setState(() {
+        _verification = nextVerification;
+      });
+      try {
+        await nextVerification;
+        return true;
+      } catch (_) {
+        return false;
+      }
+    });
   }
 }
 
@@ -298,12 +332,14 @@ class _ClaimSyncLoading extends StatelessWidget {
 class _ClaimSyncError extends StatelessWidget {
   const _ClaimSyncError({
     required this.message,
+    required this.retryLabel,
     required this.onRetry,
     required this.onSignOut,
   });
 
   final String message;
-  final VoidCallback onRetry;
+  final String retryLabel;
+  final VoidCallback? onRetry;
   final Future<void> Function() onSignOut;
 
   @override
@@ -358,10 +394,7 @@ class _ClaimSyncError extends StatelessWidget {
                         ),
                       ),
                       const SizedBox(height: 20),
-                      FilledButton(
-                        onPressed: onRetry,
-                        child: const Text('Try again'),
-                      ),
+                      FilledButton(onPressed: onRetry, child: Text(retryLabel)),
                       const SizedBox(height: 10),
                       TextButton(
                         onPressed: () => unawaited(onSignOut()),

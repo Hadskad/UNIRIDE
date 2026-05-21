@@ -7,26 +7,36 @@ import 'package:url_launcher/url_launcher.dart';
 import '../../app/uniride_theme.dart';
 import '../../services/billing_service.dart';
 import '../../services/ride_entitlement_service.dart';
+import '../../ui/manual_retry_throttle.dart';
 
 class SubscriptionManagementScreen extends StatefulWidget {
   const SubscriptionManagementScreen({super.key});
 
   @override
-  State<SubscriptionManagementScreen> createState() => _SubscriptionManagementScreenState();
+  State<SubscriptionManagementScreen> createState() =>
+      _SubscriptionManagementScreenState();
 }
 
-class _SubscriptionManagementScreenState extends State<SubscriptionManagementScreen>
+class _SubscriptionManagementScreenState
+    extends State<SubscriptionManagementScreen>
     with WidgetsBindingObserver {
   BillingStatus? _status;
   bool _loading = true;
   bool _busy = false;
   String? _error;
   bool _awaitingCheckoutReturn = false;
+  late final ManualRetryController _loadStatusRetry = ManualRetryController();
+  late final ManualRetryController _refreshStatusRetry =
+      ManualRetryController();
+  late final ManualRetryController _subscriptionRetry = ManualRetryController();
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    _loadStatusRetry.addListener(_handleRetryStateChanged);
+    _refreshStatusRetry.addListener(_handleRetryStateChanged);
+    _subscriptionRetry.addListener(_handleRetryStateChanged);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       unawaited(_loadStatus());
     });
@@ -35,7 +45,14 @@ class _SubscriptionManagementScreenState extends State<SubscriptionManagementScr
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    _loadStatusRetry.dispose();
+    _refreshStatusRetry.dispose();
+    _subscriptionRetry.dispose();
     super.dispose();
+  }
+
+  void _handleRetryStateChanged() {
+    if (mounted) setState(() {});
   }
 
   @override
@@ -74,10 +91,7 @@ class _SubscriptionManagementScreenState extends State<SubscriptionManagementScr
               ),
             ),
           ),
-          SafeArea(
-            top: false,
-            child: _buildBody(context),
-          ),
+          SafeArea(top: false, child: _buildBody(context)),
         ],
       ),
     );
@@ -97,7 +111,9 @@ class _SubscriptionManagementScreenState extends State<SubscriptionManagementScr
           child: ConstrainedBox(
             constraints: const BoxConstraints(maxWidth: 420),
             child: Card(
-              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(20),
+              ),
               child: Padding(
                 padding: const EdgeInsets.all(20),
                 child: Column(
@@ -108,12 +124,16 @@ class _SubscriptionManagementScreenState extends State<SubscriptionManagementScr
                     Text(
                       _error!,
                       textAlign: TextAlign.center,
-                      style: Theme.of(context).textTheme.bodyLarge?.copyWith(fontWeight: FontWeight.w700),
+                      style: Theme.of(context).textTheme.bodyLarge?.copyWith(
+                        fontWeight: FontWeight.w700,
+                      ),
                     ),
                     const SizedBox(height: 16),
                     FilledButton(
-                      onPressed: _busy ? null : _loadStatus,
-                      child: const Text('Retry'),
+                      onPressed: _busy || !_loadStatusRetry.canRun
+                          ? null
+                          : () => unawaited(_runLoadStatusRetry()),
+                      child: Text(_loadStatusRetry.buttonLabel('Retry')),
                     ),
                   ],
                 ),
@@ -124,7 +144,8 @@ class _SubscriptionManagementScreenState extends State<SubscriptionManagementScr
       );
     }
 
-    final status = _status ??
+    final status =
+        _status ??
         const BillingStatus(
           status: 'inactive',
           billingEmail: null,
@@ -136,6 +157,9 @@ class _SubscriptionManagementScreenState extends State<SubscriptionManagementScr
           amountNaira: 1000,
         );
 
+    final primaryLabel = _primaryActionFor(status);
+    final retrySubscription = _isRetrySubscription(status);
+
     return ListView(
       padding: const EdgeInsets.fromLTRB(16, 18, 16, 20),
       children: [
@@ -146,9 +170,18 @@ class _SubscriptionManagementScreenState extends State<SubscriptionManagementScr
         _ActionCard(
           status: status,
           busy: _busy,
-          onPrimaryPressed: _primaryActionFor(status) == null ? null : () => _runPrimaryAction(status),
-          onRefreshPressed: _busy ? null : _refreshStatus,
-          primaryLabel: _primaryActionFor(status),
+          onPrimaryPressed:
+              primaryLabel == null ||
+                  (retrySubscription && !_subscriptionRetry.canRun)
+              ? null
+              : () => _runPrimaryAction(status),
+          onRefreshPressed: _busy || !_refreshStatusRetry.canRun
+              ? null
+              : () => unawaited(_runRefreshStatusRetry()),
+          primaryLabel: retrySubscription
+              ? _subscriptionRetry.buttonLabel(primaryLabel!)
+              : primaryLabel,
+          refreshLabel: _refreshStatusRetry.buttonLabel('Refresh Status'),
           primaryTone: _primaryToneFor(status),
         ),
       ],
@@ -161,8 +194,13 @@ class _SubscriptionManagementScreenState extends State<SubscriptionManagementScr
     if (normalized == 'pending') return null;
     if (normalized == 'cancelled' && status.hasSubscriptionAccess) return null;
     if (normalized == 'past_due') return 'Retry Subscription';
-    if (normalized == 'cancelled' || normalized == 'inactive') return 'Subscribe';
+    if (normalized == 'cancelled' || normalized == 'inactive')
+      return 'Subscribe';
     return 'Subscribe';
+  }
+
+  bool _isRetrySubscription(BillingStatus status) {
+    return status.status.trim().toLowerCase() == 'past_due';
   }
 
   _PrimaryTone _primaryToneFor(BillingStatus status) {
@@ -171,7 +209,7 @@ class _SubscriptionManagementScreenState extends State<SubscriptionManagementScr
     return _PrimaryTone.primary;
   }
 
-  Future<void> _loadStatus() async {
+  Future<bool> _loadStatus() async {
     final billing = context.read<BillingService>();
     setState(() {
       _loading = true;
@@ -180,16 +218,19 @@ class _SubscriptionManagementScreenState extends State<SubscriptionManagementScr
 
     try {
       final status = await billing.fetchStatus();
-      if (!mounted) return;
+      if (!mounted) return false;
       setState(() {
         _status = status;
       });
+      return true;
     } on BillingServiceException catch (e) {
-      if (!mounted) return;
+      if (!mounted) return false;
       setState(() => _error = e.message);
+      return false;
     } catch (_) {
-      if (!mounted) return;
+      if (!mounted) return false;
       setState(() => _error = 'Could not load subscription details right now.');
+      return false;
     } finally {
       if (mounted) {
         setState(() => _loading = false);
@@ -197,15 +238,23 @@ class _SubscriptionManagementScreenState extends State<SubscriptionManagementScr
     }
   }
 
-  Future<void> _refreshStatus() async {
+  Future<void> _runLoadStatusRetry() async {
+    await _loadStatusRetry.run(_loadStatus);
+  }
+
+  Future<void> _runRefreshStatusRetry() async {
+    await _refreshStatusRetry.run(_refreshStatus);
+  }
+
+  Future<bool> _refreshStatus() async {
     final messenger = ScaffoldMessenger.of(context);
     final billing = context.read<BillingService>();
     setState(() => _busy = true);
     try {
       final status = await billing.refreshSubscription();
-      if (!mounted) return;
-      await context.read<RideEntitlementService>().refresh();
-      if (!mounted) return;
+      if (!mounted) return false;
+      await context.read<RideEntitlementService>().refresh(force: true);
+      if (!mounted) return false;
       setState(() {
         _status = status;
         _error = null;
@@ -213,14 +262,19 @@ class _SubscriptionManagementScreenState extends State<SubscriptionManagementScr
       messenger.showSnackBar(
         const SnackBar(content: Text('Subscription status refreshed.')),
       );
+      return true;
     } on BillingServiceException catch (e) {
-      if (!mounted) return;
+      if (!mounted) return false;
       messenger.showSnackBar(SnackBar(content: Text(e.message)));
+      return false;
     } catch (_) {
-      if (!mounted) return;
+      if (!mounted) return false;
       messenger.showSnackBar(
-        const SnackBar(content: Text('Could not refresh subscription right now.')),
+        const SnackBar(
+          content: Text('Could not refresh subscription right now.'),
+        ),
       );
+      return false;
     } finally {
       if (mounted) {
         setState(() => _busy = false);
@@ -234,7 +288,19 @@ class _SubscriptionManagementScreenState extends State<SubscriptionManagementScr
       await _cancelSubscription();
       return;
     }
-    await _startSubscribeFlow(status.amountNaira, initialEmail: status.billingEmail);
+    if (_isRetrySubscription(status)) {
+      await _subscriptionRetry.run(
+        () => _startSubscribeFlow(
+          status.amountNaira,
+          initialEmail: status.billingEmail,
+        ),
+      );
+      return;
+    }
+    await _startSubscribeFlow(
+      status.amountNaira,
+      initialEmail: status.billingEmail,
+    );
   }
 
   Future<void> _cancelSubscription() async {
@@ -268,7 +334,7 @@ class _SubscriptionManagementScreenState extends State<SubscriptionManagementScr
     try {
       final status = await billing.cancelSubscription();
       if (!mounted) return;
-      await context.read<RideEntitlementService>().refresh();
+      await context.read<RideEntitlementService>().refresh(force: true);
       if (!mounted) return;
       setState(() => _status = status);
       messenger.showSnackBar(
@@ -280,7 +346,9 @@ class _SubscriptionManagementScreenState extends State<SubscriptionManagementScr
     } catch (_) {
       if (!mounted) return;
       messenger.showSnackBar(
-        const SnackBar(content: Text('Could not cancel subscription right now.')),
+        const SnackBar(
+          content: Text('Could not cancel subscription right now.'),
+        ),
       );
     } finally {
       if (mounted) {
@@ -289,24 +357,38 @@ class _SubscriptionManagementScreenState extends State<SubscriptionManagementScr
     }
   }
 
-  Future<void> _startSubscribeFlow(int amountNaira, {String? initialEmail}) async {
+  Future<bool> _startSubscribeFlow(
+    int amountNaira, {
+    String? initialEmail,
+  }) async {
     final messenger = ScaffoldMessenger.of(context);
     final billing = context.read<BillingService>();
-    final billingEmail = await _promptForBillingEmail(initialValue: initialEmail);
-    if (billingEmail == null || !mounted) return;
+    final billingEmail = await _promptForBillingEmail(
+      initialValue: initialEmail,
+    );
+    if (billingEmail == null || !mounted) return true;
 
     setState(() => _busy = true);
     try {
-      final session = await billing.createSubscribeSession(billingEmail: billingEmail);
-      if (!mounted) return;
-      final opened = await launchUrl(session.checkoutUrl, mode: LaunchMode.externalApplication);
-      if (!mounted) return;
+      final session = await billing.createSubscribeSession(
+        billingEmail: billingEmail,
+      );
+      if (!mounted) return false;
+      final opened = await launchUrl(
+        session.checkoutUrl,
+        mode: LaunchMode.externalApplication,
+      );
+      if (!mounted) return false;
 
       if (!opened) {
         messenger.showSnackBar(
-          const SnackBar(content: Text('Could not open Flutterwave checkout. Please try again.')),
+          const SnackBar(
+            content: Text(
+              'Could not open Flutterwave checkout. Please try again.',
+            ),
+          ),
         );
-        return;
+        return false;
       }
 
       setState(() => _awaitingCheckoutReturn = true);
@@ -317,14 +399,19 @@ class _SubscriptionManagementScreenState extends State<SubscriptionManagementScr
           ),
         ),
       );
+      return true;
     } on BillingServiceException catch (e) {
-      if (!mounted) return;
+      if (!mounted) return false;
       messenger.showSnackBar(SnackBar(content: Text(e.message)));
+      return false;
     } catch (_) {
-      if (!mounted) return;
+      if (!mounted) return false;
       messenger.showSnackBar(
-        const SnackBar(content: Text('Could not start billing right now. Please try again.')),
+        const SnackBar(
+          content: Text('Could not start billing right now. Please try again.'),
+        ),
       );
+      return false;
     } finally {
       if (mounted) {
         setState(() => _busy = false);
@@ -339,7 +426,7 @@ class _SubscriptionManagementScreenState extends State<SubscriptionManagementScr
     try {
       final status = await billing.refreshSubscription();
       if (!mounted) return;
-      await context.read<RideEntitlementService>().refresh();
+      await context.read<RideEntitlementService>().refresh(force: true);
       if (!mounted) return;
       setState(() => _status = status);
       if (status.hasSubscriptionAccess) {
@@ -350,7 +437,9 @@ class _SubscriptionManagementScreenState extends State<SubscriptionManagementScr
     } catch (_) {}
   }
 
-  Future<String?> _promptForBillingEmail({required String? initialValue}) async {
+  Future<String?> _promptForBillingEmail({
+    required String? initialValue,
+  }) async {
     final controller = TextEditingController(text: initialValue ?? '');
     String? validationError;
 
@@ -364,7 +453,9 @@ class _SubscriptionManagementScreenState extends State<SubscriptionManagementScr
               content: Column(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  const Text('Enter the email you want to use for your Flutterwave subscription.'),
+                  const Text(
+                    'Enter the email you want to use for your Flutterwave subscription.',
+                  ),
                   const SizedBox(height: 12),
                   TextField(
                     controller: controller,
@@ -377,7 +468,10 @@ class _SubscriptionManagementScreenState extends State<SubscriptionManagementScr
                     onSubmitted: (_) {
                       final next = _validateEmail(controller.text);
                       if (next == null) {
-                        setDialogState(() => validationError = 'Enter a valid email address.');
+                        setDialogState(
+                          () =>
+                              validationError = 'Enter a valid email address.',
+                        );
                         return;
                       }
                       Navigator.of(dialogContext).pop(next);
@@ -394,7 +488,9 @@ class _SubscriptionManagementScreenState extends State<SubscriptionManagementScr
                   onPressed: () {
                     final next = _validateEmail(controller.text);
                     if (next == null) {
-                      setDialogState(() => validationError = 'Enter a valid email address.');
+                      setDialogState(
+                        () => validationError = 'Enter a valid email address.',
+                      );
                       return;
                     }
                     Navigator.of(dialogContext).pop(next);
@@ -466,11 +562,16 @@ class _PlanCard extends StatelessWidget {
                 Expanded(
                   child: Text(
                     'Uniride Pro',
-                    style: theme.textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w900),
+                    style: theme.textTheme.titleLarge?.copyWith(
+                      fontWeight: FontWeight.w900,
+                    ),
                   ),
                 ),
                 Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: 8,
+                  ),
                   decoration: BoxDecoration(
                     color: badge.background,
                     borderRadius: BorderRadius.circular(999),
@@ -488,7 +589,9 @@ class _PlanCard extends StatelessWidget {
             const SizedBox(height: 10),
             Text(
               'NGN ${_SubscriptionManagementScreenState._formatPlainAmount(status.amountNaira)} / month',
-              style: theme.textTheme.headlineSmall?.copyWith(fontWeight: FontWeight.w900),
+              style: theme.textTheme.headlineSmall?.copyWith(
+                fontWeight: FontWeight.w900,
+              ),
             ),
             const SizedBox(height: 8),
             Text(
@@ -512,7 +615,9 @@ class _DetailsCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final renewsLabel = status.status.trim().toLowerCase() == 'cancelled' ? 'Access until' : 'Renews on';
+    final renewsLabel = status.status.trim().toLowerCase() == 'cancelled'
+        ? 'Access until'
+        : 'Renews on';
 
     return Card(
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(22)),
@@ -523,25 +628,41 @@ class _DetailsCard extends StatelessWidget {
           children: [
             Text(
               'Details',
-              style: Theme.of(context).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w900),
+              style: Theme.of(
+                context,
+              ).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w900),
             ),
             const SizedBox(height: 14),
-            _DetailRow(label: 'Billing email', value: status.billingEmail?.trim().isNotEmpty == true ? status.billingEmail! : '—'),
+            _DetailRow(
+              label: 'Billing email',
+              value: status.billingEmail?.trim().isNotEmpty == true
+                  ? status.billingEmail!
+                  : '—',
+            ),
             const SizedBox(height: 10),
             _DetailRow(
               label: 'Started on',
-              value: _SubscriptionManagementScreenState._formatEpochMs(context, status.startedAt),
+              value: _SubscriptionManagementScreenState._formatEpochMs(
+                context,
+                status.startedAt,
+              ),
             ),
             const SizedBox(height: 10),
             _DetailRow(
               label: renewsLabel,
-              value: _SubscriptionManagementScreenState._formatEpochMs(context, status.currentPeriodEnd),
+              value: _SubscriptionManagementScreenState._formatEpochMs(
+                context,
+                status.currentPeriodEnd,
+              ),
             ),
             if (status.cancelledAt != null) ...[
               const SizedBox(height: 10),
               _DetailRow(
                 label: 'Cancelled on',
-                value: _SubscriptionManagementScreenState._formatEpochMs(context, status.cancelledAt),
+                value: _SubscriptionManagementScreenState._formatEpochMs(
+                  context,
+                  status.cancelledAt,
+                ),
               ),
             ],
           ],
@@ -558,6 +679,7 @@ class _ActionCard extends StatelessWidget {
     required this.onPrimaryPressed,
     required this.onRefreshPressed,
     required this.primaryLabel,
+    required this.refreshLabel,
     required this.primaryTone,
   });
 
@@ -566,6 +688,7 @@ class _ActionCard extends StatelessWidget {
   final VoidCallback? onPrimaryPressed;
   final VoidCallback? onRefreshPressed;
   final String? primaryLabel;
+  final String refreshLabel;
   final _PrimaryTone primaryTone;
 
   @override
@@ -581,15 +704,17 @@ class _ActionCard extends StatelessWidget {
           children: [
             Text(
               'Actions',
-              style: Theme.of(context).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w900),
+              style: Theme.of(
+                context,
+              ).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w900),
             ),
             const SizedBox(height: 10),
             Text(
               message,
               style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                    fontWeight: FontWeight.w700,
-                    color: Colors.black.withValues(alpha: 0.72),
-                  ),
+                fontWeight: FontWeight.w700,
+                color: Colors.black.withValues(alpha: 0.72),
+              ),
             ),
             const SizedBox(height: 16),
             if (primaryLabel != null)
@@ -598,17 +723,23 @@ class _ActionCard extends StatelessWidget {
                 child: FilledButton(
                   onPressed: busy ? null : onPrimaryPressed,
                   style: FilledButton.styleFrom(
-                    backgroundColor:
-                        primaryTone == _PrimaryTone.destructive ? const Color(0xFFD32F2F) : UnirideTheme.splashBlueTop,
+                    backgroundColor: primaryTone == _PrimaryTone.destructive
+                        ? const Color(0xFFD32F2F)
+                        : UnirideTheme.splashBlueTop,
                     foregroundColor: Colors.white,
-                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(16),
+                    ),
                     textStyle: const TextStyle(fontWeight: FontWeight.w900),
                   ),
                   child: busy
                       ? const SizedBox(
                           width: 18,
                           height: 18,
-                          child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                          child: CircularProgressIndicator(
+                            strokeWidth: 2,
+                            color: Colors.white,
+                          ),
                         )
                       : Text(primaryLabel!),
                 ),
@@ -621,10 +752,12 @@ class _ActionCard extends StatelessWidget {
                 style: OutlinedButton.styleFrom(
                   foregroundColor: UnirideTheme.splashBlueTop,
                   side: const BorderSide(color: UnirideTheme.splashBlueTop),
-                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(16),
+                  ),
                   textStyle: const TextStyle(fontWeight: FontWeight.w900),
                 ),
-                child: const Text('Refresh Status'),
+                child: Text(refreshLabel),
               ),
             ),
           ],
@@ -635,10 +768,7 @@ class _ActionCard extends StatelessWidget {
 }
 
 class _DetailRow extends StatelessWidget {
-  const _DetailRow({
-    required this.label,
-    required this.value,
-  });
+  const _DetailRow({required this.label, required this.value});
 
   final String label;
   final String value;
@@ -653,16 +783,18 @@ class _DetailRow extends StatelessWidget {
           child: Text(
             label,
             style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                  color: Colors.black.withValues(alpha: 0.65),
-                  fontWeight: FontWeight.w800,
-                ),
+              color: Colors.black.withValues(alpha: 0.65),
+              fontWeight: FontWeight.w800,
+            ),
           ),
         ),
         const SizedBox(width: 10),
         Expanded(
           child: Text(
             value,
-            style: Theme.of(context).textTheme.bodyMedium?.copyWith(fontWeight: FontWeight.w800),
+            style: Theme.of(
+              context,
+            ).textTheme.bodyMedium?.copyWith(fontWeight: FontWeight.w800),
           ),
         ),
       ],
@@ -670,10 +802,7 @@ class _DetailRow extends StatelessWidget {
   }
 }
 
-enum _PrimaryTone {
-  primary,
-  destructive,
-}
+enum _PrimaryTone { primary, destructive }
 
 class _StatusPresentation {
   const _StatusPresentation({
@@ -697,7 +826,8 @@ _StatusPresentation _statusPresentation(BillingStatus status) {
     return const _StatusPresentation(
       label: 'Active',
       description: 'Your subscription is active and recurring monthly.',
-      actionMessage: 'You can cancel renewal at any time. Your current paid access remains available until the end of the period.',
+      actionMessage:
+          'You can cancel renewal at any time. Your current paid access remains available until the end of the period.',
       background: Color(0xFFE8F5E9),
       foreground: Color(0xFF1B5E20),
     );
@@ -715,7 +845,8 @@ _StatusPresentation _statusPresentation(BillingStatus status) {
     return const _StatusPresentation(
       label: 'Past Due',
       description: 'Your latest renewal payment did not succeed.',
-      actionMessage: 'Retry the subscription payment to restore recurring access.',
+      actionMessage:
+          'Retry the subscription payment to restore recurring access.',
       background: Color(0xFFFFF3E0),
       foreground: Color(0xFFB26A00),
     );
@@ -723,8 +854,10 @@ _StatusPresentation _statusPresentation(BillingStatus status) {
   if (normalized == 'cancelled' && status.hasSubscriptionAccess) {
     return const _StatusPresentation(
       label: 'Cancelled',
-      description: 'Renewal is cancelled, but your current access remains active until the paid period ends.',
-      actionMessage: 'No further charges will occur unless you subscribe again after access ends.',
+      description:
+          'Renewal is cancelled, but your current access remains active until the paid period ends.',
+      actionMessage:
+          'No further charges will occur unless you subscribe again after access ends.',
       background: Color(0xFFE3F2FD),
       foreground: Color(0xFF0D47A1),
     );
@@ -741,7 +874,8 @@ _StatusPresentation _statusPresentation(BillingStatus status) {
   return const _StatusPresentation(
     label: 'Inactive',
     description: 'You do not have an active subscription.',
-    actionMessage: 'Subscribe to restore unlimited access once your free rides are exhausted.',
+    actionMessage:
+        'Subscribe to restore unlimited access once your free rides are exhausted.',
     background: Color(0xFFECEFF1),
     foreground: Color(0xFF37474F),
   );

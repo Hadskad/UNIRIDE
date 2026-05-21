@@ -8,7 +8,14 @@
     "start": "node server.js",
     "worker": "node worker.js",
     "test": "node --test",
-    "test:supabase-concurrency": "node scripts/supabase-shared-route-concurrency.js"
+    "test:supabase-concurrency": "node scripts/supabase-shared-route-concurrency.js",
+    "test:shared-pool-race": "node scripts/create-shared-pool-race-test1.js",
+    "test:shared-pool-race:api": "node scripts/create-shared-pool-race-api.js",
+    "test:shared-pool-mixed-seats:api": "node scripts/create-shared-pool-mixed-seats-api.js",
+    "test:shared-route-busy-pressure:api": "node scripts/shared-route-busy-pressure-api.js",
+    "test:shared-not-full-one-seat:api": "node scripts/shared-not-full-one-seat-api.js",
+    "test:shared-fill-existing-one-seat-pool:api": "node scripts/shared-fill-existing-one-seat-pool-api.js",
+    "soak:ride-lifecycle": "node scripts/ride-lifecycle-soak.js"
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.99.0",

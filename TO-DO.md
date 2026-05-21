@@ -6,7 +6,7 @@ flutter run --release --dart-define=UNIRIDE_API_BASE_URL=https://uniride-backend
 flutter build appbundle --release --dart-define=UNIRIDE_API_BASE_URL=https://uniride-backend-uoad.onrender.com
 
 
-
+set SHARED_RIDE_SEAT_CAPACITY
 
 Upadating or adding price fare:
 
@@ -68,6 +68,13 @@ where id = 'park';
 
 
 
+CURRENTLY: 
+WORKER_BATCH_SIZE=10
+WORKER_MAX_EVENT_CONCURRENCY=2
+OUTBOX_PROCESSING_LEASE_MS=300000 i.e 5 min
+
+INCREASE VAULUES AS LOAD GROWS
+
 
 
 .\node_modules\.bin\supabase.cmd start
@@ -89,55 +96,15 @@ flutter run --flavor staging --dart-define=APP_ENV=staging --dart-define=UNIRIDE
 FOR RLS, DO NOT STORE SUBSCRIPTION STATUS AND RATE LIMIT(IF ANY) ON THE SAME TABLE WHERE USERS CAN READ AND WRITE THEIR OWN DATA
 ADD RATE LIMIT TO BACKEND
 
----------------------------------------------------------------
-                       IMPLEMENTED
+WHEN SHARED_ROUTE_BUSY THROWS EXCESSIVELY
 
+Instead of doing full matching inside the student’s HTTP request:
 
-1. ride.accepted should not wait for fare finalization
-I agree. Better production flow:
-
-Accept ride.
-Immediately broadcast ride.accepted with fareNaira: null, fareCalculatedAt: null, maybe fareStatus: "pending".
-Student/driver UI transitions immediately.
-Fare finalization updates ride, increments ride_state_version, then broadcasts ride.status_changed or ride.fare_finalized.
-UI replaces loading indicator with final fare when the next snapshot arrives.
-This is better than making ride.accepted retry until fare exists, because acceptance is the critical UX transition. Fare is important, but secondary.
-
-2. Driver offer realtime and FCM should run in parallel
-Yes. Current order is suboptimal:
-FCM -> realtime
-
-Better:
-
-Persist offer first.
-Broadcast realtime offer and send FCM in parallel.
-Treat FCM as best-effort.
-Ideally do not let FCM failure delay or fail realtime offer delivery.
-So the driver app can update from realtime immediately, while FCM remains a backup/notification path.
-
------
-
-Offer withdrawals and ride-state broadcast can be parallelized
-Yes, but with one rule: critical ride-state broadcast must still control outbox retry.
-For ride.accepted, the student’s accepted state should not wait behind sibling driver offer withdrawals.
-
-Better pattern:
-
-Start offer-withdrawal broadcasts as best-effort side effects.
-Broadcast critical ride state immediately.
-Await/log best-effort side effects without letting them block or fail the critical event.
-FCM remains best-effort after state broadcast.
-For ride.cancelled, same idea: student cancellation state should not wait behind driver offer withdrawal messages.
-
-Recommended adjustment order
-
-Make ride.accepted broadcast immediately, fare pending.
-Add client loading state for pending fare.
-Broadcast driver offers in parallel with FCM.
-Move critical ride-state broadcast before offer withdrawal side effects.
-Later, move driver offers and ride.search_progress to DB-side Broadcast too.
-
-
+Student request is saved immediately as a shared intent.
+API returns success quickly.
+A backend worker groups intents per route using the advisory lock.
+Realtime/polling updates the student once assigned to a group.
+That is the most scalable version because students do not sit inside the hot route lock. The lock still exists, but only workers use it in controlled batches.
 
 -----------------------------------------------------------------.
 
@@ -187,49 +154,75 @@ The key rule: keep the existing outbox, search state, offer dedupe, realtime, FC
 
 
 ---------------------------------------------------------------.
-               SHARED RIDE FEATURE LOOPHOLES
-              DONE
-Blocker: shared passengers remain active forever after dispatched rides finish.
 
-ride_passengers_active_student_unique_idx only keys on passenger status, not ride status: migration (line 36), SQLite (line 283). Shared passengers are inserted as active, but completion/cancellation paths only update rides, not ride_passengers: sqliteStores.js (line 2588). Result: after completing one shared ride, that student can be blocked from creating any future shared ride by the unique active passenger index.
 
-High: shared ride push notifications still target a single ride.studentId, which is null for shared groups.
+Great. Now, without making any edits, very strictly audit the implementation against the final desired outcome. Audit it for end-to-end functionality, best practice compliance, and production readiness for thousands of concurrent users.
 
-The shared group row intentionally stores student_id as null, while passengers live in ride_passengers: migration (line 287). But accepted/completed notification handlers still notify only ride.studentId: rideAccepted.js (line 59), rideCompleted.js (line 29), and legacy controller paths do the same: rideController.js (line 856). Online realtime users may transition, but background/offline shared passengers will miss accepted/completed/cancelled pushes.
 
-High: shared completed rides do not count toward student entitlement/paywall limits.
+--------------------------------------------------------------.
 
-Completed ride counting only checks rides.studentId: sqliteStores.js (line 783), supabaseStores.js (line 499). Shared groups have no studentId, so shared trips likely do not count for any passenger.
 
-Medium: Supabase route matching can fragment pools under concurrency.
+Fix production flags first; this is the biggest functional risk.
 
-The RPC selects the oldest compatible group with FOR UPDATE SKIP LOCKED: migration (line 259). Under load, if the oldest matching group is locked, another request can skip it and create a new group instead of waiting/retrying. This prevents overfill, but violates the “oldest open shared group” behavior and can leave multiple partially filled groups for the same route.
 
-Medium: mobile seat capacity is hardcoded to 5 while backend capacity is configurable.
-
-The UI generates exactly 5 seat options: ride_request_panel.dart (line 95), and local sync assumes shared capacity 5: sync_service.dart (line 230). If SHARED_RIDE_SEAT_CAPACITY changes, the app can display invalid options or wrong progress.
+1. Replace in-memory rate limiting with Redis/KV-backed limits.
+2. Harden admin auth with Firebase/admin claims or signed server sessions, then restrict CORS.
+3. Run Supabase DB tests plus a load test for request creation, driver heartbeat, offer dispatch, accept race, and status polling at target concurrency.
 
 
 
-What Is Solid
-
-Private ride behavior is largely preserved. Shared request creation, exact pickup/destination matching, cancel, switch-to-private, driver offer metadata, driver accept passenger list, realtime snapshot fields, and polling recovery are all present.
-
-Verification is good:
+2. Increase the DB lock_timeout carefully.
+5s may be too short for a very hot route. Consider 10s or 15s, but only if API/client timeouts can tolerate it.
 
 
-Backend tests pass.
+4. Add metrics/logging.
+Track:
 
-Flutter analyzer passes.
+shared_route_busy count
+route lock wait time
+create shared ride latency
+route pickupId/destinationId
+retry count before success
+This tells us whether popular routes are actually becoming hot keys.
 
-Flutter tests pass.
+5. Add a same-route load test.
+Simulate:
 
-Supabase DB tests pass.
+100 concurrent shared requests
+500 concurrent shared requests
+1000 concurrent shared requests
+For mixed seat counts too. Success criteria:
+
+0 overfill
+0 pool fragmentation
+very low final 503 rate
+reasonable p95/p99 latency
 
 
-Production Readiness Verdict
 
-Not production-ready yet. The main missing piece is lifecycle ownership for ride_passengers: terminal ride states, notification fanout, entitlement counting, and future ride eligibility all need to treat shared passengers as first-class ride participants, not just matching-time rows.
------------------------------------------------------------------.
 
-Great. Now, without making any edits, very strictly audit the end-to-end implementation against the final desired outcome. Audit it for end-to-end functionality, best practice compliance, and production readiness for thousands of concurrent users.
+
+
+
+
+
+
+
+
+
+
+                FUTURE OPTIMIZATIONS WHEN NECESSARY
+
+Stop initial driver fallback snapshot when realtime is healthy. DriverOffersRealtimeService can call an initial fallback snapshot even with healthy realtime. Keep it for cold start before subscription health is known, but skip when subscribed and a recent realtime delivery exists.
+
+
+
+Add TTL/versioning for managed locations and ride config. Managed locations sync on init and every reconnect with no age check; ride config refreshes on init/reconnect. Use local updatedAt plus a TTL, and ideally backend ETag/version. Suggested TTLs: config 15-60 minutes, managed locations 6-24 hours.
+
+
+
+Persist entitlement cache per user. Entitlement has only a 30s in-memory freshness window: ride_entitlement_service.dart (line 8). Persist it with expiresAt, use stale-while-revalidate on the request screen, and invalidate after ride completion or subscription changes. Server validation on create remains authoritative.
+
+
+
+Return updated ride snapshots from mutation endpoints. /ride-status-update currently returns { ok: true } for many paths. Returning the updated snapshot lets the client update local cache immediately and avoid a follow-up recovery/status GET after complete, cancel, or requeue.

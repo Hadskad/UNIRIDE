@@ -10,6 +10,7 @@ import '../features/paywall/paywall_placeholder_screen.dart';
 import '../map/offline_map_view.dart';
 import '../models/map_location.dart';
 import '../models/realtime/recovery_reason.dart';
+import '../models/realtime/realtime_health_state.dart';
 import '../models/ride_request.dart';
 import '../models/ride_session.dart';
 import '../services/pickup_service.dart';
@@ -18,6 +19,7 @@ import '../services/ride_realtime_service.dart';
 import '../services/ride_session_service.dart';
 import '../services/sync_service.dart';
 import '../ui/formatters.dart';
+import '../ui/manual_retry_throttle.dart';
 import '../widgets/ride_realtime_diagnostics_banner.dart';
 import 'waiting_for_driver_screen.dart';
 
@@ -41,10 +43,13 @@ class _RideMatchedScreenState extends State<RideMatchedScreen> {
   bool _handledCompletion = false;
   bool _clearedCancelledSession = false;
   bool _refreshInFlight = false;
+  late final ManualRetryController _manualRefreshRetry =
+      ManualRetryController();
 
   @override
   void initState() {
     super.initState();
+    _manualRefreshRetry.addListener(_handleRetryStateChanged);
     final sync = context.read<SyncService>();
     unawaited(sync.load(widget.requestId));
     unawaited(sync.syncPending());
@@ -53,6 +58,16 @@ class _RideMatchedScreenState extends State<RideMatchedScreen> {
       if (!mounted) return;
       unawaited(_ensureMatchedSessionAndRecover());
     });
+  }
+
+  @override
+  void dispose() {
+    _manualRefreshRetry.dispose();
+    super.dispose();
+  }
+
+  void _handleRetryStateChanged() {
+    if (mounted) setState(() {});
   }
 
   @override
@@ -99,7 +114,7 @@ class _RideMatchedScreenState extends State<RideMatchedScreen> {
         final entitlement = context.read<RideEntitlementService>();
         await sessions.clear();
         if (!mounted) return;
-        final latest = await entitlement.refresh();
+        final latest = await entitlement.refresh(force: true);
         if (!mounted) return;
         if (latest?.blocked ?? entitlement.isBlocked) {
           await navigator.pushReplacement(
@@ -159,7 +174,10 @@ class _RideMatchedScreenState extends State<RideMatchedScreen> {
       onCancelRide: canCancel
           ? () => _confirmCancelRide(sync, request.id)
           : null,
-      onRefreshLatest: _refreshInFlight ? null : () => unawaited(_refreshNow()),
+      refreshLabel: _manualRefreshRetry.buttonLabel('Refresh latest state'),
+      onRefreshLatest: _refreshInFlight || !_manualRefreshRetry.canRun
+          ? null
+          : () => unawaited(_manualRefreshNow()),
     );
   }
 
@@ -180,18 +198,25 @@ class _RideMatchedScreenState extends State<RideMatchedScreen> {
     }
   }
 
-  Future<void> _refreshNow({
+  Future<void> _manualRefreshNow() async {
+    await _manualRefreshRetry.run(_refreshNow);
+  }
+
+  Future<bool> _refreshNow({
     RecoveryReason reason = RecoveryReason.manualRefresh,
   }) async {
-    if (_refreshInFlight) return;
+    if (_refreshInFlight) return false;
     setState(() => _refreshInFlight = true);
     try {
       await _ensureMatchedSession();
-      if (!mounted) return;
+      if (!mounted) return false;
       await context.read<RideRealtimeService>().recoverNow(
         reason: reason,
         rideIdOverride: widget.requestId,
       );
+      if (!mounted) return false;
+      final health = context.read<RideRealtimeService>().health;
+      return health != RealtimeHealthState.degraded;
     } finally {
       if (mounted) {
         setState(() => _refreshInFlight = false);
@@ -325,6 +350,7 @@ class _RideMatchedView extends StatelessWidget {
     required this.calling,
     required this.canCancel,
     required this.refreshing,
+    required this.refreshLabel,
     required this.fareNaira,
     required this.driverToPickupMeters,
     required this.routeBaseFareNaira,
@@ -347,6 +373,7 @@ class _RideMatchedView extends StatelessWidget {
   final bool calling;
   final bool canCancel;
   final bool refreshing;
+  final String refreshLabel;
   final int? fareNaira;
   final double? driverToPickupMeters;
   final int? routeBaseFareNaira;
@@ -444,7 +471,7 @@ class _RideMatchedView extends StatelessWidget {
                           label: Text(
                             refreshing
                                 ? 'Refreshing latest state'
-                                : 'Refresh latest state',
+                                : refreshLabel,
                           ),
                           style: TextButton.styleFrom(
                             foregroundColor: Colors.white,

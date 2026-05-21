@@ -7,12 +7,14 @@ import '../app/uniride_theme.dart';
 import '../features/paywall/paywall_placeholder_screen.dart';
 import '../models/ride_request.dart';
 import '../models/realtime/recovery_reason.dart';
+import '../models/realtime/realtime_health_state.dart';
 import '../services/ride_entitlement_service.dart';
 import '../services/ride_service.dart';
 import '../services/ride_session_service.dart';
 import '../services/ride_realtime_service.dart';
 import '../services/sync_service.dart';
 import '../state/app_controller.dart';
+import '../ui/manual_retry_throttle.dart';
 import '../ui/user_facing_messages.dart';
 import '../widgets/ride_realtime_diagnostics_banner.dart';
 import 'ride_matched_screen.dart';
@@ -35,10 +37,13 @@ class _WaitingForDriverScreenState extends State<WaitingForDriverScreen> {
   bool _refreshInFlight = false;
   DateTime? _lastCheckedAt;
   DateTime? _lastMissingResolveAt;
+  late final ManualRetryController _manualRefreshRetry =
+      ManualRetryController();
 
   @override
   void initState() {
     super.initState();
+    _manualRefreshRetry.addListener(_handleRetryStateChanged);
     final sync = context.read<SyncService>();
     unawaited(sync.load(widget.requestId));
     unawaited(sync.syncPending());
@@ -47,6 +52,16 @@ class _WaitingForDriverScreenState extends State<WaitingForDriverScreen> {
       if (!mounted) return;
       unawaited(_ensureWaitingSessionAndRecover());
     });
+  }
+
+  @override
+  void dispose() {
+    _manualRefreshRetry.dispose();
+    super.dispose();
+  }
+
+  void _handleRetryStateChanged() {
+    if (mounted) setState(() {});
   }
 
   @override
@@ -94,7 +109,7 @@ class _WaitingForDriverScreenState extends State<WaitingForDriverScreen> {
         final entitlement = context.read<RideEntitlementService>();
         await sessions.clear();
         if (!mounted) return;
-        final latest = await entitlement.refresh();
+        final latest = await entitlement.refresh(force: true);
         if (!mounted) return;
         if (latest?.blocked ?? entitlement.isBlocked) {
           await navigator.pushReplacement(
@@ -197,9 +212,9 @@ class _WaitingForDriverScreenState extends State<WaitingForDriverScreen> {
                   Align(
                     alignment: Alignment.centerLeft,
                     child: TextButton.icon(
-                      onPressed: _refreshInFlight
+                      onPressed: _refreshInFlight || !_manualRefreshRetry.canRun
                           ? null
-                          : () => unawaited(_refreshNow()),
+                          : () => unawaited(_manualRefreshNow()),
                       icon: _refreshInFlight
                           ? const SizedBox(
                               width: 16,
@@ -213,7 +228,9 @@ class _WaitingForDriverScreenState extends State<WaitingForDriverScreen> {
                       label: Text(
                         _refreshInFlight
                             ? 'Refreshing latest state'
-                            : 'Refresh latest state',
+                            : _manualRefreshRetry.buttonLabel(
+                                'Refresh latest state',
+                              ),
                       ),
                     ),
                   ),
@@ -297,20 +314,26 @@ class _WaitingForDriverScreenState extends State<WaitingForDriverScreen> {
     }
   }
 
-  Future<void> _refreshNow({
+  Future<void> _manualRefreshNow() async {
+    await _manualRefreshRetry.run(_refreshNow);
+  }
+
+  Future<bool> _refreshNow({
     RecoveryReason reason = RecoveryReason.manualRefresh,
   }) async {
-    if (_refreshInFlight) return;
+    if (_refreshInFlight) return false;
     _refreshInFlight = true;
     try {
       await _ensureWaitingSession();
-      if (!mounted) return;
+      if (!mounted) return false;
       await context.read<RideRealtimeService>().recoverNow(
         reason: reason,
         rideIdOverride: widget.requestId,
       );
-      if (!mounted) return;
+      if (!mounted) return false;
       setState(() => _lastCheckedAt = DateTime.now());
+      final health = context.read<RideRealtimeService>().health;
+      return health != RealtimeHealthState.degraded;
     } finally {
       _refreshInFlight = false;
       if (mounted) setState(() {});
@@ -383,7 +406,7 @@ class _WaitingForDriverScreenState extends State<WaitingForDriverScreen> {
       }
 
       final entitlement = context.read<RideEntitlementService>();
-      final latest = await entitlement.refresh();
+      final latest = await entitlement.refresh(force: true);
       if (!mounted) return;
       if (latest?.blocked ?? entitlement.isBlocked) {
         await context.read<RideSessionService>().clear();

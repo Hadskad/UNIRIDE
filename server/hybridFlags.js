@@ -67,7 +67,8 @@ function isWorkerEventTypeEnabled(flags, eventType) {
   if (
     normalized === "ride.requested" ||
     normalized === "search.expansion_due" ||
-    normalized === "driver.availability.refreshed"
+    normalized === "driver.availability.refreshed" ||
+    normalized === "driver_offer.created"
   ) {
     return flags?.workerRideRequestsEnabled === true;
   }

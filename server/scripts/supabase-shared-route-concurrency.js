@@ -148,6 +148,132 @@ async function assertPromiseStillPending(promise, message) {
   assert.equal(result, marker, message);
 }
 
+async function assertPromiseSettlesWithin(promise, ms, message) {
+  const marker = Symbol("timeout");
+  const result = await Promise.race([
+    promise.then(
+      (value) => ({ settled: true, value }),
+      (error) => ({ settled: true, error })
+    ),
+    sleep(ms).then(() => marker),
+  ]);
+  assert.notEqual(result, marker, message);
+  if (result.error) {
+    throw result.error;
+  }
+  return result.value;
+}
+
+async function testActiveRideRejectsBeforeRouteLock() {
+  const main = await client();
+  const locker = await client();
+  const contender = await client();
+  const activePickupId = "prelock_active_gate_5";
+  const activeDestinationId = "prelock_active_complex";
+  const lockedPickupId = "prelock_locked_gate_5";
+  const lockedDestinationId = "prelock_locked_complex";
+
+  try {
+    await cleanupRoute(main, activePickupId, activeDestinationId);
+    await cleanupRoute(main, lockedPickupId, lockedDestinationId);
+    await createSharedRide(main, {
+      rideId: "prelock_active_group",
+      pickupId: activePickupId,
+      destinationId: activeDestinationId,
+      studentId: "prelock_active_student",
+      seatCount: 1,
+      createdAt: 500,
+    });
+
+    await locker.query("begin");
+    await locker.query(
+      "select pg_advisory_xact_lock(internal.shared_route_lock_key($1, $2))",
+      [lockedPickupId, lockedDestinationId]
+    );
+
+    const rejectedCreate = createSharedRide(contender, {
+      rideId: "prelock_active_rejected",
+      pickupId: lockedPickupId,
+      destinationId: lockedDestinationId,
+      studentId: "prelock_active_student",
+      seatCount: 1,
+      createdAt: 600,
+    });
+
+    const response = await assertPromiseSettlesWithin(
+      rejectedCreate,
+      1000,
+      "active ride conflicts must be rejected before waiting on the route advisory lock"
+    );
+    assert.equal(response.ok, false);
+    assert.equal(response.reason, "active_ride_exists");
+    assert.equal(response.rideId, "prelock_active_group");
+    assert.equal(await routeRideCount(main, lockedPickupId, lockedDestinationId), 0);
+  } finally {
+    try {
+      await locker.query("rollback");
+    } catch (_) {}
+    await cleanupRoute(main, activePickupId, activeDestinationId);
+    await cleanupRoute(main, lockedPickupId, lockedDestinationId);
+    await Promise.all([main.end(), locker.end(), contender.end()]);
+  }
+}
+
+async function testDuplicateRideIdRejectsBeforeRouteLock() {
+  const main = await client();
+  const locker = await client();
+  const contender = await client();
+  const existingPickupId = "prelock_duplicate_existing_gate_5";
+  const existingDestinationId = "prelock_duplicate_existing_complex";
+  const lockedPickupId = "prelock_duplicate_locked_gate_5";
+  const lockedDestinationId = "prelock_duplicate_locked_complex";
+
+  try {
+    await cleanupRoute(main, existingPickupId, existingDestinationId);
+    await cleanupRoute(main, lockedPickupId, lockedDestinationId);
+    await createSharedRide(main, {
+      rideId: "prelock_duplicate_ride",
+      pickupId: existingPickupId,
+      destinationId: existingDestinationId,
+      studentId: "prelock_duplicate_existing_student",
+      seatCount: 1,
+      createdAt: 700,
+    });
+
+    await locker.query("begin");
+    await locker.query(
+      "select pg_advisory_xact_lock(internal.shared_route_lock_key($1, $2))",
+      [lockedPickupId, lockedDestinationId]
+    );
+
+    const rejectedCreate = createSharedRide(contender, {
+      rideId: "prelock_duplicate_ride",
+      pickupId: lockedPickupId,
+      destinationId: lockedDestinationId,
+      studentId: "prelock_duplicate_new_student",
+      seatCount: 1,
+      createdAt: 800,
+    });
+
+    const response = await assertPromiseSettlesWithin(
+      rejectedCreate,
+      1000,
+      "duplicate ride ids must be rejected before waiting on the route advisory lock"
+    );
+    assert.equal(response.ok, false);
+    assert.equal(response.reason, "duplicate_ride_id");
+    assert.equal(response.rideId, "prelock_duplicate_ride");
+    assert.equal(await routeRideCount(main, lockedPickupId, lockedDestinationId), 0);
+  } finally {
+    try {
+      await locker.query("rollback");
+    } catch (_) {}
+    await cleanupRoute(main, existingPickupId, existingDestinationId);
+    await cleanupRoute(main, lockedPickupId, lockedDestinationId);
+    await Promise.all([main.end(), locker.end(), contender.end()]);
+  }
+}
+
 async function testRowLockWaitsWithoutFragmenting() {
   const main = await client();
   const locker = await client();
@@ -263,6 +389,8 @@ async function testAdvisoryLockWaitsWithoutFragmenting() {
 }
 
 async function main() {
+  await testActiveRideRejectsBeforeRouteLock();
+  await testDuplicateRideIdRejectsBeforeRouteLock();
   await testRowLockWaitsWithoutFragmenting();
   await testAdvisoryLockWaitsWithoutFragmenting();
   console.log("Supabase shared route concurrency tests passed");

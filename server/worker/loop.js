@@ -115,6 +115,11 @@ function createWorkerLoop(options) {
   const batchSize = sanitizePositiveInteger(options?.batchSize, 10, 1);
   const idleSleepMs = sanitizePositiveInteger(options?.idleSleepMs, 30_000, 1_000);
   const errorBackoffMs = sanitizePositiveInteger(options?.errorBackoffMs, 5_000, 1_000);
+  const processingLeaseMs = sanitizePositiveInteger(
+    options?.processingLeaseMs,
+    120_000,
+    1_000
+  );
   const reconcileIntervalMs = sanitizePositiveInteger(
     options?.reconcileIntervalMs,
     60_000,
@@ -160,6 +165,7 @@ function createWorkerLoop(options) {
     const result = await stores.workflow.outbox.completeEvent({
       eventId: event.id,
       workerId,
+      lockToken: event.lockToken ?? null,
       processedAt,
     });
 
@@ -187,6 +193,7 @@ function createWorkerLoop(options) {
     const result = await stores.workflow.outbox.failEvent({
       eventId: event.id,
       workerId,
+      lockToken: event.lockToken ?? null,
       availableAt,
       lastError,
     });
@@ -277,6 +284,7 @@ function createWorkerLoop(options) {
       batchSize,
       idleSleepMs,
       errorBackoffMs,
+      processingLeaseMs,
       reconcileIntervalMs,
       maxEventConcurrency,
     });
@@ -299,6 +307,7 @@ function createWorkerLoop(options) {
           workerId,
           now: currentNow,
           limit: batchSize,
+          processingLeaseMs,
         });
 
         if (!Array.isArray(claimed) || claimed.length === 0) {

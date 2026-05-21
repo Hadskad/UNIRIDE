@@ -15,6 +15,7 @@ const DEFAULT_DISABLED_HEARTBEAT_MS = 30_000;
 const DEFAULT_WORKER_BATCH_SIZE = 10;
 const DEFAULT_WORKER_IDLE_SLEEP_MS = 30_000;
 const DEFAULT_WORKER_ERROR_BACKOFF_MS = 5_000;
+const DEFAULT_OUTBOX_PROCESSING_LEASE_MS = 120_000;
 const DEFAULT_WORKER_RECONCILE_INTERVAL_MS = 60_000;
 const DEFAULT_WORKER_MAX_EVENT_CONCURRENCY = 1;
 const DEFAULT_WORKER_FCM_CONCURRENCY = 5;
@@ -98,6 +99,12 @@ function buildWorkerConfig(env = process.env) {
       DEFAULT_WORKER_ERROR_BACKOFF_MS,
       1_000,
       "WORKER_ERROR_BACKOFF_MS"
+    ),
+    outboxProcessingLeaseMs: readPositiveInteger(
+      env.OUTBOX_PROCESSING_LEASE_MS,
+      DEFAULT_OUTBOX_PROCESSING_LEASE_MS,
+      1_000,
+      "OUTBOX_PROCESSING_LEASE_MS"
     ),
     reconcileIntervalMs: readPositiveInteger(
       env.WORKER_RECONCILE_INTERVAL_MS,
@@ -256,6 +263,7 @@ async function main() {
     batchSize: config.batchSize,
     idleSleepMs: config.idleSleepMs,
     errorBackoffMs: config.errorBackoffMs,
+    processingLeaseMs: config.outboxProcessingLeaseMs,
     reconcileIntervalMs: config.reconcileIntervalMs,
     maxEventConcurrency: config.maxEventConcurrency,
     fcmConcurrency: config.fcmConcurrency,
@@ -310,6 +318,7 @@ async function main() {
     batchSize: config.batchSize,
     idleSleepMs: config.idleSleepMs,
     errorBackoffMs: config.errorBackoffMs,
+    processingLeaseMs: config.outboxProcessingLeaseMs,
     reconcileIntervalMs: config.reconcileIntervalMs,
     maxEventConcurrency: config.maxEventConcurrency,
     handleEvent: dispatch,

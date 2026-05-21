@@ -33,6 +33,12 @@ const ACTIVE_RIDE_STATUSES = [
 ];
 const MANUAL_PRICING_MESSAGE = "Please call driver for pricing";
 const SHARED_RIDE_SEAT_CAPACITY_DEFAULT = 5;
+const SHARED_ROUTE_BUSY_RETRY_DELAYS_MS = [
+  [100, 250],
+  [250, 600],
+  [600, 1200],
+  [1200, 2500],
+];
 
 function deferBackgroundTask(task) {
   const run = () => {
@@ -113,6 +119,58 @@ function asNumber(value) {
   if (typeof value === "number" && Number.isFinite(value)) return value;
   const parsed = Number(value);
   return Number.isFinite(parsed) ? parsed : null;
+}
+
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function resolveRetryDelayMs(delay) {
+  if (Array.isArray(delay)) {
+    const min = Math.max(0, Math.trunc(asNumber(delay[0]) ?? 0));
+    const max = Math.max(min, Math.trunc(asNumber(delay[1]) ?? min));
+    return min + Math.floor(Math.random() * (max - min + 1));
+  }
+  return Math.max(0, Math.trunc(asNumber(delay) ?? 0));
+}
+
+function isSharedRouteBusyResult(result) {
+  return result?.ok !== true && result?.reason === "shared_route_busy";
+}
+
+async function createWorkflowRideRequestWithSharedRouteBusyRetry({
+  createRideRequest,
+  payload,
+  rideType,
+  retryDelays = SHARED_ROUTE_BUSY_RETRY_DELAYS_MS,
+  retrySleep = sleep,
+  logger,
+}) {
+  for (let attempt = 0; ; attempt += 1) {
+    const result = await createRideRequest(payload);
+    if (rideType !== "shared" || !isSharedRouteBusyResult(result)) {
+      return result;
+    }
+
+    const delayConfig = retryDelays[attempt];
+    if (delayConfig == null) {
+      return result;
+    }
+
+    const delayMs = resolveRetryDelayMs(delayConfig);
+    logger?.warn?.({
+      event: "shared_route_busy_retry",
+      rideId: payload.rideId,
+      pickupId: payload.pickupId ?? null,
+      destinationId: payload.destinationId ?? null,
+      attempt: attempt + 1,
+      nextAttempt: attempt + 2,
+      delayMs,
+    });
+    if (delayMs > 0) {
+      await retrySleep(delayMs);
+    }
+  }
 }
 
 function asPositiveInt(value) {
@@ -217,6 +275,8 @@ function createRideRequest({
   rideNotifications,
   fcmTokens,
   hybridFlags,
+  sharedRouteBusyRetryDelays,
+  sharedRouteBusyRetrySleep,
 }) {
   return async (req, res) => {
     const body = req.body ?? {};
@@ -277,24 +337,6 @@ function createRideRequest({
     }
     if (studentId != null) {
       try {
-        const existingActiveRide = await rides.getLatestActiveRideByStudent(studentId, ACTIVE_RIDE_STATUSES);
-        if (existingActiveRide) {
-          if (existingActiveRide.id === id) {
-            return res.status(200).json(toRideStatusResponse(existingActiveRide));
-          }
-          return res.status(409).json({
-            error: "You already have an active ride.",
-            code: "ACTIVE_RIDE_EXISTS",
-            ride: toRideStatusResponse(existingActiveRide),
-          });
-        }
-      } catch (e) {
-        logger?.error?.({ event: "ride_active_lookup_failed", studentId, err: String(e) });
-        return res.status(500).json({ error: "Failed to validate active ride state." });
-      }
-    }
-    if (studentId != null) {
-      try {
         const entitlement = await resolveRideEntitlement({ rides, entitlements, subscriptions, studentId });
         if (entitlement.blocked) {
           return res.status(403).json({
@@ -315,7 +357,7 @@ function createRideRequest({
     let createdRideId = id;
     try {
       if (shouldUseHybridWorkflow(flags) && workflow?.rides?.createRideRequest) {
-        const result = await workflow.rides.createRideRequest({
+        const workflowCreatePayload = {
           rideId: id,
           pickupId,
           pickupName,
@@ -337,6 +379,14 @@ function createRideRequest({
           stepMeters: matching.stepMeters,
           maxMeters: matching.maxMeters,
           stepIntervalMs: matching.stepIntervalMs,
+        };
+        const result = await createWorkflowRideRequestWithSharedRouteBusyRetry({
+          createRideRequest: workflow.rides.createRideRequest.bind(workflow.rides),
+          payload: workflowCreatePayload,
+          rideType,
+          retryDelays: sharedRouteBusyRetryDelays,
+          retrySleep: sharedRouteBusyRetrySleep,
+          logger,
         });
 
         if (result?.ok !== true) {
@@ -499,14 +549,19 @@ async function loadActiveRidePassengers({ ride, ridePassengers }) {
   }
 }
 
-async function canUserReadRide({ ride, userId, ridePassengers }) {
-  if (!ride || !userId) return false;
-  if (ride.studentId === userId || ride.driverId === userId) return true;
+async function resolveRideReadAccess({ ride, userId, ridePassengers }) {
+  if (!ride || !userId) return { allowed: false, passengers: null };
+  if (ride.studentId === userId || ride.driverId === userId) {
+    return { allowed: true, passengers: null };
+  }
   if (ride.rideType !== "shared" || typeof ridePassengers?.listActiveByRideId !== "function") {
-    return false;
+    return { allowed: false, passengers: null };
   }
   const passengers = await loadActiveRidePassengers({ ride, ridePassengers });
-  return passengers.some((passenger) => passenger.studentId === userId);
+  return {
+    allowed: passengers.some((passenger) => passenger.studentId === userId),
+    passengers,
+  };
 }
 
 function getRideStatus({ rides, ridePassengers, rideNotifications, workflow, hybridFlags, driverLocations }) {
@@ -524,7 +579,8 @@ function getRideStatus({ rides, ridePassengers, rideNotifications, workflow, hyb
       return res.status(500).json({ error: "Failed to load ride." });
     }
     if (!ride) return res.status(404).json({ error: "Ride not found." });
-    if (!(await canUserReadRide({ ride, userId, ridePassengers }))) {
+    const access = await resolveRideReadAccess({ ride, userId, ridePassengers });
+    if (!access.allowed) {
       return res.status(404).json({ error: "Ride not found." });
     }
 
@@ -546,14 +602,17 @@ function getRideStatus({ rides, ridePassengers, rideNotifications, workflow, hyb
       ride,
       driverLocations,
     });
-    const passengers = await loadActiveRidePassengers({ ride, ridePassengers });
+    const includePassengers = ride.driverId === userId;
+    const passengers = includePassengers
+      ? access.passengers ?? await loadActiveRidePassengers({ ride, ridePassengers })
+      : null;
 
     return res.status(200).json(
       toRideStatusResponse(ride, {
         searchProgress,
         driverLocation,
         passengers,
-        includePassengers: ride.driverId === userId,
+        includePassengers,
       })
     );
   };
@@ -1097,6 +1156,13 @@ function updateRideStatus({
     // - Driver cancellation after acceptance reverts back to 'waiting' (Option A) and clears driver fields.
     // - No cancellations allowed once picked up/in progress/completed.
     if (status === "cancelled") {
+      if (ride.rideType === "shared") {
+        return res.status(403).json({
+          error: "Shared rides cannot be cancelled through this endpoint.",
+          code: "SHARED_RIDE_CANCEL_NOT_ALLOWED",
+        });
+      }
+
       if (currentStatus !== "waiting" && currentStatus !== "accepted") {
         return res.status(409).json({
           error: "Ride cannot be cancelled at this stage.",

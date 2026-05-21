@@ -26,11 +26,11 @@ services:
       - key: DRIVER_AVAILABILITY_REFRESH_MOVEMENT_METERS
         value: "150"
       - key: HYBRID_OUTBOX_WRITE_ENABLED
-        value: "false"
-      - key: HYBRID_WORKER_PROCESSING_ENABLED
-        value: "false"
-      - key: HYBRID_LEGACY_SIDE_EFFECTS_ENABLED
         value: "true"
+      - key: HYBRID_WORKER_PROCESSING_ENABLED
+        value: "true"
+      - key: HYBRID_LEGACY_SIDE_EFFECTS_ENABLED
+        value: "false"
       - key: HYBRID_WORKER_FCM_ENABLED
         value: "true"
       - key: HYBRID_WORKER_RIDE_REQUESTS_ENABLED
@@ -88,27 +88,29 @@ services:
       - key: DRIVER_AVAILABILITY_REFRESH_MOVEMENT_METERS
         value: "150"
       - key: WORKER_BATCH_SIZE
-        value: "10"
+        value: "4"
       - key: WORKER_IDLE_SLEEP_MS
         value: "30000"
       - key: WORKER_ERROR_BACKOFF_MS
         value: "5000"
+      - key: OUTBOX_PROCESSING_LEASE_MS
+        value: "300000"
       - key: WORKER_RECONCILE_INTERVAL_MS
         value: "60000"
       - key: WORKER_RUNTIME_STATUS_PERSIST_INTERVAL_MS
         value: "60000"
       - key: WORKER_MAX_EVENT_CONCURRENCY
-        value: "1"
+        value: "4"
       - key: WORKER_FCM_CONCURRENCY
         value: "5"
       - key: WORKER_BROADCAST_CONCURRENCY
         value: "5"
       - key: HYBRID_OUTBOX_WRITE_ENABLED
-        value: "false"
-      - key: HYBRID_WORKER_PROCESSING_ENABLED
-        value: "false"
-      - key: HYBRID_LEGACY_SIDE_EFFECTS_ENABLED
         value: "true"
+      - key: HYBRID_WORKER_PROCESSING_ENABLED
+        value: "true"
+      - key: HYBRID_LEGACY_SIDE_EFFECTS_ENABLED
+        value: "false"
       - key: HYBRID_WORKER_FCM_ENABLED
         value: "true"
       - key: HYBRID_WORKER_RIDE_REQUESTS_ENABLED

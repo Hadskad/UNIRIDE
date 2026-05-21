@@ -10,6 +10,7 @@ import 'package:url_launcher/url_launcher.dart';
 import '../app/uniride_theme.dart';
 import '../map/map_controller.dart';
 import '../models/realtime/recovery_reason.dart';
+import '../models/realtime/realtime_health_state.dart';
 import '../models/ride_offer.dart';
 import '../models/ride_passenger.dart';
 import '../models/ride_request.dart';
@@ -20,6 +21,7 @@ import '../services/ride_realtime_service.dart';
 import '../services/ride_session_service.dart';
 import '../state/app_controller.dart';
 import '../ui/formatters.dart';
+import '../ui/manual_retry_throttle.dart';
 import '../ui/user_facing_messages.dart';
 import '../widgets/driver_tracking_panel.dart';
 import '../widgets/ride_realtime_diagnostics_banner.dart';
@@ -73,6 +75,8 @@ class _ActiveRideScreenState extends State<ActiveRideScreen> {
   bool _refreshingDetails = false;
   bool _allowExit = false;
   bool _sessionBootstrapped = false;
+  late final ManualRetryController _manualRefreshRetry =
+      ManualRetryController();
   bool _handledSessionExit = false;
 
   String? _studentName;
@@ -86,6 +90,7 @@ class _ActiveRideScreenState extends State<ActiveRideScreen> {
   @override
   void initState() {
     super.initState();
+    _manualRefreshRetry.addListener(_handleRetryStateChanged);
     _studentName = widget.studentName;
     _studentPhone = widget.studentPhone;
     _fareNaira = widget.fareNaira;
@@ -102,8 +107,13 @@ class _ActiveRideScreenState extends State<ActiveRideScreen> {
 
   @override
   void dispose() {
+    _manualRefreshRetry.dispose();
     _mapController.dispose();
     super.dispose();
+  }
+
+  void _handleRetryStateChanged() {
+    if (mounted) setState(() {});
   }
 
   List<RidePassenger> _displayPassengers({
@@ -215,10 +225,14 @@ class _ActiveRideScreenState extends State<ActiveRideScreen> {
                       children: [
                         _SyncStatusRow(
                           online: controller.isOnline,
-                          onRefresh: controller.isOnline && !_refreshingDetails
-                              ? () => unawaited(
-                                  _recoverRideSnapshot(showError: true),
-                                )
+                          refreshLabel: _manualRefreshRetry.buttonLabel(
+                            'Refresh',
+                          ),
+                          onRefresh:
+                              controller.isOnline &&
+                                  !_refreshingDetails &&
+                                  _manualRefreshRetry.canRun
+                              ? () => unawaited(_manualRefreshSnapshot())
                               : null,
                         ),
                         const SizedBox(height: 10),
@@ -484,12 +498,16 @@ class _ActiveRideScreenState extends State<ActiveRideScreen> {
     await _recoverRideSnapshot(reason: RecoveryReason.coldStart);
   }
 
-  Future<void> _recoverRideSnapshot({
+  Future<void> _manualRefreshSnapshot() async {
+    await _manualRefreshRetry.run(() => _recoverRideSnapshot(showError: true));
+  }
+
+  Future<bool> _recoverRideSnapshot({
     RecoveryReason reason = RecoveryReason.manualRefresh,
     bool showError = false,
   }) async {
-    if (_refreshingDetails) return;
-    if (!context.read<AppController>().isOnline) return;
+    if (_refreshingDetails) return false;
+    if (!context.read<AppController>().isOnline) return false;
 
     setState(() => _refreshingDetails = true);
     try {
@@ -497,9 +515,11 @@ class _ActiveRideScreenState extends State<ActiveRideScreen> {
         reason: reason,
         rideIdOverride: widget.offer.id,
       );
-      if (!mounted) return;
+      if (!mounted) return false;
+      final health = context.read<RideRealtimeService>().health;
+      return health != RealtimeHealthState.degraded;
     } catch (e) {
-      if (!mounted) return;
+      if (!mounted) return false;
       if (showError) {
         final online = context.read<AppController>().isOnline;
         final msg = online
@@ -509,6 +529,7 @@ class _ActiveRideScreenState extends State<ActiveRideScreen> {
           context,
         ).showSnackBar(SnackBar(content: Text(msg)));
       }
+      return false;
     } finally {
       if (mounted) setState(() => _refreshingDetails = false);
     }
@@ -654,9 +675,14 @@ class _BackgroundMap extends StatelessWidget {
 }
 
 class _SyncStatusRow extends StatelessWidget {
-  const _SyncStatusRow({required this.online, required this.onRefresh});
+  const _SyncStatusRow({
+    required this.online,
+    required this.refreshLabel,
+    required this.onRefresh,
+  });
 
   final bool online;
+  final String refreshLabel;
   final VoidCallback? onRefresh;
 
   @override
@@ -674,9 +700,15 @@ class _SyncStatusRow extends StatelessWidget {
             fontWeight: FontWeight.w800,
           ),
         ),
-        IconButton(
-          tooltip: 'Refresh',
+        TextButton.icon(
           onPressed: onRefresh,
+          style: TextButton.styleFrom(
+            foregroundColor: Colors.white.withValues(
+              alpha: onRefresh == null ? 0.5 : 0.9,
+            ),
+            textStyle: const TextStyle(fontWeight: FontWeight.w800),
+            visualDensity: VisualDensity.compact,
+          ),
           icon: Icon(
             Icons.refresh,
             color: Colors.white.withValues(
@@ -684,6 +716,7 @@ class _SyncStatusRow extends StatelessWidget {
             ),
             size: 18,
           ),
+          label: Text(refreshLabel),
         ),
       ],
     );
