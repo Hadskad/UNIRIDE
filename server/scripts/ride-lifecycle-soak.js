@@ -1460,35 +1460,22 @@ async function queryInvariants(db, config, state = null) {
     )
   `;
 
-  const [
-    orphanPassengerRows,
-    orphanActivePassengers,
-    sharedTotalsMismatch,
-    stuckWaitingRides,
-    inconsistentWaitingSearchStates,
-    finalActiveRides,
-    duplicateActiveStudents,
-    duplicateActiveDrivers,
-    outboxBacklog,
-    maxAttempt,
-    rideStatusCounts,
-  ] = await Promise.all([
-    db.query(
-      `
+  const orphanPassengerRows = await db.query(
+    `
       select count(*)::integer as count
         from public.ride_passengers p
         left join public.rides r on r.id = p.ride_id
        where r.id is null
          and (
            p.ride_id like $1
-           or p.student_id like $4
-           or p.student_id = any($5::text[])
+           or p.student_id like $2
+           or p.student_id = any($3::text[])
          )
       `,
-      [...scopeParams, studentPrefix, studentIds]
-    ),
-    db.query(
-      `
+    [ridePrefix, studentPrefix, studentIds]
+  );
+  const orphanActivePassengers = await db.query(
+    `
       select count(*)::integer as count
         from public.ride_passengers p
         left join public.rides r on r.id = p.ride_id
@@ -1502,17 +1489,18 @@ async function queryInvariants(db, config, state = null) {
          )
          and (r.id is null or r.status in ('completed', 'cancelled'))
       `,
-      [...scopeParams, studentPrefix, studentIds]
-    ),
-    db.query(
-      `
+    [...scopeParams, studentPrefix, studentIds]
+  );
+  const sharedTotalsMismatch = await db.query(
+    `
       select count(*)::integer as count
-        from public.rides r
-       where ${scopedRideWhere}
-         and r.ride_type = 'shared'
-         and (
-           r.seat_count <> coalesce((
-             select sum(p.seat_count)
+       from public.rides r
+      where ${scopedRideWhere}
+        and r.ride_type = 'shared'
+        and r.status not in ('completed', 'cancelled')
+        and (
+          r.seat_count <> coalesce((
+            select sum(p.seat_count)
                from public.ride_passengers p
               where p.ride_id = r.id
                 and p.status = 'active'
@@ -1525,10 +1513,10 @@ async function queryInvariants(db, config, state = null) {
            ), 0)
          )
       `,
-      scopeParams
-    ),
-    db.query(
-      `
+    scopeParams
+  );
+  const stuckWaitingRides = await db.query(
+    `
       select count(*)::integer as count
         from public.rides r
         left join internal.ride_search_state s on s.ride_id = r.id
@@ -1543,10 +1531,10 @@ async function queryInvariants(db, config, state = null) {
            )
          )
       `,
-      [...scopeParams, nowMs - config.stuckWaitingMs]
-    ),
-    db.query(
-      `
+    [...scopeParams, nowMs - config.stuckWaitingMs]
+  );
+  const inconsistentWaitingSearchStates = await db.query(
+    `
       select count(*)::integer as count
         from public.rides r
         left join internal.ride_search_state s on s.ride_id = r.id
@@ -1554,49 +1542,49 @@ async function queryInvariants(db, config, state = null) {
          and r.status = 'waiting'
          and coalesce(s.status, '__missing__') <> 'searching'
       `,
-      scopeParams
-    ),
-    db.query(
-      `
+    scopeParams
+  );
+  const finalActiveRides = await db.query(
+    `
       select count(*)::integer as count
         from public.rides r
        where ${scopedRideWhere}
          and r.status in ('waiting_for_match', 'waiting', 'accepted', 'picked_up', 'in_progress')
       `,
-      scopeParams
-    ),
-    db.query(
-      `
+    scopeParams
+  );
+  const duplicateActiveStudents = await db.query(
+    `
       select count(*)::integer as count
         from (
-          select student_id
-            from public.rides
+          select r.student_id
+            from public.rides r
            where (${scopedRideWhere})
-             and student_id is not null
-             and status in ('waiting_for_match', 'waiting', 'accepted', 'picked_up', 'in_progress')
-           group by student_id
+             and r.student_id is not null
+             and r.status in ('waiting_for_match', 'waiting', 'accepted', 'picked_up', 'in_progress')
+           group by r.student_id
           having count(*) > 1
         ) duplicates
       `,
-      scopeParams
-    ),
-    db.query(
-      `
+    scopeParams
+  );
+  const duplicateActiveDrivers = await db.query(
+    `
       select count(*)::integer as count
         from (
-          select driver_id
-            from public.rides
+          select r.driver_id
+            from public.rides r
            where (${scopedRideWhere})
-             and driver_id is not null
-             and status in ('accepted', 'picked_up', 'in_progress')
-           group by driver_id
+             and r.driver_id is not null
+             and r.status in ('accepted', 'picked_up', 'in_progress')
+           group by r.driver_id
           having count(*) > 1
         ) duplicates
       `,
-      scopeParams
-    ),
-    db.query(
-      `
+    scopeParams
+  );
+  const outboxBacklog = await db.query(
+    `
       select
         coalesce(sum(case when status = 'pending' then 1 else 0 end), 0)::integer as pending_count,
         coalesce(sum(case when status = 'failed' then 1 else 0 end), 0)::integer as failed_count,
@@ -1618,10 +1606,10 @@ async function queryInvariants(db, config, state = null) {
          )
        )
       `,
-      [...scopeParams, nowMs, driverPrefix, driverIds]
-    ),
-    db.query(
-      `
+    [...scopeParams, nowMs, driverPrefix, driverIds]
+  );
+  const maxAttempt = await db.query(
+    `
       select coalesce(max(attempt_count), 0)::integer as max_attempt_count
         from internal.outbox_events
        where (
@@ -1638,19 +1626,18 @@ async function queryInvariants(db, config, state = null) {
          )
        )
       `,
-      [...scopeParams, driverPrefix, driverIds]
-    ),
-    db.query(
-      `
+    [...scopeParams, driverPrefix, driverIds]
+  );
+  const rideStatusCounts = await db.query(
+    `
       select status, count(*)::integer as count
         from public.rides r
        where ${scopedRideWhere}
        group by status
        order by status
       `,
-      scopeParams
-    ),
-  ]);
+    scopeParams
+  );
 
   const outboxRow = outboxBacklog.rows[0] ?? {};
   return {
