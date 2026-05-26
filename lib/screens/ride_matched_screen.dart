@@ -6,7 +6,6 @@ import 'package:provider/provider.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../app/uniride_theme.dart';
-import '../features/paywall/paywall_placeholder_screen.dart';
 import '../map/offline_map_view.dart';
 import '../models/map_location.dart';
 import '../models/realtime/recovery_reason.dart';
@@ -14,7 +13,6 @@ import '../models/realtime/realtime_health_state.dart';
 import '../models/ride_request.dart';
 import '../models/ride_session.dart';
 import '../services/pickup_service.dart';
-import '../services/ride_entitlement_service.dart';
 import '../services/ride_realtime_service.dart';
 import '../services/ride_session_service.dart';
 import '../services/sync_service.dart';
@@ -111,17 +109,8 @@ class _RideMatchedScreenState extends State<RideMatchedScreen> {
         if (!mounted) return;
         final sessions = context.read<RideSessionService>();
         final navigator = Navigator.of(context);
-        final entitlement = context.read<RideEntitlementService>();
         await sessions.clear();
         if (!mounted) return;
-        final latest = await entitlement.refresh(force: true);
-        if (!mounted) return;
-        if (latest?.blocked ?? entitlement.isBlocked) {
-          await navigator.pushReplacement(
-            MaterialPageRoute(builder: (_) => const PaywallPlaceholderScreen()),
-          );
-          return;
-        }
         await navigator.maybePop();
       });
     }

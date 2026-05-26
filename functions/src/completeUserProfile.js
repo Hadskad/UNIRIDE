@@ -4,8 +4,13 @@ const { FieldValue, getFirestore } = require("firebase-admin/firestore");
 const { HttpsError, onCall } = require("firebase-functions/v2/https");
 const logger = require("firebase-functions/logger");
 
-const { buildUniRideClaims } = require("./claimModel");
 const { normalizeCompleteUserProfileInput } = require("./profileInput");
+const { buildUserProfileUpdate } = require("./profileUpdate");
+const {
+  CLAIMS_SYNC_STATES,
+  persistClaimsSyncState,
+  syncClaimsForExistingProfile,
+} = require("./userProfileClaims");
 
 if (getApps().length === 0) {
   initializeApp();
@@ -17,37 +22,15 @@ async function persistUserProfile({ uid, profile }) {
 
   await firestore.runTransaction(async (transaction) => {
     const snapshot = await transaction.get(userRef);
-    const existing = snapshot.data() ?? {};
-    const update = {
-      name: profile.name,
-      phone: profile.phone,
-      role: profile.appRole,
-      plateNumber: profile.plateNumber,
-      deleted: false,
-      updatedAt: FieldValue.serverTimestamp(),
-    };
-
-    if (existing.createdAt == null) {
-      update.createdAt = FieldValue.serverTimestamp();
-    }
+    const serverTimestamp = FieldValue.serverTimestamp();
+    const update = buildUserProfileUpdate({
+      existing: snapshot.data() ?? {},
+      profile,
+      serverTimestamp,
+    });
 
     transaction.set(userRef, update, { merge: true });
   });
-}
-
-async function persistClaimsSyncState({ uid, state, errorMessage = null }) {
-  const firestore = getFirestore();
-  const userRef = firestore.collection("users").doc(uid);
-  await userRef.set(
-    {
-      claimsSync: {
-        state,
-        errorMessage,
-        updatedAt: FieldValue.serverTimestamp(),
-      },
-    },
-    { merge: true },
-  );
 }
 
 async function handleCompleteUserProfile(request) {
@@ -64,32 +47,31 @@ async function handleCompleteUserProfile(request) {
   }
 
   const auth = getAuth();
+  let result;
 
   try {
-    const userRecord = await auth.getUser(authContext.uid);
-    const claims = buildUniRideClaims({
-      existingClaims: userRecord.customClaims ?? {},
-      appRole: profile.appRole,
-    });
-
     await persistUserProfile({
       uid: authContext.uid,
       profile,
     });
-    await persistClaimsSyncState({
+    result = await syncClaimsForExistingProfile({
       uid: authContext.uid,
-      state: "profile_saved_claims_pending",
-    });
-    await auth.setCustomUserClaims(authContext.uid, claims);
-    await persistClaimsSyncState({
-      uid: authContext.uid,
-      state: "synced",
+      auth,
     });
   } catch (error) {
+    if (error instanceof HttpsError) {
+      logger.warn("complete_user_profile_rejected", {
+        uid: authContext.uid,
+        code: error.code,
+        message: error.message,
+      });
+      throw error;
+    }
+
     try {
       await persistClaimsSyncState({
         uid: authContext.uid,
-        state: "failed",
+        state: CLAIMS_SYNC_STATES.failed,
         errorMessage: error instanceof Error ? error.message : String(error),
       });
     } catch (persistError) {
@@ -107,8 +89,8 @@ async function handleCompleteUserProfile(request) {
 
   return {
     ok: true,
-    appRole: profile.appRole,
-    claimsUpdated: true,
+    appRole: result.appRole,
+    claimsUpdated: result.claimsUpdated,
   };
 }
 

@@ -26,80 +26,18 @@ This creates the required tables:
 - `pickup_points` (custom long-press saved points)
 - `user_fcm_tokens` (FCM tokens per user)
 - `driver_locations` (driver GPS + online/offline availability)
-- `app_config` (global backend-configurable limits)
-- `user_entitlements` (per-user paywall overrides)
-- `subscriptions` (per-user Flutterwave subscription state)
-- `billing_events` (billing webhook/event audit trail)
+- `app_config` (global backend configuration)
+- `user_entitlements` (legacy entitlement records retained until wallet migration cleanup)
+- `subscriptions` (legacy Flutterwave subscription records retained until wallet migration cleanup)
+- `billing_events` (legacy billing webhook/event audit trail retained until wallet migration cleanup)
 - `ride_notifications` (per-ride per-driver notification dedupe state)
 
 
-
-## 2.1 Monetization / free-ride config
-
-The backend now blocks new student ride requests once the student's completed-ride count reaches the configured free limit.
-
-Default seed:
-
-- `app_config.key = 'free_completed_rides_limit'`
-- `app_config.value_int = 10`
-
-Useful SQL during testing:
-
-```sql
-update public.app_config
-set value_int = 1000,
-    updated_at = extract(epoch from now())::bigint * 1000
-where key = 'free_completed_rides_limit';
-```
-
-Per-user override examples:
-
-```sql
-insert into public.user_entitlements (user_id, free_completed_rides_limit, paywall_disabled, updated_at)
-values ('YOUR_FIREBASE_UID', 1000, false, extract(epoch from now())::bigint * 1000)
-on conflict (user_id) do update
-set free_completed_rides_limit = excluded.free_completed_rides_limit,
-    paywall_disabled = excluded.paywall_disabled,
-    updated_at = excluded.updated_at;
-```
-
-Disable the paywall entirely for a test user:
-
-```sql
-insert into public.user_entitlements (user_id, free_completed_rides_limit, paywall_disabled, updated_at)
-values ('YOUR_FIREBASE_UID', null, true, extract(epoch from now())::bigint * 1000)
-on conflict (user_id) do update
-set paywall_disabled = excluded.paywall_disabled,
-    updated_at = excluded.updated_at;
-```
-
-## 2.2 Flutterwave config
-
-Create a monthly Flutterwave payment plan for `NGN 1000`, configure your Flutterwave webhook URL, and save the plan id in Supabase.
+## 2.1 Flutterwave legacy webhook
 
 Webhook URL:
 
 - `https://your-api-host/billing/flutterwave-webhook`
-
-Payment plan config:
-
-```sql
-insert into public.app_config (key, value_int, updated_at)
-values ('flutterwave_payment_plan_id', 156197, extract(epoch from now())::bigint * 1000)
-on conflict (key) do update
-set value_int = excluded.value_int,
-    updated_at = excluded.updated_at;
-```
-
-Monthly amount config:
-
-```sql
-insert into public.app_config (key, value_int, updated_at)
-values ('billing_monthly_amount_naira', 1000, extract(epoch from now())::bigint * 1000)
-on conflict (key) do update
-set value_int = excluded.value_int,
-    updated_at = excluded.updated_at;
-```
 
 For an existing Supabase deployment, apply these schema changes before redeploying the backend:
 
@@ -113,14 +51,6 @@ create table if not exists public.app_config (
   value_int bigint,
   updated_at bigint not null
 );
-
-insert into public.app_config (key, value_int, updated_at)
-values ('free_completed_rides_limit', 10, extract(epoch from now())::bigint * 1000)
-on conflict (key) do nothing;
-
-insert into public.app_config (key, value_int, updated_at)
-values ('billing_monthly_amount_naira', 1000, extract(epoch from now())::bigint * 1000)
-on conflict (key) do nothing;
 
 create table if not exists public.user_entitlements (
   user_id text primary key,
@@ -224,11 +154,5 @@ Use your existing mobile flows to validate:
 - Drivers who come online later within the current eligible radius receive catch-up notifications
 - Driver accepts (`POST /accept-ride`) -> student receives acceptance (FCM)
 - Student status refresh (`GET /ride-status/:rideId`) -> shows driver info + accepted-ride pricing details (route fare + pickup surcharge, or manual pricing message)
-- Blocked student opens paywall, enters billing email, and receives a Flutterwave checkout URL
-- Successful Flutterwave webhook activates `subscriptions.status='active'`
-- Active subscriber can request rides again even after crossing the free completed-ride limit
-- Student opens Settings -> Subscription -> Manage Subscription and sees backend-driven status details
-- `POST /billing/cancel` cancels renewal only and keeps access until `current_period_end`
-- `POST /billing/refresh` re-syncs subscription state after checkout return or delayed webhooks
 - Pickup points create + list (`POST/GET /pickup-points`)
 - Driver toggles OFFLINE -> `available=false` is sent once and driver stops receiving new request notifications

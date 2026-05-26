@@ -189,19 +189,14 @@ async function main() {
     "/billing/flutterwave-webhook",
     publicWriteLimiter,
     billingController.handleFlutterwaveWebhook({
-      subscriptions: stores.subscriptions,
       billingEvents: stores.billingEvents,
-      entitlements: stores.entitlements,
-      flutterwave,
       logger,
     })
   );
   app.get(
     "/billing/flutterwave-return",
     publicReadLimiter,
-    billingController.handleFlutterwaveReturn({
-      entitlements: stores.entitlements,
-    })
+    billingController.handleFlutterwaveReturn()
   );
   app.get(
     "/admin/rides",
@@ -254,24 +249,12 @@ async function main() {
     rideController.createRideRequest({
       rides: stores.rides,
       workflow: stores.workflow,
-      entitlements: stores.entitlements,
-      subscriptions: stores.subscriptions,
       logger,
       notificationService,
       driverLocations: stores.driverLocations,
       rideNotifications: stores.rideNotifications,
       fcmTokens: stores.fcmTokens,
       hybridFlags,
-    })
-  );
-  app.get(
-    "/ride-entitlement",
-    authReadLimiter,
-    requireStudent,
-    rideController.getRideEntitlement({
-      rides: stores.rides,
-      entitlements: stores.entitlements,
-      subscriptions: stores.subscriptions,
     })
   );
   app.get(
@@ -291,48 +274,6 @@ async function main() {
       rides: stores.rides,
       ridePassengers: stores.ridePassengers,
       driverLocations: stores.driverLocations,
-    })
-  );
-  app.post(
-    "/billing/subscribe-session",
-    authWriteLimiter,
-    requireAuthenticated,
-    billingController.createSubscribeSession({
-      subscriptions: stores.subscriptions,
-      entitlements: stores.entitlements,
-      flutterwave,
-      logger,
-    })
-  );
-  app.post(
-    "/billing/cancel",
-    authWriteLimiter,
-    requireAuthenticated,
-    billingController.cancelSubscription({
-      subscriptions: stores.subscriptions,
-      entitlements: stores.entitlements,
-      flutterwave,
-      logger,
-    })
-  );
-  app.post(
-    "/billing/refresh",
-    authWriteLimiter,
-    requireAuthenticated,
-    billingController.refreshSubscription({
-      subscriptions: stores.subscriptions,
-      entitlements: stores.entitlements,
-      flutterwave,
-      logger,
-    })
-  );
-  app.get(
-    "/billing/status",
-    authReadLimiter,
-    requireAuthenticated,
-    billingController.getBillingStatus({
-      subscriptions: stores.subscriptions,
-      entitlements: stores.entitlements,
     })
   );
   app.post(

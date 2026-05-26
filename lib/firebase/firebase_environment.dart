@@ -4,10 +4,7 @@ import 'package:flutter/foundation.dart';
 import 'firebase_options_production.dart';
 import 'firebase_options_staging.dart';
 
-enum AppEnvironment {
-  production,
-  staging,
-}
+enum AppEnvironment { production, staging }
 
 AppEnvironment get currentAppEnvironment {
   const raw = String.fromEnvironment('APP_ENV');
@@ -42,12 +39,20 @@ Future<void> initializeFirebaseForCurrentEnvironment() async {
   }
 
   final options = _firebaseOptionsForCurrentPlatform();
-  if (options == null) {
-    await Firebase.initializeApp();
-    return;
-  }
+  try {
+    if (options == null) {
+      await Firebase.initializeApp();
+      return;
+    }
 
-  await Firebase.initializeApp(options: options);
+    await Firebase.initializeApp(options: options);
+  } on FirebaseException catch (e) {
+    if (e.code == 'duplicate-app') {
+      Firebase.app();
+      return;
+    }
+    rethrow;
+  }
 }
 
 FirebaseOptions? _firebaseOptionsForCurrentPlatform() {

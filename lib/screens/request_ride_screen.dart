@@ -8,14 +8,12 @@ import '../models/map_location.dart';
 import '../models/ride_request.dart';
 import '../services/pickup_service.dart';
 import '../services/ride_config_service.dart';
-import '../services/ride_entitlement_service.dart';
 import '../services/ride_service.dart';
 import '../services/ride_session_service.dart';
 import '../services/sync_service.dart';
 import '../state/app_controller.dart';
 import '../ui/schedule_options.dart';
 import '../ui/user_facing_messages.dart';
-import '../features/paywall/paywall_placeholder_screen.dart';
 import '../widgets/ride_request_panel.dart';
 import 'waiting_for_driver_screen.dart';
 
@@ -200,7 +198,6 @@ class _RequestRideScreenState extends State<RequestRideScreen> {
 
     final sync = context.read<SyncService>();
     final rideConfig = context.read<RideConfigService>();
-    final entitlement = context.read<RideEntitlementService>();
     final rideSession = context.read<RideSessionService>();
     final app = context.read<AppController>();
     final profile = app.profile;
@@ -212,12 +209,6 @@ class _RequestRideScreenState extends State<RequestRideScreen> {
           const SnackBar(
             content: Text('Shared rides need internet to match passengers.'),
           ),
-        );
-        return;
-      }
-      if (entitlement.isBlocked && context.mounted) {
-        await navigator.pushReplacement(
-          MaterialPageRoute(builder: (_) => const PaywallPlaceholderScreen()),
         );
         return;
       }

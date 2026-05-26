@@ -12,6 +12,131 @@ class AuthCancelled implements Exception {
   const AuthCancelled();
 }
 
+enum UserProfileStatus { loading, missing, incomplete, complete, error }
+
+class ClaimsSyncState {
+  const ClaimsSyncState({
+    required this.state,
+    required this.errorMessage,
+    required this.updatedAt,
+  });
+
+  final String? state;
+  final String? errorMessage;
+  final DateTime? updatedAt;
+
+  bool get isSynced => state == 'synced';
+  bool get isPending => state == 'profile_saved_claims_pending';
+  bool get isFailed => state == 'failed';
+
+  static ClaimsSyncState? tryFromFirestore(Object? value) {
+    if (value is! Map) return null;
+    final updatedAt = switch (value['updatedAt']) {
+      Timestamp t => t.toDate(),
+      _ => null,
+    };
+
+    final state = (value['state'] as String?)?.trim();
+    final errorMessage = (value['errorMessage'] as String?)?.trim();
+    return ClaimsSyncState(
+      state: state == null || state.isEmpty ? null : state,
+      errorMessage: errorMessage == null || errorMessage.isEmpty
+          ? null
+          : errorMessage,
+      updatedAt: updatedAt,
+    );
+  }
+}
+
+class UserProfileState {
+  const UserProfileState({
+    required this.status,
+    required this.doc,
+    required this.claimsSync,
+    required this.isFromCache,
+    required this.error,
+  });
+
+  const UserProfileState.loading({bool isFromCache = false})
+    : this(
+        status: UserProfileStatus.loading,
+        doc: null,
+        claimsSync: null,
+        isFromCache: isFromCache,
+        error: null,
+      );
+
+  const UserProfileState.error(Object error)
+    : this(
+        status: UserProfileStatus.error,
+        doc: null,
+        claimsSync: null,
+        isFromCache: false,
+        error: error,
+      );
+
+  final UserProfileStatus status;
+  final UserDoc? doc;
+  final ClaimsSyncState? claimsSync;
+  final bool isFromCache;
+  final Object? error;
+
+  bool get isComplete => status == UserProfileStatus.complete && doc != null;
+
+  static UserProfileState fromSnapshot({
+    required String uid,
+    required DocumentSnapshot<Map<String, dynamic>> snapshot,
+  }) {
+    return fromFirestoreData(
+      uid: uid,
+      exists: snapshot.exists,
+      data: snapshot.data(),
+      isFromCache: snapshot.metadata.isFromCache,
+    );
+  }
+
+  static UserProfileState fromFirestoreData({
+    required String uid,
+    required bool exists,
+    required Map<String, dynamic>? data,
+    required bool isFromCache,
+  }) {
+    if (isFromCache) {
+      return const UserProfileState.loading(isFromCache: true);
+    }
+
+    if (!exists || data == null) {
+      return const UserProfileState(
+        status: UserProfileStatus.missing,
+        doc: null,
+        claimsSync: null,
+        isFromCache: false,
+        error: null,
+      );
+    }
+
+    final doc = UserDoc.tryFromFirestore(uid: uid, data: data);
+    final claimsSync = ClaimsSyncState.tryFromFirestore(data['claimsSync']);
+    if (doc == null || !doc.isComplete) {
+      return UserProfileState(
+        status: UserProfileStatus.incomplete,
+        doc: doc,
+        claimsSync: claimsSync,
+        isFromCache: false,
+        error: null,
+      );
+    }
+
+    return UserProfileState(
+      status: UserProfileStatus.complete,
+      doc: doc,
+      claimsSync: claimsSync,
+      isFromCache: isFromCache,
+      error: null,
+    );
+  }
+}
+
 class UserDoc {
   const UserDoc({
     required this.uid,
@@ -64,7 +189,9 @@ class UserDoc {
       phone: phone,
       role: role,
       createdAt: createdAt,
-      plateNumber: plateNumber == null || plateNumber.isEmpty ? null : plateNumber,
+      plateNumber: plateNumber == null || plateNumber.isEmpty
+          ? null
+          : plateNumber,
     );
   }
 }
@@ -113,10 +240,23 @@ class AuthService {
 
   Stream<User?> authStateChanges() => _auth.authStateChanges();
 
+  Stream<UserProfileState> watchUserProfileState(String uid) async* {
+    yield const UserProfileState.loading();
+    try {
+      await for (final snapshot
+          in _firestore
+              .collection('users')
+              .doc(uid)
+              .snapshots(includeMetadataChanges: true)) {
+        yield UserProfileState.fromSnapshot(uid: uid, snapshot: snapshot);
+      }
+    } catch (error) {
+      yield UserProfileState.error(error);
+    }
+  }
+
   Stream<UserDoc?> watchUserDoc(String uid) {
-    return _firestore.collection('users').doc(uid).snapshots().map((doc) {
-      return UserDoc.tryFromFirestore(uid: uid, data: doc.data());
-    });
+    return watchUserProfileState(uid).map((state) => state.doc);
   }
 
   Future<UserDoc?> fetchUserDoc(String uid) async {
@@ -266,8 +406,11 @@ class AuthService {
       'appRole': role.name,
       'plateNumber': role == AppRole.rider ? plateNumber?.trim() : null,
     });
+  }
 
-    await _refreshClaimsUntilRole(role);
+  Future<void> syncUserClaims() async {
+    final callable = _functions.httpsCallable('syncUserClaims');
+    await callable.call<void>();
   }
 
   Future<AppRole?> getClaimRole({bool forceRefresh = false}) async {
@@ -293,8 +436,9 @@ class AuthService {
     final ref = _firestore.collection('users').doc(uid);
     final now = FieldValue.serverTimestamp();
     final trimmedPlate = plateNumber?.trim();
-    final plateToStore =
-        trimmedPlate == null || trimmedPlate.isEmpty ? null : trimmedPlate;
+    final plateToStore = trimmedPlate == null || trimmedPlate.isEmpty
+        ? null
+        : trimmedPlate;
 
     await _firestore.runTransaction((tx) async {
       final snap = await tx.get(ref);
@@ -329,23 +473,6 @@ class AuthService {
 
   bool get canUsePhoneOtp {
     return !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
-  }
-
-  Future<void> _refreshClaimsUntilRole(AppRole role) async {
-    final currentUser = _auth.currentUser;
-    if (currentUser == null) {
-      throw StateError('No authenticated user is available.');
-    }
-
-    for (var attempt = 0; attempt < 5; attempt += 1) {
-      final appRole = await getClaimRole(forceRefresh: true);
-      if (appRole == role) {
-        return;
-      }
-      await Future<void>.delayed(Duration(milliseconds: 250 * (attempt + 1)));
-    }
-
-    throw StateError('Your account role was saved, but claim refresh did not complete.');
   }
 
   AppRole? _appRoleFromClaimValue(Object? value) {

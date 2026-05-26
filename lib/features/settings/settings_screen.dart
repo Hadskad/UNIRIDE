@@ -8,7 +8,6 @@ import 'package:url_launcher/url_launcher.dart';
 
 import '../../app/uniride_theme.dart';
 import '../../features/auth/auth_service.dart';
-import '../../features/subscription/subscription_management_screen.dart';
 import '../../services/account_service.dart';
 import '../../services/fcm_service.dart';
 import '../../services/firebase_services.dart';
@@ -53,7 +52,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
     final canChangePassword = firebaseUser != null && authService != null && _isPasswordAccount(firebaseUser);
     final rider = controller.userType == UserType.rider;
-    final student = controller.userType == UserType.student;
 
     return Scaffold(
       backgroundColor: UnirideTheme.splashBlueTop,
@@ -155,21 +153,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 trailing: const Icon(Icons.chevron_right),
                 onTap: _busy ? null : _openSupportHelp,
               ),
-              if (student) ...[
-                const SizedBox(height: 18),
-                _SectionTitle('SUBSCRIPTION'),
-                const SizedBox(height: 10),
-                _SettingsTile(
-                  icon: Icons.workspace_premium_outlined,
-                  title: 'Manage Subscription',
-                  trailing: const Icon(Icons.chevron_right),
-                  onTap: _busy
-                      ? null
-                      : () => Navigator.of(context).push(
-                            MaterialPageRoute(builder: (_) => const SubscriptionManagementScreen()),
-                          ),
-                ),
-              ],
               const SizedBox(height: 22),
               SizedBox(
                 height: 52,

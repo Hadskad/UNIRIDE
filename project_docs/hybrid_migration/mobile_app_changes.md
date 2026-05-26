@@ -396,7 +396,7 @@ What to keep:
 
 - UI rendering
 - transition to `RideMatchedScreen`
-- paywall and cancelled-session cleanup logic
+- cancelled-session cleanup logic
 
 ### `ride_matched_screen.dart`
 

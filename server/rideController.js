@@ -206,69 +206,9 @@ function asScheduledTimeLabel(value) {
   return /^(1[0-2]|[1-9]):([0-5][0-9]) (AM|PM)$/.test(label) ? label : null;
 }
 
-function subscriptionProvidesAccess(subscription, now = Date.now()) {
-  if (!subscription) return false;
-  const status = asNonEmptyString(subscription.status)?.toLowerCase() ?? "inactive";
-  if (status === "active") return true;
-  if (status === "cancelled") {
-    const currentPeriodEnd = asNumber(subscription.currentPeriodEnd);
-    return currentPeriodEnd != null && currentPeriodEnd > now;
-  }
-  return false;
-}
-
-async function resolveRideEntitlement({ rides, entitlements, subscriptions, studentId }) {
-  const safeStudentId = asNonEmptyString(studentId);
-  if (safeStudentId == null) {
-    return {
-      completedRides: 0,
-      freeRideLimit: 10,
-      remainingFreeRides: 10,
-      blocked: false,
-      paywallDisabled: false,
-      hasActiveSubscription: false,
-      subscriptionStatus: "inactive",
-      billingMonthlyAmountNaira: 1000,
-    };
-  }
-
-  const [completedRides, globalConfig, userEntitlement, subscription, billingAmountConfig] = await Promise.all([
-    rides.countCompletedRidesByStudent(safeStudentId),
-    entitlements?.getConfig?.("free_completed_rides_limit"),
-    entitlements?.getUserEntitlement?.(safeStudentId),
-    subscriptions?.getByUserId?.(safeStudentId),
-    entitlements?.getConfig?.("billing_monthly_amount_naira"),
-  ]);
-
-  const paywallDisabled = userEntitlement?.paywallDisabled === true;
-  const configuredLimit =
-    asNumber(userEntitlement?.freeCompletedRidesLimit) ??
-    asNumber(globalConfig?.valueInt) ??
-    10;
-  const freeRideLimit = Number.isFinite(configuredLimit) && configuredLimit >= 0 ? configuredLimit : 10;
-  const subscriptionStatus = asNonEmptyString(subscription?.status) ?? "inactive";
-  const hasActiveSubscription = subscriptionProvidesAccess(subscription);
-  const blocked = !paywallDisabled && completedRides >= freeRideLimit && !hasActiveSubscription;
-  const remainingFreeRides = paywallDisabled ? Number.MAX_SAFE_INTEGER : Math.max(0, freeRideLimit - completedRides);
-  const billingMonthlyAmountNaira = asNumber(billingAmountConfig?.valueInt) ?? 1000;
-
-  return {
-    completedRides,
-    freeRideLimit,
-    remainingFreeRides,
-    blocked,
-    paywallDisabled,
-    hasActiveSubscription,
-    subscriptionStatus,
-    billingMonthlyAmountNaira,
-  };
-}
-
 function createRideRequest({
   rides,
   workflow,
-  entitlements,
-  subscriptions,
   logger,
   notificationService,
   driverLocations,
@@ -335,22 +275,6 @@ function createRideRequest({
         });
       }
     }
-    if (studentId != null) {
-      try {
-        const entitlement = await resolveRideEntitlement({ rides, entitlements, subscriptions, studentId });
-        if (entitlement.blocked) {
-          return res.status(403).json({
-            error: "Free ride limit reached.",
-            code: "FREE_RIDE_LIMIT_REACHED",
-            ...entitlement,
-          });
-        }
-      } catch (e) {
-        logger?.error?.({ event: "ride_entitlement_check_failed", studentId, err: String(e) });
-        return res.status(500).json({ error: "Failed to validate ride entitlement." });
-      }
-    }
-
     const now = Date.now();
     const flags = resolveHybridFlags(hybridFlags);
     const matching = readMatchingConfigFromEnv();
@@ -507,22 +431,6 @@ function createRideRequest({
     }
 
     return res.status(201).json(created);
-  };
-}
-
-function getRideEntitlement({ rides, entitlements, subscriptions }) {
-  return async (req, res) => {
-    const studentId = req.user?.uid ?? null;
-    if (!studentId) {
-      return res.status(401).json({ error: "Authentication required." });
-    }
-
-    try {
-      const entitlement = await resolveRideEntitlement({ rides, entitlements, subscriptions, studentId });
-      return res.status(200).json(entitlement);
-    } catch (_) {
-      return res.status(500).json({ error: "Failed to load ride entitlement." });
-    }
   };
 }
 
@@ -1353,7 +1261,6 @@ function updateRideStatus({
 module.exports = {
   getRideConfig,
   createRideRequest,
-  getRideEntitlement,
   getRideStatus,
   getCurrentRide,
   getCurrentDriverRide,

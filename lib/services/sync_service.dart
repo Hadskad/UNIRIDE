@@ -383,15 +383,6 @@ class SyncService extends ChangeNotifier {
           continue;
         }
       } on RideServiceException catch (e) {
-        if (e.isFreeRideLimitReached) {
-          await _db.deleteById(r.id);
-          _cache.remove(r.id);
-          _forgetRideState(r.id);
-          _setSyncMessage(e.message);
-          hadFailure = true;
-          changed = true;
-          continue;
-        }
         if (e.isActiveRideExists) {
           await _db.deleteById(r.id);
           _cache.remove(r.id);

@@ -555,17 +555,6 @@ function createDb() {
   alterIfMissing("ALTER TABLE driver_locations ADD COLUMN sampledAt INTEGER;");
   alterIfMissing("ALTER TABLE outbox_events ADD COLUMN lockToken TEXT;");
 
-  db.prepare(`
-    INSERT INTO app_config (key, valueInt, updatedAt)
-    VALUES (?, ?, ?)
-    ON CONFLICT(key) DO NOTHING
-  `).run("free_completed_rides_limit", 10, Date.now());
-  db.prepare(`
-    INSERT INTO app_config (key, valueInt, updatedAt)
-    VALUES (?, ?, ?)
-    ON CONFLICT(key) DO NOTHING
-  `).run("billing_monthly_amount_naira", 1000, Date.now());
-
   const managedLocationsCount =
     db.prepare("SELECT COUNT(*) AS c FROM managed_locations").get()?.c ?? 0;
   if (managedLocationsCount === 0) {

@@ -1,27 +1,5 @@
 import { apiRequest } from "@/lib/api/client";
 
-export type RideEntitlement = {
-  completedRides: number;
-  freeRideLimit: number;
-  remainingFreeRides: number;
-  blocked: boolean;
-  paywallDisabled: boolean;
-  hasActiveSubscription: boolean;
-  subscriptionStatus: string;
-  billingMonthlyAmountNaira: number;
-};
-
-export type BillingStatus = {
-  status: string;
-  billingEmail: string | null;
-  hasActiveSubscription: boolean;
-  hasSubscriptionAccess: boolean;
-  currentPeriodEnd: number | null;
-  startedAt: number | null;
-  cancelledAt: number | null;
-  amountNaira: number;
-};
-
 export type RideStatusSnapshot = {
   rideId?: string;
   id?: string;
@@ -60,12 +38,6 @@ export type RideStatusSnapshot = {
 
 export type CurrentRideResponse = {
   ride: RideStatusSnapshot | null;
-};
-
-export type CheckoutSession = {
-  checkoutUrl: string;
-  txRef: string;
-  amountNaira: number;
 };
 
 export type PickupPoint = {
@@ -107,35 +79,6 @@ export type UpdateRideStatusInput = {
   rideId: string;
   status: string;
 };
-
-export async function getRideEntitlement() {
-  return apiRequest<RideEntitlement>("/ride-entitlement");
-}
-
-export async function getBillingStatus() {
-  return apiRequest<BillingStatus>("/billing/status");
-}
-
-export async function createSubscribeSession(billingEmail: string) {
-  return apiRequest<CheckoutSession>("/billing/subscribe-session", {
-    method: "POST",
-    body: { billingEmail },
-  });
-}
-
-export async function cancelSubscription() {
-  return apiRequest<BillingStatus>("/billing/cancel", {
-    method: "POST",
-    body: {},
-  });
-}
-
-export async function refreshSubscription() {
-  return apiRequest<BillingStatus>("/billing/refresh", {
-    method: "POST",
-    body: {},
-  });
-}
 
 export async function createRideRequest(payload: CreateRideRequestInput) {
   return apiRequest<RideStatusSnapshot>("/ride-requests", {

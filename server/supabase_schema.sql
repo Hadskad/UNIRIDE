@@ -119,14 +119,6 @@ create table if not exists public.app_config (
   updated_at bigint not null
 );
 
-insert into public.app_config (key, value_int, updated_at)
-values ('free_completed_rides_limit', 10, extract(epoch from now())::bigint * 1000)
-on conflict (key) do nothing;
-
-insert into public.app_config (key, value_int, updated_at)
-values ('billing_monthly_amount_naira', 1000, extract(epoch from now())::bigint * 1000)
-on conflict (key) do nothing;
-
 create table if not exists public.user_entitlements (
   user_id text primary key,
   free_completed_rides_limit bigint,

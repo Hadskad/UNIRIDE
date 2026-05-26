@@ -21,7 +21,6 @@ class RideServiceException implements Exception {
   final int? statusCode;
   final RideStatusSnapshot? existingRide;
 
-  bool get isFreeRideLimitReached => code == 'FREE_RIDE_LIMIT_REACHED';
   bool get isActiveRideExists => code == 'ACTIVE_RIDE_EXISTS';
   bool get isSharedRouteBusy => code == 'SHARED_ROUTE_BUSY';
   bool get isInvalidSharedSeatCount => code == 'INVALID_SHARED_SEAT_COUNT';

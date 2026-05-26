@@ -11,9 +11,6 @@ import '../features/auth/auth_service.dart';
 import '../features/auth/login_screen.dart';
 import '../features/auth/role_selection_screen.dart';
 import '../models/user_profile.dart';
-import '../features/onboarding/profile_screen.dart';
-import '../features/onboarding/user_type_screen.dart';
-import '../services/ride_entitlement_service.dart';
 import '../ui/manual_retry_throttle.dart';
 import '../features/rider/rider_home.dart';
 import '../features/student/student_home.dart';
@@ -24,7 +21,6 @@ class UnirideShell extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final controller = context.watch<AppController>();
     final authService = context.watch<AuthService?>();
 
     if (authService != null) {
@@ -44,68 +40,48 @@ class UnirideShell extends StatelessWidget {
             return LoginScreen(authService: authService);
           }
 
-          return StreamBuilder<UserDoc?>(
-            stream: authService.watchUserDoc(user.uid),
-            builder: (context, userDocSnapshot) {
-              if (userDocSnapshot.connectionState == ConnectionState.waiting &&
-                  !userDocSnapshot.hasData) {
+          return StreamBuilder<UserProfileState>(
+            stream: authService.watchUserProfileState(user.uid),
+            initialData: const UserProfileState.loading(),
+            builder: (context, profileSnapshot) {
+              final profileState = profileSnapshot.data;
+              if (profileState == null ||
+                  profileState.status == UserProfileStatus.loading) {
                 return const _AuthLoading();
               }
-              final userDoc = userDocSnapshot.data;
-              if (userDoc == null || !userDoc.isComplete) {
-                return RoleSelectionScreen(
-                  authService: authService,
-                  user: user,
-                  existingDoc: userDoc,
+
+              if (profileState.status == UserProfileStatus.error) {
+                return _ClaimSyncError(
+                  title: 'Could not load your profile',
+                  message:
+                      'We could not verify your account profile. Please check your connection and try again.',
+                  retryLabel: 'Try again',
+                  onRetry: null,
+                  onSignOut: authService.signOut,
                 );
               }
 
-              return _ClaimReadyGate(
-                authService: authService,
-                user: user,
-                userDoc: userDoc,
-                child: Builder(
-                  builder: (context) {
-                    final nextType = userDoc.role == AppRole.student
-                        ? UserType.student
-                        : UserType.rider;
-                    if (controller.userType != nextType ||
-                        controller.profile?.id != user.uid ||
-                        controller.profile?.name != userDoc.name ||
-                        controller.profile?.phone != userDoc.phone ||
-                        controller.profile?.plateNumber !=
-                            userDoc.plateNumber) {
-                      WidgetsBinding.instance.addPostFrameCallback((_) {
-                        controller.hydrateFromRemote(
-                          type: nextType,
-                          profile: UserProfile(
-                            id: user.uid,
-                            name: userDoc.name,
-                            phone: userDoc.phone,
-                            plateNumber: userDoc.plateNumber,
-                          ),
-                        );
-                      });
-                    }
-
-                    WidgetsBinding.instance.addPostFrameCallback((_) {
-                      final entitlement = context
-                          .read<RideEntitlementService>();
-                      if (nextType == UserType.student) {
-                        unawaited(entitlement.refresh());
-                      } else {
-                        entitlement.clear();
-                      }
-                    });
-
-                    return DriverTrackingHost(
-                      child: RideRecoveryHost(
-                        child: _AuthedShell(controller: controller),
-                      ),
-                    );
-                  },
-                ),
-              );
+              switch (profileState.status) {
+                case UserProfileStatus.loading:
+                case UserProfileStatus.error:
+                  return const _AuthLoading();
+                case UserProfileStatus.missing:
+                case UserProfileStatus.incomplete:
+                  return RoleSelectionScreen(
+                    authService: authService,
+                    user: user,
+                    existingDoc: profileState.doc,
+                  );
+                case UserProfileStatus.complete:
+                  final userDoc = profileState.doc;
+                  if (userDoc == null) return const _AuthLoading();
+                  return _ClaimReadyGate(
+                    authService: authService,
+                    user: user,
+                    userDoc: userDoc,
+                    child: _HydratedAuthedShell(user: user, userDoc: userDoc),
+                  );
+              }
             },
           );
         },
@@ -113,18 +89,17 @@ class UnirideShell extends StatelessWidget {
     }
 
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      context.read<RideEntitlementService>().clear();
       unawaited(clearRideRecoveryState(context));
     });
 
-    return DriverTrackingHost(
-      child: RideRecoveryHost(child: _AuthedShell(controller: controller)),
-    );
+    return const _AuthUnavailable();
   }
 }
 
 class _AuthLoading extends StatelessWidget {
-  const _AuthLoading();
+  const _AuthLoading({this.message = 'Loading...'});
+
+  final String message;
 
   @override
   Widget build(BuildContext context) {
@@ -172,7 +147,7 @@ class _AuthLoading extends StatelessWidget {
                       ),
                       const SizedBox(height: 14),
                       Text(
-                        'Loading…',
+                        message,
                         textAlign: TextAlign.center,
                         style: Theme.of(context).textTheme.titleLarge?.copyWith(
                           color: Colors.white,
@@ -209,6 +184,72 @@ class _AuthLoading extends StatelessWidget {
   }
 }
 
+class _AuthUnavailable extends StatelessWidget {
+  const _AuthUnavailable();
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      backgroundColor: Colors.transparent,
+      body: Stack(
+        fit: StackFit.expand,
+        children: [
+          const DecoratedBox(
+            decoration: BoxDecoration(
+              gradient: LinearGradient(
+                begin: Alignment.topCenter,
+                end: Alignment.bottomCenter,
+                colors: [
+                  UnirideTheme.splashBlueTop,
+                  UnirideTheme.splashBlueBottom,
+                ],
+              ),
+            ),
+          ),
+          SafeArea(
+            child: Center(
+              child: Padding(
+                padding: const EdgeInsets.all(20),
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 420),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      const Icon(
+                        Icons.lock_outline,
+                        color: Colors.white,
+                        size: 36,
+                      ),
+                      const SizedBox(height: 16),
+                      Text(
+                        'Sign in is unavailable',
+                        textAlign: TextAlign.center,
+                        style: Theme.of(context).textTheme.titleLarge?.copyWith(
+                          color: Colors.white,
+                          fontWeight: FontWeight.w900,
+                        ),
+                      ),
+                      const SizedBox(height: 12),
+                      Text(
+                        'Authentication did not initialize. Please restart the app and try again.',
+                        textAlign: TextAlign.center,
+                        style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                          color: Colors.white.withValues(alpha: 0.85),
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
 class _ClaimReadyGate extends StatefulWidget {
   const _ClaimReadyGate({
     required this.authService,
@@ -227,14 +268,16 @@ class _ClaimReadyGate extends StatefulWidget {
 }
 
 class _ClaimReadyGateState extends State<_ClaimReadyGate> {
-  late Future<void> _verification;
   late final ManualRetryController _claimSyncRetry = ManualRetryController();
+  Future<void>? _verification;
+  String? _verificationKey;
+  Object? _verificationError;
 
   @override
   void initState() {
     super.initState();
     _claimSyncRetry.addListener(_handleRetryStateChanged);
-    _verification = _verifyClaims();
+    _startClaimVerification();
   }
 
   @override
@@ -249,7 +292,10 @@ class _ClaimReadyGateState extends State<_ClaimReadyGate> {
     if (oldWidget.user.uid != widget.user.uid ||
         oldWidget.userDoc.role != widget.userDoc.role) {
       _claimSyncRetry.reset();
-      _verification = _verifyClaims();
+      _verification = null;
+      _verificationKey = null;
+      _verificationError = null;
+      _startClaimVerification();
     }
   }
 
@@ -257,25 +303,99 @@ class _ClaimReadyGateState extends State<_ClaimReadyGate> {
     if (mounted) setState(() {});
   }
 
-  Future<void> _verifyClaims() async {
-    for (var attempt = 0; attempt < 5; attempt += 1) {
-      final claimRole = await widget.authService.getClaimRole(
-        forceRefresh: attempt > 0,
-      );
-      if (claimRole == widget.userDoc.role) {
-        return;
-      }
-      await Future<void>.delayed(Duration(milliseconds: 250 * (attempt + 1)));
+  String get _profileKey => [
+    widget.user.uid,
+    widget.userDoc.role.name,
+    widget.userDoc.name,
+    widget.userDoc.phone,
+    widget.userDoc.plateNumber ?? '',
+  ].join('|');
+
+  void _startClaimVerification({bool forceRepair = false}) {
+    final key = _profileKey;
+    if (!forceRepair && _verificationKey == key && _verification != null) {
+      return;
     }
+
+    final verification = _verifyClaims(forceRepair: forceRepair);
+    _verificationKey = key;
+    _verification = verification;
+    _verificationError = null;
+    unawaited(
+      verification
+          .then((_) {
+            if (!mounted || !identical(_verification, verification)) return;
+            setState(() {
+              _verificationError = null;
+            });
+          })
+          .catchError((Object error) {
+            if (!mounted || !identical(_verification, verification)) return;
+            setState(() {
+              _verificationError = error;
+            });
+          }),
+    );
+  }
+
+  Future<void> _verifyClaims({required bool forceRepair}) async {
+    final cachedRole = await widget.authService.getClaimRole(
+      forceRefresh: false,
+    );
+    if (cachedRole == widget.userDoc.role) return;
+
+    await widget.authService.syncUserClaims();
+    if (forceRepair) {
+      await Future<void>.delayed(const Duration(milliseconds: 250));
+    }
+
+    final deadline = DateTime.now().add(const Duration(seconds: 20));
+    var attempt = 0;
+    while (DateTime.now().isBefore(deadline)) {
+      final claimRole = await widget.authService.getClaimRole(
+        forceRefresh: true,
+      );
+      if (claimRole == widget.userDoc.role) return;
+
+      attempt += 1;
+      final delayMs = (250 * attempt).clamp(250, 1500);
+      await Future<void>.delayed(Duration(milliseconds: delayMs));
+    }
+
     throw StateError(
-      'Your account setup is still syncing. Please wait a moment and try again.',
+      'Your account role is still syncing. Please wait a moment and try again.',
     );
   }
 
   @override
   Widget build(BuildContext context) {
+    _startClaimVerification();
+    final verification = _verification;
+
+    if (_verificationError != null) {
+      final error = _verificationError;
+      final message = error is StateError
+          ? error.message
+          : 'Your account role could not be verified yet.';
+      return _ClaimSyncError(
+        message: message,
+        retryLabel: _claimSyncRetry.buttonLabel(
+          'Try again',
+          runningLabel: 'Checking...',
+        ),
+        onRetry: _claimSyncRetry.canRun
+            ? () => unawaited(_retryClaimVerification())
+            : null,
+        onSignOut: widget.authService.signOut,
+      );
+    }
+
+    if (verification == null) {
+      return const _ClaimSyncLoading();
+    }
+
     return FutureBuilder<void>(
-      future: _verification,
+      future: verification,
       builder: (context, snapshot) {
         if (snapshot.connectionState != ConnectionState.done) {
           return const _ClaimSyncLoading();
@@ -306,11 +426,15 @@ class _ClaimReadyGateState extends State<_ClaimReadyGate> {
 
   Future<void> _retryClaimVerification() async {
     await _claimSyncRetry.run(() async {
-      final nextVerification = _verifyClaims();
       setState(() {
-        _verification = nextVerification;
+        _verification = null;
+        _verificationKey = null;
+        _verificationError = null;
       });
+      _startClaimVerification(forceRepair: true);
+      final nextVerification = _verification;
       try {
+        if (nextVerification == null) return false;
         await nextVerification;
         return true;
       } catch (_) {
@@ -325,18 +449,20 @@ class _ClaimSyncLoading extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return const _AuthLoading();
+    return const _AuthLoading(message: 'Finishing account setup');
   }
 }
 
 class _ClaimSyncError extends StatelessWidget {
   const _ClaimSyncError({
+    this.title = 'Account setup still syncing',
     required this.message,
     required this.retryLabel,
     required this.onRetry,
     required this.onSignOut,
   });
 
+  final String title;
   final String message;
   final String retryLabel;
   final VoidCallback? onRetry;
@@ -377,7 +503,7 @@ class _ClaimSyncError extends StatelessWidget {
                       ),
                       const SizedBox(height: 16),
                       Text(
-                        'Account setup still syncing',
+                        title,
                         textAlign: TextAlign.center,
                         style: Theme.of(context).textTheme.titleLarge?.copyWith(
                           color: Colors.white,
@@ -415,22 +541,214 @@ class _ClaimSyncError extends StatelessWidget {
   }
 }
 
-class _AuthedShell extends StatelessWidget {
-  const _AuthedShell({required this.controller});
+class _HydratedAuthedShell extends StatefulWidget {
+  const _HydratedAuthedShell({required this.user, required this.userDoc});
 
-  final AppController controller;
+  final User user;
+  final UserDoc userDoc;
+
+  @override
+  State<_HydratedAuthedShell> createState() => _HydratedAuthedShellState();
+}
+
+class _HydratedAuthedShellState extends State<_HydratedAuthedShell> {
+  Future<void>? _hydration;
+  String? _hydrationKey;
+  String? _scheduledHydrationKey;
+  Object? _hydrationError;
+
+  @override
+  void initState() {
+    super.initState();
+    _scheduleHydrationIfNeeded();
+  }
+
+  @override
+  void didUpdateWidget(covariant _HydratedAuthedShell oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.user.uid != widget.user.uid ||
+        oldWidget.userDoc.role != widget.userDoc.role ||
+        oldWidget.userDoc.name != widget.userDoc.name ||
+        oldWidget.userDoc.phone != widget.userDoc.phone ||
+        oldWidget.userDoc.plateNumber != widget.userDoc.plateNumber) {
+      _scheduleHydrationIfNeeded();
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
-    if (controller.userType == null) {
-      return const UserTypeScreen();
+    _scheduleHydrationIfNeeded();
+
+    final controller = context.watch<AppController>();
+    final resolvedType = _userTypeFromRole(widget.userDoc.role);
+    final resolvedProfile = _profileFromUserDoc(widget.user, widget.userDoc);
+
+    final controllerIsHydrated = _controllerMatches(
+      controller: controller,
+      type: resolvedType,
+      profile: resolvedProfile,
+    );
+
+    if (_hydrationError != null && !controllerIsHydrated) {
+      return _ClaimSyncError(
+        title: 'Could not prepare your account',
+        message:
+            'Your profile is available, but local account state could not be prepared. Please restart the app and try again.',
+        retryLabel: 'Try again',
+        onRetry: _retryHydration,
+        onSignOut: context.read<AuthService?>()?.signOut ?? () async {},
+      );
     }
 
-    if (controller.profile == null) {
-      return const ProfileScreen();
+    if (!controllerIsHydrated) {
+      return const _AuthLoading();
     }
 
-    switch (controller.userType!) {
+    return DriverTrackingHost(
+      child: RideRecoveryHost(child: _AuthedShell(resolvedType: resolvedType)),
+    );
+  }
+
+  void _scheduleHydrationIfNeeded() {
+    final controller = context.read<AppController>();
+    final resolvedType = _userTypeFromRole(widget.userDoc.role);
+    final resolvedProfile = _profileFromUserDoc(widget.user, widget.userDoc);
+    final nextKey = _hydrationCacheKey(
+      user: widget.user,
+      userDoc: widget.userDoc,
+    );
+
+    if (_controllerMatches(
+      controller: controller,
+      type: resolvedType,
+      profile: resolvedProfile,
+    )) {
+      _hydrationKey = nextKey;
+      _scheduledHydrationKey = null;
+      _hydration = null;
+      _hydrationError = null;
+      return;
+    }
+
+    if (_hydrationKey == nextKey && _hydration != null) return;
+    if (_scheduledHydrationKey == nextKey) return;
+
+    _hydrationKey = nextKey;
+    _scheduledHydrationKey = nextKey;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || _hydrationKey != nextKey) return;
+      _scheduledHydrationKey = null;
+      _startHydration(
+        key: nextKey,
+        type: resolvedType,
+        profile: resolvedProfile,
+      );
+    });
+  }
+
+  void _startHydration({
+    required String key,
+    required UserType type,
+    required UserProfile profile,
+  }) {
+    final controller = context.read<AppController>();
+    if (_controllerMatches(
+      controller: controller,
+      type: type,
+      profile: profile,
+    )) {
+      setState(() {
+        _hydration = null;
+        _hydrationError = null;
+      });
+      return;
+    }
+
+    _hydrationKey = key;
+    _hydrationError = null;
+    final hydration = controller.hydrateFromRemote(
+      type: type,
+      profile: profile,
+    );
+    _hydration = hydration;
+    setState(() {});
+    unawaited(
+      hydration
+          .then((_) {
+            if (!mounted || !identical(_hydration, hydration)) return;
+            setState(() {
+              _hydrationError = null;
+            });
+          })
+          .catchError((Object error) {
+            if (!mounted || !identical(_hydration, hydration)) return;
+            setState(() {
+              _hydrationError = error;
+            });
+          }),
+    );
+  }
+
+  void _retryHydration() {
+    setState(() {
+      _hydration = null;
+      _hydrationKey = null;
+      _scheduledHydrationKey = null;
+      _hydrationError = null;
+    });
+    _scheduleHydrationIfNeeded();
+  }
+
+  static UserType _userTypeFromRole(AppRole role) {
+    return switch (role) {
+      AppRole.student => UserType.student,
+      AppRole.rider => UserType.rider,
+    };
+  }
+
+  static UserProfile _profileFromUserDoc(User user, UserDoc userDoc) {
+    return UserProfile(
+      id: user.uid,
+      name: userDoc.name,
+      phone: userDoc.phone,
+      plateNumber: userDoc.plateNumber,
+    );
+  }
+
+  static bool _controllerMatches({
+    required AppController controller,
+    required UserType type,
+    required UserProfile profile,
+  }) {
+    return controller.userType == type &&
+        controller.profile?.id == profile.id &&
+        controller.profile?.name == profile.name &&
+        controller.profile?.phone == profile.phone &&
+        controller.profile?.plateNumber == profile.plateNumber;
+  }
+
+  static String _hydrationCacheKey({
+    required User user,
+    required UserDoc userDoc,
+  }) {
+    return [
+      user.uid,
+      userDoc.role.name,
+      userDoc.name,
+      userDoc.phone,
+      userDoc.plateNumber ?? '',
+    ].join('|');
+  }
+}
+
+class _AuthedShell extends StatelessWidget {
+  const _AuthedShell({required this.resolvedType});
+
+  final UserType resolvedType;
+
+  @override
+  Widget build(BuildContext context) {
+    switch (resolvedType) {
       case UserType.student:
         return const StudentHome();
       case UserType.rider:

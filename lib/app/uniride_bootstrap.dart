@@ -11,7 +11,6 @@ import '../services/connectivity_service.dart';
 import '../services/account_service.dart';
 import '../services/android_driver_tracking_bridge.dart';
 import '../services/android_driver_tracking_snapshot_service.dart';
-import '../services/billing_service.dart';
 import '../features/auth/auth_service.dart';
 import '../services/driver_location_service.dart';
 import '../services/driver_offers_polling_service.dart';
@@ -25,7 +24,6 @@ import '../services/notification_settings_service.dart';
 import '../services/pickup_service.dart';
 import '../services/ride_service.dart';
 import '../services/ride_action_service.dart';
-import '../services/ride_entitlement_service.dart';
 import '../services/ride_config_service.dart';
 import '../services/ride_realtime_service.dart';
 import '../services/ride_recovery_service.dart';
@@ -112,18 +110,10 @@ class _UnirideBootstrapState extends State<UnirideBootstrap> {
       apiBaseUri: apiBaseUri,
       auth: firebase?.auth,
     );
-    final rideEntitlementService = RideEntitlementService(
-      apiBaseUri: apiBaseUri,
-      auth: firebase?.auth,
-    );
     final rideConfigService = RideConfigService(
       storage: storage,
       connectivity: connectivity,
       apiBaseUri: apiBaseUri,
-    );
-    final billingService = BillingService(
-      apiBaseUri: apiBaseUri,
-      auth: firebase?.auth,
     );
     final accountService = AccountService(
       apiBaseUri: apiBaseUri,
@@ -208,9 +198,7 @@ class _UnirideBootstrapState extends State<UnirideBootstrap> {
       driverOffersPollingService: driverOffersPollingService,
       driverRequestService: driverRequestService,
       rideActionService: rideActionService,
-      rideEntitlementService: rideEntitlementService,
       rideConfigService: rideConfigService,
-      billingService: billingService,
       accountService: accountService,
       androidDriverTrackingBridge: androidDriverTrackingBridge,
       androidDriverTrackingSnapshotService:
@@ -238,6 +226,16 @@ class _UnirideBootstrapState extends State<UnirideBootstrap> {
         auth: FirebaseAuth.instance,
         firestore: FirebaseFirestore.instance,
       );
+    } on FirebaseException catch (e) {
+      if (e.code == 'duplicate-app') {
+        debugPrint('[Firebase] default app already initialized; continuing.');
+        return FirebaseServices(
+          auth: FirebaseAuth.instance,
+          firestore: FirebaseFirestore.instance,
+        );
+      }
+      debugPrint('[Firebase] initializeApp failed: $e');
+      return null;
     } catch (e) {
       debugPrint('[Firebase] initializeApp failed: $e');
       return null;
@@ -292,13 +290,9 @@ class _UnirideBootstrapState extends State<UnirideBootstrap> {
               value: boot.driverRequestService,
             ),
             Provider<RideActionService>.value(value: boot.rideActionService),
-            ChangeNotifierProvider<RideEntitlementService>.value(
-              value: boot.rideEntitlementService,
-            ),
             ChangeNotifierProvider<RideConfigService>.value(
               value: boot.rideConfigService,
             ),
-            Provider<BillingService>.value(value: boot.billingService),
             Provider<AccountService>.value(value: boot.accountService),
             Provider<AndroidDriverTrackingBridge>.value(
               value: boot.androidDriverTrackingBridge,
@@ -372,9 +366,7 @@ class _Bootstrapped {
     required this.driverOffersPollingService,
     required this.driverRequestService,
     required this.rideActionService,
-    required this.rideEntitlementService,
     required this.rideConfigService,
-    required this.billingService,
     required this.accountService,
     required this.androidDriverTrackingBridge,
     required this.androidDriverTrackingSnapshotService,
@@ -402,9 +394,7 @@ class _Bootstrapped {
   final DriverOffersPollingService driverOffersPollingService;
   final DriverRequestService driverRequestService;
   final RideActionService rideActionService;
-  final RideEntitlementService rideEntitlementService;
   final RideConfigService rideConfigService;
-  final BillingService billingService;
   final AccountService accountService;
   final AndroidDriverTrackingBridge androidDriverTrackingBridge;
   final AndroidDriverTrackingSnapshotService

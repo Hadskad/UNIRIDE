@@ -1,6 +1,5 @@
 "use client";
 
-import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 
@@ -12,12 +11,10 @@ import { Select } from "@/components/ui/select";
 import {
   type ManagedLocation,
   type PickupPoint,
-  type RideEntitlement,
   createRideRequest,
   getCurrentRide,
   getManagedLocations,
   getPickupPoints,
-  getRideEntitlement,
 } from "@/lib/api/student-api";
 import { ApiError } from "@/lib/api/client";
 import {
@@ -31,7 +28,6 @@ import {
   mergeCampusHubs,
 } from "@/lib/data/campus-hubs";
 import { buildScheduleTimeOptions } from "@/lib/data/schedule-options";
-import { formatNaira } from "@/lib/formatters";
 
 type FormLocation = {
   id: string;
@@ -47,7 +43,6 @@ const SCHEDULE_OPTIONS = buildScheduleTimeOptions();
 export function RequestOverview() {
   const router = useRouter();
   const { user, userDoc } = useAuth();
-  const [entitlement, setEntitlement] = useState<RideEntitlement | null>(null);
   const [pickupPoints, setPickupPoints] = useState<PickupPoint[]>([]);
   const [managedLocations, setManagedLocations] = useState<ManagedLocation[]>([]);
   const [loading, setLoading] = useState(true);
@@ -70,14 +65,12 @@ export function RequestOverview() {
       setLoadingMessage(
         cachedRide
           ? "Checking whether your last ride is still active..."
-          : "Loading entitlement, pickup metadata, and active ride state...",
+          : "Loading pickup metadata and active ride state...",
       );
       setError(null);
 
       try {
-        const [nextEntitlement, nextPickups, nextManagedLocations, currentRide] =
-          await Promise.all([
-          getRideEntitlement(),
+        const [nextPickups, nextManagedLocations, currentRide] = await Promise.all([
           getPickupPoints(),
           getManagedLocations().catch(() => null),
           getCurrentRide(),
@@ -101,7 +94,6 @@ export function RequestOverview() {
           clearCachedActiveRide(user.uid);
         }
 
-        setEntitlement(nextEntitlement);
         setPickupPoints(nextPickups);
         setManagedLocations(nextManagedLocations ?? []);
       } catch (nextError) {
@@ -175,13 +167,6 @@ export function RequestOverview() {
   const selectedPickup = pickupOptions.find((item) => item.id === pickupId) ?? null;
   const selectedDestination =
     destinationOptions.find((item) => item.id === destinationId) ?? null;
-  const isBlocked = entitlement?.blocked === true;
-
-  useEffect(() => {
-    if (loading || error != null) return;
-    if (!isBlocked) return;
-    router.replace("/subscription?reason=ride_limit");
-  }, [error, isBlocked, loading, router]);
 
   return (
     <div className="grid gap-5 xl:grid-cols-[1.08fr_0.92fr]">
@@ -194,10 +179,6 @@ export function RequestOverview() {
           <p className="text-sm text-white/70">{loadingMessage}</p>
         ) : error ? (
           <ErrorBanner message={error} />
-        ) : isBlocked ? (
-          <p className="text-sm text-white/70">
-            Redirecting you to subscription so you can restore ride access.
-          </p>
         ) : (
           <form
             className="space-y-6"
@@ -435,46 +416,6 @@ export function RequestOverview() {
           </dl>
         </Panel>
 
-        <Panel
-          eyebrow="Entitlement"
-          title="Ride access"
-          description=""
-        >
-          {loading ? (
-            <p className="text-sm text-white/70">Loading entitlement...</p>
-          ) : entitlement ? (
-            <div className="grid gap-4 sm:grid-cols-2">
-              <StatTile label="Completed rides" value={`${entitlement.completedRides}`} />
-              <StatTile
-                label="Remaining free rides"
-                value={`${entitlement.remainingFreeRides}`}
-              />
-              <StatTile
-                label="Subscription access"
-                value={entitlement.hasActiveSubscription ? "Active" : "Inactive"}
-              />
-              <StatTile
-                label="Monthly plan"
-                value={formatNaira(entitlement.billingMonthlyAmountNaira)}
-              />
-            </div>
-          ) : (
-            <p className="text-sm text-white/70">Entitlement data is not available.</p>
-          )}
-        </Panel>
-
-        <Panel
-          eyebrow="Tracking"
-          title="After submission"
-          description="Successful requests transition straight into the ride tracking route, which polls the backend and supports manual refresh."
-        >
-          <Link
-            className="inline-flex rounded-full border border-white/[0.12] bg-white/[0.06] px-4 py-2 font-medium text-white transition hover:bg-white/10"
-            href="/subscription"
-          >
-            Open subscription page
-          </Link>
-        </Panel>
       </div>
     </div>
   );
@@ -495,17 +436,6 @@ function SummaryRow({ label, value }: { label: string; value: string }) {
         {label}
       </dt>
       <dd className="mt-2 text-base font-medium text-white">{value}</dd>
-    </div>
-  );
-}
-
-function StatTile({ label, value }: { label: string; value: string }) {
-  return (
-    <div className="rounded-[1.4rem] border border-white/10 bg-white/[0.04] p-5">
-      <p className="font-mono text-[11px] uppercase tracking-[0.24em] text-white/60">
-        {label}
-      </p>
-      <p className="mt-3 text-3xl font-semibold tracking-[-0.04em] text-white">{value}</p>
     </div>
   );
 }
