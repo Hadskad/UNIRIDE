@@ -1,5 +1,13 @@
 const crypto = require("crypto");
 
+const {
+  DepositConfirmationError,
+  confirmDeposit: confirmWalletDeposit,
+} = require("./walletDepositConfirmation");
+const {
+  verifyFlutterwaveWebhookSignature,
+} = require("./flutterwaveWebhook");
+
 const DEFAULT_MIN_DEPOSIT_NGN = 100;
 const DEFAULT_MAX_DEPOSIT_NGN = 20000;
 const DEFAULT_WALLET_DEPOSIT_DEEP_LINK = "uniride://deposit-result";
@@ -85,6 +93,60 @@ function parseDepositAmount(body) {
   }
 
   return { ok: true, amount };
+}
+
+function parseDepositVerificationBody(body) {
+  const payload = body && typeof body === "object" && !Array.isArray(body) ? body : null;
+  if (payload == null) {
+    return { ok: false, error: "Request body must be a JSON object." };
+  }
+
+  const keys = Object.keys(payload);
+  if (
+    keys.length !== 2 ||
+    !keys.includes("txRef") ||
+    !keys.includes("transactionId")
+  ) {
+    return { ok: false, error: "Only txRef and transactionId are accepted." };
+  }
+
+  const txRef = payload.txRef?.toString().trim();
+  const transactionId = payload.transactionId?.toString().trim();
+  if (!txRef || !transactionId) {
+    return { ok: false, error: "txRef and transactionId are required." };
+  }
+
+  return { ok: true, txRef, transactionId };
+}
+
+function extractFlutterwaveWebhookDepositReference(payload) {
+  const body = payload && typeof payload === "object" && !Array.isArray(payload) ? payload : {};
+  const data = body.data && typeof body.data === "object" ? body.data : {};
+
+  const txRef =
+    asOptionalString(data.tx_ref) ??
+    asOptionalString(data.reference) ??
+    asOptionalString(data.txRef) ??
+    asOptionalString(body.tx_ref) ??
+    asOptionalString(body.reference) ??
+    asOptionalString(body.txRef);
+  const transactionId =
+    asOptionalString(data.id) ??
+    asOptionalString(data.transaction_id) ??
+    asOptionalString(data.transactionId) ??
+    asOptionalString(body.transaction_id) ??
+    asOptionalString(body.transactionId) ??
+    asOptionalString(body.id);
+
+  return {
+    txRef,
+    transactionId,
+  };
+}
+
+function asOptionalString(value) {
+  const normalized = value?.toString().trim();
+  return normalized == null || normalized.length === 0 ? null : normalized;
 }
 
 function sanitizeTxRefSegment(value) {
@@ -238,6 +300,14 @@ function initiateDeposit({
         amount: parsed.amount,
         source: "wallet_screen",
       });
+      logger?.info?.({
+        event: "wallet_deposit_initiated",
+        userId,
+        txId: deposit.txId,
+        txRef: deposit.txRef,
+        amount: deposit.amount,
+        currency: deposit.currency,
+      });
       const profile = await wallets.getUserProfile?.(userId);
       const checkout = await flutterwave.initializeWalletDepositPayment({
         txRef: deposit.txRef,
@@ -260,6 +330,15 @@ function initiateDeposit({
         txRef: deposit.txRef,
         paymentLink: checkout.paymentLink,
       });
+      logger?.info?.({
+        event: "wallet_deposit_checkout_created",
+        userId,
+        txId: deposit.txId,
+        txRef: deposit.txRef,
+        amount: deposit.amount,
+        currency: deposit.currency,
+        provider: "flutterwave",
+      });
 
       return res.status(201).json({
         success: true,
@@ -278,12 +357,195 @@ function initiateDeposit({
   };
 }
 
+function verifyDeposit({
+  wallets,
+  flutterwave,
+  logger,
+  confirmDeposit = confirmWalletDeposit,
+} = {}) {
+  return async (req, res) => {
+    const userId = req.auth?.uid;
+    if (!userId) {
+      return res.status(401).json({ error: "Authentication required." });
+    }
+
+    const parsed = parseDepositVerificationBody(req.body);
+    if (!parsed.ok) {
+      return res.status(400).json({ error: parsed.error });
+    }
+
+    if (!flutterwave?.verifyTransactionById || !flutterwave?.verifyTransactionByReference) {
+      logger?.error?.({
+        event: "wallet_deposit_verify_provider_missing",
+        userId,
+        txRef: parsed.txRef,
+      });
+      return res.status(503).json({ error: "Payment provider is not configured." });
+    }
+
+    try {
+      const deposit = await wallets.findDepositByTxRef(parsed.txRef);
+      if (!deposit || deposit.userId !== userId) {
+        return res.status(404).json({ error: "Deposit not found." });
+      }
+
+      const result = await confirmDeposit({
+        wallets,
+        flutterwave,
+        txRef: parsed.txRef,
+        transactionId: parsed.transactionId,
+        logger,
+      });
+
+      if (result.status === "successful") {
+        const wallet =
+          result.walletBalance == null ? await wallets.getWallet(userId) : null;
+        const walletBalance =
+          result.walletBalance ?? Number(wallet?.availableBalance ?? 0);
+
+        return res.status(200).json({
+          success: true,
+          status: "successful",
+          walletBalance,
+        });
+      }
+
+      if (result.status === "pending") {
+        return res.status(200).json({
+          success: false,
+          status: "pending",
+          message: result.message ?? "Payment is still being confirmed.",
+        });
+      }
+
+      return res.status(200).json({
+        success: false,
+        status: result.status,
+        message:
+          result.reason ??
+          result.message ??
+          "Deposit could not be confirmed automatically.",
+      });
+    } catch (error) {
+      logger?.error?.({
+        event: "wallet_deposit_verify_failed",
+        userId,
+        txRef: parsed.txRef,
+        err: String(error),
+      });
+      return res.status(500).json({ error: "Unable to verify deposit." });
+    }
+  };
+}
+
+function handleFlutterwaveDepositWebhook({
+  wallets,
+  flutterwave,
+  logger,
+  confirmDeposit = confirmWalletDeposit,
+  verifyWebhookSignature = verifyFlutterwaveWebhookSignature,
+} = {}) {
+  return async (req, res) => {
+    try {
+      if (!verifyWebhookSignature(req)) {
+        return res.status(401).json({ error: "Invalid webhook signature." });
+      }
+    } catch (error) {
+      logger?.error?.({
+        event: "wallet_deposit_webhook_signature_failed",
+        err: String(error),
+      });
+      return res.status(503).json({ error: "Webhook verification is not configured." });
+    }
+
+    if (!flutterwave?.verifyTransactionById || !flutterwave?.verifyTransactionByReference) {
+      logger?.error?.({
+        event: "wallet_deposit_webhook_provider_missing",
+      });
+      return res.status(503).json({ error: "Payment provider is not configured." });
+    }
+
+    const { txRef, transactionId } = extractFlutterwaveWebhookDepositReference(req.body);
+    logger?.info?.({
+      event: "wallet_deposit_webhook_received",
+      txRef,
+      transactionId,
+      provider: "flutterwave",
+    });
+    if (!txRef && !transactionId) {
+      logger?.warn?.({
+        event: "wallet_deposit_webhook_missing_reference",
+      });
+      return res.status(200).json({
+        success: true,
+        ignored: true,
+        reason: "missing_reference",
+      });
+    }
+
+    try {
+      const result = await confirmDeposit({
+        wallets,
+        flutterwave,
+        txRef,
+        transactionId,
+        logger,
+      });
+      if (result.status === "successful") {
+        logger?.info?.({
+          event: "wallet_deposit_webhook_confirmed",
+          txRef,
+          transactionId,
+          status: result.status,
+          alreadyCredited: result.alreadyCredited === true,
+        });
+      }
+
+      return res.status(200).json({
+        success: result.status === "successful",
+        status: result.status,
+        alreadyCredited: result.alreadyCredited === true,
+      });
+    } catch (error) {
+      if (
+        error instanceof DepositConfirmationError &&
+        (error.code === "wallet/deposit-not-found" ||
+          error.code === "wallet/provider-tx-ref-missing")
+      ) {
+        logger?.warn?.({
+          event: "wallet_deposit_webhook_ignored",
+          txRef,
+          transactionId,
+          code: error.code,
+        });
+        return res.status(200).json({
+          success: true,
+          ignored: true,
+          reason: error.code,
+        });
+      }
+
+      logger?.error?.({
+        event: "wallet_deposit_webhook_failed",
+        txRef,
+        transactionId,
+        err: String(error),
+      });
+      return res.status(500).json({ error: "Unable to process webhook." });
+    }
+  };
+}
+
 module.exports = {
   buildDepositResultDeepLink,
   createDepositReference,
+  extractFlutterwaveWebhookDepositReference,
   getWallet,
+  handleFlutterwaveDepositWebhook,
   handleFlutterwaveDepositRedirect,
   getWalletRedirectUrl,
   initiateDeposit,
   parseDepositAmount,
+  parseDepositVerificationBody,
+  verifyDeposit,
 };

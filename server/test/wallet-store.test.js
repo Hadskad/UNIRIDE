@@ -62,7 +62,7 @@ function createFakeFirestore() {
         },
       };
 
-      await callback(transaction);
+      return callback(transaction);
     },
   };
 }
@@ -187,4 +187,73 @@ test("setDepositPaymentLink stores the checkout link on the matching pending dep
   );
   assert.equal(storedDeposit.txRef, "UNIRIDE_DEP_student_1_123");
   assert.equal(storedDeposit.status, "pending");
+});
+
+test("creditVerifiedDeposit updates wallet, marks deposit credited, and creates ledger atomically", async () => {
+  const firestore = createFakeFirestore();
+  const store = createWalletStore({ firestore });
+
+  await store.createPendingDeposit({
+    txId: "dep_123",
+    userId: "student_1",
+    role: "student",
+    amount: 1000,
+    txRef: "UNIRIDE_DEP_student_1_123",
+    source: "wallet_screen",
+  });
+
+  const result = await store.creditVerifiedDeposit({
+    txId: "dep_123",
+    flutterwaveTransactionId: 123456789,
+  });
+
+  const wallet = firestore.documents.get("wallets/student_1");
+  const deposit = firestore.documents.get("wallet_transactions/dep_123");
+  const ledger = firestore.documents.get("wallet_ledger/ledger_dep_123");
+
+  assert.equal(result.alreadyCredited, false);
+  assert.equal(result.balanceBefore, 0);
+  assert.equal(result.balanceAfter, 1000);
+  assert.equal(wallet.availableBalance, 1000);
+  assert.equal(wallet.totalDeposited, 1000);
+  assert.equal(deposit.status, "successful");
+  assert.equal(deposit.credited, true);
+  assert.equal(deposit.flutterwaveTransactionId, 123456789);
+  assert.equal(ledger.userId, "student_1");
+  assert.equal(ledger.walletTransactionId, "dep_123");
+  assert.equal(ledger.balanceBefore, 0);
+  assert.equal(ledger.balanceAfter, 1000);
+});
+
+test("creditVerifiedDeposit is idempotent for duplicate confirmation calls", async () => {
+  const firestore = createFakeFirestore();
+  const store = createWalletStore({ firestore });
+
+  await store.createPendingDeposit({
+    txId: "dep_123",
+    userId: "student_1",
+    role: "student",
+    amount: 1000,
+    txRef: "UNIRIDE_DEP_student_1_123",
+    source: "wallet_screen",
+  });
+
+  await store.creditVerifiedDeposit({
+    txId: "dep_123",
+    flutterwaveTransactionId: 123456789,
+  });
+  const second = await store.creditVerifiedDeposit({
+    txId: "dep_123",
+    flutterwaveTransactionId: 123456789,
+  });
+
+  const wallet = firestore.documents.get("wallets/student_1");
+  const ledgerRows = Array.from(firestore.documents.keys()).filter((key) =>
+    key.startsWith("wallet_ledger/")
+  );
+
+  assert.equal(second.alreadyCredited, true);
+  assert.equal(wallet.availableBalance, 1000);
+  assert.equal(wallet.totalDeposited, 1000);
+  assert.deepEqual(ledgerRows, ["wallet_ledger/ledger_dep_123"]);
 });

@@ -1,34 +1,5 @@
-const crypto = require("crypto");
-
 const { asNonEmptyString, asNumber } = require("./flutterwaveClient");
-
-function constantTimeEquals(left, right) {
-  const a = Buffer.from(left, "utf8");
-  const b = Buffer.from(right, "utf8");
-  if (a.length !== b.length) return false;
-  return crypto.timingSafeEqual(a, b);
-}
-
-function verifyWebhookSignature(req) {
-  const secretHash = asNonEmptyString(process.env.FLW_SECRET_HASH);
-  if (secretHash == null) {
-    throw new Error("Missing FLW_SECRET_HASH.");
-  }
-
-  const rawBody = typeof req.rawBody === "string" ? req.rawBody : "";
-  const signatureHeader = asNonEmptyString(req.headers["flutterwave-signature"]);
-  if (signatureHeader != null) {
-    const digest = crypto.createHmac("sha256", secretHash).update(rawBody).digest("base64");
-    return constantTimeEquals(digest, signatureHeader);
-  }
-
-  const legacyHeader = asNonEmptyString(req.headers["verif-hash"]);
-  if (legacyHeader != null) {
-    return constantTimeEquals(legacyHeader, secretHash);
-  }
-
-  return false;
-}
+const { verifyFlutterwaveWebhookSignature } = require("./flutterwaveWebhook");
 
 function handleFlutterwaveReturn() {
   return async (_req, res) => {
@@ -62,7 +33,7 @@ function handleFlutterwaveReturn() {
 function handleFlutterwaveWebhook({ billingEvents, logger }) {
   return async (req, res) => {
     try {
-      if (!verifyWebhookSignature(req)) {
+      if (!verifyFlutterwaveWebhookSignature(req)) {
         return res.status(401).json({ error: "Invalid webhook signature." });
       }
     } catch (e) {

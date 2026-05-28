@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
+import 'package:provider/provider.dart';
 
 import '../../app/uniride_theme.dart';
+import '../../services/wallet_read_model_service.dart';
 import '../pay_ride/pay_ride_screen.dart';
 import '../settings/settings_screen.dart';
 import '../student/student_bottom_nav_bar.dart';
@@ -9,46 +11,12 @@ import 'wallet_deposit_flow.dart';
 class StudentWalletScreen extends StatelessWidget {
   const StudentWalletScreen({super.key});
 
-  static const _transactions = [
-    _WalletTransactionUiModel(
-      title: 'Wallet Topup',
-      subtitle: '2, Apr - 11:00AM',
-      amountKobo: 124000,
-      icon: Icons.arrow_upward_rounded,
-    ),
-    _WalletTransactionUiModel(
-      title: 'Ride to Complex',
-      subtitle: '2, Apr - 11:00AM',
-      amountKobo: 60000,
-      icon: Icons.account_balance_wallet_outlined,
-    ),
-    _WalletTransactionUiModel(
-      title: 'Wallet Topup',
-      subtitle: '2, Apr - 11:00AM',
-      amountKobo: 30000,
-      icon: Icons.arrow_upward_rounded,
-    ),
-    _WalletTransactionUiModel(
-      title: 'Ride to Park',
-      subtitle: '2, Apr - 11:00AM',
-      amountKobo: 60000,
-      icon: Icons.account_balance_wallet_outlined,
-    ),
-  ];
-
   @override
   Widget build(BuildContext context) {
     return Scaffold(
       extendBody: true,
       backgroundColor: Colors.white,
-      body: _WalletView(
-        balanceKobo: 124000,
-        transactions: _transactions,
-        onHelp: () {},
-        onTopUp: () => startWalletDepositFlow(context),
-        onDetails: () {},
-        onViewMore: () {},
-      ),
+      body: const _StudentWalletBody(),
       bottomNavigationBar: StudentBottomNavBar(
         current: StudentNavDestination.wallet,
         onDestinationSelected: (destination) =>
@@ -85,9 +53,51 @@ class StudentWalletScreen extends StatelessWidget {
   }
 }
 
+class _StudentWalletBody extends StatefulWidget {
+  const _StudentWalletBody();
+
+  @override
+  State<_StudentWalletBody> createState() => _StudentWalletBodyState();
+}
+
+class _StudentWalletBodyState extends State<_StudentWalletBody> {
+  WalletReadModelService? _walletReadModel;
+  Stream<WalletBalanceReadModel>? _walletStream;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final nextWalletReadModel = context.read<WalletReadModelService>();
+    if (!identical(_walletReadModel, nextWalletReadModel)) {
+      _walletReadModel = nextWalletReadModel;
+      _walletStream = nextWalletReadModel.watchCurrentUserWallet();
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return StreamBuilder<WalletBalanceReadModel>(
+      stream: _walletStream,
+      builder: (context, snapshot) {
+        final wallet = snapshot.data;
+        return _WalletView(
+          balanceKobo: wallet?.availableBalanceKobo ?? 0,
+          balanceStatusMessage: _walletStatusMessage(snapshot),
+          transactions: const <_WalletTransactionUiModel>[],
+          onHelp: () {},
+          onTopUp: () => startWalletDepositFlow(context),
+          onDetails: () {},
+          onViewMore: () {},
+        );
+      },
+    );
+  }
+}
+
 class _WalletView extends StatelessWidget {
   const _WalletView({
     required this.balanceKobo,
+    required this.balanceStatusMessage,
     required this.transactions,
     required this.onHelp,
     required this.onTopUp,
@@ -96,6 +106,7 @@ class _WalletView extends StatelessWidget {
   });
 
   final int balanceKobo;
+  final String? balanceStatusMessage;
   final List<_WalletTransactionUiModel> transactions;
   final VoidCallback onHelp;
   final VoidCallback onTopUp;
@@ -123,6 +134,7 @@ class _WalletView extends StatelessWidget {
           const SizedBox(height: 22),
           _BalanceCard(
             balanceKobo: balanceKobo,
+            statusMessage: balanceStatusMessage,
             onTopUp: onTopUp,
             onDetails: onDetails,
           ),
@@ -186,11 +198,13 @@ class _CircleIconButton extends StatelessWidget {
 class _BalanceCard extends StatelessWidget {
   const _BalanceCard({
     required this.balanceKobo,
+    required this.statusMessage,
     required this.onTopUp,
     required this.onDetails,
   });
 
   final int balanceKobo;
+  final String? statusMessage;
   final VoidCallback onTopUp;
   final VoidCallback onDetails;
 
@@ -233,6 +247,16 @@ class _BalanceCard extends StatelessWidget {
               ),
             ],
           ),
+          if (statusMessage != null) ...[
+            const SizedBox(height: 10),
+            Text(
+              statusMessage!,
+              style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                color: Colors.white.withValues(alpha: 0.82),
+                fontWeight: FontWeight.w500,
+              ),
+            ),
+          ],
           const SizedBox(height: 20),
           Row(
             children: [
@@ -402,14 +426,26 @@ class _TransactionsCard extends StatelessWidget {
             ],
           ),
           const SizedBox(height: 11),
-          for (var index = 0; index < transactions.length; index += 1) ...[
-            _TransactionTile(transaction: transactions[index]),
-            if (index < transactions.length - 1)
-              const Padding(
-                padding: EdgeInsets.only(left: 77),
-                child: Divider(height: 1, color: Color(0xFFE3E3E3)),
+          if (transactions.isEmpty)
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 18),
+              child: Text(
+                'No wallet transactions yet.',
+                style: Theme.of(context).textTheme.bodyLarge?.copyWith(
+                  color: const Color(0xFF4B5563),
+                  fontWeight: FontWeight.w500,
+                ),
               ),
-          ],
+            )
+          else
+            for (var index = 0; index < transactions.length; index += 1) ...[
+              _TransactionTile(transaction: transactions[index]),
+              if (index < transactions.length - 1)
+                const Padding(
+                  padding: EdgeInsets.only(left: 77),
+                  child: Divider(height: 1, color: Color(0xFFE3E3E3)),
+                ),
+            ],
         ],
       ),
     );
@@ -510,4 +546,15 @@ String _formatPlainAmount(int amount) {
 
   final value = buffer.toString();
   return negative ? '-$value' : value;
+}
+
+String? _walletStatusMessage(AsyncSnapshot<WalletBalanceReadModel> snapshot) {
+  if (snapshot.hasError) return 'Unable to load wallet balance.';
+  if (!snapshot.hasData) return 'Loading wallet balance...';
+
+  return switch (snapshot.data!.state) {
+    WalletReadModelState.unavailable => 'Unable to load wallet balance.',
+    WalletReadModelState.signedOut => 'Sign in to view wallet balance.',
+    WalletReadModelState.ready => null,
+  };
 }

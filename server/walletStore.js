@@ -113,6 +113,32 @@ function serializeWallet(snapshot) {
   };
 }
 
+function serializeDeposit(snapshot) {
+  if (!snapshot?.exists) return null;
+  const data = snapshot.data() ?? {};
+  return {
+    txId: data.txId ?? snapshot.id,
+    userId: data.userId,
+    type: data.type,
+    direction: data.direction,
+    amount: Number(data.amount ?? 0),
+    currency: data.currency ?? WALLET_CURRENCY,
+    status: data.status,
+    credited: data.credited === true,
+    provider: data.provider,
+    txRef: data.txRef,
+    flutterwaveTransactionId: data.flutterwaveTransactionId ?? null,
+    paymentLink: data.paymentLink ?? null,
+    source: data.source ?? null,
+    createdAt: data.createdAt ?? null,
+    updatedAt: data.updatedAt ?? null,
+    verifiedAt: data.verifiedAt ?? null,
+    creditedAt: data.creditedAt ?? null,
+    failedAt: data.failedAt ?? null,
+    failureReason: data.failureReason ?? null,
+  };
+}
+
 function createWalletStore({ firestore = firebase.firestore() } = {}) {
   const wallets = firestore.collection(WALLET_COLLECTION);
   const transactions = firestore.collection(WALLET_TRANSACTIONS_COLLECTION);
@@ -249,6 +275,140 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
     });
   }
 
+  async function findDepositByTxRef(txRef) {
+    const normalizedTxRef = requireNonEmptyString(txRef, "txRef");
+    const snapshot = await transactions.where("txRef", "==", normalizedTxRef).limit(1).get();
+    if (snapshot.empty) return null;
+    return serializeDeposit(snapshot.docs[0]);
+  }
+
+  async function updateDepositConfirmationStatus({
+    txId,
+    status,
+    flutterwaveTransactionId = null,
+    failureReason = null,
+  } = {}) {
+    const normalizedTxId = requireNonEmptyString(txId, "txId");
+    const normalizedStatus = requireNonEmptyString(status, "status");
+    const depositRef = transactionRef(normalizedTxId);
+    const now = FieldValue.serverTimestamp();
+    const update = {
+      status: normalizedStatus,
+      flutterwaveTransactionId,
+      failureReason,
+      updatedAt: now,
+    };
+
+    if (normalizedStatus === "verified") {
+      update.verifiedAt = now;
+      update.failedAt = null;
+    } else if (normalizedStatus === "failed" || normalizedStatus === "review_required") {
+      update.failedAt = now;
+    }
+
+    await depositRef.update(update);
+  }
+
+  async function creditVerifiedDeposit({ txId, flutterwaveTransactionId = null } = {}) {
+    const normalizedTxId = requireNonEmptyString(txId, "txId");
+    const depositRef = transactionRef(normalizedTxId);
+    const ledgerId = `ledger_${normalizedTxId}`;
+    const ledgerDocumentRef = ledgerRef(ledgerId);
+
+    return firestore.runTransaction(async (transaction) => {
+      const depositSnapshot = await transaction.get(depositRef);
+      if (!depositSnapshot.exists) {
+        throw new Error("Deposit transaction not found.");
+      }
+
+      const freshDeposit = depositSnapshot.data() ?? {};
+      if (freshDeposit.type !== "deposit" || freshDeposit.direction !== "credit") {
+        throw new Error("Invalid deposit transaction.");
+      }
+      if (freshDeposit.provider !== WALLET_PROVIDER_FLUTTERWAVE) {
+        throw new Error("Invalid deposit provider.");
+      }
+      if (freshDeposit.currency !== WALLET_CURRENCY) {
+        throw new Error("Invalid deposit currency.");
+      }
+
+      const userId = requireNonEmptyString(freshDeposit.userId, "deposit.userId");
+      const amount = normalizeMoneyAmount(freshDeposit.amount);
+      const walletDocumentRef = walletRef(userId);
+      const walletSnapshot = await transaction.get(walletDocumentRef);
+
+      if (freshDeposit.credited === true) {
+        const currentBalance = Number(walletSnapshot.data()?.availableBalance ?? 0);
+        return {
+          alreadyCredited: true,
+          walletBalance: currentBalance,
+          balanceBefore: currentBalance,
+          balanceAfter: currentBalance,
+          ledgerId,
+        };
+      }
+
+      const walletData = walletSnapshot.exists ? walletSnapshot.data() ?? {} : {};
+      const balanceBefore = Number(walletData.availableBalance ?? 0);
+      const totalDepositedBefore = Number(walletData.totalDeposited ?? 0);
+      const balanceAfter = balanceBefore + amount;
+      const totalDepositedAfter = totalDepositedBefore + amount;
+      const now = FieldValue.serverTimestamp();
+
+      if (walletSnapshot.exists) {
+        transaction.set(
+          walletDocumentRef,
+          {
+            availableBalance: balanceAfter,
+            totalDeposited: totalDepositedAfter,
+            currency: WALLET_CURRENCY,
+            updatedAt: now,
+          },
+          { merge: true }
+        );
+      } else {
+        transaction.create(walletDocumentRef, {
+          ...buildWalletDocument({ userId, role: freshDeposit.role ?? null, timestamp: now }),
+          availableBalance: balanceAfter,
+          totalDeposited: totalDepositedAfter,
+        });
+      }
+
+      transaction.update(depositRef, {
+        status: "successful",
+        credited: true,
+        flutterwaveTransactionId,
+        verifiedAt: now,
+        creditedAt: now,
+        updatedAt: now,
+        failedAt: null,
+        failureReason: null,
+      });
+
+      transaction.create(ledgerDocumentRef, {
+        ledgerId,
+        userId,
+        walletTransactionId: normalizedTxId,
+        type: "deposit",
+        amount,
+        currency: WALLET_CURRENCY,
+        balanceBefore,
+        balanceAfter,
+        provider: WALLET_PROVIDER_FLUTTERWAVE,
+        flutterwaveTransactionId,
+        createdAt: now,
+      });
+
+      return {
+        alreadyCredited: false,
+        walletBalance: balanceAfter,
+        balanceBefore,
+        balanceAfter,
+        ledgerId,
+      };
+    });
+  }
+
   async function getUserProfile(userId) {
     const normalizedUserId = requireNonEmptyString(userId, "userId");
     const snapshot = await firestore.collection("users").doc(normalizedUserId).get();
@@ -275,6 +435,9 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
     ensureWallet,
     createPendingDeposit,
     setDepositPaymentLink,
+    findDepositByTxRef,
+    updateDepositConfirmationStatus,
+    creditVerifiedDeposit,
     getUserProfile,
     buildWalletDocument,
     buildPendingDepositTransaction,

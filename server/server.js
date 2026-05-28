@@ -42,6 +42,7 @@ function isPublicRoutePath(path) {
     path === "/billing/flutterwave-webhook" ||
     path === "/billing/flutterwave-return" ||
     path === "/payments/flutterwave/redirect" ||
+    path === "/webhooks/flutterwave" ||
     // Admin remains on the legacy passcode/session path until the later
     // admin-hardening phase cuts it over to Firebase-authenticated access.
     path === "/admin/rides" ||
@@ -122,6 +123,10 @@ async function main() {
   });
   const depositInitiateLimiter = createRateLimiter({
     max: 5,
+    keyGenerator: userOrIpKeyGenerator,
+  });
+  const depositVerifyLimiter = createRateLimiter({
+    max: 10,
     keyGenerator: userOrIpKeyGenerator,
   });
   const rideStatusLimiter = createRateLimiter({
@@ -212,6 +217,14 @@ async function main() {
     publicReadLimiter,
     walletController.handleFlutterwaveDepositRedirect({ logger })
   );
+  app.post(
+    "/webhooks/flutterwave",
+    walletController.handleFlutterwaveDepositWebhook({
+      wallets: walletStore,
+      flutterwave,
+      logger,
+    })
+  );
   app.get(
     "/admin/rides",
     publicReadLimiter,
@@ -267,6 +280,12 @@ async function main() {
     depositInitiateLimiter,
     requireAuthenticated,
     walletController.initiateDeposit({ wallets: walletStore, flutterwave, logger })
+  );
+  app.post(
+    "/wallet/deposit/verify",
+    depositVerifyLimiter,
+    requireAuthenticated,
+    walletController.verifyDeposit({ wallets: walletStore, flutterwave, logger })
   );
 
   app.post(

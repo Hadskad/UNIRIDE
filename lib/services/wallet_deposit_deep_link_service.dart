@@ -19,7 +19,20 @@ class WalletDepositDeepLinkEvent {
   final String? transactionId;
 }
 
-enum WalletDepositDeepLinkState { confirming, pending, failed, funded }
+enum WalletDepositDeepLinkState {
+  confirming,
+  pending,
+  reviewRequired,
+  failed,
+  funded,
+}
+
+const String kWalletDepositPendingMessage =
+    "Deposit pending. We'll update your wallet once confirmed.";
+const String kWalletDepositFailedMessage =
+    'Deposit failed. No money was added to your wallet.';
+const String kWalletDepositReviewRequiredMessage =
+    "Deposit is being reviewed. We'll update your wallet once confirmed.";
 
 class WalletDepositDeepLinkService extends ChangeNotifier {
   WalletDepositDeepLinkService({
@@ -74,8 +87,6 @@ class WalletDepositDeepLinkService extends ChangeNotifier {
 
     final txRef = uri.queryParameters['tx_ref']?.trim();
     final transactionId = uri.queryParameters['transaction_id']?.trim();
-    final redirectStatus = uri.queryParameters['status']?.trim().toLowerCase();
-
     if (txRef == null ||
         txRef.isEmpty ||
         transactionId == null ||
@@ -118,24 +129,43 @@ class WalletDepositDeepLinkService extends ChangeNotifier {
         return;
       }
 
-      final pendingMessage =
-          result.message ??
-          (redirectStatus == 'successful'
-              ? 'Payment received. Deposit is being confirmed.'
-              : 'Deposit pending. We will update your wallet once confirmed.');
+      if (result.isFailed) {
+        _setEvent(
+          WalletDepositDeepLinkEvent(
+            state: WalletDepositDeepLinkState.failed,
+            message: kWalletDepositFailedMessage,
+            txRef: txRef,
+            transactionId: transactionId,
+          ),
+        );
+        return;
+      }
+
+      if (result.isReviewRequired) {
+        _setEvent(
+          WalletDepositDeepLinkEvent(
+            state: WalletDepositDeepLinkState.reviewRequired,
+            message: kWalletDepositReviewRequiredMessage,
+            txRef: txRef,
+            transactionId: transactionId,
+          ),
+        );
+        return;
+      }
+
       _setEvent(
         WalletDepositDeepLinkEvent(
           state: WalletDepositDeepLinkState.pending,
-          message: pendingMessage,
+          message: kWalletDepositPendingMessage,
           txRef: txRef,
           transactionId: transactionId,
         ),
       );
-    } on WalletDepositServiceException catch (error) {
+    } on WalletDepositServiceException {
       _setEvent(
         WalletDepositDeepLinkEvent(
-          state: WalletDepositDeepLinkState.failed,
-          message: error.message,
+          state: WalletDepositDeepLinkState.pending,
+          message: kWalletDepositPendingMessage,
           txRef: txRef,
           transactionId: transactionId,
         ),
@@ -143,8 +173,8 @@ class WalletDepositDeepLinkService extends ChangeNotifier {
     } catch (_) {
       _setEvent(
         WalletDepositDeepLinkEvent(
-          state: WalletDepositDeepLinkState.failed,
-          message: 'Unable to verify deposit.',
+          state: WalletDepositDeepLinkState.pending,
+          message: kWalletDepositPendingMessage,
           txRef: txRef,
           transactionId: transactionId,
         ),

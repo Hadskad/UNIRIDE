@@ -34,6 +34,7 @@ import '../services/supabase_client_service.dart';
 import '../services/upload_service.dart';
 import '../services/wallet_deposit_deep_link_service.dart';
 import '../services/wallet_deposit_service.dart';
+import '../services/wallet_read_model_service.dart';
 import '../services/driver_offers_realtime_service.dart';
 import '../state/app_controller.dart';
 import '../firebase/firebase_environment.dart';
@@ -126,6 +127,10 @@ class _UnirideBootstrapState extends State<UnirideBootstrap> {
       apiBaseUri: apiBaseUri,
       auth: firebase?.auth,
     );
+    final walletReadModelService = WalletReadModelService(
+      auth: firebase?.auth,
+      firestore: firebase?.firestore,
+    );
     final walletDepositDeepLinkService = WalletDepositDeepLinkService(
       walletDepositService: walletDepositService,
     );
@@ -211,6 +216,7 @@ class _UnirideBootstrapState extends State<UnirideBootstrap> {
       rideConfigService: rideConfigService,
       accountService: accountService,
       walletDepositService: walletDepositService,
+      walletReadModelService: walletReadModelService,
       walletDepositDeepLinkService: walletDepositDeepLinkService,
       androidDriverTrackingBridge: androidDriverTrackingBridge,
       androidDriverTrackingSnapshotService:
@@ -309,6 +315,9 @@ class _UnirideBootstrapState extends State<UnirideBootstrap> {
             Provider<WalletDepositService>.value(
               value: boot.walletDepositService,
             ),
+            Provider<WalletReadModelService>.value(
+              value: boot.walletReadModelService,
+            ),
             ChangeNotifierProvider<WalletDepositDeepLinkService>.value(
               value: boot.walletDepositDeepLinkService,
             ),
@@ -389,6 +398,7 @@ class _Bootstrapped {
     required this.rideConfigService,
     required this.accountService,
     required this.walletDepositService,
+    required this.walletReadModelService,
     required this.walletDepositDeepLinkService,
     required this.androidDriverTrackingBridge,
     required this.androidDriverTrackingSnapshotService,
@@ -419,6 +429,7 @@ class _Bootstrapped {
   final RideConfigService rideConfigService;
   final AccountService accountService;
   final WalletDepositService walletDepositService;
+  final WalletReadModelService walletReadModelService;
   final WalletDepositDeepLinkService walletDepositDeepLinkService;
   final AndroidDriverTrackingBridge androidDriverTrackingBridge;
   final AndroidDriverTrackingSnapshotService

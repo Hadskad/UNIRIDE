@@ -165,9 +165,29 @@ Write simple, easy to understand, scalable, and production ready codes that foll
 Now we'll be moving to implementing the UI for the Pay Ride system. 
 But first of all, should we move the Pay Ride screen to a separate folder, that will later carry other frontend and backend related files for the Pay Ride implementation, or how should it be like?
 --------------------------------------------------------------.
+                    WALLET DEPOSIT RELATED STUFF
 
+Validation mismatch logging exists for review-required cases, but could include more structured fields like txId, userId, expected amount/currency, provider amount/currency.
+There is existing worker/runtime logging, but no wallet-specific operational monitoring.
 
-  
+Not Done Yet
+No wallet reconciliation job yet.
+Need a job to find pending Flutterwave deposit transactions older than 2 minutes.
+Verify each with Flutterwave.
+Credit successful deposits using confirmDeposit.
+Mark failed or abandoned deposits later based on policy.
+
+No wallet pending-deposit query helper yet in walletStore.
+No pending deposit cleanup policy implemented.
+No wallet-specific alerting/monitoring hooks yet.
+No alerts for repeated webhook failures.
+No alerts for many review_required deposits.
+No alerts for pending deposits aging too long.
+No alert destination/config documented or wired.
+
+No wallet optional-work queue yet.Push notifications, emails, analytics, and admin dashboard updates are not queued for wallet events.
+
+Verification endpoints are fairly lightweight already, but reconciliation is needed to recover from provider/API/webhook failures.
 
 ------------------------------------------------------------------.
 1. API CPU / Memory

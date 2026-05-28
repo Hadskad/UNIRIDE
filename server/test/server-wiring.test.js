@@ -23,6 +23,25 @@ function extractCallOptionsBlock(source, marker) {
   throw new Error(`Unclosed options object for ${marker}`);
 }
 
+function extractRouteRegistration(source, marker) {
+  let markerIndex = source.indexOf(marker);
+
+  while (markerIndex !== -1) {
+    const routeStart = source.lastIndexOf("app.post(", markerIndex);
+    if (routeStart !== -1) {
+      const previousRoute = source.lastIndexOf("\n  app.", markerIndex);
+      if (previousRoute <= routeStart) {
+        const nextRoute = source.indexOf("\n  app.", markerIndex + marker.length);
+        return source.slice(routeStart, nextRoute === -1 ? source.length : nextRoute);
+      }
+    }
+
+    markerIndex = source.indexOf(marker, markerIndex + marker.length);
+  }
+
+  throw new Error(`Missing route registration for ${marker}`);
+}
+
 test("server wires realtimePublisher to driver-location, not acceptRide", () => {
   const source = fs.readFileSync(
     path.join(__dirname, "..", "server.js"),
@@ -40,4 +59,27 @@ test("server wires realtimePublisher to driver-location, not acceptRide", () => 
 
   assert.match(driverLocationOptions, /\brealtimePublisher\b/);
   assert.doesNotMatch(acceptRideOptions, /\brealtimePublisher\b/);
+});
+
+test("wallet Flutterwave webhook bypasses generic public write limiter", () => {
+  const source = fs.readFileSync(
+    path.join(__dirname, "..", "server.js"),
+    "utf8"
+  );
+
+  const walletWebhookRoute = extractRouteRegistration(
+    source,
+    '"/webhooks/flutterwave"'
+  );
+  const billingWebhookRoute = extractRouteRegistration(
+    source,
+    '"/billing/flutterwave-webhook"'
+  );
+
+  assert.doesNotMatch(walletWebhookRoute, /\bpublicWriteLimiter\b/);
+  assert.match(
+    walletWebhookRoute,
+    /walletController\.handleFlutterwaveDepositWebhook/
+  );
+  assert.match(billingWebhookRoute, /\bpublicWriteLimiter\b/);
 });

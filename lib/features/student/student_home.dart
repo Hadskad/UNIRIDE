@@ -31,14 +31,8 @@ class StudentHome extends StatelessWidget {
           ),
         ],
       ),
-      body: const DecoratedBox(
-        decoration: BoxDecoration(
-          gradient: LinearGradient(
-            begin: Alignment.topCenter,
-            end: Alignment.bottomCenter,
-            colors: [UnirideTheme.splashBlueTop, UnirideTheme.splashBlueBottom],
-          ),
-        ),
+      body: const ColoredBox(
+        color: Colors.white,
         child: Padding(
           padding: EdgeInsets.only(
             bottom: StudentBottomNavBar.reservedBodyHeight,

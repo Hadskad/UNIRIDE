@@ -32,6 +32,8 @@ class WalletDepositVerificationResult {
 
   bool get isSuccessful => status == 'successful';
   bool get isPending => status == 'pending';
+  bool get isFailed => status == 'failed';
+  bool get isReviewRequired => status == 'review_required';
 }
 
 class WalletDepositService {

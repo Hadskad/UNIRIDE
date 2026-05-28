@@ -19,6 +19,25 @@ function createJsonResponseCapture() {
   };
 }
 
+function createCapturingLogger() {
+  const entries = [];
+  return {
+    entries,
+    info(payload) {
+      entries.push({ level: "info", ...payload });
+    },
+    debug(payload) {
+      entries.push({ level: "debug", ...payload });
+    },
+    warn(payload) {
+      entries.push({ level: "warn", ...payload });
+    },
+    error(payload) {
+      entries.push({ level: "error", ...payload });
+    },
+  };
+}
+
 test("getWallet requires an authenticated Firebase user", async () => {
   const handler = walletController.getWallet({
     wallets: {
@@ -101,6 +120,7 @@ test("initiateDeposit creates a pending deposit for the authenticated user", asy
   const calls = [];
   const storedLinks = [];
   const flutterwaveCalls = [];
+  const logger = createCapturingLogger();
   const handler = walletController.initiateDeposit({
     wallets: {
       async createPendingDeposit(input) {
@@ -133,7 +153,7 @@ test("initiateDeposit creates a pending deposit for the authenticated user", asy
         };
       },
     },
-    logger: createTestLogger(),
+    logger,
     minDepositNgn: 100,
     maxDepositNgn: 20000,
     redirectUrl: "https://api.uniride.app/payments/flutterwave/redirect",
@@ -198,6 +218,35 @@ test("initiateDeposit creates a pending deposit for the authenticated user", asy
     txRef: "UNIRIDE_DEP_student_1_1770000000000_abc123",
     paymentLink: "https://checkout.flutterwave.com/v3/hosted/pay/test",
   });
+  assert.deepEqual(
+    logger.entries.filter((entry) =>
+      [
+        "wallet_deposit_initiated",
+        "wallet_deposit_checkout_created",
+      ].includes(entry.event)
+    ),
+    [
+      {
+        level: "info",
+        event: "wallet_deposit_initiated",
+        userId: "student_1",
+        txId: "dep_1770000000000_abc123",
+        txRef: "UNIRIDE_DEP_student_1_1770000000000_abc123",
+        amount: 1500,
+        currency: "NGN",
+      },
+      {
+        level: "info",
+        event: "wallet_deposit_checkout_created",
+        userId: "student_1",
+        txId: "dep_1770000000000_abc123",
+        txRef: "UNIRIDE_DEP_student_1_1770000000000_abc123",
+        amount: 1500,
+        currency: "NGN",
+        provider: "flutterwave",
+      },
+    ]
+  );
 });
 
 test("initiateDeposit rejects unauthenticated users", async () => {
@@ -401,4 +450,402 @@ test("initiateDeposit rejects checkout creation when payment provider is not con
 
   assert.equal(res.statusCode, 503);
   assert.deepEqual(res.body, { error: "Payment provider is not configured." });
+});
+
+test("verifyDeposit confirms the authenticated user's deposit and returns wallet balance", async () => {
+  const confirmCalls = [];
+  const handler = walletController.verifyDeposit({
+    wallets: {
+      async findDepositByTxRef(txRef) {
+        assert.equal(txRef, "UNIRIDE_DEP_student_1_123");
+        return {
+          txId: "dep_123",
+          userId: "student_1",
+          txRef,
+        };
+      },
+      async getWallet() {
+        throw new Error("should not be called when result includes balance");
+      },
+    },
+    flutterwave: {
+      async verifyTransactionById() {},
+      async verifyTransactionByReference() {},
+    },
+    logger: createTestLogger(),
+    async confirmDeposit(input) {
+      confirmCalls.push(input);
+      return {
+        status: "successful",
+        walletBalance: 2500,
+      };
+    },
+  });
+  const res = createJsonResponseCapture();
+
+  await handler(
+    {
+      auth: {
+        uid: "student_1",
+      },
+      body: {
+        txRef: "UNIRIDE_DEP_student_1_123",
+        transactionId: "123456789",
+      },
+    },
+    res
+  );
+
+  assert.equal(res.statusCode, 200);
+  assert.equal(confirmCalls.length, 1);
+  assert.equal(confirmCalls[0].txRef, "UNIRIDE_DEP_student_1_123");
+  assert.equal(confirmCalls[0].transactionId, "123456789");
+  assert.deepEqual(res.body, {
+    success: true,
+    status: "successful",
+    walletBalance: 2500,
+  });
+});
+
+test("verifyDeposit returns pending without wallet balance while provider is still confirming", async () => {
+  const handler = walletController.verifyDeposit({
+    wallets: {
+      async findDepositByTxRef(txRef) {
+        return {
+          txId: "dep_123",
+          userId: "student_1",
+          txRef,
+        };
+      },
+    },
+    flutterwave: {
+      async verifyTransactionById() {},
+      async verifyTransactionByReference() {},
+    },
+    logger: createTestLogger(),
+    async confirmDeposit() {
+      return {
+        status: "pending",
+        message: "Payment is still being confirmed.",
+      };
+    },
+  });
+  const res = createJsonResponseCapture();
+
+  await handler(
+    {
+      auth: {
+        uid: "student_1",
+      },
+      body: {
+        txRef: "UNIRIDE_DEP_student_1_123",
+        transactionId: "123456789",
+      },
+    },
+    res
+  );
+
+  assert.equal(res.statusCode, 200);
+  assert.deepEqual(res.body, {
+    success: false,
+    status: "pending",
+    message: "Payment is still being confirmed.",
+  });
+});
+
+test("verifyDeposit hides deposits owned by another user", async () => {
+  const handler = walletController.verifyDeposit({
+    wallets: {
+      async findDepositByTxRef(txRef) {
+        return {
+          txId: "dep_123",
+          userId: "student_2",
+          txRef,
+        };
+      },
+    },
+    flutterwave: {
+      async verifyTransactionById() {
+        throw new Error("should not be called");
+      },
+      async verifyTransactionByReference() {
+        throw new Error("should not be called");
+      },
+    },
+    logger: createTestLogger(),
+    async confirmDeposit() {
+      throw new Error("should not be called");
+    },
+  });
+  const res = createJsonResponseCapture();
+
+  await handler(
+    {
+      auth: {
+        uid: "student_1",
+      },
+      body: {
+        txRef: "UNIRIDE_DEP_student_2_123",
+        transactionId: "123456789",
+      },
+    },
+    res
+  );
+
+  assert.equal(res.statusCode, 404);
+  assert.deepEqual(res.body, { error: "Deposit not found." });
+});
+
+test("verifyDeposit rejects invalid request bodies", async () => {
+  const handler = walletController.verifyDeposit({
+    wallets: {
+      async findDepositByTxRef() {
+        throw new Error("should not be called");
+      },
+    },
+    flutterwave: {
+      async verifyTransactionById() {},
+      async verifyTransactionByReference() {},
+    },
+    logger: createTestLogger(),
+  });
+  const res = createJsonResponseCapture();
+
+  await handler(
+    {
+      auth: {
+        uid: "student_1",
+      },
+      body: {
+        txRef: "UNIRIDE_DEP_student_1_123",
+        transactionId: "123456789",
+        amount: 1500,
+      },
+    },
+    res
+  );
+
+  assert.equal(res.statusCode, 400);
+  assert.deepEqual(res.body, {
+    error: "Only txRef and transactionId are accepted.",
+  });
+});
+
+test("verifyDeposit rejects missing payment provider configuration", async () => {
+  const handler = walletController.verifyDeposit({
+    wallets: {
+      async findDepositByTxRef() {
+        throw new Error("should not be called");
+      },
+    },
+    logger: createTestLogger(),
+  });
+  const res = createJsonResponseCapture();
+
+  await handler(
+    {
+      auth: {
+        uid: "student_1",
+      },
+      body: {
+        txRef: "UNIRIDE_DEP_student_1_123",
+        transactionId: "123456789",
+      },
+    },
+    res
+  );
+
+  assert.equal(res.statusCode, 503);
+  assert.deepEqual(res.body, { error: "Payment provider is not configured." });
+});
+
+test("extractFlutterwaveWebhookDepositReference reads common webhook fields", () => {
+  assert.deepEqual(
+    walletController.extractFlutterwaveWebhookDepositReference({
+      data: {
+        id: "chg_123",
+        reference: "UNIRIDE_DEP_student_1_123",
+      },
+    }),
+    {
+      txRef: "UNIRIDE_DEP_student_1_123",
+      transactionId: "chg_123",
+    }
+  );
+});
+
+test("handleFlutterwaveDepositWebhook rejects invalid signatures", async () => {
+  const handler = walletController.handleFlutterwaveDepositWebhook({
+    wallets: {},
+    flutterwave: {
+      async verifyTransactionById() {},
+      async verifyTransactionByReference() {},
+    },
+    logger: createTestLogger(),
+    verifyWebhookSignature: () => false,
+    async confirmDeposit() {
+      throw new Error("should not be called");
+    },
+  });
+  const res = createJsonResponseCapture();
+
+  await handler(
+    {
+      headers: {},
+      body: {
+        data: {
+          id: 123456789,
+          tx_ref: "UNIRIDE_DEP_student_1_123",
+        },
+      },
+    },
+    res
+  );
+
+  assert.equal(res.statusCode, 401);
+  assert.deepEqual(res.body, { error: "Invalid webhook signature." });
+});
+
+test("handleFlutterwaveDepositWebhook verifies and confirms valid wallet deposits", async () => {
+  const confirmCalls = [];
+  const logger = createCapturingLogger();
+  const handler = walletController.handleFlutterwaveDepositWebhook({
+    wallets: {},
+    flutterwave: {
+      async verifyTransactionById() {},
+      async verifyTransactionByReference() {},
+    },
+    logger,
+    verifyWebhookSignature: () => true,
+    async confirmDeposit(input) {
+      confirmCalls.push(input);
+      return {
+        status: "successful",
+        alreadyCredited: false,
+      };
+    },
+  });
+  const res = createJsonResponseCapture();
+
+  await handler(
+    {
+      headers: {},
+      body: {
+        event: "charge.completed",
+        data: {
+          id: 123456789,
+          tx_ref: "UNIRIDE_DEP_student_1_123",
+        },
+      },
+    },
+    res
+  );
+
+  assert.equal(res.statusCode, 200);
+  assert.equal(confirmCalls.length, 1);
+  assert.equal(confirmCalls[0].txRef, "UNIRIDE_DEP_student_1_123");
+  assert.equal(confirmCalls[0].transactionId, "123456789");
+  assert.deepEqual(res.body, {
+    success: true,
+    status: "successful",
+    alreadyCredited: false,
+  });
+  assert.deepEqual(
+    logger.entries.filter((entry) =>
+      [
+        "wallet_deposit_webhook_received",
+        "wallet_deposit_webhook_confirmed",
+      ].includes(entry.event)
+    ),
+    [
+      {
+        level: "info",
+        event: "wallet_deposit_webhook_received",
+        txRef: "UNIRIDE_DEP_student_1_123",
+        transactionId: "123456789",
+        provider: "flutterwave",
+      },
+      {
+        level: "info",
+        event: "wallet_deposit_webhook_confirmed",
+        txRef: "UNIRIDE_DEP_student_1_123",
+        transactionId: "123456789",
+        status: "successful",
+        alreadyCredited: false,
+      },
+    ]
+  );
+});
+
+test("handleFlutterwaveDepositWebhook returns 200 for already credited deposits", async () => {
+  const handler = walletController.handleFlutterwaveDepositWebhook({
+    wallets: {},
+    flutterwave: {
+      async verifyTransactionById() {},
+      async verifyTransactionByReference() {},
+    },
+    logger: createTestLogger(),
+    verifyWebhookSignature: () => true,
+    async confirmDeposit() {
+      return {
+        status: "successful",
+        alreadyCredited: true,
+      };
+    },
+  });
+  const res = createJsonResponseCapture();
+
+  await handler(
+    {
+      headers: {},
+      body: {
+        data: {
+          id: 123456789,
+          tx_ref: "UNIRIDE_DEP_student_1_123",
+        },
+      },
+    },
+    res
+  );
+
+  assert.equal(res.statusCode, 200);
+  assert.deepEqual(res.body, {
+    success: true,
+    status: "successful",
+    alreadyCredited: true,
+  });
+});
+
+test("handleFlutterwaveDepositWebhook ignores signed payloads without deposit identifiers", async () => {
+  const handler = walletController.handleFlutterwaveDepositWebhook({
+    wallets: {},
+    flutterwave: {
+      async verifyTransactionById() {},
+      async verifyTransactionByReference() {},
+    },
+    logger: createTestLogger(),
+    verifyWebhookSignature: () => true,
+    async confirmDeposit() {
+      throw new Error("should not be called");
+    },
+  });
+  const res = createJsonResponseCapture();
+
+  await handler(
+    {
+      headers: {},
+      body: {
+        event: "transfer.completed",
+        data: {},
+      },
+    },
+    res
+  );
+
+  assert.equal(res.statusCode, 200);
+  assert.deepEqual(res.body, {
+    success: true,
+    ignored: true,
+    reason: "missing_reference",
+  });
 });
