@@ -4,7 +4,7 @@ import '../../app/uniride_theme.dart';
 import '../../screens/request_ride_screen.dart';
 import '../pay_ride/pay_ride_screen.dart';
 import '../settings/settings_screen.dart';
-import '../wallet/wallet_screen.dart';
+import '../wallet/student_wallet_screen.dart';
 import 'student_bottom_nav_bar.dart';
 
 class StudentHome extends StatelessWidget {
@@ -64,15 +64,16 @@ class StudentHome extends StatelessWidget {
       case StudentNavDestination.payRide:
         Navigator.of(context).push(
           MaterialPageRoute(
-            builder: (_) =>
-                PayRideScreen(walletBuilder: (_) => const WalletScreen()),
+            builder: (_) => PayRideScreen(
+              walletBuilder: (_) => const StudentWalletScreen(),
+            ),
           ),
         );
         break;
       case StudentNavDestination.wallet:
         Navigator.of(
           context,
-        ).push(MaterialPageRoute(builder: (_) => const WalletScreen()));
+        ).push(MaterialPageRoute(builder: (_) => const StudentWalletScreen()));
         break;
       case StudentNavDestination.settings:
         Navigator.of(

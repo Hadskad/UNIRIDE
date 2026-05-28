@@ -2,79 +2,104 @@ import 'package:flutter/material.dart';
 
 import '../../app/uniride_theme.dart';
 import '../../screens/driver_home_screen.dart';
+import '../receive_payment/rider_receive_payment_screen.dart';
 import '../settings/settings_screen.dart';
+import '../wallet/rider_wallet_screen.dart';
 import 'rider_bottom_nav_bar.dart';
-import 'rider_placeholder_screens.dart';
 
-class RiderHome extends StatelessWidget {
+class RiderHome extends StatefulWidget {
   const RiderHome({super.key});
+
+  @override
+  State<RiderHome> createState() => _RiderHomeState();
+}
+
+class _RiderHomeState extends State<RiderHome> {
+  RiderNavDestination _currentDestination = RiderNavDestination.home;
 
   @override
   Widget build(BuildContext context) {
     return Scaffold(
       extendBody: true,
-      appBar: AppBar(
-        backgroundColor: UnirideTheme.splashBlueTop,
-        foregroundColor: Colors.white,
-        title: const Text(
-          'Uniride',
-          style: TextStyle(fontWeight: FontWeight.w800),
-        ),
-        actions: [
-          IconButton(
-            tooltip: 'Settings',
-            onPressed: () => Navigator.of(
-              context,
-            ).push(MaterialPageRoute(builder: (_) => const SettingsScreen())),
-            icon: const Icon(Icons.settings),
+      appBar: _currentDestination == RiderNavDestination.home
+          ? AppBar(
+              backgroundColor: UnirideTheme.splashBlueTop,
+              foregroundColor: Colors.white,
+              title: const Text(
+                'Uniride',
+                style: TextStyle(fontWeight: FontWeight.w800),
+              ),
+              actions: [
+                IconButton(
+                  tooltip: 'Settings',
+                  onPressed: () =>
+                      _selectDestination(RiderNavDestination.settings),
+                  icon: const Icon(Icons.settings),
+                ),
+              ],
+            )
+          : null,
+      body: IndexedStack(
+        index: _currentIndex,
+        children: const [
+          _RiderDriverHomeTab(),
+          Padding(
+            padding: EdgeInsets.only(
+              bottom: RiderBottomNavBar.reservedBodyHeight,
+            ),
+            child: RiderReceivePaymentContent(),
+          ),
+          RiderWalletContent(),
+          Padding(
+            padding: EdgeInsets.only(
+              bottom: RiderBottomNavBar.reservedBodyHeight,
+            ),
+            child: SettingsScreen(),
           ),
         ],
       ),
-      body: const DecoratedBox(
-        decoration: BoxDecoration(
-          gradient: LinearGradient(
-            begin: Alignment.topCenter,
-            end: Alignment.bottomCenter,
-            colors: [UnirideTheme.splashBlueTop, UnirideTheme.splashBlueBottom],
-          ),
-        ),
-        child: Padding(
-          padding: EdgeInsets.only(
-            bottom: RiderBottomNavBar.reservedBodyHeight,
-          ),
-          child: DriverHomeScreen(),
-        ),
-      ),
       bottomNavigationBar: RiderBottomNavBar(
-        current: RiderNavDestination.home,
-        onDestinationSelected: (destination) =>
-            _onDestinationSelected(context, destination),
+        current: _currentDestination,
+        onDestinationSelected: _selectDestination,
       ),
     );
   }
 
-  void _onDestinationSelected(
-    BuildContext context,
-    RiderNavDestination destination,
-  ) {
-    switch (destination) {
-      case RiderNavDestination.home:
-        break;
-      case RiderNavDestination.receive:
-        Navigator.of(
-          context,
-        ).push(MaterialPageRoute(builder: (_) => const RiderReceiveScreen()));
-        break;
-      case RiderNavDestination.wallet:
-        Navigator.of(
-          context,
-        ).push(MaterialPageRoute(builder: (_) => const RiderWalletScreen()));
-        break;
-      case RiderNavDestination.settings:
-        Navigator.of(
-          context,
-        ).push(MaterialPageRoute(builder: (_) => const SettingsScreen()));
-        break;
-    }
+  int get _currentIndex {
+    return switch (_currentDestination) {
+      RiderNavDestination.home => 0,
+      RiderNavDestination.receive => 1,
+      RiderNavDestination.wallet => 2,
+      RiderNavDestination.settings => 3,
+    };
+  }
+
+  void _selectDestination(RiderNavDestination destination) {
+    if (destination == _currentDestination) return;
+
+    setState(() {
+      _currentDestination = destination;
+    });
+  }
+}
+
+class _RiderDriverHomeTab extends StatelessWidget {
+  const _RiderDriverHomeTab();
+
+  @override
+  Widget build(BuildContext context) {
+    return const DecoratedBox(
+      decoration: BoxDecoration(
+        gradient: LinearGradient(
+          begin: Alignment.topCenter,
+          end: Alignment.bottomCenter,
+          colors: [UnirideTheme.splashBlueTop, UnirideTheme.splashBlueBottom],
+        ),
+      ),
+      child: Padding(
+        padding: EdgeInsets.only(bottom: RiderBottomNavBar.reservedBodyHeight),
+        child: DriverHomeScreen(),
+      ),
+    );
   }
 }

@@ -79,6 +79,7 @@ function createFlutterwaveClient({
   secretKey,
   logger,
   apiBaseUrl = "https://api.flutterwave.com/v3",
+  request = requestJson,
 } = {}) {
   const key = asNonEmptyString(secretKey);
   if (key == null) {
@@ -96,7 +97,7 @@ function createFlutterwaveClient({
     meta,
   }) {
     const url = `${apiBaseUrl}/payments`;
-    const response = await requestJson({
+    const response = await request({
       method: "POST",
       url,
       headers: {
@@ -132,13 +133,83 @@ function createFlutterwaveClient({
     };
   }
 
+  async function initializeWalletDepositPayment({
+    txRef,
+    amountNaira,
+    redirectUrl,
+    customerEmail,
+    customerName,
+    customerPhone,
+    meta,
+    paymentOptions = "card, banktransfer, ussd",
+  }) {
+    const reference = asNonEmptyString(txRef);
+    const redirect = asNonEmptyString(redirectUrl);
+    const email = asNonEmptyString(customerEmail);
+    const amount = asNumber(amountNaira);
+
+    if (reference == null) {
+      throw new Error("Invalid Flutterwave tx_ref.");
+    }
+    if (amount == null || amount <= 0) {
+      throw new Error("Invalid Flutterwave payment amount.");
+    }
+    if (redirect == null) {
+      throw new Error("Missing Flutterwave redirect URL.");
+    }
+    if (email == null) {
+      throw new Error("Missing Flutterwave customer email.");
+    }
+
+    const customer = {
+      email,
+    };
+    const name = asNonEmptyString(customerName);
+    const phone = asNonEmptyString(customerPhone);
+    if (name != null) customer.name = name;
+    if (phone != null) customer.phonenumber = phone;
+
+    const body = {
+      tx_ref: reference,
+      amount,
+      currency: "NGN",
+      redirect_url: redirect,
+      payment_options: paymentOptions,
+      customer,
+      customizations: {
+        title: "UniRide Wallet Deposit",
+        description: "Fund your UniRide wallet",
+      },
+      meta: meta ?? undefined,
+    };
+
+    const response = await request({
+      method: "POST",
+      url: `${apiBaseUrl}/payments`,
+      headers: {
+        Authorization: `Bearer ${key}`,
+      },
+      body,
+    });
+
+    const paymentLink = asNonEmptyString(response.body?.data?.link);
+    if (paymentLink == null) {
+      throw new Error("Flutterwave did not return a checkout link.");
+    }
+
+    return {
+      paymentLink,
+      raw: response.body,
+    };
+  }
+
   async function verifyTransactionById(transactionId) {
     const id = asNumber(transactionId);
     if (id == null || id <= 0) {
       throw new Error("Invalid Flutterwave transaction id.");
     }
 
-    const response = await requestJson({
+    const response = await request({
       method: "GET",
       url: `${apiBaseUrl}/transactions/${id}/verify`,
       headers: {
@@ -155,7 +226,7 @@ function createFlutterwaveClient({
       throw new Error("Invalid Flutterwave tx_ref.");
     }
 
-    const response = await requestJson({
+    const response = await request({
       method: "GET",
       url: `${apiBaseUrl}/transactions/verify_by_reference?tx_ref=${encodeURIComponent(reference)}`,
       headers: {
@@ -167,7 +238,7 @@ function createFlutterwaveClient({
   }
 
   async function listSubscriptions() {
-    const response = await requestJson({
+    const response = await request({
       method: "GET",
       url: `${apiBaseUrl}/subscriptions`,
       headers: {
@@ -184,7 +255,7 @@ function createFlutterwaveClient({
       throw new Error("Invalid Flutterwave subscription id.");
     }
 
-    const response = await requestJson({
+    const response = await request({
       method: "PUT",
       url: `${apiBaseUrl}/subscriptions/${id}/cancel`,
       headers: {
@@ -199,6 +270,7 @@ function createFlutterwaveClient({
 
   return {
     initializeSubscriptionPayment,
+    initializeWalletDepositPayment,
     verifyTransactionById,
     verifyTransactionByReference,
     listSubscriptions,

@@ -19,10 +19,33 @@ class MainActivity : FlutterActivity() {
     companion object {
         private const val NOTIFICATION_SETTINGS_CHANNEL =
             "com.neurax.uniride/notification_settings"
+        private const val DEEP_LINKS_CHANNEL =
+            "com.neurax.uniride/deep_links"
     }
+
+    private var deepLinksChannel: MethodChannel? = null
+    private var initialDeepLink: String? = null
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        initialDeepLink = extractDepositDeepLink(intent)
+
+        deepLinksChannel =
+            MethodChannel(
+                flutterEngine.dartExecutor.binaryMessenger,
+                DEEP_LINKS_CHANNEL,
+            ).also { channel ->
+                channel.setMethodCallHandler { call, result ->
+                    when (call.method) {
+                        "getInitialLink" -> {
+                            result.success(initialDeepLink)
+                            initialDeepLink = null
+                        }
+
+                        else -> result.notImplemented()
+                    }
+                }
+            }
 
         MethodChannel(
             flutterEngine.dartExecutor.binaryMessenger,
@@ -125,6 +148,20 @@ class MainActivity : FlutterActivity() {
                 else -> result.notImplemented()
             }
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        val deepLink = extractDepositDeepLink(intent) ?: return
+        deepLinksChannel?.invokeMethod("onDeepLink", deepLink)
+    }
+
+    private fun extractDepositDeepLink(intent: Intent?): String? {
+        if (intent?.action != Intent.ACTION_VIEW) return null
+        val data = intent.data ?: return null
+        if (data.scheme != "uniride" || data.host != "deposit-result") return null
+        return data.toString()
     }
 
     private fun openRideRequestChannelSettings(channelId: String): Boolean {

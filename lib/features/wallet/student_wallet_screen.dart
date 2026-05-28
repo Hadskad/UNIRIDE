@@ -4,9 +4,10 @@ import '../../app/uniride_theme.dart';
 import '../pay_ride/pay_ride_screen.dart';
 import '../settings/settings_screen.dart';
 import '../student/student_bottom_nav_bar.dart';
+import 'wallet_deposit_flow.dart';
 
-class WalletScreen extends StatelessWidget {
-  const WalletScreen({super.key});
+class StudentWalletScreen extends StatelessWidget {
+  const StudentWalletScreen({super.key});
 
   static const _transactions = [
     _WalletTransactionUiModel(
@@ -44,7 +45,7 @@ class WalletScreen extends StatelessWidget {
         balanceKobo: 124000,
         transactions: _transactions,
         onHelp: () {},
-        onTopUp: () {},
+        onTopUp: () => startWalletDepositFlow(context),
         onDetails: () {},
         onViewMore: () {},
       ),
@@ -67,8 +68,9 @@ class WalletScreen extends StatelessWidget {
       case StudentNavDestination.payRide:
         Navigator.of(context).pushReplacement(
           MaterialPageRoute(
-            builder: (_) =>
-                PayRideScreen(walletBuilder: (_) => const WalletScreen()),
+            builder: (_) => PayRideScreen(
+              walletBuilder: (_) => const StudentWalletScreen(),
+            ),
           ),
         );
         break;
@@ -108,13 +110,13 @@ class _WalletView extends StatelessWidget {
         padding: const EdgeInsets.fromLTRB(20, 17, 20, 120),
         children: [
           _WalletHeader(onHelp: onHelp),
-     
+
           Text(
             'My Wallet',
             style: Theme.of(context).textTheme.headlineSmall?.copyWith(
               color: Colors.black,
               fontWeight: FontWeight.w900,
-              fontSize: 30,
+              fontSize: 22,
               height: 1.1,
             ),
           ),
@@ -195,7 +197,7 @@ class _BalanceCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Container(
-      padding: const EdgeInsets.fromLTRB(15, 11, 15, 20),
+      padding: const EdgeInsets.fromLTRB(15, 8, 15, 15),
       decoration: BoxDecoration(
         color: UnirideTheme.splashBlueTop,
         borderRadius: BorderRadius.circular(25),
@@ -215,7 +217,7 @@ class _BalanceCard extends StatelessWidget {
             crossAxisAlignment: CrossAxisAlignment.center,
             children: [
               Expanded(child: _WalletAmount(amountKobo: balanceKobo)),
-              const SizedBox(width: 16),
+              const SizedBox(width: 25),
               Container(
                 width: 52,
                 height: 52,
@@ -245,7 +247,7 @@ class _BalanceCard extends StatelessWidget {
                 ),
               ),
               const SizedBox(width: 14),
-             /* Expanded(
+              /* Expanded(
                 child: _WalletActionButton(
                   label: 'Details',
                   backgroundColor: Colors.white,

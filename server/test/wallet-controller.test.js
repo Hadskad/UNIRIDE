@@ -1,0 +1,404 @@
+const test = require("node:test");
+const assert = require("node:assert/strict");
+
+const walletController = require("../walletController");
+const { createTestLogger } = require("../test-support/helpers");
+
+function createJsonResponseCapture() {
+  return {
+    statusCode: 200,
+    body: undefined,
+    status(code) {
+      this.statusCode = code;
+      return this;
+    },
+    json(payload) {
+      this.body = payload;
+      return this;
+    },
+  };
+}
+
+test("getWallet requires an authenticated Firebase user", async () => {
+  const handler = walletController.getWallet({
+    wallets: {
+      async ensureWallet() {
+        throw new Error("should not be called");
+      },
+    },
+    logger: createTestLogger(),
+  });
+  const res = createJsonResponseCapture();
+
+  await handler({ auth: null }, res);
+
+  assert.equal(res.statusCode, 401);
+  assert.deepEqual(res.body, { error: "Authentication required." });
+});
+
+test("getWallet ensures and returns the authenticated user's wallet", async () => {
+  const calls = [];
+  const expectedWallet = {
+    userId: "student_1",
+    role: "student",
+    currency: "NGN",
+    availableBalance: 0,
+  };
+  const handler = walletController.getWallet({
+    wallets: {
+      async ensureWallet(input) {
+        calls.push(input);
+        return expectedWallet;
+      },
+    },
+    logger: createTestLogger(),
+  });
+  const res = createJsonResponseCapture();
+
+  await handler(
+    {
+      auth: {
+        uid: "student_1",
+        appRole: "student",
+      },
+    },
+    res
+  );
+
+  assert.equal(res.statusCode, 200);
+  assert.deepEqual(calls, [{ userId: "student_1", role: "student" }]);
+  assert.deepEqual(res.body, { wallet: expectedWallet });
+});
+
+test("createDepositReference creates traceable transaction identifiers", () => {
+  const reference = walletController.createDepositReference({
+    userId: "student:1",
+    nowMs: 1770000000000,
+    randomToken: "abc123",
+  });
+
+  assert.deepEqual(reference, {
+    txId: "dep_1770000000000_abc123",
+    txRef: "UNIRIDE_DEP_student_1_1770000000000_abc123",
+  });
+});
+
+test("buildDepositResultDeepLink forwards Flutterwave redirect parameters", () => {
+  const deepLink = walletController.buildDepositResultDeepLink({
+    baseUrl: "uniride://deposit-result",
+    status: "successful",
+    txRef: "UNIRIDE_DEP_student_1_123",
+    transactionId: "123456789",
+  });
+
+  assert.equal(
+    deepLink,
+    "uniride://deposit-result?status=successful&tx_ref=UNIRIDE_DEP_student_1_123&transaction_id=123456789"
+  );
+});
+
+test("initiateDeposit creates a pending deposit for the authenticated user", async () => {
+  const calls = [];
+  const storedLinks = [];
+  const flutterwaveCalls = [];
+  const handler = walletController.initiateDeposit({
+    wallets: {
+      async createPendingDeposit(input) {
+        calls.push(input);
+        return {
+          txId: input.txId,
+          txRef: input.txRef,
+          amount: input.amount,
+          currency: "NGN",
+          status: "pending",
+          credited: false,
+        };
+      },
+      async getUserProfile(userId) {
+        assert.equal(userId, "student_1");
+        return {
+          name: "Student One",
+          phone: "+2348012345678",
+        };
+      },
+      async setDepositPaymentLink(input) {
+        storedLinks.push(input);
+      },
+    },
+    flutterwave: {
+      async initializeWalletDepositPayment(input) {
+        flutterwaveCalls.push(input);
+        return {
+          paymentLink: "https://checkout.flutterwave.com/v3/hosted/pay/test",
+        };
+      },
+    },
+    logger: createTestLogger(),
+    minDepositNgn: 100,
+    maxDepositNgn: 20000,
+    redirectUrl: "https://api.uniride.app/payments/flutterwave/redirect",
+    now: () => 1770000000000,
+    randomToken: () => "abc123",
+  });
+  const res = createJsonResponseCapture();
+
+  await handler(
+    {
+      auth: {
+        uid: "student_1",
+        appRole: "student",
+      },
+      user: {
+        email: "student@example.com",
+      },
+      body: {
+        amount: 1500,
+      },
+    },
+    res
+  );
+
+  assert.equal(res.statusCode, 201);
+  assert.deepEqual(calls, [
+    {
+      txId: "dep_1770000000000_abc123",
+      txRef: "UNIRIDE_DEP_student_1_1770000000000_abc123",
+      userId: "student_1",
+      role: "student",
+      amount: 1500,
+      source: "wallet_screen",
+    },
+  ]);
+  assert.deepEqual(flutterwaveCalls, [
+    {
+      txRef: "UNIRIDE_DEP_student_1_1770000000000_abc123",
+      amountNaira: 1500,
+      redirectUrl: "https://api.uniride.app/payments/flutterwave/redirect",
+      customerEmail: "student@example.com",
+      customerName: "Student One",
+      customerPhone: "+2348012345678",
+      meta: {
+        userId: "student_1",
+        purpose: "wallet_deposit",
+        walletTransactionId: "dep_1770000000000_abc123",
+      },
+      paymentOptions: "card, banktransfer, ussd",
+    },
+  ]);
+  assert.deepEqual(storedLinks, [
+    {
+      txId: "dep_1770000000000_abc123",
+      userId: "student_1",
+      txRef: "UNIRIDE_DEP_student_1_1770000000000_abc123",
+      paymentLink: "https://checkout.flutterwave.com/v3/hosted/pay/test",
+    },
+  ]);
+  assert.deepEqual(res.body, {
+    success: true,
+    txRef: "UNIRIDE_DEP_student_1_1770000000000_abc123",
+    paymentLink: "https://checkout.flutterwave.com/v3/hosted/pay/test",
+  });
+});
+
+test("initiateDeposit rejects unauthenticated users", async () => {
+  const handler = walletController.initiateDeposit({
+    wallets: {
+      async createPendingDeposit() {
+        throw new Error("should not be called");
+      },
+    },
+    flutterwave: {
+      async initializeWalletDepositPayment() {
+        throw new Error("should not be called");
+      },
+    },
+    logger: createTestLogger(),
+    redirectUrl: "https://api.uniride.app/payments/flutterwave/redirect",
+  });
+  const res = createJsonResponseCapture();
+
+  await handler({ auth: null, body: { amount: 1000 } }, res);
+
+  assert.equal(res.statusCode, 401);
+  assert.deepEqual(res.body, { error: "Authentication required." });
+});
+
+test("initiateDeposit rejects users without deposit roles", async () => {
+  const handler = walletController.initiateDeposit({
+    wallets: {
+      async createPendingDeposit() {
+        throw new Error("should not be called");
+      },
+    },
+    flutterwave: {
+      async initializeWalletDepositPayment() {
+        throw new Error("should not be called");
+      },
+    },
+    logger: createTestLogger(),
+    redirectUrl: "https://api.uniride.app/payments/flutterwave/redirect",
+  });
+  const res = createJsonResponseCapture();
+
+  await handler(
+    {
+      auth: {
+        uid: "user_1",
+        appRole: null,
+      },
+      body: { amount: 1000 },
+    },
+    res
+  );
+
+  assert.equal(res.statusCode, 403);
+  assert.deepEqual(res.body, { error: "User is not allowed to deposit." });
+});
+
+test("initiateDeposit rejects extra request fields", async () => {
+  const handler = walletController.initiateDeposit({
+    wallets: {
+      async createPendingDeposit() {
+        throw new Error("should not be called");
+      },
+    },
+    flutterwave: {
+      async initializeWalletDepositPayment() {
+        throw new Error("should not be called");
+      },
+    },
+    logger: createTestLogger(),
+    redirectUrl: "https://api.uniride.app/payments/flutterwave/redirect",
+  });
+  const res = createJsonResponseCapture();
+
+  await handler(
+    {
+      auth: {
+        uid: "student_1",
+        appRole: "student",
+      },
+      body: {
+        amount: 1000,
+        currency: "NGN",
+      },
+    },
+    res
+  );
+
+  assert.equal(res.statusCode, 400);
+  assert.deepEqual(res.body, { error: "Only amount is accepted." });
+});
+
+test("initiateDeposit enforces configured deposit limits", async () => {
+  const handler = walletController.initiateDeposit({
+    wallets: {
+      async createPendingDeposit() {
+        throw new Error("should not be called");
+      },
+    },
+    flutterwave: {
+      async initializeWalletDepositPayment() {
+        throw new Error("should not be called");
+      },
+    },
+    logger: createTestLogger(),
+    minDepositNgn: 500,
+    maxDepositNgn: 2000,
+    redirectUrl: "https://api.uniride.app/payments/flutterwave/redirect",
+  });
+
+  const low = createJsonResponseCapture();
+  await handler(
+    {
+      auth: {
+        uid: "student_1",
+        appRole: "student",
+      },
+      body: { amount: 499 },
+    },
+    low
+  );
+
+  const high = createJsonResponseCapture();
+  await handler(
+    {
+      auth: {
+        uid: "student_1",
+        appRole: "student",
+      },
+      body: { amount: 2001 },
+    },
+    high
+  );
+
+  assert.equal(low.statusCode, 400);
+  assert.deepEqual(low.body, { error: "Minimum deposit is 500 NGN." });
+  assert.equal(high.statusCode, 400);
+  assert.deepEqual(high.body, { error: "Maximum deposit is 2000 NGN." });
+});
+
+test("initiateDeposit rejects checkout creation when customer email is missing", async () => {
+  const handler = walletController.initiateDeposit({
+    wallets: {
+      async createPendingDeposit() {
+        throw new Error("should not be called");
+      },
+    },
+    flutterwave: {
+      async initializeWalletDepositPayment() {
+        throw new Error("should not be called");
+      },
+    },
+    logger: createTestLogger(),
+    redirectUrl: "https://api.uniride.app/payments/flutterwave/redirect",
+  });
+  const res = createJsonResponseCapture();
+
+  await handler(
+    {
+      auth: {
+        uid: "student_1",
+        appRole: "student",
+      },
+      user: {},
+      body: { amount: 1000 },
+    },
+    res
+  );
+
+  assert.equal(res.statusCode, 400);
+  assert.deepEqual(res.body, {
+    error: "A customer email is required to start a Flutterwave checkout.",
+  });
+});
+
+test("initiateDeposit rejects checkout creation when payment provider is not configured", async () => {
+  const handler = walletController.initiateDeposit({
+    wallets: {
+      async createPendingDeposit() {
+        throw new Error("should not be called");
+      },
+    },
+    logger: createTestLogger(),
+    redirectUrl: "https://api.uniride.app/payments/flutterwave/redirect",
+  });
+  const res = createJsonResponseCapture();
+
+  await handler(
+    {
+      auth: {
+        uid: "student_1",
+        appRole: "student",
+      },
+      user: {
+        email: "student@example.com",
+      },
+      body: { amount: 1000 },
+    },
+    res
+  );
+
+  assert.equal(res.statusCode, 503);
+  assert.deepEqual(res.body, { error: "Payment provider is not configured." });
+});

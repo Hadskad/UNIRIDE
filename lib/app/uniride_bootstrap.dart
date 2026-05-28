@@ -32,12 +32,15 @@ import '../services/ride_session_service.dart';
 import '../services/supabase_auth_bridge.dart';
 import '../services/supabase_client_service.dart';
 import '../services/upload_service.dart';
+import '../services/wallet_deposit_deep_link_service.dart';
+import '../services/wallet_deposit_service.dart';
 import '../services/driver_offers_realtime_service.dart';
 import '../state/app_controller.dart';
 import '../firebase/firebase_environment.dart';
 import 'uniride_theme.dart';
 import 'uniride_root.dart';
 import 'splash/uniride_splash_screen.dart';
+import '../features/wallet/wallet_deposit_deep_link_host.dart';
 
 class UnirideBootstrap extends StatefulWidget {
   const UnirideBootstrap({super.key});
@@ -118,6 +121,13 @@ class _UnirideBootstrapState extends State<UnirideBootstrap> {
     final accountService = AccountService(
       apiBaseUri: apiBaseUri,
       auth: firebase?.auth,
+    );
+    final walletDepositService = WalletDepositService(
+      apiBaseUri: apiBaseUri,
+      auth: firebase?.auth,
+    );
+    final walletDepositDeepLinkService = WalletDepositDeepLinkService(
+      walletDepositService: walletDepositService,
     );
     final rideSessionService = RideSessionService(storage: storage);
     final rideRecoveryService = RideRecoveryService();
@@ -200,6 +210,8 @@ class _UnirideBootstrapState extends State<UnirideBootstrap> {
       rideActionService: rideActionService,
       rideConfigService: rideConfigService,
       accountService: accountService,
+      walletDepositService: walletDepositService,
+      walletDepositDeepLinkService: walletDepositDeepLinkService,
       androidDriverTrackingBridge: androidDriverTrackingBridge,
       androidDriverTrackingSnapshotService:
           androidDriverTrackingSnapshotService,
@@ -294,6 +306,12 @@ class _UnirideBootstrapState extends State<UnirideBootstrap> {
               value: boot.rideConfigService,
             ),
             Provider<AccountService>.value(value: boot.accountService),
+            Provider<WalletDepositService>.value(
+              value: boot.walletDepositService,
+            ),
+            ChangeNotifierProvider<WalletDepositDeepLinkService>.value(
+              value: boot.walletDepositDeepLinkService,
+            ),
             Provider<AndroidDriverTrackingBridge>.value(
               value: boot.androidDriverTrackingBridge,
             ),
@@ -325,9 +343,11 @@ class _UnirideBootstrapState extends State<UnirideBootstrap> {
             debugShowCheckedModeBanner: false,
             theme: UnirideTheme.light(),
             navigatorKey: _navigatorKey,
-            home: UnirideRoot(
-              navigatorKey: _navigatorKey,
-              supabaseAuthBridge: boot.supabaseAuthBridge,
+            home: WalletDepositDeepLinkHost(
+              child: UnirideRoot(
+                navigatorKey: _navigatorKey,
+                supabaseAuthBridge: boot.supabaseAuthBridge,
+              ),
             ),
           ),
         );
@@ -368,6 +388,8 @@ class _Bootstrapped {
     required this.rideActionService,
     required this.rideConfigService,
     required this.accountService,
+    required this.walletDepositService,
+    required this.walletDepositDeepLinkService,
     required this.androidDriverTrackingBridge,
     required this.androidDriverTrackingSnapshotService,
     required this.rideSessionService,
@@ -396,6 +418,8 @@ class _Bootstrapped {
   final RideActionService rideActionService;
   final RideConfigService rideConfigService;
   final AccountService accountService;
+  final WalletDepositService walletDepositService;
+  final WalletDepositDeepLinkService walletDepositDeepLinkService;
   final AndroidDriverTrackingBridge androidDriverTrackingBridge;
   final AndroidDriverTrackingSnapshotService
   androidDriverTrackingSnapshotService;

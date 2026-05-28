@@ -5,9 +5,11 @@ const rideController = require("./rideController");
 const accountController = require("./accountController");
 const billingController = require("./billingController");
 const adminController = require("./adminController");
+const walletController = require("./walletController");
 const driverController = require("./driverController");
 const pickupController = require("./pickupController");
 const fcmTokenController = require("./fcmTokenController");
+const firebase = require("./firebase");
 const {
   requireVerifiedToken,
   requireRevocationCheckedToken,
@@ -26,6 +28,7 @@ const logger = require("./logger");
 const notificationService = require("./notificationService");
 const { readHybridFlags, shouldRunLegacySideEffects } = require("./hybridFlags");
 const { createStores } = require("./storage");
+const { createWalletStore } = require("./walletStore");
 const { createFlutterwaveClient } = require("./flutterwaveClient");
 const { createRealtimePublisher } = require("./services/realtimePublisher");
 
@@ -38,6 +41,7 @@ function isPublicRoutePath(path) {
     path === "/ride-config" ||
     path === "/billing/flutterwave-webhook" ||
     path === "/billing/flutterwave-return" ||
+    path === "/payments/flutterwave/redirect" ||
     // Admin remains on the legacy passcode/session path until the later
     // admin-hardening phase cuts it over to Firebase-authenticated access.
     path === "/admin/rides" ||
@@ -70,6 +74,7 @@ function createRateLimiter({ max, keyGenerator }) {
 
 async function main() {
   const { mode, stores } = await createStores({ logger });
+  const walletStore = createWalletStore({ firestore: firebase.firestore() });
   const hybridFlags = readHybridFlags();
   const realtimePublisher = await createRealtimePublisher({
     supabaseUrl: process.env.SUPABASE_URL,
@@ -113,6 +118,10 @@ async function main() {
   });
   const authWriteLimiter = createRateLimiter({
     max: 60,
+    keyGenerator: userOrIpKeyGenerator,
+  });
+  const depositInitiateLimiter = createRateLimiter({
+    max: 5,
     keyGenerator: userOrIpKeyGenerator,
   });
   const rideStatusLimiter = createRateLimiter({
@@ -199,6 +208,11 @@ async function main() {
     billingController.handleFlutterwaveReturn()
   );
   app.get(
+    "/payments/flutterwave/redirect",
+    publicReadLimiter,
+    walletController.handleFlutterwaveDepositRedirect({ logger })
+  );
+  app.get(
     "/admin/rides",
     publicReadLimiter,
     adminController.listAdminRides({
@@ -240,6 +254,19 @@ async function main() {
     authWriteLimiter,
     requireAuthenticated,
     fcmTokenController.registerFcmToken({ fcmTokens: stores.fcmTokens, logger })
+  );
+
+  app.get(
+    "/wallet/me",
+    authReadLimiter,
+    requireAuthenticated,
+    walletController.getWallet({ wallets: walletStore, logger })
+  );
+  app.post(
+    "/wallet/deposit/initiate",
+    depositInitiateLimiter,
+    requireAuthenticated,
+    walletController.initiateDeposit({ wallets: walletStore, flutterwave, logger })
   );
 
   app.post(
