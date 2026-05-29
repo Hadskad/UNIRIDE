@@ -136,7 +136,12 @@ service cloud.firestore {
     }
 
     match /wallet_transactions/{txId} {
-      allow read: if isSignedIn() && resource.data.userId == request.auth.uid;
+      allow read: if isSignedIn() &&
+        (
+          resource.data.userId == request.auth.uid ||
+          resource.data.fromUserId == request.auth.uid ||
+          resource.data.toUserId == request.auth.uid
+        );
       allow write: if false;
     }
 
@@ -148,6 +153,14 @@ service cloud.firestore {
     match /driver_payment_profiles/{driverId} {
       allow read: if isSignedIn();
       allow write: if false;
+    }
+
+    match /wallet_security/{userId} {
+      allow read, write: if false;
+    }
+
+    match /payment_idempotency/{idempotencyId} {
+      allow read, write: if false;
     }
 
     match /{document=**} {

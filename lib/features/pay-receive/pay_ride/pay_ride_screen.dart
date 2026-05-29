@@ -1,6 +1,9 @@
 import 'package:flutter/material.dart';
+import 'package:provider/provider.dart';
 
 import '../../../app/uniride_theme.dart';
+import '../../../services/student_qr_payment_service.dart';
+import 'pay_driver_screen.dart';
 import 'qr_scanner_screen.dart';
 import '../../settings/settings_screen.dart';
 import '../../student/student_bottom_nav_bar.dart';
@@ -55,9 +58,52 @@ class PayRideScreen extends StatelessWidget {
     final value = scannedValue?.trim();
     if (value == null || value.isEmpty) return;
 
-    ScaffoldMessenger.of(
-      context,
-    ).showSnackBar(SnackBar(content: Text('QR code scanned: $value')));
+    final paymentService = context.read<StudentQrPaymentService>();
+    late final String driverId;
+    try {
+      driverId = paymentService.parseDriverIdFromQrPayload(value);
+    } on StudentQrPaymentException catch (error) {
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text(error.message)));
+      return;
+    }
+
+    showDialog<void>(
+      context: context,
+      barrierDismissible: false,
+      builder: (_) => const Center(child: CircularProgressIndicator()),
+    );
+
+    try {
+      final profile = await paymentService.fetchDriverProfile(driverId);
+      if (!context.mounted) return;
+      Navigator.of(context).pop();
+      await Navigator.of(context).push<void>(
+        MaterialPageRoute(
+          builder: (_) => PayDriverScreen(
+            driverProfile: profile,
+            onTopUp: () {
+              Navigator.of(
+                context,
+              ).pushReplacement(MaterialPageRoute(builder: walletBuilder));
+            },
+          ),
+        ),
+      );
+    } on StudentQrPaymentException catch (error) {
+      if (!context.mounted) return;
+      Navigator.of(context).pop();
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text(error.message)));
+    } catch (_) {
+      if (!context.mounted) return;
+      Navigator.of(context).pop();
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Unable to load driver profile.')),
+      );
+    }
   }
 }
 

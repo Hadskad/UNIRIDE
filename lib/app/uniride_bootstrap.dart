@@ -30,6 +30,7 @@ import '../services/ride_realtime_service.dart';
 import '../services/ride_recovery_service.dart';
 import '../services/sync_service.dart';
 import '../services/ride_session_service.dart';
+import '../services/student_qr_payment_service.dart';
 import '../services/supabase_auth_bridge.dart';
 import '../services/supabase_client_service.dart';
 import '../services/upload_service.dart';
@@ -137,6 +138,10 @@ class _UnirideBootstrapState extends State<UnirideBootstrap> {
       storage: storage,
       auth: firebase?.auth,
     );
+    final studentQrPaymentService = StudentQrPaymentService(
+      apiBaseUri: apiBaseUri,
+      auth: firebase?.auth,
+    );
     final walletDepositDeepLinkService = WalletDepositDeepLinkService(
       walletDepositService: walletDepositService,
     );
@@ -224,6 +229,7 @@ class _UnirideBootstrapState extends State<UnirideBootstrap> {
       walletDepositService: walletDepositService,
       walletReadModelService: walletReadModelService,
       driverPaymentQrService: driverPaymentQrService,
+      studentQrPaymentService: studentQrPaymentService,
       walletDepositDeepLinkService: walletDepositDeepLinkService,
       androidDriverTrackingBridge: androidDriverTrackingBridge,
       androidDriverTrackingSnapshotService:
@@ -328,6 +334,9 @@ class _UnirideBootstrapState extends State<UnirideBootstrap> {
             Provider<DriverPaymentQrService>.value(
               value: boot.driverPaymentQrService,
             ),
+            Provider<StudentQrPaymentService>.value(
+              value: boot.studentQrPaymentService,
+            ),
             ChangeNotifierProvider<WalletDepositDeepLinkService>.value(
               value: boot.walletDepositDeepLinkService,
             ),
@@ -410,6 +419,7 @@ class _Bootstrapped {
     required this.walletDepositService,
     required this.walletReadModelService,
     required this.driverPaymentQrService,
+    required this.studentQrPaymentService,
     required this.walletDepositDeepLinkService,
     required this.androidDriverTrackingBridge,
     required this.androidDriverTrackingSnapshotService,
@@ -442,6 +452,7 @@ class _Bootstrapped {
   final WalletDepositService walletDepositService;
   final WalletReadModelService walletReadModelService;
   final DriverPaymentQrService driverPaymentQrService;
+  final StudentQrPaymentService studentQrPaymentService;
   final WalletDepositDeepLinkService walletDepositDeepLinkService;
   final AndroidDriverTrackingBridge androidDriverTrackingBridge;
   final AndroidDriverTrackingSnapshotService

@@ -117,6 +117,66 @@ class WalletReadModelService {
       });
     });
   }
+
+  Stream<List<QrPaymentReadModel>> watchRecentReceivedQrPayments({
+    int limit = 5,
+  }) {
+    final auth = _auth;
+    final firestore = _firestore;
+    if (auth == null || firestore == null) {
+      return const Stream<List<QrPaymentReadModel>>.empty();
+    }
+
+    return auth.authStateChanges().asyncExpand((user) {
+      if (user == null) {
+        return Stream<List<QrPaymentReadModel>>.value(const []);
+      }
+
+      return firestore
+          .collection('wallet_transactions')
+          .where('toUserId', isEqualTo: user.uid)
+          .where('source', isEqualTo: 'driver_permanent_qr')
+          .orderBy('createdAt', descending: true)
+          .limit(limit)
+          .snapshots()
+          .map((snapshot) {
+            return snapshot.docs
+                .map(
+                  (doc) => QrPaymentReadModel.fromMap(
+                    txId: doc.id,
+                    data: doc.data(),
+                  ),
+                )
+                .whereType<QrPaymentReadModel>()
+                .toList(growable: false);
+          });
+    });
+  }
+}
+
+class QrPaymentReadModel {
+  const QrPaymentReadModel({
+    required this.txId,
+    required this.fromUserId,
+    required this.amountNaira,
+  });
+
+  final String txId;
+  final String? fromUserId;
+  final int amountNaira;
+
+  static QrPaymentReadModel? fromMap({
+    required String txId,
+    required Map<String, Object?> data,
+  }) {
+    final amount = _readWholeNaira(data['driverAmount'] ?? data['amount']);
+    if (amount <= 0) return null;
+    return QrPaymentReadModel(
+      txId: txId,
+      fromUserId: _readString(data['fromUserId']),
+      amountNaira: amount,
+    );
+  }
 }
 
 String _readCurrency(Object? value) {
@@ -133,4 +193,9 @@ int _readWholeNaira(Object? value) {
   final parsed = int.tryParse(value?.toString().trim() ?? '');
   if (parsed == null) return 0;
   return parsed;
+}
+
+String? _readString(Object? value) {
+  final normalized = value?.toString().trim();
+  return normalized == null || normalized.isEmpty ? null : normalized;
 }

@@ -5,6 +5,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:uniride/features/pay-receive/receive_payment/rider_receive_payment_screen.dart';
 import 'package:uniride/services/driver_payment_qr_service.dart';
 import 'package:uniride/services/local_storage.dart';
+import 'package:uniride/services/wallet_read_model_service.dart';
 
 class _FakeDriverPaymentQrService extends DriverPaymentQrService {
   _FakeDriverPaymentQrService({
@@ -25,6 +26,17 @@ class _FakeDriverPaymentQrService extends DriverPaymentQrService {
       'Receiving payments is currently unavailable.',
       code: DriverPaymentQrService.disabledCode,
     );
+  }
+}
+
+class _FakeWalletReadModelService extends WalletReadModelService {
+  _FakeWalletReadModelService() : super();
+
+  @override
+  Stream<List<QrPaymentReadModel>> watchRecentReceivedQrPayments({
+    int limit = 5,
+  }) {
+    return Stream.value(const <QrPaymentReadModel>[]);
   }
 }
 
@@ -49,8 +61,13 @@ void main() {
     );
 
     await tester.pumpWidget(
-      Provider<DriverPaymentQrService>.value(
-        value: service,
+      MultiProvider(
+        providers: [
+          Provider<DriverPaymentQrService>.value(value: service),
+          Provider<WalletReadModelService>.value(
+            value: _FakeWalletReadModelService(),
+          ),
+        ],
         child: const MaterialApp(
           home: Scaffold(body: RiderReceivePaymentContent()),
         ),

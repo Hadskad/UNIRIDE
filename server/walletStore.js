@@ -6,6 +6,8 @@ const WALLET_COLLECTION = "wallets";
 const WALLET_TRANSACTIONS_COLLECTION = "wallet_transactions";
 const WALLET_LEDGER_COLLECTION = "wallet_ledger";
 const DRIVER_PAYMENT_PROFILES_COLLECTION = "driver_payment_profiles";
+const WALLET_SECURITY_COLLECTION = "wallet_security";
+const PAYMENT_IDEMPOTENCY_COLLECTION = "payment_idempotency";
 const WALLET_CURRENCY = "NGN";
 const WALLET_PROVIDER_FLUTTERWAVE = "flutterwave";
 const DEPOSIT_COMMISSION_RATE_BPS = 1000;
@@ -23,6 +25,16 @@ function requireNonEmptyString(value, fieldName) {
   const normalized = asNonEmptyString(value);
   if (normalized == null) {
     throw new Error(`${fieldName} is required.`);
+  }
+  return normalized;
+}
+
+function normalizeClientRequestId(value) {
+  const normalized = requireNonEmptyString(value, "clientRequestId");
+  if (!/^[A-Za-z0-9_-]{8,128}$/.test(normalized)) {
+    throw new Error(
+      "clientRequestId must be 8 to 128 characters of letters, numbers, underscores, or hyphens."
+    );
   }
   return normalized;
 }
@@ -114,6 +126,20 @@ function serializeDriverPaymentProfile(snapshot) {
     photoUrl: data.photoUrl ?? null,
     isActive: data.isActive === true,
     canReceivePayment: data.canReceivePayment === true,
+    createdAt: data.createdAt ?? null,
+    updatedAt: data.updatedAt ?? null,
+  };
+}
+
+function serializeWalletSecurity(snapshot) {
+  if (!snapshot?.exists) return null;
+  const data = snapshot.data() ?? {};
+  return {
+    userId: data.userId ?? snapshot.id,
+    walletPinHash: data.walletPinHash ?? null,
+    walletPinSalt: data.walletPinSalt ?? null,
+    walletPinAlgorithm: data.walletPinAlgorithm ?? null,
+    walletPinUpdatedAt: data.walletPinUpdatedAt ?? null,
     createdAt: data.createdAt ?? null,
     updatedAt: data.updatedAt ?? null,
   };
@@ -237,6 +263,8 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
   const transactions = firestore.collection(WALLET_TRANSACTIONS_COLLECTION);
   const ledger = firestore.collection(WALLET_LEDGER_COLLECTION);
   const driverPaymentProfiles = firestore.collection(DRIVER_PAYMENT_PROFILES_COLLECTION);
+  const walletSecurity = firestore.collection(WALLET_SECURITY_COLLECTION);
+  const paymentIdempotency = firestore.collection(PAYMENT_IDEMPOTENCY_COLLECTION);
 
   function walletRef(userId) {
     return wallets.doc(requireNonEmptyString(userId, "userId"));
@@ -252,6 +280,16 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
 
   function driverPaymentProfileRef(driverId) {
     return driverPaymentProfiles.doc(requireNonEmptyString(driverId, "driverId"));
+  }
+
+  function walletSecurityRef(userId) {
+    return walletSecurity.doc(requireNonEmptyString(userId, "userId"));
+  }
+
+  function paymentIdempotencyRef({ userId, clientRequestId } = {}) {
+    const normalizedUserId = requireNonEmptyString(userId, "userId");
+    const normalizedClientRequestId = normalizeClientRequestId(clientRequestId);
+    return paymentIdempotency.doc(`${normalizedUserId}_${normalizedClientRequestId}`);
   }
 
   async function getWallet(userId) {
@@ -673,17 +711,284 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
     return getDriverPaymentProfile(normalizedDriverId);
   }
 
+  async function getWalletSecurity(userId) {
+    const snapshot = await walletSecurityRef(userId).get();
+    return serializeWalletSecurity(snapshot);
+  }
+
+  async function setWalletPin({
+    userId,
+    walletPinHash,
+    walletPinSalt,
+    walletPinAlgorithm,
+  } = {}) {
+    const normalizedUserId = requireNonEmptyString(userId, "userId");
+    const normalizedHash = requireNonEmptyString(walletPinHash, "walletPinHash");
+    const normalizedSalt = requireNonEmptyString(walletPinSalt, "walletPinSalt");
+    const normalizedAlgorithm = requireNonEmptyString(
+      walletPinAlgorithm,
+      "walletPinAlgorithm"
+    );
+    const ref = walletSecurityRef(normalizedUserId);
+
+    await firestore.runTransaction(async (transaction) => {
+      const snapshot = await transaction.get(ref);
+      const now = FieldValue.serverTimestamp();
+      transaction.set(
+        ref,
+        {
+          userId: normalizedUserId,
+          walletPinHash: normalizedHash,
+          walletPinSalt: normalizedSalt,
+          walletPinAlgorithm: normalizedAlgorithm,
+          walletPinUpdatedAt: now,
+          updatedAt: now,
+          ...(snapshot.exists ? {} : { createdAt: now }),
+        },
+        { merge: true }
+      );
+    });
+
+    return getWalletSecurity(normalizedUserId);
+  }
+
+  async function payDriverWithWallet({
+    txId,
+    studentId,
+    driverId,
+    amount,
+    clientRequestId,
+    commissionAmount = 0,
+  } = {}) {
+    const normalizedTxId = requireNonEmptyString(txId, "txId");
+    const normalizedStudentId = requireNonEmptyString(studentId, "studentId");
+    const normalizedDriverId = requireNonEmptyString(driverId, "driverId");
+    const normalizedClientRequestId = normalizeClientRequestId(clientRequestId);
+    const normalizedAmount = normalizeMoneyAmount(amount);
+    const normalizedCommissionAmount = Number(commissionAmount);
+    if (
+      !Number.isInteger(normalizedCommissionAmount) ||
+      normalizedCommissionAmount < 0 ||
+      normalizedCommissionAmount >= normalizedAmount
+    ) {
+      throw new Error("commissionAmount must be a non-negative integer below amount.");
+    }
+
+    if (normalizedStudentId === normalizedDriverId) {
+      const error = new Error("Student cannot pay self.");
+      error.code = "wallet/self-payment";
+      throw error;
+    }
+
+    const driverAmount = normalizedAmount - normalizedCommissionAmount;
+    const studentWalletRef = walletRef(normalizedStudentId);
+    const driverWalletRef = walletRef(normalizedDriverId);
+    const driverProfileRef = driverPaymentProfileRef(normalizedDriverId);
+    const transactionDocumentRef = transactionRef(normalizedTxId);
+    const studentLedgerRef = ledgerRef(`ledger_${normalizedTxId}_student`);
+    const driverLedgerRef = ledgerRef(`ledger_${normalizedTxId}_driver`);
+    const idempotencyRef = paymentIdempotencyRef({
+      userId: normalizedStudentId,
+      clientRequestId: normalizedClientRequestId,
+    });
+
+    return firestore.runTransaction(async (transaction) => {
+      const idempotencySnapshot = await transaction.get(idempotencyRef);
+      if (idempotencySnapshot.exists) {
+        const idempotency = idempotencySnapshot.data() ?? {};
+        if (
+          idempotency.userId !== normalizedStudentId ||
+          idempotency.driverId !== normalizedDriverId ||
+          Number(idempotency.amount) !== normalizedAmount
+        ) {
+          const error = new Error("Payment request conflicts with a previous request.");
+          error.code = "wallet/idempotency-conflict";
+          throw error;
+        }
+
+        return {
+          idempotent: true,
+          txId: idempotency.transactionId,
+          amount: Number(idempotency.amount),
+          driverAmount: Number(idempotency.driverAmount ?? idempotency.amount),
+          commissionAmount: Number(idempotency.commissionAmount ?? 0),
+          walletBalance: Number(idempotency.walletBalanceAfter ?? 0),
+        };
+      }
+
+      const [
+        studentWalletSnapshot,
+        driverWalletSnapshot,
+        driverProfileSnapshot,
+      ] = await Promise.all([
+        transaction.get(studentWalletRef),
+        transaction.get(driverWalletRef),
+        transaction.get(driverProfileRef),
+      ]);
+
+      if (!studentWalletSnapshot.exists) {
+        const error = new Error("Student wallet not found.");
+        error.code = "wallet/student-wallet-not-found";
+        throw error;
+      }
+
+      if (!driverProfileSnapshot.exists) {
+        const error = new Error("Driver payment profile not found.");
+        error.code = "wallet/driver-not-found";
+        throw error;
+      }
+
+      const driverProfile = serializeDriverPaymentProfile(driverProfileSnapshot);
+      if (
+        !driverProfile ||
+        driverProfile.isActive !== true ||
+        driverProfile.canReceivePayment !== true
+      ) {
+        const error = new Error("Driver cannot receive payment.");
+        error.code = "wallet/driver-payment-disabled";
+        throw error;
+      }
+
+      const studentWallet = studentWalletSnapshot.data() ?? {};
+      const studentBalanceBefore = Number(studentWallet.availableBalance ?? 0);
+      if (!Number.isFinite(studentBalanceBefore) || studentBalanceBefore < normalizedAmount) {
+        const error = new Error("Insufficient wallet balance.");
+        error.code = "wallet/insufficient-balance";
+        throw error;
+      }
+
+      const driverWallet = driverWalletSnapshot.exists
+        ? driverWalletSnapshot.data() ?? {}
+        : {};
+      const driverBalanceBefore = Number(driverWallet.availableBalance ?? 0);
+      const studentBalanceAfter = studentBalanceBefore - normalizedAmount;
+      const driverBalanceAfter = driverBalanceBefore + driverAmount;
+      const now = FieldValue.serverTimestamp();
+
+      transaction.create(transactionDocumentRef, {
+        txId: normalizedTxId,
+        userId: normalizedStudentId,
+        type: "permanent_qr_payment",
+        direction: "debit",
+        fromUserId: normalizedStudentId,
+        toUserId: normalizedDriverId,
+        amount: normalizedAmount,
+        currency: WALLET_CURRENCY,
+        commissionAmount: normalizedCommissionAmount,
+        driverAmount,
+        status: "successful",
+        source: "driver_permanent_qr",
+        clientRequestId: normalizedClientRequestId,
+        createdAt: now,
+        updatedAt: now,
+      });
+
+      transaction.set(
+        studentWalletRef,
+        {
+          availableBalance: studentBalanceAfter,
+          totalSpent: Number(studentWallet.totalSpent ?? 0) + normalizedAmount,
+          currency: WALLET_CURRENCY,
+          updatedAt: now,
+        },
+        { merge: true }
+      );
+
+      if (driverWalletSnapshot.exists) {
+        transaction.set(
+          driverWalletRef,
+          {
+            availableBalance: driverBalanceAfter,
+            totalReceived: Number(driverWallet.totalReceived ?? 0) + driverAmount,
+            currency: WALLET_CURRENCY,
+            updatedAt: now,
+          },
+          { merge: true }
+        );
+      } else {
+        transaction.create(driverWalletRef, {
+          ...buildWalletDocument({
+            userId: normalizedDriverId,
+            role: "rider",
+            timestamp: now,
+          }),
+          availableBalance: driverBalanceAfter,
+          totalReceived: driverAmount,
+        });
+      }
+
+      transaction.create(studentLedgerRef, {
+        ledgerId: studentLedgerRef.path.split("/").pop(),
+        userId: normalizedStudentId,
+        walletTransactionId: normalizedTxId,
+        transactionId: normalizedTxId,
+        direction: "debit",
+        type: "qr_payment_sent",
+        amount: normalizedAmount,
+        currency: WALLET_CURRENCY,
+        balanceBefore: studentBalanceBefore,
+        balanceAfter: studentBalanceAfter,
+        counterpartyUserId: normalizedDriverId,
+        source: "driver_permanent_qr",
+        createdAt: now,
+      });
+
+      transaction.create(driverLedgerRef, {
+        ledgerId: driverLedgerRef.path.split("/").pop(),
+        userId: normalizedDriverId,
+        walletTransactionId: normalizedTxId,
+        transactionId: normalizedTxId,
+        direction: "credit",
+        type: "qr_payment_received",
+        amount: driverAmount,
+        grossAmount: normalizedAmount,
+        commissionAmount: normalizedCommissionAmount,
+        currency: WALLET_CURRENCY,
+        balanceBefore: driverBalanceBefore,
+        balanceAfter: driverBalanceAfter,
+        counterpartyUserId: normalizedStudentId,
+        source: "driver_permanent_qr",
+        createdAt: now,
+      });
+
+      transaction.create(idempotencyRef, {
+        userId: normalizedStudentId,
+        clientRequestId: normalizedClientRequestId,
+        transactionId: normalizedTxId,
+        driverId: normalizedDriverId,
+        amount: normalizedAmount,
+        driverAmount,
+        commissionAmount: normalizedCommissionAmount,
+        walletBalanceAfter: studentBalanceAfter,
+        createdAt: now,
+      });
+
+      return {
+        idempotent: false,
+        txId: normalizedTxId,
+        amount: normalizedAmount,
+        driverAmount,
+        commissionAmount: normalizedCommissionAmount,
+        walletBalance: studentBalanceAfter,
+      };
+    });
+  }
+
   return {
     collectionNames: {
       wallets: WALLET_COLLECTION,
       transactions: WALLET_TRANSACTIONS_COLLECTION,
       ledger: WALLET_LEDGER_COLLECTION,
       driverPaymentProfiles: DRIVER_PAYMENT_PROFILES_COLLECTION,
+      walletSecurity: WALLET_SECURITY_COLLECTION,
+      paymentIdempotency: PAYMENT_IDEMPOTENCY_COLLECTION,
     },
     walletRef,
     transactionRef,
     ledgerRef,
     driverPaymentProfileRef,
+    walletSecurityRef,
+    paymentIdempotencyRef,
     getWallet,
     ensureWallet,
     createPendingDeposit,
@@ -696,6 +1001,9 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
     getUserProfile,
     getDriverPaymentProfile,
     ensureDriverPaymentProfile,
+    getWalletSecurity,
+    setWalletPin,
+    payDriverWithWallet,
     buildWalletDocument,
     buildPendingDepositTransaction,
     calculateDepositCommission,
@@ -707,6 +1015,8 @@ module.exports = {
   WALLET_TRANSACTIONS_COLLECTION,
   WALLET_LEDGER_COLLECTION,
   DRIVER_PAYMENT_PROFILES_COLLECTION,
+  WALLET_SECURITY_COLLECTION,
+  PAYMENT_IDEMPOTENCY_COLLECTION,
   WALLET_CURRENCY,
   WALLET_PROVIDER_FLUTTERWAVE,
   DEPOSIT_COMMISSION_RATE_BPS,

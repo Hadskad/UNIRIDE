@@ -1,0 +1,484 @@
+import 'dart:async';
+
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:provider/provider.dart';
+
+import '../../../app/uniride_theme.dart';
+import '../../../services/student_qr_payment_service.dart';
+import '../../../services/wallet_read_model_service.dart';
+
+class PayDriverScreen extends StatefulWidget {
+  const PayDriverScreen({super.key, required this.driverProfile, this.onTopUp});
+
+  final DriverPaymentProfile driverProfile;
+  final VoidCallback? onTopUp;
+
+  @override
+  State<PayDriverScreen> createState() => _PayDriverScreenState();
+}
+
+class _PayDriverScreenState extends State<PayDriverScreen> {
+  final TextEditingController _amountController = TextEditingController();
+
+  StudentQrPaymentService? _paymentService;
+  WalletReadModelService? _walletService;
+  Stream<WalletBalanceReadModel>? _walletStream;
+  String? _clientRequestId;
+  int? _clientRequestAmount;
+  bool _loadingPinStatus = true;
+  bool _pinSet = false;
+  bool _paying = false;
+  String? _errorMessage;
+
+  @override
+  void initState() {
+    super.initState();
+    _amountController.addListener(_resetClientRequestIdWhenAmountChanges);
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final nextPaymentService = context.read<StudentQrPaymentService>();
+    if (!identical(_paymentService, nextPaymentService)) {
+      _paymentService = nextPaymentService;
+      unawaited(_loadPinStatus());
+    }
+
+    final nextWalletService = context.read<WalletReadModelService>();
+    if (!identical(_walletService, nextWalletService)) {
+      _walletService = nextWalletService;
+      _walletStream = nextWalletService.watchCurrentUserWallet();
+    }
+  }
+
+  @override
+  void dispose() {
+    _amountController
+      ..removeListener(_resetClientRequestIdWhenAmountChanges)
+      ..dispose();
+    super.dispose();
+  }
+
+  Future<void> _loadPinStatus() async {
+    final service = _paymentService;
+    if (service == null) return;
+    setState(() {
+      _loadingPinStatus = true;
+      _errorMessage = null;
+    });
+
+    try {
+      final pinSet = await service.isWalletPinSet();
+      if (!mounted) return;
+      setState(() {
+        _pinSet = pinSet;
+        _loadingPinStatus = false;
+      });
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _loadingPinStatus = false;
+        _errorMessage = 'Unable to load wallet PIN status.';
+      });
+    }
+  }
+
+  void _resetClientRequestIdWhenAmountChanges() {
+    final amount = _readAmount();
+    if (amount != _clientRequestAmount) {
+      _clientRequestId = null;
+      _clientRequestAmount = null;
+    }
+    if (mounted) setState(() {});
+  }
+
+  Future<void> _pay(WalletBalanceReadModel? wallet) async {
+    final service = _paymentService;
+    if (service == null || _paying) return;
+
+    final amount = _readAmount();
+    final validationError = _amountValidationError(amount, wallet);
+    if (validationError != null || amount == null) {
+      setState(() => _errorMessage = validationError);
+      return;
+    }
+
+    try {
+      if (!_pinSet) {
+        final setupPin = await _promptForPin(
+          title: 'Set Wallet PIN',
+          actionLabel: 'Set PIN',
+        );
+        if (setupPin == null) return;
+        await service.setupWalletPin(setupPin);
+        if (!mounted) return;
+        setState(() => _pinSet = true);
+      }
+
+      final confirmedPin = await _promptForPin(
+        title: 'Confirm Payment',
+        actionLabel: 'Pay Now',
+        message:
+            'Confirm payment of ${formatNaira(amount)} to ${widget.driverProfile.displayName}.',
+      );
+      if (confirmedPin == null) return;
+
+      setState(() {
+        _paying = true;
+        _errorMessage = null;
+      });
+
+      _clientRequestId ??= service.createClientRequestId();
+      _clientRequestAmount = amount;
+      final result = await service.payDriver(
+        driverId: widget.driverProfile.driverId,
+        amountNaira: amount,
+        clientRequestId: _clientRequestId!,
+        pin: confirmedPin,
+      );
+      if (!mounted) return;
+      _clientRequestId = null;
+      _clientRequestAmount = null;
+      await _showSuccess(result);
+      if (mounted) Navigator.of(context).pop();
+    } on StudentQrPaymentException catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _paying = false;
+        _errorMessage = error.message;
+      });
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _paying = false;
+        _errorMessage = 'Unable to pay driver.';
+      });
+    }
+  }
+
+  Future<String?> _promptForPin({
+    required String title,
+    required String actionLabel,
+    String? message,
+  }) async {
+    return showDialog<String>(
+      context: context,
+      barrierDismissible: false,
+      builder: (context) {
+        return _WalletPinDialog(
+          title: title,
+          actionLabel: actionLabel,
+          message: message,
+        );
+      },
+    );
+  }
+
+  Future<void> _showSuccess(QrPaymentResult result) {
+    return showDialog<void>(
+      context: context,
+      builder: (context) {
+        return AlertDialog(
+          title: const Text('Payment successful'),
+          content: Text(
+            '${formatNaira(result.amountNaira)} paid to ${widget.driverProfile.displayName}.',
+          ),
+          actions: [
+            FilledButton(
+              onPressed: () => Navigator.of(context).pop(),
+              child: const Text('Done'),
+            ),
+          ],
+        );
+      },
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      backgroundColor: Colors.white,
+      appBar: AppBar(
+        backgroundColor: Colors.white,
+        foregroundColor: Colors.black,
+        elevation: 0,
+        title: const Text('Pay Driver'),
+      ),
+      body: StreamBuilder<WalletBalanceReadModel>(
+        stream: _walletStream,
+        builder: (context, snapshot) {
+          final wallet = snapshot.data;
+          final amount = _readAmount();
+          final amountError = _amountValidationError(amount, wallet);
+          final canPay =
+              !_loadingPinStatus &&
+              !_paying &&
+              widget.driverProfile.canReceivePayment &&
+              amount != null &&
+              amountError == null;
+
+          return ListView(
+            padding: const EdgeInsets.fromLTRB(20, 18, 20, 32),
+            children: [
+              _DriverPaymentHeader(profile: widget.driverProfile),
+              const SizedBox(height: 24),
+              Text(
+                'Wallet balance',
+                style: Theme.of(context).textTheme.labelLarge?.copyWith(
+                  color: const Color(0xFF64748B),
+                  fontWeight: FontWeight.w800,
+                ),
+              ),
+              const SizedBox(height: 6),
+              Text(
+                formatNaira(wallet?.availableBalanceNaira ?? 0),
+                style: Theme.of(context).textTheme.headlineSmall?.copyWith(
+                  color: Colors.black,
+                  fontWeight: FontWeight.w900,
+                ),
+              ),
+              const SizedBox(height: 24),
+              TextField(
+                controller: _amountController,
+                keyboardType: TextInputType.number,
+                inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+                decoration: InputDecoration(
+                  labelText: 'Amount',
+                  prefixText: '₦ ',
+                  errorText: amount == null ? null : amountError,
+                  border: const OutlineInputBorder(),
+                ),
+              ),
+              const SizedBox(height: 12),
+              Text(
+                'Minimum ${formatNaira(kMinQrPaymentNaira)}. Maximum ${formatNaira(kMaxQrPaymentNaira)}.',
+                style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                  color: const Color(0xFF64748B),
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+              if (_errorMessage != null) ...[
+                const SizedBox(height: 18),
+                Text(
+                  _errorMessage!,
+                  style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                    color: const Color(0xFFB42318),
+                    fontWeight: FontWeight.w800,
+                  ),
+                ),
+              ],
+              const SizedBox(height: 28),
+              SizedBox(
+                height: 58,
+                child: FilledButton(
+                  onPressed: canPay ? () => unawaited(_pay(wallet)) : null,
+                  style: FilledButton.styleFrom(
+                    backgroundColor: UnirideTheme.splashBlueTop,
+                    foregroundColor: Colors.white,
+                  ),
+                  child: _paying
+                      ? const SizedBox(
+                          width: 24,
+                          height: 24,
+                          child: CircularProgressIndicator(
+                            strokeWidth: 3,
+                            color: Colors.white,
+                          ),
+                        )
+                      : const Text('Pay Now'),
+                ),
+              ),
+              if (widget.onTopUp != null) ...[
+                const SizedBox(height: 12),
+                OutlinedButton(
+                  onPressed: widget.onTopUp,
+                  child: const Text('Top Up Wallet'),
+                ),
+              ],
+            ],
+          );
+        },
+      ),
+    );
+  }
+
+  int? _readAmount() {
+    final raw = _amountController.text.trim();
+    if (raw.isEmpty) return null;
+    return int.tryParse(raw);
+  }
+
+  String? _amountValidationError(int? amount, WalletBalanceReadModel? wallet) {
+    if (amount == null) return null;
+    if (amount < kMinQrPaymentNaira) {
+      return 'Minimum payment is ${formatNaira(kMinQrPaymentNaira)}.';
+    }
+    if (amount > kMaxQrPaymentNaira) {
+      return 'Maximum payment is ${formatNaira(kMaxQrPaymentNaira)}.';
+    }
+    final balance = wallet?.availableBalanceNaira ?? 0;
+    if (amount > balance) {
+      return 'Insufficient wallet balance.';
+    }
+    return null;
+  }
+}
+
+class _WalletPinDialog extends StatefulWidget {
+  const _WalletPinDialog({
+    required this.title,
+    required this.actionLabel,
+    this.message,
+  });
+
+  final String title;
+  final String actionLabel;
+  final String? message;
+
+  @override
+  State<_WalletPinDialog> createState() => _WalletPinDialogState();
+}
+
+class _WalletPinDialogState extends State<_WalletPinDialog> {
+  final TextEditingController _controller = TextEditingController();
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  void _submit() {
+    final pin = _controller.text.trim();
+    if (!RegExp(r'^[0-9]{4}$').hasMatch(pin)) return;
+    Navigator.of(context).pop(pin);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: Text(widget.title),
+      content: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            if (widget.message != null) ...[
+              Text(widget.message!),
+              const SizedBox(height: 14),
+            ],
+            TextField(
+              controller: _controller,
+              autofocus: true,
+              obscureText: true,
+              maxLength: 4,
+              keyboardType: TextInputType.number,
+              inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+              decoration: const InputDecoration(
+                labelText: 'Wallet PIN',
+                counterText: '',
+              ),
+              onSubmitted: (_) => _submit(),
+            ),
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text('Cancel'),
+        ),
+        FilledButton(onPressed: _submit, child: Text(widget.actionLabel)),
+      ],
+    );
+  }
+}
+
+class _DriverPaymentHeader extends StatelessWidget {
+  const _DriverPaymentHeader({required this.profile});
+
+  final DriverPaymentProfile profile;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.all(18),
+      decoration: BoxDecoration(
+        color: const Color(0xFFF8FAFC),
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(color: const Color(0xFFE2E8F0)),
+      ),
+      child: Row(
+        children: [
+          CircleAvatar(
+            radius: 28,
+            backgroundColor: UnirideTheme.splashBlueTop.withValues(alpha: 0.1),
+            backgroundImage: profile.photoUrl == null
+                ? null
+                : NetworkImage(profile.photoUrl!),
+            child: profile.photoUrl == null
+                ? Text(
+                    profile.displayName.characters.first.toUpperCase(),
+                    style: const TextStyle(
+                      color: UnirideTheme.splashBlueTop,
+                      fontWeight: FontWeight.w900,
+                    ),
+                  )
+                : null,
+          ),
+          const SizedBox(width: 14),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  profile.displayName,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: Theme.of(context).textTheme.titleLarge?.copyWith(
+                    color: Colors.black,
+                    fontWeight: FontWeight.w900,
+                  ),
+                ),
+                const SizedBox(height: 5),
+                Text(
+                  _profileSubtitle(profile),
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                    color: const Color(0xFF475569),
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  String _profileSubtitle(DriverPaymentProfile profile) {
+    final parts = <String>[
+      if (profile.vehicleLabel != null) profile.vehicleLabel!,
+      if (profile.plateNumberLast4 != null)
+        'Plate ****${profile.plateNumberLast4}',
+    ];
+    return parts.isEmpty ? 'Driver payment profile' : parts.join(' | ');
+  }
+}
+
+String formatNaira(int amount) {
+  final raw = amount.toString();
+  final buffer = StringBuffer();
+  for (var i = 0; i < raw.length; i += 1) {
+    final fromEnd = raw.length - i;
+    buffer.write(raw[i]);
+    if (fromEnd > 1 && fromEnd % 3 == 1) {
+      buffer.write(',');
+    }
+  }
+  return '₦$buffer';
+}

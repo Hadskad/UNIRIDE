@@ -210,6 +210,153 @@ test("generateDriverQrProfile rejects disabled existing payment profiles", async
   });
 });
 
+test("getDriverPaymentProfile returns safe profile fields for scanned QR", async () => {
+  const handler = walletController.getDriverPaymentProfile({
+    wallets: {
+      async getDriverPaymentProfile(driverId) {
+        assert.equal(driverId, "driver_1");
+        return {
+          driverId: "driver_1",
+          qrPayload: "uniride://pay/driver/driver_1",
+          displayName: "Ada Driver",
+          vehicleLabel: "Toyota Corolla",
+          plateNumberLast4: "1234",
+          photoUrl: null,
+          isActive: true,
+          canReceivePayment: true,
+        };
+      },
+    },
+    logger: createTestLogger(),
+  });
+  const res = createJsonResponseCapture();
+
+  await handler(
+    { auth: { uid: "student_1" }, params: { driverId: "driver_1" } },
+    res
+  );
+
+  assert.equal(res.statusCode, 200);
+  assert.deepEqual(res.body, {
+    profile: {
+      driverId: "driver_1",
+      displayName: "Ada Driver",
+      photoUrl: null,
+      vehicleLabel: "Toyota Corolla",
+      plateNumberLast4: "1234",
+      canReceivePayment: true,
+    },
+  });
+});
+
+test("wallet PIN setup stores a hash and payDriver verifies PIN before charging", async () => {
+  let storedSecurity;
+  const setupHandler = walletController.setupWalletPin({
+    wallets: {
+      async setWalletPin(input) {
+        storedSecurity = input;
+        return input;
+      },
+    },
+    logger: createTestLogger(),
+  });
+  const setupRes = createJsonResponseCapture();
+
+  await setupHandler(
+    {
+      auth: { uid: "student_1", appRole: "student" },
+      body: { pin: "1234" },
+    },
+    setupRes
+  );
+
+  assert.equal(setupRes.statusCode, 200);
+  assert.equal(setupRes.body.pinSet, true);
+  assert.equal(storedSecurity.userId, "student_1");
+  assert.notEqual(storedSecurity.walletPinHash, "1234");
+  assert.equal(storedSecurity.walletPinAlgorithm, "scrypt_v1");
+
+  let paymentInput;
+  const payHandler = walletController.payDriver({
+    wallets: {
+      async getWalletSecurity(userId) {
+        assert.equal(userId, "student_1");
+        return storedSecurity;
+      },
+      async payDriverWithWallet(input) {
+        paymentInput = input;
+        return {
+          idempotent: false,
+          txId: input.txId,
+          amount: input.amount,
+          driverAmount: input.amount,
+          commissionAmount: 0,
+          walletBalance: 1200,
+        };
+      },
+    },
+    logger: createTestLogger(),
+    now: () => 123456789,
+    randomToken: () => "abcdef12",
+  });
+  const payRes = createJsonResponseCapture();
+
+  await payHandler(
+    {
+      auth: { uid: "student_1", appRole: "student" },
+      body: {
+        driverId: "driver_1",
+        amount: 300,
+        clientRequestId: "qrpay_student_123",
+        pin: "1234",
+      },
+    },
+    payRes
+  );
+
+  assert.equal(payRes.statusCode, 200);
+  assert.equal(payRes.body.success, true);
+  assert.equal(paymentInput.studentId, "student_1");
+  assert.equal(paymentInput.driverId, "driver_1");
+  assert.equal(paymentInput.amount, 300);
+  assert.equal(paymentInput.clientRequestId, "qrpay_student_123");
+});
+
+test("payDriver rejects wrong wallet PIN before moving money", async () => {
+  const storedSecurity = await walletController.createWalletPinHash("1234");
+  const handler = walletController.payDriver({
+    wallets: {
+      async getWalletSecurity() {
+        return storedSecurity;
+      },
+      async payDriverWithWallet() {
+        throw new Error("should not move money with wrong PIN");
+      },
+    },
+    logger: createTestLogger(),
+  });
+  const res = createJsonResponseCapture();
+
+  await handler(
+    {
+      auth: { uid: "student_1", appRole: "student" },
+      body: {
+        driverId: "driver_1",
+        amount: 300,
+        clientRequestId: "qrpay_student_123",
+        pin: "9999",
+      },
+    },
+    res
+  );
+
+  assert.equal(res.statusCode, 403);
+  assert.deepEqual(res.body, {
+    error: "Wallet PIN is incorrect.",
+    code: "INVALID_WALLET_PIN",
+  });
+});
+
 test("getWallet ensures and returns the authenticated user's wallet", async () => {
   const calls = [];
   const expectedWallet = {

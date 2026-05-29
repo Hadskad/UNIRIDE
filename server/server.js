@@ -288,6 +288,30 @@ async function main() {
     walletController.verifyDeposit({ wallets: walletStore, flutterwave, logger })
   );
   app.get(
+    "/payments/driver-profile/:driverId",
+    authReadLimiter,
+    requireAuthenticated,
+    walletController.getDriverPaymentProfile({ wallets: walletStore, logger })
+  );
+  app.get(
+    "/wallet/pin/status",
+    authReadLimiter,
+    requireStudent,
+    walletController.getWalletPinStatus({ wallets: walletStore, logger })
+  );
+  app.post(
+    "/wallet/pin/setup",
+    authWriteLimiter,
+    requireStudent,
+    walletController.setupWalletPin({ wallets: walletStore, logger })
+  );
+  app.post(
+    "/wallet/pay-driver",
+    authWriteLimiter,
+    requireStudent,
+    walletController.payDriver({ wallets: walletStore, logger })
+  );
+  app.get(
     "/payments/driver-qr/me",
     authReadLimiter,
     requireRider,

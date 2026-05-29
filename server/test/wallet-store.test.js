@@ -693,3 +693,138 @@ test("ensureDriverPaymentProfile preserves disabled eligibility on existing prof
   assert.equal(document.isActive, false);
   assert.equal(document.canReceivePayment, false);
 });
+
+test("payDriverWithWallet moves QR payment money atomically and records audit rows", async () => {
+  const firestore = createFakeFirestore();
+  const store = createWalletStore({ firestore });
+
+  firestore.documents.set("wallets/student_1", {
+    ...buildWalletDocument({ userId: "student_1", role: "student" }),
+    availableBalance: 1500,
+  });
+  firestore.documents.set("wallets/driver_1", {
+    ...buildWalletDocument({ userId: "driver_1", role: "rider" }),
+    availableBalance: 500,
+  });
+  firestore.documents.set("driver_payment_profiles/driver_1", {
+    driverId: "driver_1",
+    qrPayload: "uniride://pay/driver/driver_1",
+    displayName: "Ada Driver",
+    isActive: true,
+    canReceivePayment: true,
+  });
+
+  const result = await store.payDriverWithWallet({
+    txId: "wtx_qr_123",
+    studentId: "student_1",
+    driverId: "driver_1",
+    amount: 300,
+    clientRequestId: "qrpay_student_123",
+  });
+
+  const studentWallet = firestore.documents.get("wallets/student_1");
+  const driverWallet = firestore.documents.get("wallets/driver_1");
+  const payment = firestore.documents.get("wallet_transactions/wtx_qr_123");
+  const studentLedger = firestore.documents.get("wallet_ledger/ledger_wtx_qr_123_student");
+  const driverLedger = firestore.documents.get("wallet_ledger/ledger_wtx_qr_123_driver");
+  const idempotency = firestore.documents.get(
+    "payment_idempotency/student_1_qrpay_student_123"
+  );
+
+  assert.equal(result.walletBalance, 1200);
+  assert.equal(result.driverAmount, 300);
+  assert.equal(studentWallet.availableBalance, 1200);
+  assert.equal(studentWallet.totalSpent, 300);
+  assert.equal(driverWallet.availableBalance, 800);
+  assert.equal(driverWallet.totalReceived, 300);
+  assert.equal(payment.type, "permanent_qr_payment");
+  assert.equal(payment.source, "driver_permanent_qr");
+  assert.equal(payment.fromUserId, "student_1");
+  assert.equal(payment.toUserId, "driver_1");
+  assert.equal(payment.amount, 300);
+  assert.equal(payment.driverAmount, 300);
+  assert.equal(payment.commissionAmount, 0);
+  assert.equal(studentLedger.direction, "debit");
+  assert.equal(studentLedger.type, "qr_payment_sent");
+  assert.equal(driverLedger.direction, "credit");
+  assert.equal(driverLedger.type, "qr_payment_received");
+  assert.equal(idempotency.transactionId, "wtx_qr_123");
+  assert.equal(idempotency.walletBalanceAfter, 1200);
+});
+
+test("payDriverWithWallet returns prior QR payment for idempotent retry", async () => {
+  const firestore = createFakeFirestore();
+  const store = createWalletStore({ firestore });
+
+  firestore.documents.set("payment_idempotency/student_1_qrpay_student_123", {
+    userId: "student_1",
+    clientRequestId: "qrpay_student_123",
+    transactionId: "wtx_qr_existing",
+    driverId: "driver_1",
+    amount: 300,
+    driverAmount: 300,
+    commissionAmount: 0,
+    walletBalanceAfter: 1200,
+  });
+
+  const result = await store.payDriverWithWallet({
+    txId: "wtx_qr_new",
+    studentId: "student_1",
+    driverId: "driver_1",
+    amount: 300,
+    clientRequestId: "qrpay_student_123",
+  });
+
+  assert.equal(result.idempotent, true);
+  assert.equal(result.txId, "wtx_qr_existing");
+  assert.equal(firestore.documents.has("wallet_transactions/wtx_qr_new"), false);
+});
+
+test("payDriverWithWallet rejects disabled drivers and insufficient balance", async () => {
+  const firestore = createFakeFirestore();
+  const store = createWalletStore({ firestore });
+
+  firestore.documents.set("wallets/student_1", {
+    ...buildWalletDocument({ userId: "student_1", role: "student" }),
+    availableBalance: 100,
+  });
+  firestore.documents.set("driver_payment_profiles/driver_1", {
+    driverId: "driver_1",
+    qrPayload: "uniride://pay/driver/driver_1",
+    displayName: "Ada Driver",
+    isActive: false,
+    canReceivePayment: false,
+  });
+
+  await assert.rejects(
+    () =>
+      store.payDriverWithWallet({
+        txId: "wtx_qr_disabled",
+        studentId: "student_1",
+        driverId: "driver_1",
+        amount: 50,
+        clientRequestId: "qrpay_disabled",
+      }),
+    /Driver cannot receive payment/
+  );
+
+  firestore.documents.set("driver_payment_profiles/driver_1", {
+    driverId: "driver_1",
+    qrPayload: "uniride://pay/driver/driver_1",
+    displayName: "Ada Driver",
+    isActive: true,
+    canReceivePayment: true,
+  });
+
+  await assert.rejects(
+    () =>
+      store.payDriverWithWallet({
+        txId: "wtx_qr_insufficient",
+        studentId: "student_1",
+        driverId: "driver_1",
+        amount: 300,
+        clientRequestId: "qrpay_insufficient",
+      }),
+    /Insufficient wallet balance/
+  );
+});
