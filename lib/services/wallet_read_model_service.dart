@@ -14,6 +14,7 @@ class WalletBalanceReadModel {
     required this.availableBalanceNaira,
     required this.pendingBalanceNaira,
     required this.totalDepositedNaira,
+    required this.totalDepositFeesNaira,
     required this.totalSpentNaira,
     required this.totalWithdrawnNaira,
   });
@@ -27,6 +28,7 @@ class WalletBalanceReadModel {
       availableBalanceNaira: 0,
       pendingBalanceNaira: 0,
       totalDepositedNaira: 0,
+      totalDepositFeesNaira: 0,
       totalSpentNaira: 0,
       totalWithdrawnNaira: 0,
     );
@@ -41,6 +43,7 @@ class WalletBalanceReadModel {
       availableBalanceNaira: 0,
       pendingBalanceNaira: 0,
       totalDepositedNaira: 0,
+      totalDepositFeesNaira: 0,
       totalSpentNaira: 0,
       totalWithdrawnNaira: 0,
     );
@@ -59,6 +62,7 @@ class WalletBalanceReadModel {
       availableBalanceNaira: _readWholeNaira(data?['availableBalance']),
       pendingBalanceNaira: _readWholeNaira(data?['pendingBalance']),
       totalDepositedNaira: _readWholeNaira(data?['totalDeposited']),
+      totalDepositFeesNaira: _readWholeNaira(data?['totalDepositFees']),
       totalSpentNaira: _readWholeNaira(data?['totalSpent']),
       totalWithdrawnNaira: _readWholeNaira(data?['totalWithdrawn']),
     );
@@ -71,6 +75,7 @@ class WalletBalanceReadModel {
   final int availableBalanceNaira;
   final int pendingBalanceNaira;
   final int totalDepositedNaira;
+  final int totalDepositFeesNaira;
   final int totalSpentNaira;
   final int totalWithdrawnNaira;
 

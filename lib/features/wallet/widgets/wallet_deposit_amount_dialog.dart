@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../../../app/uniride_theme.dart';
+import '../wallet_deposit_commission.dart';
 
 Future<int?> showWalletDepositAmountDialog(
   BuildContext context, {
@@ -36,6 +37,7 @@ class _WalletDepositAmountDialogState
     extends State<_WalletDepositAmountDialog> {
   final TextEditingController _amountController = TextEditingController();
   String? _errorText;
+  int? _previewAmount;
 
   @override
   void dispose() {
@@ -111,11 +113,19 @@ class _WalletDepositAmountDialogState
                   controller: _amountController,
                   errorText: _errorText,
                   onChanged: (_) {
-                    if (_errorText == null) return;
-                    setState(() => _errorText = null);
+                    final amount = int.tryParse(_amountController.text.trim());
+                    setState(() {
+                      _errorText = null;
+                      _previewAmount = amount;
+                    });
                   },
                   onSubmitted: _submit,
                 ),
+                if (_previewAmount != null &&
+                    _validateAmount(_previewAmount) == null) ...[
+                  const SizedBox(height: 12),
+                  _DepositFeePreview(amountNaira: _previewAmount!),
+                ],
                 const SizedBox(height: 24),
                 SizedBox(
                   height: 53,
@@ -166,6 +176,48 @@ class _WalletDepositAmountDialogState
       return 'Maximum deposit is \u20A6${_formatPlainAmount(maxAmount)}.';
     }
     return null;
+  }
+}
+
+class _DepositFeePreview extends StatelessWidget {
+  const _DepositFeePreview({required this.amountNaira});
+
+  final int amountNaira;
+
+  @override
+  Widget build(BuildContext context) {
+    final breakdown = calculateWalletDepositFeeBreakdown(amountNaira);
+    final textStyle = Theme.of(context).textTheme.bodySmall?.copyWith(
+      color: const Color(0xFF4B5563),
+      fontWeight: FontWeight.w600,
+      height: 1.25,
+    );
+
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        color: const Color(0xFFF8FAFC),
+        borderRadius: BorderRadius.circular(6),
+        border: Border.all(color: const Color(0xFFE5E7EB)),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(
+              'Wallet credit: \u20A6${_formatPlainAmount(breakdown.creditedAmountNaira)}',
+              style: textStyle,
+            ),
+            const SizedBox(height: 4),
+            Text(
+              'Service fee: \u20A6${_formatPlainAmount(breakdown.commissionAmountNaira)}',
+              style: textStyle,
+            ),
+          ],
+        ),
+      ),
+    );
   }
 }
 

@@ -105,6 +105,14 @@ services:
         value: "5"
       - key: WORKER_BROADCAST_CONCURRENCY
         value: "5"
+      - key: WALLET_RECONCILE_PENDING_AGE_MS
+        value: "120000"
+      - key: WALLET_RECONCILE_ABANDON_AFTER_MS
+        value: "86400000"
+      - key: WALLET_RECONCILE_BATCH_SIZE
+        value: "25"
+      - key: WALLET_RECONCILE_CONCURRENCY
+        value: "3"
       - key: HYBRID_OUTBOX_WRITE_ENABLED
         value: "true"
       - key: HYBRID_WORKER_PROCESSING_ENABLED
@@ -130,6 +138,8 @@ services:
       - key: SUPABASE_URL
         sync: false
       - key: SUPABASE_SERVICE_ROLE_KEY
+        sync: false
+      - key: FLW_SECRET_KEY
         sync: false
 
   - name: uniride-student-web-production

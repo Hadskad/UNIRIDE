@@ -165,17 +165,21 @@ Write simple, easy to understand, scalable, and production ready codes that foll
 Now we'll be moving to implementing the UI for the Pay Ride system. 
 But first of all, should we move the Pay Ride screen to a separate folder, that will later carry other frontend and backend related files for the Pay Ride implementation, or how should it be like?
 --------------------------------------------------------------.
+                      WALLET RECONCILATION
+                    
+
+
+High: markDepositAbandoned can overwrite a deposit that was credited concurrently.
+walletStore.js (line 392) does a plain update setting status: "abandoned" and credited: false. If a webhook/app verification credits the same deposit between the worker’s verification result and this update, the abandonment update can corrupt the transaction record while the wallet/ledger already show a successful credit. This should be a Firestore transaction that re-reads the deposit and only marks abandoned if it is still pending and credited === false.
+
+Medium: wallet reconciliation is blocked if the existing search reconciler throws.
+combinedReconciler.js (line 7) awaits searchReconcile before entering the wallet try/catch. A ride/search reconciliation outage can prevent wallet reconciliation from running for that worker cycle. For production, wallet reconciliation should be isolated the same way wallet errors are isolated, so payment recovery is not coupled to ride/search health
+
+
+
+
                     WALLET DEPOSIT RELATED STUFF
 
-Validation mismatch logging exists for review-required cases, but could include more structured fields like txId, userId, expected amount/currency, provider amount/currency.
-There is existing worker/runtime logging, but no wallet-specific operational monitoring.
-
-Not Done Yet
-No wallet reconciliation job yet.
-Need a job to find pending Flutterwave deposit transactions older than 2 minutes.
-Verify each with Flutterwave.
-Credit successful deposits using confirmDeposit.
-Mark failed or abandoned deposits later based on policy.
 
 No wallet pending-deposit query helper yet in walletStore.
 No pending deposit cleanup policy implemented.

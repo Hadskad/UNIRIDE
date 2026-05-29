@@ -287,6 +287,18 @@ async function main() {
     requireAuthenticated,
     walletController.verifyDeposit({ wallets: walletStore, flutterwave, logger })
   );
+  app.get(
+    "/payments/driver-qr/me",
+    authReadLimiter,
+    requireRider,
+    walletController.getDriverQrProfile({ wallets: walletStore, logger })
+  );
+  app.post(
+    "/payments/driver-qr/generate",
+    authWriteLimiter,
+    requireRider,
+    walletController.generateDriverQrProfile({ wallets: walletStore, logger })
+  );
 
   app.post(
     "/ride-requests",

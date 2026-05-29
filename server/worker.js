@@ -2,11 +2,16 @@ const { randomUUID } = require("crypto");
 
 const logger = require("./logger");
 const { isWorkerFcmEnabled, readHybridFlags } = require("./hybridFlags");
+const { createCombinedReconciler } = require("./services/combinedReconciler");
 const { createRealtimePublisher } = require("./services/realtimePublisher");
 const { createSearchReconciler } = require("./services/searchReconciler");
+const { createWalletDepositReconciler } = require("./services/walletDepositReconciler");
 const { createWorkerRuntimeReporter } = require("./services/workerRuntimeReporter");
+const firebase = require("./firebase");
 const fcmService = require("./services/fcmService");
 const { createStores } = require("./storage");
+const { createFlutterwaveClient } = require("./flutterwaveClient");
+const { createWalletStore } = require("./walletStore");
 const { createWorkerDispatcher } = require("./worker/dispatcher");
 const { toErrorLogFields } = require("./errorUtils");
 const { createWorkerLoop, formatError } = require("./worker/loop");
@@ -21,6 +26,10 @@ const DEFAULT_WORKER_MAX_EVENT_CONCURRENCY = 1;
 const DEFAULT_WORKER_FCM_CONCURRENCY = 5;
 const DEFAULT_WORKER_BROADCAST_CONCURRENCY = 5;
 const DEFAULT_WORKER_RUNTIME_STATUS_PERSIST_INTERVAL_MS = 60_000;
+const DEFAULT_WALLET_RECONCILE_PENDING_AGE_MS = 120_000;
+const DEFAULT_WALLET_RECONCILE_ABANDON_AFTER_MS = 86_400_000;
+const DEFAULT_WALLET_RECONCILE_BATCH_SIZE = 25;
+const DEFAULT_WALLET_RECONCILE_CONCURRENCY = 3;
 
 function createFlaggedFcmService(baseService, enabled) {
   if (enabled) return baseService;
@@ -135,6 +144,30 @@ function buildWorkerConfig(env = process.env) {
       DEFAULT_WORKER_RUNTIME_STATUS_PERSIST_INTERVAL_MS,
       1_000,
       "WORKER_RUNTIME_STATUS_PERSIST_INTERVAL_MS"
+    ),
+    walletReconcilePendingAgeMs: readPositiveInteger(
+      env.WALLET_RECONCILE_PENDING_AGE_MS,
+      DEFAULT_WALLET_RECONCILE_PENDING_AGE_MS,
+      1_000,
+      "WALLET_RECONCILE_PENDING_AGE_MS"
+    ),
+    walletReconcileAbandonAfterMs: readPositiveInteger(
+      env.WALLET_RECONCILE_ABANDON_AFTER_MS,
+      DEFAULT_WALLET_RECONCILE_ABANDON_AFTER_MS,
+      60_000,
+      "WALLET_RECONCILE_ABANDON_AFTER_MS"
+    ),
+    walletReconcileBatchSize: readPositiveInteger(
+      env.WALLET_RECONCILE_BATCH_SIZE,
+      DEFAULT_WALLET_RECONCILE_BATCH_SIZE,
+      1,
+      "WALLET_RECONCILE_BATCH_SIZE"
+    ),
+    walletReconcileConcurrency: readPositiveInteger(
+      env.WALLET_RECONCILE_CONCURRENCY,
+      DEFAULT_WALLET_RECONCILE_CONCURRENCY,
+      1,
+      "WALLET_RECONCILE_CONCURRENCY"
     ),
   };
 }
@@ -269,6 +302,10 @@ async function main() {
     fcmConcurrency: config.fcmConcurrency,
     broadcastConcurrency: config.broadcastConcurrency,
     runtimeStatusPersistIntervalMs: config.runtimeStatusPersistIntervalMs,
+    walletReconcilePendingAgeMs: config.walletReconcilePendingAgeMs,
+    walletReconcileAbandonAfterMs: config.walletReconcileAbandonAfterMs,
+    walletReconcileBatchSize: config.walletReconcileBatchSize,
+    walletReconcileConcurrency: config.walletReconcileConcurrency,
     workerFcmEnabled: hybridFlags.workerFcmEnabled,
     workerRideRequestsEnabled: hybridFlags.workerRideRequestsEnabled,
     workerRideStateEffectsEnabled: hybridFlags.workerRideStateEffectsEnabled,
@@ -302,7 +339,24 @@ async function main() {
     logger,
     enabled: hybridFlags.broadcastPublishEnabled,
   });
-  const reconcile = createSearchReconciler();
+  const searchReconcile = createSearchReconciler();
+  const walletStore = createWalletStore({ firestore: firebase.firestore() });
+  const flutterwave =
+    (process.env.FLW_SECRET_KEY ?? "").toString().trim().length > 0
+      ? createFlutterwaveClient({
+          secretKey: process.env.FLW_SECRET_KEY,
+          logger,
+        })
+      : null;
+  const walletReconcile = createWalletDepositReconciler({
+    wallets: walletStore,
+    flutterwave,
+    pendingAgeMs: config.walletReconcilePendingAgeMs,
+    abandonAfterMs: config.walletReconcileAbandonAfterMs,
+    batchSize: config.walletReconcileBatchSize,
+    concurrency: config.walletReconcileConcurrency,
+  });
+  const reconcile = createCombinedReconciler({ searchReconcile, walletReconcile });
   const dispatch = createWorkerDispatcher({
     fcmService: createFlaggedFcmService(fcmService, isWorkerFcmEnabled(hybridFlags)),
     fcmTokens: stores.fcmTokens,

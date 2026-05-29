@@ -1,0 +1,469 @@
+import 'package:flutter/material.dart';
+import 'package:provider/provider.dart';
+import 'package:qr_flutter/qr_flutter.dart';
+
+import '../../../app/uniride_theme.dart';
+import '../../../services/driver_payment_qr_service.dart';
+
+class RiderReceivePaymentScreen extends StatelessWidget {
+  const RiderReceivePaymentScreen({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return const Scaffold(
+      backgroundColor: Colors.white,
+      body: RiderReceivePaymentContent(),
+    );
+  }
+}
+
+class RiderReceivePaymentContent extends StatefulWidget {
+  const RiderReceivePaymentContent({super.key, this.onGenerateQrCode});
+
+  final VoidCallback? onGenerateQrCode;
+
+  @override
+  State<RiderReceivePaymentContent> createState() =>
+      _RiderReceivePaymentContentState();
+}
+
+class _RiderReceivePaymentContentState
+    extends State<RiderReceivePaymentContent> {
+  DriverPaymentQrService? _service;
+  DriverPaymentQr? _qr;
+  _DriverQrViewState _state = _DriverQrViewState.loading;
+  String? _errorMessage;
+  String? _disabledMessage;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final nextService = context.read<DriverPaymentQrService>();
+    if (!identical(_service, nextService)) {
+      _service = nextService;
+      _loadQr();
+    }
+  }
+
+  Future<void> _loadQr() async {
+    final service = _service;
+    if (service == null) return;
+
+    setState(() {
+      _state = _DriverQrViewState.loading;
+      _errorMessage = null;
+      _disabledMessage = null;
+    });
+
+    try {
+      final result = await service.lookupForCurrentDriver();
+      if (!mounted) return;
+      setState(() {
+        _qr = result.profile;
+        switch (result.status) {
+          case DriverPaymentQrAvailabilityStatus.available:
+            _state = _DriverQrViewState.ready;
+          case DriverPaymentQrAvailabilityStatus.missing:
+            _state = _DriverQrViewState.missing;
+          case DriverPaymentQrAvailabilityStatus.disabled:
+            _state = _DriverQrViewState.disabled;
+            _disabledMessage =
+                result.message ??
+                'Receiving payments is currently unavailable.';
+        }
+      });
+    } on DriverPaymentQrServiceException catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _state = _DriverQrViewState.error;
+        _errorMessage = error.message;
+      });
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _state = _DriverQrViewState.error;
+        _errorMessage = 'Unable to load driver QR code.';
+      });
+    }
+  }
+
+  Future<void> _generateQr() async {
+    final service = _service;
+    if (service == null || _state == _DriverQrViewState.generating) return;
+
+    widget.onGenerateQrCode?.call();
+    setState(() {
+      _state = _DriverQrViewState.generating;
+      _errorMessage = null;
+      _disabledMessage = null;
+    });
+
+    try {
+      final qr = await service.generateForCurrentDriver();
+      if (!mounted) return;
+      setState(() {
+        _qr = qr;
+        _state = _DriverQrViewState.ready;
+      });
+    } on DriverPaymentQrServiceException catch (error) {
+      if (!mounted) return;
+      setState(() {
+        if (error.code == DriverPaymentQrService.disabledCode) {
+          _state = _DriverQrViewState.disabled;
+          _disabledMessage = error.message;
+        } else {
+          _state = _DriverQrViewState.missing;
+          _errorMessage = error.message;
+        }
+      });
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _state = _DriverQrViewState.missing;
+        _errorMessage = 'Unable to generate driver QR code.';
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return SafeArea(
+      bottom: false,
+      child: Column(
+        children: [
+          const SizedBox(height: 22),
+          const Padding(
+            padding: EdgeInsets.symmetric(horizontal: 32),
+            child: _ReceivePaymentHeader(),
+          ),
+          Expanded(
+            child: AnimatedSwitcher(
+              duration: const Duration(milliseconds: 180),
+              child: _buildBody(context),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildBody(BuildContext context) {
+    switch (_state) {
+      case _DriverQrViewState.loading:
+        return const _CenteredStatus(
+          key: ValueKey('loading'),
+          child: CircularProgressIndicator(strokeWidth: 3),
+        );
+      case _DriverQrViewState.ready:
+        return _QrReadyView(key: const ValueKey('ready'), qr: _qr!);
+      case _DriverQrViewState.error:
+        return _ErrorView(
+          key: const ValueKey('error'),
+          message: _errorMessage ?? 'Unable to load driver QR code.',
+          onRetry: _loadQr,
+        );
+      case _DriverQrViewState.disabled:
+        return _DisabledView(
+          key: const ValueKey('disabled'),
+          message:
+              _disabledMessage ??
+              'Receiving payments is currently unavailable.',
+        );
+      case _DriverQrViewState.missing:
+      case _DriverQrViewState.generating:
+        return _GenerateQrView(
+          key: const ValueKey('generate'),
+          errorMessage: _errorMessage,
+          isLoading: _state == _DriverQrViewState.generating,
+          onGenerateQrCode: _generateQr,
+        );
+    }
+  }
+}
+
+enum _DriverQrViewState { loading, ready, missing, generating, disabled, error }
+
+class _ReceivePaymentHeader extends StatelessWidget {
+  const _ReceivePaymentHeader();
+
+  @override
+  Widget build(BuildContext context) {
+    return SizedBox(
+      height: 64,
+      child: Center(
+        child: Text(
+          'Receive Payment',
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          textAlign: TextAlign.center,
+          style: Theme.of(context).textTheme.headlineSmall?.copyWith(
+            color: Colors.black,
+            fontSize: 28,
+            fontWeight: FontWeight.w900,
+            height: 1,
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _QrReadyView extends StatelessWidget {
+  const _QrReadyView({super.key, required this.qr});
+
+  final DriverPaymentQr qr;
+
+  @override
+  Widget build(BuildContext context) {
+    return SingleChildScrollView(
+      padding: const EdgeInsets.fromLTRB(28, 30, 28, 40),
+      child: Column(
+        children: [
+          _DriverQrCard(qr: qr),
+          const SizedBox(height: 20),
+          Text(
+            qr.displayName,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            textAlign: TextAlign.center,
+            style: Theme.of(context).textTheme.titleLarge?.copyWith(
+              color: Colors.black,
+              fontWeight: FontWeight.w900,
+            ),
+          ),
+          const SizedBox(height: 8),
+          _DriverProfileMeta(qr: qr),
+        ],
+      ),
+    );
+  }
+}
+
+class _DriverQrCard extends StatelessWidget {
+  const _DriverQrCard({required this.qr});
+
+  final DriverPaymentQr qr;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      width: double.infinity,
+      constraints: const BoxConstraints(maxWidth: 330),
+      padding: const EdgeInsets.all(18),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(color: const Color(0xFFE2E8F0)),
+        boxShadow: const [
+          BoxShadow(
+            color: Color(0x14000000),
+            offset: Offset(0, 12),
+            blurRadius: 28,
+          ),
+        ],
+      ),
+      child: AspectRatio(
+        aspectRatio: 1,
+        child: DecoratedBox(
+          decoration: BoxDecoration(
+            color: Colors.white,
+            borderRadius: BorderRadius.circular(4),
+          ),
+          child: QrImageView(
+            data: qr.qrPayload,
+            version: QrVersions.auto,
+            errorCorrectionLevel: QrErrorCorrectLevel.M,
+            backgroundColor: Colors.white,
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _DriverProfileMeta extends StatelessWidget {
+  const _DriverProfileMeta({required this.qr});
+
+  final DriverPaymentQr qr;
+
+  @override
+  Widget build(BuildContext context) {
+    final items = <String>[
+      if (qr.vehicleLabel != null) qr.vehicleLabel!,
+      if (qr.plateNumberLast4 != null) 'Plate ending ${qr.plateNumberLast4}',
+    ];
+    if (items.isEmpty) return const SizedBox.shrink();
+
+    return Text(
+      items.join('  |  '),
+      maxLines: 2,
+      overflow: TextOverflow.ellipsis,
+      textAlign: TextAlign.center,
+      style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+        color: const Color(0xFF475569),
+        fontWeight: FontWeight.w700,
+      ),
+    );
+  }
+}
+
+class _GenerateQrView extends StatelessWidget {
+  const _GenerateQrView({
+    super.key,
+    required this.errorMessage,
+    required this.isLoading,
+    required this.onGenerateQrCode,
+  });
+
+  final String? errorMessage;
+  final bool isLoading;
+  final VoidCallback onGenerateQrCode;
+
+  @override
+  Widget build(BuildContext context) {
+    return _CenteredStatus(
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 36),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (errorMessage != null) ...[
+              Text(
+                errorMessage!,
+                textAlign: TextAlign.center,
+                style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                  color: const Color(0xFFB42318),
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+              const SizedBox(height: 18),
+            ],
+            _GenerateQrCodeButton(
+              isLoading: isLoading,
+              onPressed: isLoading ? null : onGenerateQrCode,
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _ErrorView extends StatelessWidget {
+  const _ErrorView({super.key, required this.message, required this.onRetry});
+
+  final String message;
+  final VoidCallback onRetry;
+
+  @override
+  Widget build(BuildContext context) {
+    return _CenteredStatus(
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 36),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(
+              message,
+              textAlign: TextAlign.center,
+              style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                color: const Color(0xFFB42318),
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+            const SizedBox(height: 18),
+            SizedBox(
+              width: double.infinity,
+              height: 54,
+              child: OutlinedButton(
+                onPressed: onRetry,
+                child: const Text('Try Again'),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _DisabledView extends StatelessWidget {
+  const _DisabledView({super.key, required this.message});
+
+  final String message;
+
+  @override
+  Widget build(BuildContext context) {
+    return _CenteredStatus(
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 36),
+        child: Text(
+          message,
+          textAlign: TextAlign.center,
+          style: Theme.of(context).textTheme.bodyLarge?.copyWith(
+            color: const Color(0xFF475569),
+            fontWeight: FontWeight.w800,
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _CenteredStatus extends StatelessWidget {
+  const _CenteredStatus({super.key, required this.child});
+
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    return Center(child: child);
+  }
+}
+
+class _GenerateQrCodeButton extends StatelessWidget {
+  const _GenerateQrCodeButton({
+    required this.isLoading,
+    required this.onPressed,
+  });
+
+  final bool isLoading;
+  final VoidCallback? onPressed;
+
+  @override
+  Widget build(BuildContext context) {
+    return SizedBox(
+      width: double.infinity,
+      height: 76,
+      child: FilledButton(
+        onPressed: onPressed,
+        style: FilledButton.styleFrom(
+          backgroundColor: UnirideTheme.splashBlueTop,
+          foregroundColor: Colors.white,
+          disabledBackgroundColor: UnirideTheme.splashBlueTop.withValues(
+            alpha: 0.62,
+          ),
+          disabledForegroundColor: Colors.white,
+          elevation: 0,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(17),
+          ),
+          textStyle: const TextStyle(fontSize: 30, fontWeight: FontWeight.w900),
+        ),
+        child: isLoading
+            ? const SizedBox(
+                width: 28,
+                height: 28,
+                child: CircularProgressIndicator(
+                  strokeWidth: 3,
+                  color: Colors.white,
+                ),
+              )
+            : const FittedBox(
+                fit: BoxFit.scaleDown,
+                child: Text('Generate QR Code', maxLines: 1),
+              ),
+      ),
+    );
+  }
+}

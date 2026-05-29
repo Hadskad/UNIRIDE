@@ -5,8 +5,11 @@ const firebase = require("./firebase");
 const WALLET_COLLECTION = "wallets";
 const WALLET_TRANSACTIONS_COLLECTION = "wallet_transactions";
 const WALLET_LEDGER_COLLECTION = "wallet_ledger";
+const DRIVER_PAYMENT_PROFILES_COLLECTION = "driver_payment_profiles";
 const WALLET_CURRENCY = "NGN";
 const WALLET_PROVIDER_FLUTTERWAVE = "flutterwave";
+const DEPOSIT_COMMISSION_RATE_BPS = 1000;
+const BASIS_POINTS = 10000;
 
 const VALID_USER_ROLES = new Set(["student", "rider"]);
 
@@ -37,10 +40,83 @@ function normalizeMoneyAmount(value, fieldName = "amount") {
   return amount;
 }
 
+function normalizeCommissionRateBps(value, fieldName = "commissionRateBps") {
+  const rate = Number(value);
+  if (!Number.isInteger(rate) || rate < 0 || rate > BASIS_POINTS) {
+    throw new Error(`${fieldName} must be an integer between 0 and ${BASIS_POINTS}.`);
+  }
+  return rate;
+}
+
+function calculateDepositCommission(
+  amount,
+  { commissionRateBps = DEPOSIT_COMMISSION_RATE_BPS } = {}
+) {
+  const grossAmount = normalizeMoneyAmount(amount, "amount");
+  const normalizedRate = normalizeCommissionRateBps(commissionRateBps);
+  const commissionAmount = Math.floor((grossAmount * normalizedRate) / BASIS_POINTS);
+  const creditedAmount = grossAmount - commissionAmount;
+
+  if (creditedAmount <= 0) {
+    throw new Error("creditedAmount must be positive.");
+  }
+
+  return {
+    grossAmount,
+    commissionRateBps: normalizedRate,
+    commissionAmount,
+    creditedAmount,
+    commissionCurrency: WALLET_CURRENCY,
+  };
+}
+
+function resolveDepositCommission(deposit) {
+  const amount = normalizeMoneyAmount(deposit?.amount);
+  if (deposit?.commissionRateBps == null) {
+    return calculateDepositCommission(amount, { commissionRateBps: 0 });
+  }
+
+  return calculateDepositCommission(amount, {
+    commissionRateBps: deposit.commissionRateBps,
+  });
+}
+
 function omitUndefined(value) {
   return Object.fromEntries(
     Object.entries(value).filter(([, entryValue]) => entryValue !== undefined)
   );
+}
+
+function buildDriverQrPayload(driverId) {
+  return `uniride://pay/driver/${requireNonEmptyString(driverId, "driverId")}`;
+}
+
+function getPlateNumberLast4(plateNumber) {
+  const normalized = asNonEmptyString(plateNumber);
+  if (normalized == null) return null;
+
+  const compact = normalized.replace(/[^A-Za-z0-9]/g, "");
+  const safeValue = compact.length > 0 ? compact : normalized.replace(/\s+/g, "");
+  if (safeValue.length === 0) return null;
+
+  return safeValue.slice(-4).toUpperCase();
+}
+
+function serializeDriverPaymentProfile(snapshot) {
+  if (!snapshot?.exists) return null;
+  const data = snapshot.data() ?? {};
+  return {
+    driverId: data.driverId ?? snapshot.id,
+    qrPayload: data.qrPayload ?? buildDriverQrPayload(snapshot.id),
+    displayName: data.displayName ?? null,
+    vehicleLabel: data.vehicleLabel ?? null,
+    plateNumberLast4: data.plateNumberLast4 ?? null,
+    photoUrl: data.photoUrl ?? null,
+    isActive: data.isActive === true,
+    canReceivePayment: data.canReceivePayment === true,
+    createdAt: data.createdAt ?? null,
+    updatedAt: data.updatedAt ?? null,
+  };
 }
 
 function buildWalletDocument({ userId, role, timestamp = FieldValue.serverTimestamp() } = {}) {
@@ -53,6 +129,7 @@ function buildWalletDocument({ userId, role, timestamp = FieldValue.serverTimest
     availableBalance: 0,
     pendingBalance: 0,
     totalDeposited: 0,
+    totalDepositFees: 0,
     totalSpent: 0,
     totalWithdrawn: 0,
     createdAt: timestamp,
@@ -72,13 +149,19 @@ function buildPendingDepositTransaction({
   const normalizedTxId = requireNonEmptyString(txId, "txId");
   const normalizedUserId = requireNonEmptyString(userId, "userId");
   const normalizedTxRef = requireNonEmptyString(txRef, "txRef");
+  const commission = calculateDepositCommission(amount);
 
   return omitUndefined({
     txId: normalizedTxId,
     userId: normalizedUserId,
     type: "deposit",
     direction: "credit",
-    amount: normalizeMoneyAmount(amount),
+    amount: commission.grossAmount,
+    grossAmount: commission.grossAmount,
+    commissionRateBps: commission.commissionRateBps,
+    commissionAmount: commission.commissionAmount,
+    creditedAmount: commission.creditedAmount,
+    commissionCurrency: commission.commissionCurrency,
     currency: WALLET_CURRENCY,
     status: "pending",
     credited: false,
@@ -106,6 +189,7 @@ function serializeWallet(snapshot) {
     availableBalance: Number(data.availableBalance ?? 0),
     pendingBalance: Number(data.pendingBalance ?? 0),
     totalDeposited: Number(data.totalDeposited ?? 0),
+    totalDepositFees: Number(data.totalDepositFees ?? 0),
     totalSpent: Number(data.totalSpent ?? 0),
     totalWithdrawn: Number(data.totalWithdrawn ?? 0),
     createdAt: data.createdAt ?? null,
@@ -122,6 +206,14 @@ function serializeDeposit(snapshot) {
     type: data.type,
     direction: data.direction,
     amount: Number(data.amount ?? 0),
+    grossAmount: Number(data.grossAmount ?? data.amount ?? 0),
+    commissionRateBps:
+      data.commissionRateBps == null ? null : Number(data.commissionRateBps),
+    commissionAmount:
+      data.commissionAmount == null ? null : Number(data.commissionAmount),
+    creditedAmount:
+      data.creditedAmount == null ? null : Number(data.creditedAmount),
+    commissionCurrency: data.commissionCurrency ?? null,
     currency: data.currency ?? WALLET_CURRENCY,
     status: data.status,
     credited: data.credited === true,
@@ -136,6 +228,7 @@ function serializeDeposit(snapshot) {
     creditedAt: data.creditedAt ?? null,
     failedAt: data.failedAt ?? null,
     failureReason: data.failureReason ?? null,
+    abandonedAt: data.abandonedAt ?? null,
   };
 }
 
@@ -143,6 +236,7 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
   const wallets = firestore.collection(WALLET_COLLECTION);
   const transactions = firestore.collection(WALLET_TRANSACTIONS_COLLECTION);
   const ledger = firestore.collection(WALLET_LEDGER_COLLECTION);
+  const driverPaymentProfiles = firestore.collection(DRIVER_PAYMENT_PROFILES_COLLECTION);
 
   function walletRef(userId) {
     return wallets.doc(requireNonEmptyString(userId, "userId"));
@@ -154,6 +248,10 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
 
   function ledgerRef(ledgerId) {
     return ledger.doc(requireNonEmptyString(ledgerId, "ledgerId"));
+  }
+
+  function driverPaymentProfileRef(driverId) {
+    return driverPaymentProfiles.doc(requireNonEmptyString(driverId, "driverId"));
   }
 
   async function getWallet(userId) {
@@ -282,6 +380,26 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
     return serializeDeposit(snapshot.docs[0]);
   }
 
+  async function listPendingDepositsForReconciliation({ olderThan, limit = 25 } = {}) {
+    const safeLimit = Number.isInteger(limit) && limit > 0 ? limit : 25;
+    const cutoff = olderThan instanceof Date ? olderThan : new Date(Number(olderThan));
+    if (Number.isNaN(cutoff.getTime())) {
+      throw new Error("olderThan must be a valid Date or timestamp.");
+    }
+
+    const snapshot = await transactions
+      .where("type", "==", "deposit")
+      .where("provider", "==", WALLET_PROVIDER_FLUTTERWAVE)
+      .where("status", "==", "pending")
+      .where("credited", "==", false)
+      .where("createdAt", "<=", cutoff)
+      .orderBy("createdAt", "asc")
+      .limit(safeLimit)
+      .get();
+
+    return snapshot.docs.map((doc) => serializeDeposit(doc)).filter(Boolean);
+  }
+
   async function updateDepositConfirmationStatus({
     txId,
     status,
@@ -309,6 +427,65 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
     await depositRef.update(update);
   }
 
+  async function markDepositAbandoned({ txId, failureReason } = {}) {
+    const normalizedTxId = requireNonEmptyString(txId, "txId");
+    const reason =
+      asNonEmptyString(failureReason) ??
+      "Deposit remained pending past the reconciliation window.";
+    const depositRef = transactionRef(normalizedTxId);
+
+    return firestore.runTransaction(async (transaction) => {
+      const snapshot = await transaction.get(depositRef);
+      if (!snapshot.exists) {
+        throw new Error("Deposit transaction not found.");
+      }
+
+      const deposit = snapshot.data() ?? {};
+      if (deposit.type !== "deposit" || deposit.provider !== WALLET_PROVIDER_FLUTTERWAVE) {
+        throw new Error("Invalid deposit transaction.");
+      }
+
+      const currentStatus = deposit.status ?? null;
+      const credited = deposit.credited === true;
+      if (credited || currentStatus === "successful") {
+        return {
+          abandoned: false,
+          txId: normalizedTxId,
+          status: currentStatus,
+          credited,
+          reason: "already_finalized",
+        };
+      }
+
+      if (currentStatus !== "pending") {
+        return {
+          abandoned: false,
+          txId: normalizedTxId,
+          status: currentStatus,
+          credited,
+          reason: "not_pending",
+        };
+      }
+
+      const now = FieldValue.serverTimestamp();
+      transaction.update(depositRef, {
+        status: "abandoned",
+        credited: false,
+        failureReason: reason,
+        failedAt: now,
+        abandonedAt: now,
+        updatedAt: now,
+      });
+
+      return {
+        abandoned: true,
+        txId: normalizedTxId,
+        status: "abandoned",
+        credited: false,
+      };
+    });
+  }
+
   async function creditVerifiedDeposit({ txId, flutterwaveTransactionId = null } = {}) {
     const normalizedTxId = requireNonEmptyString(txId, "txId");
     const depositRef = transactionRef(normalizedTxId);
@@ -333,7 +510,14 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
       }
 
       const userId = requireNonEmptyString(freshDeposit.userId, "deposit.userId");
-      const amount = normalizeMoneyAmount(freshDeposit.amount);
+      const commission = resolveDepositCommission(freshDeposit);
+      const {
+        grossAmount,
+        commissionRateBps,
+        commissionAmount,
+        creditedAmount,
+        commissionCurrency,
+      } = commission;
       const walletDocumentRef = walletRef(userId);
       const walletSnapshot = await transaction.get(walletDocumentRef);
 
@@ -351,8 +535,10 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
       const walletData = walletSnapshot.exists ? walletSnapshot.data() ?? {} : {};
       const balanceBefore = Number(walletData.availableBalance ?? 0);
       const totalDepositedBefore = Number(walletData.totalDeposited ?? 0);
-      const balanceAfter = balanceBefore + amount;
-      const totalDepositedAfter = totalDepositedBefore + amount;
+      const totalDepositFeesBefore = Number(walletData.totalDepositFees ?? 0);
+      const balanceAfter = balanceBefore + creditedAmount;
+      const totalDepositedAfter = totalDepositedBefore + grossAmount;
+      const totalDepositFeesAfter = totalDepositFeesBefore + commissionAmount;
       const now = FieldValue.serverTimestamp();
 
       if (walletSnapshot.exists) {
@@ -361,6 +547,7 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
           {
             availableBalance: balanceAfter,
             totalDeposited: totalDepositedAfter,
+            totalDepositFees: totalDepositFeesAfter,
             currency: WALLET_CURRENCY,
             updatedAt: now,
           },
@@ -371,12 +558,18 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
           ...buildWalletDocument({ userId, role: freshDeposit.role ?? null, timestamp: now }),
           availableBalance: balanceAfter,
           totalDeposited: totalDepositedAfter,
+          totalDepositFees: totalDepositFeesAfter,
         });
       }
 
       transaction.update(depositRef, {
         status: "successful",
         credited: true,
+        grossAmount,
+        commissionRateBps,
+        commissionAmount,
+        creditedAmount,
+        commissionCurrency,
         flutterwaveTransactionId,
         verifiedAt: now,
         creditedAt: now,
@@ -390,7 +583,12 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
         userId,
         walletTransactionId: normalizedTxId,
         type: "deposit",
-        amount,
+        amount: creditedAmount,
+        grossAmount,
+        commissionRateBps,
+        commissionAmount,
+        creditedAmount,
+        commissionCurrency,
         currency: WALLET_CURRENCY,
         balanceBefore,
         balanceAfter,
@@ -404,6 +602,11 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
         walletBalance: balanceAfter,
         balanceBefore,
         balanceAfter,
+        grossAmount,
+        commissionRateBps,
+        commissionAmount,
+        creditedAmount,
+        commissionCurrency,
         ledgerId,
       };
     });
@@ -419,7 +622,55 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
       name: asNonEmptyString(data.name),
       phone: asNonEmptyString(data.phone),
       role: normalizeUserRole(data.role),
+      plateNumber: asNonEmptyString(data.plateNumber),
+      vehicleLabel: asNonEmptyString(data.vehicleLabel),
+      photoUrl: asNonEmptyString(data.photoUrl),
     };
+  }
+
+  async function getDriverPaymentProfile(driverId) {
+    const snapshot = await driverPaymentProfileRef(driverId).get();
+    return serializeDriverPaymentProfile(snapshot);
+  }
+
+  async function ensureDriverPaymentProfile({
+    driverId,
+    displayName,
+    vehicleLabel = null,
+    plateNumber = null,
+    photoUrl = null,
+  } = {}) {
+    const normalizedDriverId = requireNonEmptyString(driverId, "driverId");
+    const normalizedDisplayName = requireNonEmptyString(displayName, "displayName");
+    const ref = driverPaymentProfileRef(normalizedDriverId);
+
+    await firestore.runTransaction(async (transaction) => {
+      const snapshot = await transaction.get(ref);
+      const now = FieldValue.serverTimestamp();
+      const baseProfile = omitUndefined({
+        driverId: normalizedDriverId,
+        qrPayload: buildDriverQrPayload(normalizedDriverId),
+        displayName: normalizedDisplayName,
+        vehicleLabel: asNonEmptyString(vehicleLabel),
+        plateNumberLast4: getPlateNumberLast4(plateNumber),
+        photoUrl: asNonEmptyString(photoUrl),
+        updatedAt: now,
+      });
+
+      if (snapshot.exists) {
+        transaction.set(ref, baseProfile, { merge: true });
+        return;
+      }
+
+      transaction.create(ref, {
+        ...baseProfile,
+        isActive: true,
+        canReceivePayment: true,
+        createdAt: now,
+      });
+    });
+
+    return getDriverPaymentProfile(normalizedDriverId);
   }
 
   return {
@@ -427,20 +678,27 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
       wallets: WALLET_COLLECTION,
       transactions: WALLET_TRANSACTIONS_COLLECTION,
       ledger: WALLET_LEDGER_COLLECTION,
+      driverPaymentProfiles: DRIVER_PAYMENT_PROFILES_COLLECTION,
     },
     walletRef,
     transactionRef,
     ledgerRef,
+    driverPaymentProfileRef,
     getWallet,
     ensureWallet,
     createPendingDeposit,
     setDepositPaymentLink,
     findDepositByTxRef,
+    listPendingDepositsForReconciliation,
     updateDepositConfirmationStatus,
+    markDepositAbandoned,
     creditVerifiedDeposit,
     getUserProfile,
+    getDriverPaymentProfile,
+    ensureDriverPaymentProfile,
     buildWalletDocument,
     buildPendingDepositTransaction,
+    calculateDepositCommission,
   };
 }
 
@@ -448,9 +706,13 @@ module.exports = {
   WALLET_COLLECTION,
   WALLET_TRANSACTIONS_COLLECTION,
   WALLET_LEDGER_COLLECTION,
+  DRIVER_PAYMENT_PROFILES_COLLECTION,
   WALLET_CURRENCY,
   WALLET_PROVIDER_FLUTTERWAVE,
+  DEPOSIT_COMMISSION_RATE_BPS,
+  buildDriverQrPayload,
   buildWalletDocument,
   buildPendingDepositTransaction,
+  calculateDepositCommission,
   createWalletStore,
 };

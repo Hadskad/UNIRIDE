@@ -1,0 +1,67 @@
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:provider/provider.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:uniride/features/pay-receive/receive_payment/rider_receive_payment_screen.dart';
+import 'package:uniride/services/driver_payment_qr_service.dart';
+import 'package:uniride/services/local_storage.dart';
+
+class _FakeDriverPaymentQrService extends DriverPaymentQrService {
+  _FakeDriverPaymentQrService({
+    required super.storage,
+    required this.lookupResult,
+  }) : super(apiBaseUri: null);
+
+  final DriverPaymentQrLookupResult lookupResult;
+
+  @override
+  Future<DriverPaymentQrLookupResult> lookupForCurrentDriver() async {
+    return lookupResult;
+  }
+
+  @override
+  Future<DriverPaymentQr> generateForCurrentDriver() async {
+    throw const DriverPaymentQrServiceException(
+      'Receiving payments is currently unavailable.',
+      code: DriverPaymentQrService.disabledCode,
+    );
+  }
+}
+
+void main() {
+  testWidgets('disabled driver QR profiles do not show the generate button', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({});
+    final storage = await LocalStorage.create();
+    final service = _FakeDriverPaymentQrService(
+      storage: storage,
+      lookupResult: const DriverPaymentQrLookupResult.disabled(
+        profile: DriverPaymentQr(
+          driverId: 'driver_1',
+          qrPayload: 'uniride://pay/driver/driver_1',
+          displayName: 'Ada Driver',
+          isActive: false,
+          canReceivePayment: false,
+        ),
+        message: 'Receiving payments is currently unavailable.',
+      ),
+    );
+
+    await tester.pumpWidget(
+      Provider<DriverPaymentQrService>.value(
+        value: service,
+        child: const MaterialApp(
+          home: Scaffold(body: RiderReceivePaymentContent()),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(
+      find.text('Receiving payments is currently unavailable.'),
+      findsOneWidget,
+    );
+    expect(find.text('Generate QR Code'), findsNothing);
+  });
+}

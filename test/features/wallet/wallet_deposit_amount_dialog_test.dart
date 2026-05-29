@@ -1,8 +1,19 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:uniride/features/wallet/wallet_deposit_commission.dart';
 import 'package:uniride/features/wallet/widgets/wallet_deposit_amount_dialog.dart';
 
 void main() {
+  test(
+    'calculates wallet deposit fee preview with rounded down commission',
+    () {
+      expect(calculateWalletDepositFeeBreakdown(155).commissionAmountNaira, 15);
+      expect(calculateWalletDepositFeeBreakdown(155).creditedAmountNaira, 140);
+      expect(calculateWalletDepositFeeBreakdown(999).commissionAmountNaira, 99);
+      expect(calculateWalletDepositFeeBreakdown(999).creditedAmountNaira, 900);
+    },
+  );
+
   testWidgets('shows the wallet deposit amount dialog', (tester) async {
     await tester.pumpWidget(
       MaterialApp(
@@ -68,6 +79,11 @@ void main() {
     expect(selectedAmount, isNull);
 
     await tester.enterText(find.byType(TextField), '1000');
+    await tester.pumpAndSettle();
+
+    expect(find.text('Wallet credit: \u20A6900'), findsOneWidget);
+    expect(find.text('Service fee: \u20A6100'), findsOneWidget);
+
     await tester.tap(find.text('Next'));
     await tester.pumpAndSettle();
 

@@ -269,6 +269,90 @@ test("worker loop passes hybridFlags into handleEvent context", async () => {
   assert.equal(capturedContext?.hybridFlags, hybridFlags);
 });
 
+test("worker loop runs reconciliation before claiming outbox work", async () => {
+  const sequence = [];
+  let loop;
+
+  const stores = {
+    workflow: {
+      outbox: {
+        async claimBatch() {
+          sequence.push("claim");
+          return [];
+        },
+        async completeEvent() {
+          return { ok: true };
+        },
+        async failEvent() {
+          return { ok: true };
+        },
+      },
+    },
+  };
+
+  loop = createWorkerLoop({
+    logger: createTestLogger(),
+    stores,
+    workerId: "worker_reconcile",
+    idleJitterRatio: 0,
+    reconcileIntervalMs: 60_000,
+    reconcile: async () => {
+      sequence.push("reconcile");
+      return { dueCount: 0, enqueuedCount: 0, wallet: { scanned: 0 } };
+    },
+    sleep: async () => {
+      loop.requestStop();
+    },
+    handleEvent: async () => {},
+  });
+
+  await loop.run();
+
+  assert.deepEqual(sequence, ["reconcile", "claim"]);
+});
+
+test("worker loop continues when reconciliation returns wallet errors", async () => {
+  const sequence = [];
+  let loop;
+
+  const stores = {
+    workflow: {
+      outbox: {
+        async claimBatch() {
+          sequence.push("claim");
+          return [];
+        },
+        async completeEvent() {
+          return { ok: true };
+        },
+        async failEvent() {
+          return { ok: true };
+        },
+      },
+    },
+  };
+
+  loop = createWorkerLoop({
+    logger: createTestLogger(),
+    stores,
+    workerId: "worker_reconcile_safe",
+    idleJitterRatio: 0,
+    reconcileIntervalMs: 60_000,
+    reconcile: async () => {
+      sequence.push("reconcile");
+      return { dueCount: 0, enqueuedCount: 0, wallet: { errored: 1 } };
+    },
+    sleep: async () => {
+      loop.requestStop();
+    },
+    handleEvent: async () => {},
+  });
+
+  await loop.run();
+
+  assert.deepEqual(sequence, ["reconcile", "claim"]);
+});
+
 test("worker loop marks ride-state event processed after successful critical broadcast", async () => {
   const completed = [];
   const failed = [];

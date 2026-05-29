@@ -7,6 +7,7 @@ const {
 const {
   verifyFlutterwaveWebhookSignature,
 } = require("./flutterwaveWebhook");
+const { calculateDepositCommission } = require("./walletStore");
 
 const DEFAULT_MIN_DEPOSIT_NGN = 100;
 const DEFAULT_MAX_DEPOSIT_NGN = 20000;
@@ -195,6 +196,124 @@ function getWallet({ wallets, logger }) {
   };
 }
 
+function toDriverPaymentProfileResponse(profile) {
+  return {
+    driverId: profile.driverId,
+    qrPayload: profile.qrPayload,
+    displayName: profile.displayName,
+    vehicleLabel: profile.vehicleLabel ?? null,
+    plateNumberLast4: profile.plateNumberLast4 ?? null,
+    photoUrl: profile.photoUrl ?? null,
+    isActive: profile.isActive === true,
+    canReceivePayment: profile.canReceivePayment === true,
+  };
+}
+
+function getDriverQrProfile({ wallets, logger }) {
+  return async (req, res) => {
+    const userId = req.auth?.uid;
+    if (!userId) {
+      return res.status(401).json({ error: "Authentication required." });
+    }
+
+    if (!wallets?.getDriverPaymentProfile) {
+      logger?.error?.({
+        event: "driver_qr_profile_store_missing",
+        userId,
+      });
+      return res.status(503).json({ error: "Driver QR profile service is unavailable." });
+    }
+
+    try {
+      const profile = await wallets.getDriverPaymentProfile(userId);
+      if (!profile) {
+        return res.status(404).json({
+          error: "Driver QR code has not been generated.",
+          code: "DRIVER_QR_NOT_GENERATED",
+        });
+      }
+
+      return res.status(200).json({
+        profile: toDriverPaymentProfileResponse(profile),
+      });
+    } catch (error) {
+      logger?.error?.({
+        event: "driver_qr_profile_get_failed",
+        userId,
+        err: String(error),
+      });
+      return res.status(500).json({ error: "Unable to load driver QR profile." });
+    }
+  };
+}
+
+function generateDriverQrProfile({ wallets, logger }) {
+  return async (req, res) => {
+    const userId = req.auth?.uid;
+    if (!userId) {
+      return res.status(401).json({ error: "Authentication required." });
+    }
+
+    if (
+      !wallets?.ensureDriverPaymentProfile ||
+      !wallets?.getDriverPaymentProfile ||
+      !wallets?.getUserProfile
+    ) {
+      logger?.error?.({
+        event: "driver_qr_profile_store_missing",
+        userId,
+      });
+      return res.status(503).json({ error: "Driver QR profile service is unavailable." });
+    }
+
+    try {
+      const existingProfile = await wallets.getDriverPaymentProfile(userId);
+      if (
+        existingProfile &&
+        (existingProfile.isActive !== true ||
+          existingProfile.canReceivePayment !== true)
+      ) {
+        return res.status(403).json({
+          error: "Driver payment receiving is disabled.",
+          code: "DRIVER_PAYMENT_DISABLED",
+        });
+      }
+
+      const userProfile = await wallets.getUserProfile(userId);
+      if (!userProfile || userProfile.role !== "rider" || !userProfile.name) {
+        return res.status(409).json({
+          error: "Driver profile is incomplete.",
+          code: "DRIVER_PROFILE_INCOMPLETE",
+        });
+      }
+
+      const profile = await wallets.ensureDriverPaymentProfile({
+        driverId: userId,
+        displayName: userProfile.name,
+        vehicleLabel: userProfile.vehicleLabel,
+        plateNumber: userProfile.plateNumber,
+        photoUrl: userProfile.photoUrl,
+      });
+
+      logger?.info?.({
+        event: "driver_qr_profile_generated",
+        userId,
+      });
+
+      return res.status(201).json({
+        profile: toDriverPaymentProfileResponse(profile),
+      });
+    } catch (error) {
+      logger?.error?.({
+        event: "driver_qr_profile_generate_failed",
+        userId,
+        err: String(error),
+      });
+      return res.status(500).json({ error: "Unable to generate driver QR profile." });
+    }
+  };
+}
+
 function handleFlutterwaveDepositRedirect({ logger } = {}) {
   return async (req, res) => {
     const status = req.query?.status;
@@ -300,12 +419,16 @@ function initiateDeposit({
         amount: parsed.amount,
         source: "wallet_screen",
       });
+      const commission = calculateDepositCommission(deposit.amount);
       logger?.info?.({
         event: "wallet_deposit_initiated",
         userId,
         txId: deposit.txId,
         txRef: deposit.txRef,
         amount: deposit.amount,
+        grossAmount: deposit.grossAmount ?? commission.grossAmount,
+        commissionAmount: deposit.commissionAmount ?? commission.commissionAmount,
+        creditedAmount: deposit.creditedAmount ?? commission.creditedAmount,
         currency: deposit.currency,
       });
       const profile = await wallets.getUserProfile?.(userId);
@@ -336,6 +459,9 @@ function initiateDeposit({
         txId: deposit.txId,
         txRef: deposit.txRef,
         amount: deposit.amount,
+        grossAmount: deposit.grossAmount ?? commission.grossAmount,
+        commissionAmount: deposit.commissionAmount ?? commission.commissionAmount,
+        creditedAmount: deposit.creditedAmount ?? commission.creditedAmount,
         currency: deposit.currency,
         provider: "flutterwave",
       });
@@ -344,6 +470,10 @@ function initiateDeposit({
         success: true,
         txRef: deposit.txRef,
         paymentLink: checkout.paymentLink,
+        amount: deposit.amount,
+        commissionAmount: deposit.commissionAmount ?? commission.commissionAmount,
+        creditedAmount: deposit.creditedAmount ?? commission.creditedAmount,
+        currency: deposit.currency,
       });
     } catch (error) {
       logger?.error?.({
@@ -540,6 +670,8 @@ module.exports = {
   buildDepositResultDeepLink,
   createDepositReference,
   extractFlutterwaveWebhookDepositReference,
+  generateDriverQrProfile,
+  getDriverQrProfile,
   getWallet,
   handleFlutterwaveDepositWebhook,
   handleFlutterwaveDepositRedirect,

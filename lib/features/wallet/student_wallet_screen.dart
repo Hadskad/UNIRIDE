@@ -3,7 +3,7 @@ import 'package:provider/provider.dart';
 
 import '../../app/uniride_theme.dart';
 import '../../services/wallet_read_model_service.dart';
-import '../pay_ride/pay_ride_screen.dart';
+import '../pay-receive/pay_ride/pay_ride_screen.dart';
 import '../settings/settings_screen.dart';
 import '../student/student_bottom_nav_bar.dart';
 import 'wallet_deposit_flow.dart';

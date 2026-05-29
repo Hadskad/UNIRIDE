@@ -55,6 +55,161 @@ test("getWallet requires an authenticated Firebase user", async () => {
   assert.deepEqual(res.body, { error: "Authentication required." });
 });
 
+test("getDriverQrProfile returns 404 when driver has not generated a QR profile", async () => {
+  const handler = walletController.getDriverQrProfile({
+    wallets: {
+      async getDriverPaymentProfile(userId) {
+        assert.equal(userId, "driver_1");
+        return null;
+      },
+    },
+    logger: createTestLogger(),
+  });
+  const res = createJsonResponseCapture();
+
+  await handler({ auth: { uid: "driver_1" } }, res);
+
+  assert.equal(res.statusCode, 404);
+  assert.deepEqual(res.body, {
+    error: "Driver QR code has not been generated.",
+    code: "DRIVER_QR_NOT_GENERATED",
+  });
+});
+
+test("getDriverQrProfile returns only safe driver QR profile fields", async () => {
+  const handler = walletController.getDriverQrProfile({
+    wallets: {
+      async getDriverPaymentProfile(userId) {
+        assert.equal(userId, "driver_1");
+        return {
+          driverId: "driver_1",
+          qrPayload: "uniride://pay/driver/driver_1",
+          displayName: "Ada Driver",
+          vehicleLabel: "Toyota Corolla",
+          plateNumberLast4: "1234",
+          photoUrl: null,
+          isActive: true,
+          canReceivePayment: true,
+          createdAt: "server-time",
+          updatedAt: "server-time",
+          phone: "+2348012345678",
+        };
+      },
+    },
+    logger: createTestLogger(),
+  });
+  const res = createJsonResponseCapture();
+
+  await handler({ auth: { uid: "driver_1" } }, res);
+
+  assert.equal(res.statusCode, 200);
+  assert.deepEqual(res.body, {
+    profile: {
+      driverId: "driver_1",
+      qrPayload: "uniride://pay/driver/driver_1",
+      displayName: "Ada Driver",
+      vehicleLabel: "Toyota Corolla",
+      plateNumberLast4: "1234",
+      photoUrl: null,
+      isActive: true,
+      canReceivePayment: true,
+    },
+  });
+});
+
+test("generateDriverQrProfile creates a rider-owned safe QR profile", async () => {
+  let createdProfileInput;
+  const handler = walletController.generateDriverQrProfile({
+    wallets: {
+      async getUserProfile(userId) {
+        assert.equal(userId, "driver_1");
+        return {
+          name: "Ada Driver",
+          role: "rider",
+          plateNumber: "ABC-1234",
+          vehicleLabel: "Toyota Corolla",
+          photoUrl: null,
+        };
+      },
+      async getDriverPaymentProfile(userId) {
+        assert.equal(userId, "driver_1");
+        return null;
+      },
+      async ensureDriverPaymentProfile(input) {
+        createdProfileInput = input;
+        return {
+          driverId: input.driverId,
+          qrPayload: "uniride://pay/driver/driver_1",
+          displayName: input.displayName,
+          vehicleLabel: input.vehicleLabel,
+          plateNumberLast4: "1234",
+          photoUrl: input.photoUrl,
+          isActive: true,
+          canReceivePayment: true,
+        };
+      },
+    },
+    logger: createTestLogger(),
+  });
+  const res = createJsonResponseCapture();
+
+  await handler({ auth: { uid: "driver_1", appRole: "rider" } }, res);
+
+  assert.equal(res.statusCode, 201);
+  assert.deepEqual(createdProfileInput, {
+    driverId: "driver_1",
+    displayName: "Ada Driver",
+    vehicleLabel: "Toyota Corolla",
+    plateNumber: "ABC-1234",
+    photoUrl: null,
+  });
+  assert.deepEqual(res.body, {
+    profile: {
+      driverId: "driver_1",
+      qrPayload: "uniride://pay/driver/driver_1",
+      displayName: "Ada Driver",
+      vehicleLabel: "Toyota Corolla",
+      plateNumberLast4: "1234",
+      photoUrl: null,
+      isActive: true,
+      canReceivePayment: true,
+    },
+  });
+});
+
+test("generateDriverQrProfile rejects disabled existing payment profiles", async () => {
+  const handler = walletController.generateDriverQrProfile({
+    wallets: {
+      async getDriverPaymentProfile(userId) {
+        assert.equal(userId, "driver_1");
+        return {
+          driverId: "driver_1",
+          qrPayload: "uniride://pay/driver/driver_1",
+          displayName: "Ada Driver",
+          isActive: false,
+          canReceivePayment: false,
+        };
+      },
+      async getUserProfile() {
+        throw new Error("should not load profile for disabled driver payment");
+      },
+      async ensureDriverPaymentProfile() {
+        throw new Error("should not regenerate disabled driver payment");
+      },
+    },
+    logger: createTestLogger(),
+  });
+  const res = createJsonResponseCapture();
+
+  await handler({ auth: { uid: "driver_1", appRole: "rider" } }, res);
+
+  assert.equal(res.statusCode, 403);
+  assert.deepEqual(res.body, {
+    error: "Driver payment receiving is disabled.",
+    code: "DRIVER_PAYMENT_DISABLED",
+  });
+});
+
 test("getWallet ensures and returns the authenticated user's wallet", async () => {
   const calls = [];
   const expectedWallet = {
@@ -217,6 +372,10 @@ test("initiateDeposit creates a pending deposit for the authenticated user", asy
     success: true,
     txRef: "UNIRIDE_DEP_student_1_1770000000000_abc123",
     paymentLink: "https://checkout.flutterwave.com/v3/hosted/pay/test",
+    amount: 1500,
+    commissionAmount: 150,
+    creditedAmount: 1350,
+    currency: "NGN",
   });
   assert.deepEqual(
     logger.entries.filter((entry) =>
@@ -233,6 +392,9 @@ test("initiateDeposit creates a pending deposit for the authenticated user", asy
         txId: "dep_1770000000000_abc123",
         txRef: "UNIRIDE_DEP_student_1_1770000000000_abc123",
         amount: 1500,
+        grossAmount: 1500,
+        commissionAmount: 150,
+        creditedAmount: 1350,
         currency: "NGN",
       },
       {
@@ -242,6 +404,9 @@ test("initiateDeposit creates a pending deposit for the authenticated user", asy
         txId: "dep_1770000000000_abc123",
         txRef: "UNIRIDE_DEP_student_1_1770000000000_abc123",
         amount: 1500,
+        grossAmount: 1500,
+        commissionAmount: 150,
+        creditedAmount: 1350,
         currency: "NGN",
         provider: "flutterwave",
       },

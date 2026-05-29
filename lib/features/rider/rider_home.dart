@@ -2,7 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../../app/uniride_theme.dart';
 import '../../screens/driver_home_screen.dart';
-import '../receive_payment/rider_receive_payment_screen.dart';
+import '../pay-receive/receive_payment/rider_receive_payment_screen.dart';
 import '../settings/settings_screen.dart';
 import '../wallet/rider_wallet_screen.dart';
 import 'rider_bottom_nav_bar.dart';

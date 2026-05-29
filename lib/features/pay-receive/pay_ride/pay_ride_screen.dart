@@ -1,9 +1,9 @@
 import 'package:flutter/material.dart';
 
-import '../../app/uniride_theme.dart';
+import '../../../app/uniride_theme.dart';
 import 'qr_scanner_screen.dart';
-import '../settings/settings_screen.dart';
-import '../student/student_bottom_nav_bar.dart';
+import '../../settings/settings_screen.dart';
+import '../../student/student_bottom_nav_bar.dart';
 
 class PayRideScreen extends StatelessWidget {
   const PayRideScreen({super.key, required this.walletBuilder});

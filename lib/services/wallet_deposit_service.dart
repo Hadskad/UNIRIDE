@@ -13,10 +13,21 @@ class WalletDepositServiceException implements Exception {
 }
 
 class WalletDepositCheckout {
-  const WalletDepositCheckout({required this.txRef, required this.paymentLink});
+  const WalletDepositCheckout({
+    required this.txRef,
+    required this.paymentLink,
+    this.amountNaira,
+    this.commissionAmountNaira,
+    this.creditedAmountNaira,
+    this.currency,
+  });
 
   final String txRef;
   final Uri paymentLink;
+  final int? amountNaira;
+  final int? commissionAmountNaira;
+  final int? creditedAmountNaira;
+  final String? currency;
 }
 
 class WalletDepositVerificationResult {
@@ -100,6 +111,10 @@ class WalletDepositService {
       final paymentLink = paymentLinkRaw == null
           ? null
           : Uri.tryParse(paymentLinkRaw);
+      final amount = _readOptionalInt(decoded['amount']);
+      final commissionAmount = _readOptionalInt(decoded['commissionAmount']);
+      final creditedAmount = _readOptionalInt(decoded['creditedAmount']);
+      final currency = (decoded['currency'] as String?)?.trim();
 
       if (!success ||
           txRef == null ||
@@ -111,7 +126,14 @@ class WalletDepositService {
         );
       }
 
-      return WalletDepositCheckout(txRef: txRef, paymentLink: paymentLink);
+      return WalletDepositCheckout(
+        txRef: txRef,
+        paymentLink: paymentLink,
+        amountNaira: amount,
+        commissionAmountNaira: commissionAmount,
+        creditedAmountNaira: creditedAmount,
+        currency: currency == null || currency.isEmpty ? null : currency,
+      );
     } on WalletDepositServiceException {
       rethrow;
     } on SocketException {
@@ -258,6 +280,13 @@ class WalletDepositService {
       }
     }
     return fallback;
+  }
+
+  int? _readOptionalInt(Object? value) {
+    if (value == null) return null;
+    if (value is int) return value;
+    if (value is num && value.isFinite) return value.truncate();
+    return int.tryParse(value.toString().trim());
   }
 
   Uri _depositInitiateEndpoint(Uri base) {
