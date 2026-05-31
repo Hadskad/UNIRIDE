@@ -1,0 +1,334 @@
+import 'package:flutter/material.dart';
+import 'package:provider/provider.dart';
+
+import '../../services/wallet_withdrawal_service.dart';
+
+const int kMinWalletWithdrawalNaira = 500;
+const int kMaxWalletWithdrawalNaira = 20000;
+
+Future<void> startWalletWithdrawalFlow(BuildContext context) async {
+  final service = context.read<WalletWithdrawalService>();
+  final messenger = ScaffoldMessenger.of(context);
+  try {
+    final accounts = await _ensureBankAccount(context, service);
+    if (!context.mounted || accounts.isEmpty) return;
+    final request = await showModalBottomSheet<_WithdrawalRequest>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      builder: (_) => _WithdrawalSheet(accounts: accounts),
+    );
+    if (request == null || !context.mounted) return;
+
+    final result = await service.requestWithdrawal(
+      amountNaira: request.amountNaira,
+      bankAccountId: request.bankAccount.bankAccountId,
+      pin: request.pin,
+    );
+    if (!context.mounted) return;
+    messenger.showSnackBar(SnackBar(content: Text(result.message)));
+  } on WalletWithdrawalException catch (error) {
+    messenger.showSnackBar(SnackBar(content: Text(error.message)));
+  } catch (_) {
+    messenger.showSnackBar(
+      const SnackBar(content: Text('Unable to request withdrawal.')),
+    );
+  }
+}
+
+Future<List<DriverBankAccount>> _ensureBankAccount(
+  BuildContext context,
+  WalletWithdrawalService service,
+) async {
+  final accounts = await service.fetchBankAccounts();
+  if (accounts.isNotEmpty) return accounts;
+  if (!context.mounted) return const [];
+
+  final created = await showModalBottomSheet<DriverBankAccount>(
+    context: context,
+    isScrollControlled: true,
+    useSafeArea: true,
+    builder: (_) => _BankSetupSheet(service: service),
+  );
+  if (created == null) return const [];
+  return [created];
+}
+
+class _WithdrawalRequest {
+  const _WithdrawalRequest({
+    required this.amountNaira,
+    required this.bankAccount,
+    required this.pin,
+  });
+
+  final int amountNaira;
+  final DriverBankAccount bankAccount;
+  final String pin;
+}
+
+class _WithdrawalSheet extends StatefulWidget {
+  const _WithdrawalSheet({required this.accounts});
+
+  final List<DriverBankAccount> accounts;
+
+  @override
+  State<_WithdrawalSheet> createState() => _WithdrawalSheetState();
+}
+
+class _WithdrawalSheetState extends State<_WithdrawalSheet> {
+  final _amountController = TextEditingController();
+  final _pinController = TextEditingController();
+  DriverBankAccount? _selected;
+
+  @override
+  void initState() {
+    super.initState();
+    _selected = widget.accounts.firstWhere(
+      (account) => account.isDefault,
+      orElse: () => widget.accounts.first,
+    );
+  }
+
+  @override
+  void dispose() {
+    _amountController.dispose();
+    _pinController.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final inset = MediaQuery.viewInsetsOf(context).bottom;
+    return Padding(
+      padding: EdgeInsets.fromLTRB(20, 18, 20, 20 + inset),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Text(
+            'Withdraw',
+            style: Theme.of(
+              context,
+            ).textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w800),
+          ),
+          const SizedBox(height: 18),
+          DropdownButtonFormField<DriverBankAccount>(
+            value: _selected,
+            items: [
+              for (final account in widget.accounts)
+                DropdownMenuItem(value: account, child: Text(account.label)),
+            ],
+            onChanged: (value) => setState(() => _selected = value),
+            decoration: const InputDecoration(labelText: 'Bank account'),
+          ),
+          const SizedBox(height: 12),
+          TextField(
+            controller: _amountController,
+            keyboardType: TextInputType.number,
+            decoration: const InputDecoration(
+              labelText: 'Amount',
+              prefixText: 'NGN ',
+            ),
+          ),
+          const SizedBox(height: 12),
+          TextField(
+            controller: _pinController,
+            keyboardType: TextInputType.number,
+            obscureText: true,
+            maxLength: 4,
+            decoration: const InputDecoration(
+              labelText: 'Wallet PIN',
+              counterText: '',
+            ),
+          ),
+          const SizedBox(height: 18),
+          FilledButton.icon(
+            onPressed: _submit,
+            icon: const Icon(Icons.account_balance_rounded),
+            label: const Text('Request withdrawal'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  void _submit() {
+    final account = _selected;
+    final amount = int.tryParse(_amountController.text.trim());
+    final pin = _pinController.text.trim();
+    if (account == null) return;
+    if (amount == null ||
+        amount < kMinWalletWithdrawalNaira ||
+        amount > kMaxWalletWithdrawalNaira) {
+      _showMessage(
+        'Enter an amount from NGN $kMinWalletWithdrawalNaira to NGN $kMaxWalletWithdrawalNaira.',
+      );
+      return;
+    }
+    if (!RegExp(r'^[0-9]{4}$').hasMatch(pin)) {
+      _showMessage('Wallet PIN must be exactly 4 digits.');
+      return;
+    }
+    Navigator.of(context).pop(
+      _WithdrawalRequest(amountNaira: amount, bankAccount: account, pin: pin),
+    );
+  }
+
+  void _showMessage(String message) {
+    ScaffoldMessenger.of(
+      context,
+    ).showSnackBar(SnackBar(content: Text(message)));
+  }
+}
+
+class _BankSetupSheet extends StatefulWidget {
+  const _BankSetupSheet({required this.service});
+
+  final WalletWithdrawalService service;
+
+  @override
+  State<_BankSetupSheet> createState() => _BankSetupSheetState();
+}
+
+class _BankSetupSheetState extends State<_BankSetupSheet> {
+  final _accountController = TextEditingController();
+  List<WithdrawalBank> _banks = const [];
+  WithdrawalBank? _selectedBank;
+  BankAccountResolution? _resolution;
+  bool _loading = true;
+  bool _saving = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _loadBanks();
+  }
+
+  @override
+  void dispose() {
+    _accountController.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final inset = MediaQuery.viewInsetsOf(context).bottom;
+    return Padding(
+      padding: EdgeInsets.fromLTRB(20, 18, 20, 20 + inset),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Text(
+            'Bank account',
+            style: Theme.of(
+              context,
+            ).textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w800),
+          ),
+          const SizedBox(height: 18),
+          if (_loading)
+            const Center(child: CircularProgressIndicator())
+          else ...[
+            DropdownButtonFormField<WithdrawalBank>(
+              value: _selectedBank,
+              items: [
+                for (final bank in _banks)
+                  DropdownMenuItem(value: bank, child: Text(bank.name)),
+              ],
+              onChanged: (value) => setState(() {
+                _selectedBank = value;
+                _resolution = null;
+              }),
+              decoration: const InputDecoration(labelText: 'Bank'),
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              controller: _accountController,
+              keyboardType: TextInputType.number,
+              decoration: const InputDecoration(labelText: 'Account number'),
+              onChanged: (_) => setState(() => _resolution = null),
+            ),
+            if (_resolution != null) ...[
+              const SizedBox(height: 12),
+              Text(
+                _resolution!.accountName,
+                style: const TextStyle(fontWeight: FontWeight.w700),
+              ),
+            ],
+            const SizedBox(height: 18),
+            FilledButton.icon(
+              onPressed: _saving ? null : _resolveOrSave,
+              icon: Icon(
+                _resolution == null
+                    ? Icons.search_rounded
+                    : Icons.check_rounded,
+              ),
+              label: Text(
+                _resolution == null ? 'Verify account' : 'Save account',
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Future<void> _loadBanks() async {
+    try {
+      final banks = await widget.service.fetchBanks();
+      if (!mounted) return;
+      setState(() {
+        _banks = banks;
+        _selectedBank = banks.isEmpty ? null : banks.first;
+        _loading = false;
+      });
+    } on WalletWithdrawalException catch (error) {
+      if (!mounted) return;
+      setState(() => _loading = false);
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text(error.message)));
+    }
+  }
+
+  Future<void> _resolveOrSave() async {
+    final bank = _selectedBank;
+    final accountNumber = _accountController.text.trim();
+    if (bank == null || accountNumber.length < 10) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Enter valid bank details.')),
+      );
+      return;
+    }
+    setState(() => _saving = true);
+    try {
+      final resolution = _resolution;
+      if (resolution == null) {
+        final next = await widget.service.resolveBankAccount(
+          bankCode: bank.code,
+          accountNumber: accountNumber,
+        );
+        if (!mounted) return;
+        setState(() {
+          _resolution = next;
+          _saving = false;
+        });
+        return;
+      }
+      final account = await widget.service.saveBankAccount(
+        bankName: bank.name,
+        bankCode: bank.code,
+        accountNumber: accountNumber,
+        accountName: resolution.accountName,
+      );
+      if (!mounted) return;
+      Navigator.of(context).pop(account);
+    } on WalletWithdrawalException catch (error) {
+      if (!mounted) return;
+      setState(() => _saving = false);
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text(error.message)));
+    }
+  }
+}

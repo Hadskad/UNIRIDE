@@ -144,6 +144,7 @@ test("buildWalletDocument creates the default backend-owned wallet shape", () =>
     currency: WALLET_CURRENCY,
     availableBalance: 0,
     pendingBalance: 0,
+    pendingWithdrawalBalance: 0,
     totalDeposited: 0,
     totalDepositFees: 0,
     totalSpent: 0,
@@ -692,6 +693,56 @@ test("ensureDriverPaymentProfile preserves disabled eligibility on existing prof
   assert.equal(profile.canReceivePayment, false);
   assert.equal(document.isActive, false);
   assert.equal(document.canReceivePayment, false);
+});
+
+test("wallet PIN security tracks failures, lockout, and reset state", async () => {
+  const firestore = createFakeFirestore();
+  const store = createWalletStore({ firestore });
+
+  const firstSecurity = await store.setWalletPin({
+    userId: "student_1",
+    walletPinHash: "hash_1",
+    walletPinSalt: "salt_1",
+    walletPinAlgorithm: "scrypt_v1",
+  });
+  assert.equal(firstSecurity.pinFailedAttempts, 0);
+  assert.equal(firstSecurity.pinLockedUntil, null);
+
+  const failedSecurity = await store.recordWalletPinFailure({
+    userId: "student_1",
+    maxAttempts: 5,
+    lockDurationMs: 15 * 60 * 1000,
+    nowMs: 1000,
+  });
+  assert.equal(failedSecurity.pinFailedAttempts, 1);
+  assert.equal(failedSecurity.pinLockedUntil, null);
+
+  firestore.documents.set("wallet_security/student_1", {
+    ...firestore.documents.get("wallet_security/student_1"),
+    pinFailedAttempts: 4,
+  });
+  const lockedSecurity = await store.recordWalletPinFailure({
+    userId: "student_1",
+    maxAttempts: 5,
+    lockDurationMs: 15 * 60 * 1000,
+    nowMs: 1000,
+  });
+  assert.equal(lockedSecurity.pinFailedAttempts, 5);
+  assert.equal(lockedSecurity.pinLockedUntil.getTime(), 901000);
+
+  const resetSecurity = await store.resetWalletPinFailures("student_1");
+  assert.equal(resetSecurity.pinFailedAttempts, 0);
+  assert.equal(resetSecurity.pinLockedUntil, null);
+
+  const changedSecurity = await store.setWalletPin({
+    userId: "student_1",
+    walletPinHash: "hash_2",
+    walletPinSalt: "salt_2",
+    walletPinAlgorithm: "scrypt_v1",
+  });
+  assert.equal(changedSecurity.walletPinHash, "hash_2");
+  assert.equal(changedSecurity.pinFailedAttempts, 0);
+  assert.equal(changedSecurity.pinLockedUntil, null);
 });
 
 test("payDriverWithWallet moves QR payment money atomically and records audit rows", async () => {

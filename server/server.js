@@ -47,6 +47,8 @@ function isPublicRoutePath(path) {
     // admin-hardening phase cuts it over to Firebase-authenticated access.
     path === "/admin/rides" ||
     path === "/admin/drivers" ||
+    path === "/admin/withdrawals" ||
+    path.startsWith("/admin/withdrawals/") ||
     path.startsWith("/admin/rides/")
   );
 }
@@ -86,9 +88,15 @@ async function main() {
       hybridFlags.rideStateRealtimeServerEnabled,
   });
   const flutterwave =
-    (process.env.FLW_SECRET_KEY ?? "").toString().trim().length > 0
+    (process.env.FLW_SECRET_KEY ?? "").toString().trim().length > 0 ||
+    ((process.env.FLW_CLIENT_ID ?? "").toString().trim().length > 0 &&
+      (process.env.FLW_CLIENT_SECRET ?? "").toString().trim().length > 0)
       ? createFlutterwaveClient({
           secretKey: process.env.FLW_SECRET_KEY,
+          clientId: process.env.FLW_CLIENT_ID,
+          clientSecret: process.env.FLW_CLIENT_SECRET,
+          transferApiBaseUrl: process.env.FLW_TRANSFER_API_BASE_URL,
+          idpBaseUrl: process.env.FLW_IDP_BASE_URL,
           logger,
         })
       : null;
@@ -119,6 +127,14 @@ async function main() {
   });
   const authWriteLimiter = createRateLimiter({
     max: 60,
+    keyGenerator: userOrIpKeyGenerator,
+  });
+  const walletPinSetupLimiter = createRateLimiter({
+    max: 5,
+    keyGenerator: userOrIpKeyGenerator,
+  });
+  const walletPayDriverLimiter = createRateLimiter({
+    max: 10,
     keyGenerator: userOrIpKeyGenerator,
   });
   const depositInitiateLimiter = createRateLimiter({
@@ -241,6 +257,31 @@ async function main() {
       logger,
     })
   );
+  app.get(
+    "/admin/withdrawals",
+    publicReadLimiter,
+    walletController.listAdminWithdrawals({
+      wallets: walletStore,
+      logger,
+    })
+  );
+  app.post(
+    "/admin/withdrawals/:id/retry",
+    publicWriteLimiter,
+    walletController.retryAdminWithdrawal({
+      wallets: walletStore,
+      flutterwave,
+      logger,
+    })
+  );
+  app.post(
+    "/admin/withdrawals/:id/mark-review",
+    publicWriteLimiter,
+    walletController.markAdminWithdrawalReview({
+      wallets: walletStore,
+      logger,
+    })
+  );
   app.post(
     "/admin/rides/:rideId/status",
     publicWriteLimiter,
@@ -288,6 +329,54 @@ async function main() {
     walletController.verifyDeposit({ wallets: walletStore, flutterwave, logger })
   );
   app.get(
+    "/banks/ng",
+    authReadLimiter,
+    requireRider,
+    walletController.listBanks({ flutterwave, logger })
+  );
+  app.post(
+    "/drivers/bank-accounts/resolve",
+    authWriteLimiter,
+    requireRider,
+    walletController.resolveDriverBankAccount({ flutterwave, logger })
+  );
+  app.post(
+    "/drivers/bank-accounts",
+    authWriteLimiter,
+    requireRider,
+    walletController.createDriverBankAccount({ wallets: walletStore, flutterwave, logger })
+  );
+  app.get(
+    "/drivers/bank-accounts",
+    authReadLimiter,
+    requireRider,
+    walletController.listDriverBankAccounts({ wallets: walletStore, logger })
+  );
+  app.delete(
+    "/drivers/bank-accounts/:id",
+    authWriteLimiter,
+    requireRider,
+    walletController.deleteDriverBankAccount({ wallets: walletStore, logger })
+  );
+  app.post(
+    "/wallet/withdrawals/request",
+    authWriteLimiter,
+    requireRider,
+    walletController.requestWithdrawal({ wallets: walletStore, flutterwave, logger })
+  );
+  app.get(
+    "/wallet/withdrawals",
+    authReadLimiter,
+    requireRider,
+    walletController.listWithdrawals({ wallets: walletStore, logger })
+  );
+  app.get(
+    "/wallet/withdrawals/:id",
+    authReadLimiter,
+    requireRider,
+    walletController.getWithdrawal({ wallets: walletStore, logger })
+  );
+  app.get(
     "/payments/driver-profile/:driverId",
     authReadLimiter,
     requireAuthenticated,
@@ -296,18 +385,18 @@ async function main() {
   app.get(
     "/wallet/pin/status",
     authReadLimiter,
-    requireStudent,
+    requireAuthenticated,
     walletController.getWalletPinStatus({ wallets: walletStore, logger })
   );
   app.post(
     "/wallet/pin/setup",
-    authWriteLimiter,
-    requireStudent,
+    walletPinSetupLimiter,
+    requireAuthenticated,
     walletController.setupWalletPin({ wallets: walletStore, logger })
   );
   app.post(
     "/wallet/pay-driver",
-    authWriteLimiter,
+    walletPayDriverLimiter,
     requireStudent,
     walletController.payDriver({ wallets: walletStore, logger })
   );

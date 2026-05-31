@@ -253,6 +253,13 @@ test("wallet PIN setup stores a hash and payDriver verifies PIN before charging"
   let storedSecurity;
   const setupHandler = walletController.setupWalletPin({
     wallets: {
+      async getWalletSecurity(userId) {
+        assert.equal(userId, "student_1");
+        return null;
+      },
+      async recordWalletPinFailure() {
+        throw new Error("should not record failures during first PIN setup");
+      },
       async setWalletPin(input) {
         storedSecurity = input;
         return input;
@@ -283,6 +290,9 @@ test("wallet PIN setup stores a hash and payDriver verifies PIN before charging"
         assert.equal(userId, "student_1");
         return storedSecurity;
       },
+      async recordWalletPinFailure() {
+        throw new Error("should not record failures with correct PIN");
+      },
       async payDriverWithWallet(input) {
         paymentInput = input;
         return {
@@ -293,6 +303,9 @@ test("wallet PIN setup stores a hash and payDriver verifies PIN before charging"
           commissionAmount: 0,
           walletBalance: 1200,
         };
+      },
+      async resetWalletPinFailures(userId) {
+        assert.equal(userId, "student_1");
       },
     },
     logger: createTestLogger(),
@@ -329,6 +342,15 @@ test("payDriver rejects wrong wallet PIN before moving money", async () => {
       async getWalletSecurity() {
         return storedSecurity;
       },
+      async recordWalletPinFailure(input) {
+        assert.equal(input.userId, "student_1");
+        assert.equal(input.maxAttempts, 5);
+        assert.equal(input.lockDurationMs, 15 * 60 * 1000);
+        return { ...storedSecurity, pinFailedAttempts: 1 };
+      },
+      async resetWalletPinFailures() {
+        throw new Error("should not reset failures with wrong PIN");
+      },
       async payDriverWithWallet() {
         throw new Error("should not move money with wrong PIN");
       },
@@ -354,6 +376,111 @@ test("payDriver rejects wrong wallet PIN before moving money", async () => {
   assert.deepEqual(res.body, {
     error: "Wallet PIN is incorrect.",
     code: "INVALID_WALLET_PIN",
+  });
+});
+
+test("setupWalletPin requires current PIN before replacing an existing PIN", async () => {
+  let storedSecurity = await walletController.createWalletPinHash("1234");
+  storedSecurity = {
+    userId: "student_1",
+    ...storedSecurity,
+    pinFailedAttempts: 0,
+    pinLockedUntil: null,
+  };
+  const handler = walletController.setupWalletPin({
+    wallets: {
+      async getWalletSecurity(userId) {
+        assert.equal(userId, "student_1");
+        return storedSecurity;
+      },
+      async recordWalletPinFailure() {
+        throw new Error("should not record failures with correct current PIN");
+      },
+      async setWalletPin(input) {
+        storedSecurity = { ...storedSecurity, ...input };
+        return storedSecurity;
+      },
+    },
+    logger: createTestLogger(),
+  });
+
+  const overwriteRes = createJsonResponseCapture();
+  await handler(
+    {
+      auth: { uid: "student_1", appRole: "student" },
+      body: { pin: "5678" },
+    },
+    overwriteRes
+  );
+  assert.equal(overwriteRes.statusCode, 409);
+  assert.deepEqual(overwriteRes.body, {
+    error: "Current PIN is required to change wallet PIN.",
+    code: "WALLET_PIN_ALREADY_SET",
+  });
+
+  const changeRes = createJsonResponseCapture();
+  await handler(
+    {
+      auth: { uid: "student_1", appRole: "student" },
+      body: { currentPin: "1234", newPin: "5678" },
+    },
+    changeRes
+  );
+
+  assert.equal(changeRes.statusCode, 200);
+  assert.equal(changeRes.body.pinSet, true);
+  assert.equal(await walletController.verifyWalletPin("5678", storedSecurity), true);
+});
+
+test("payDriver locks wallet PIN after repeated failed attempts", async () => {
+  const storedSecurity = {
+    userId: "student_1",
+    ...(await walletController.createWalletPinHash("1234")),
+    pinFailedAttempts: 4,
+    pinLockedUntil: null,
+  };
+  const handler = walletController.payDriver({
+    wallets: {
+      async getWalletSecurity() {
+        return storedSecurity;
+      },
+      async recordWalletPinFailure(input) {
+        assert.equal(input.userId, "student_1");
+        return {
+          ...storedSecurity,
+          pinFailedAttempts: 5,
+          pinLockedUntil: new Date(input.nowMs + input.lockDurationMs),
+        };
+      },
+      async resetWalletPinFailures() {
+        throw new Error("should not reset failures with wrong PIN");
+      },
+      async payDriverWithWallet() {
+        throw new Error("should not move money with wrong PIN");
+      },
+    },
+    logger: createTestLogger(),
+    now: () => 123456789,
+  });
+  const res = createJsonResponseCapture();
+
+  await handler(
+    {
+      auth: { uid: "student_1", appRole: "student" },
+      body: {
+        driverId: "driver_1",
+        amount: 300,
+        clientRequestId: "qrpay_student_123",
+        pin: "9999",
+      },
+    },
+    res
+  );
+
+  assert.equal(res.statusCode, 423);
+  assert.deepEqual(res.body, {
+    error: "Wallet PIN is temporarily locked. Try again later.",
+    code: "WALLET_PIN_LOCKED",
   });
 });
 

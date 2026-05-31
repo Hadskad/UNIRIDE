@@ -37,6 +37,7 @@ import '../services/upload_service.dart';
 import '../services/wallet_deposit_deep_link_service.dart';
 import '../services/wallet_deposit_service.dart';
 import '../services/wallet_read_model_service.dart';
+import '../services/wallet_withdrawal_service.dart';
 import '../services/driver_offers_realtime_service.dart';
 import '../state/app_controller.dart';
 import '../firebase/firebase_environment.dart';
@@ -133,6 +134,10 @@ class _UnirideBootstrapState extends State<UnirideBootstrap> {
       auth: firebase?.auth,
       firestore: firebase?.firestore,
     );
+    final walletWithdrawalService = WalletWithdrawalService(
+      apiBaseUri: apiBaseUri,
+      auth: firebase?.auth,
+    );
     final driverPaymentQrService = DriverPaymentQrService(
       apiBaseUri: apiBaseUri,
       storage: storage,
@@ -228,6 +233,7 @@ class _UnirideBootstrapState extends State<UnirideBootstrap> {
       accountService: accountService,
       walletDepositService: walletDepositService,
       walletReadModelService: walletReadModelService,
+      walletWithdrawalService: walletWithdrawalService,
       driverPaymentQrService: driverPaymentQrService,
       studentQrPaymentService: studentQrPaymentService,
       walletDepositDeepLinkService: walletDepositDeepLinkService,
@@ -331,6 +337,9 @@ class _UnirideBootstrapState extends State<UnirideBootstrap> {
             Provider<WalletReadModelService>.value(
               value: boot.walletReadModelService,
             ),
+            Provider<WalletWithdrawalService>.value(
+              value: boot.walletWithdrawalService,
+            ),
             Provider<DriverPaymentQrService>.value(
               value: boot.driverPaymentQrService,
             ),
@@ -418,6 +427,7 @@ class _Bootstrapped {
     required this.accountService,
     required this.walletDepositService,
     required this.walletReadModelService,
+    required this.walletWithdrawalService,
     required this.driverPaymentQrService,
     required this.studentQrPaymentService,
     required this.walletDepositDeepLinkService,
@@ -451,6 +461,7 @@ class _Bootstrapped {
   final AccountService accountService;
   final WalletDepositService walletDepositService;
   final WalletReadModelService walletReadModelService;
+  final WalletWithdrawalService walletWithdrawalService;
   final DriverPaymentQrService driverPaymentQrService;
   final StudentQrPaymentService studentQrPaymentService;
   final WalletDepositDeepLinkService walletDepositDeepLinkService;

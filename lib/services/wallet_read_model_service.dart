@@ -13,6 +13,7 @@ class WalletBalanceReadModel {
     required this.currency,
     required this.availableBalanceNaira,
     required this.pendingBalanceNaira,
+    required this.pendingWithdrawalBalanceNaira,
     required this.totalDepositedNaira,
     required this.totalDepositFeesNaira,
     required this.totalSpentNaira,
@@ -27,6 +28,7 @@ class WalletBalanceReadModel {
       currency: kWalletCurrencyNgn,
       availableBalanceNaira: 0,
       pendingBalanceNaira: 0,
+      pendingWithdrawalBalanceNaira: 0,
       totalDepositedNaira: 0,
       totalDepositFeesNaira: 0,
       totalSpentNaira: 0,
@@ -42,6 +44,7 @@ class WalletBalanceReadModel {
       currency: kWalletCurrencyNgn,
       availableBalanceNaira: 0,
       pendingBalanceNaira: 0,
+      pendingWithdrawalBalanceNaira: 0,
       totalDepositedNaira: 0,
       totalDepositFeesNaira: 0,
       totalSpentNaira: 0,
@@ -61,6 +64,9 @@ class WalletBalanceReadModel {
       currency: _readCurrency(data?['currency']),
       availableBalanceNaira: _readWholeNaira(data?['availableBalance']),
       pendingBalanceNaira: _readWholeNaira(data?['pendingBalance']),
+      pendingWithdrawalBalanceNaira: _readWholeNaira(
+        data?['pendingWithdrawalBalance'],
+      ),
       totalDepositedNaira: _readWholeNaira(data?['totalDeposited']),
       totalDepositFeesNaira: _readWholeNaira(data?['totalDepositFees']),
       totalSpentNaira: _readWholeNaira(data?['totalSpent']),
@@ -74,12 +80,59 @@ class WalletBalanceReadModel {
   final String currency;
   final int availableBalanceNaira;
   final int pendingBalanceNaira;
+  final int pendingWithdrawalBalanceNaira;
   final int totalDepositedNaira;
   final int totalDepositFeesNaira;
   final int totalSpentNaira;
   final int totalWithdrawnNaira;
 
   int get availableBalanceKobo => availableBalanceNaira * 100;
+  int get pendingWithdrawalBalanceKobo => pendingWithdrawalBalanceNaira * 100;
+}
+
+class WalletWithdrawalReadModel {
+  const WalletWithdrawalReadModel({
+    required this.withdrawalId,
+    required this.amountNaira,
+    required this.currency,
+    required this.status,
+    required this.bankName,
+    required this.accountNumberLast4,
+    required this.createdAt,
+  });
+
+  factory WalletWithdrawalReadModel.fromMap({
+    required String withdrawalId,
+    required Map<String, Object?> data,
+  }) {
+    return WalletWithdrawalReadModel(
+      withdrawalId: withdrawalId,
+      amountNaira: _readWholeNaira(data['amount']),
+      currency: _readCurrency(data['currency']),
+      status: (data['status'] ?? 'processing').toString(),
+      bankName: _readString(data['bankName']),
+      accountNumberLast4: _readString(data['accountNumberLast4']),
+      createdAt: data['createdAt'],
+    );
+  }
+
+  final String withdrawalId;
+  final int amountNaira;
+  final String currency;
+  final String status;
+  final String? bankName;
+  final String? accountNumberLast4;
+  final Object? createdAt;
+
+  int get amountKobo => amountNaira * 100;
+
+  String get displayStatus {
+    return switch (status) {
+      'successful' => 'Successful',
+      'failed' || 'reversed' => 'Failed',
+      _ => 'Processing',
+    };
+  }
 }
 
 class WalletReadModelService {
@@ -148,6 +201,39 @@ class WalletReadModelService {
                   ),
                 )
                 .whereType<QrPaymentReadModel>()
+                .toList(growable: false);
+          });
+    });
+  }
+
+  Stream<List<WalletWithdrawalReadModel>> watchRecentWithdrawals({
+    int limit = 5,
+  }) {
+    final auth = _auth;
+    final firestore = _firestore;
+    if (auth == null || firestore == null) {
+      return const Stream<List<WalletWithdrawalReadModel>>.empty();
+    }
+
+    return auth.authStateChanges().asyncExpand((user) {
+      if (user == null) {
+        return Stream<List<WalletWithdrawalReadModel>>.value(const []);
+      }
+
+      return firestore
+          .collection('withdrawals')
+          .where('driverId', isEqualTo: user.uid)
+          .orderBy('createdAt', descending: true)
+          .limit(limit)
+          .snapshots()
+          .map((snapshot) {
+            return snapshot.docs
+                .map((doc) {
+                  return WalletWithdrawalReadModel.fromMap(
+                    withdrawalId: doc.id,
+                    data: doc.data(),
+                  );
+                })
                 .toList(growable: false);
           });
     });

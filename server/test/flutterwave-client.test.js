@@ -99,3 +99,100 @@ test("initializeWalletDepositPayment requires customer email", async () => {
     /Missing Flutterwave customer email/
   );
 });
+
+test("createDirectBankTransfer uses access token and current direct-transfer payload", async () => {
+  const requests = [];
+  const flutterwave = createFlutterwaveClient({
+    clientId: "client_1",
+    clientSecret: "secret_1",
+    idpBaseUrl: "https://idp.example.test",
+    transferApiBaseUrl: "https://transfers.example.test",
+    request: async (input) => {
+      requests.push(input);
+      if (input.url === "https://idp.example.test/token") {
+        return {
+          statusCode: 200,
+          body: {
+            access_token: "transfer_token",
+            expires_in: 600,
+          },
+        };
+      }
+      return {
+        statusCode: 200,
+        body: {
+          data: {
+            id: "trf_123",
+            status: "NEW",
+          },
+        },
+      };
+    },
+  });
+
+  const result = await flutterwave.createDirectBankTransfer({
+    accountBank: "058",
+    accountNumber: "0123456789",
+    amountNaira: 2000,
+    currency: "NGN",
+    callbackUrl: "https://api.uniride.app/webhooks/flutterwave",
+    narration: "UniRide Driver Withdrawal",
+    reference: "UNIRIDE_WD_driver_20260529_abc",
+    idempotencyKey: "driver_request_1",
+    traceId: "wd_1",
+    meta: {
+      withdrawalId: "wd_1",
+      driverId: "driver_1",
+    },
+  });
+
+  assert.deepEqual(result, {
+    id: "trf_123",
+    status: "NEW",
+  });
+  assert.deepEqual(requests, [
+    {
+      method: "POST",
+      url: "https://idp.example.test/token",
+      form: {
+        client_id: "client_1",
+        client_secret: "secret_1",
+        grant_type: "client_credentials",
+      },
+    },
+    {
+      method: "POST",
+      url: "https://transfers.example.test/direct-transfers",
+      headers: {
+        Authorization: "Bearer transfer_token",
+        "X-Trace-Id": "wd_1",
+        "X-Idempotency-Key": "driver_request_1",
+      },
+      body: {
+        action: "instant",
+        type: "bank",
+        callback_url: "https://api.uniride.app/webhooks/flutterwave",
+        narration: "UniRide Driver Withdrawal",
+        reference: "UNIRIDE_WD_driver_20260529_abc",
+        payment_instruction: {
+          amount: {
+            value: 2000,
+            applies_to: "destination_currency",
+          },
+          source_currency: "NGN",
+          destination_currency: "NGN",
+          recipient: {
+            bank: {
+              code: "058",
+              account_number: "0123456789",
+            },
+          },
+        },
+        meta: {
+          withdrawalId: "wd_1",
+          driverId: "driver_1",
+        },
+      },
+    },
+  ]);
+});

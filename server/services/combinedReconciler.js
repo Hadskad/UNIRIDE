@@ -2,10 +2,23 @@ const { toErrorLogFields } = require("../errorUtils");
 
 function createCombinedReconciler({ searchReconcile, walletReconcile } = {}) {
   return async function reconcile(context = {}) {
-    const search =
-      typeof searchReconcile === "function"
-        ? await searchReconcile(context)
-        : {};
+    let search = {};
+    if (typeof searchReconcile === "function") {
+      try {
+        search = await searchReconcile(context);
+      } catch (error) {
+        context.logger?.error?.({
+          event: "search_reconcile_failed",
+          ...toErrorLogFields(error),
+        });
+        search = {
+          dueCount: 0,
+          enqueuedCount: 0,
+          errored: 1,
+        };
+      }
+    }
+
     let wallet = null;
 
     if (typeof walletReconcile === "function") {

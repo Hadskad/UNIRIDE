@@ -155,6 +155,16 @@ service cloud.firestore {
       allow write: if false;
     }
 
+    match /driver_bank_accounts/{bankAccountId} {
+      allow read: if isSignedIn() && resource.data.userId == request.auth.uid;
+      allow write: if false;
+    }
+
+    match /withdrawals/{withdrawalId} {
+      allow read: if isSignedIn() && resource.data.driverId == request.auth.uid;
+      allow write: if false;
+    }
+
     match /wallet_security/{userId} {
       allow read, write: if false;
     }

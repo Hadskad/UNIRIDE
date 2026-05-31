@@ -4,6 +4,7 @@ import 'package:provider/provider.dart';
 import '../../app/uniride_theme.dart';
 import '../../services/wallet_read_model_service.dart';
 import 'wallet_deposit_flow.dart';
+import 'wallet_withdrawal_flow.dart';
 
 class RiderWalletScreen extends StatelessWidget {
   const RiderWalletScreen({super.key});
@@ -27,6 +28,7 @@ class RiderWalletContent extends StatefulWidget {
 class _RiderWalletContentState extends State<RiderWalletContent> {
   WalletReadModelService? _walletReadModel;
   Stream<WalletBalanceReadModel>? _walletStream;
+  Stream<List<WalletWithdrawalReadModel>>? _withdrawalStream;
 
   @override
   void didChangeDependencies() {
@@ -35,6 +37,7 @@ class _RiderWalletContentState extends State<RiderWalletContent> {
     if (!identical(_walletReadModel, nextWalletReadModel)) {
       _walletReadModel = nextWalletReadModel;
       _walletStream = nextWalletReadModel.watchCurrentUserWallet();
+      _withdrawalStream = nextWalletReadModel.watchRecentWithdrawals();
     }
   }
 
@@ -44,14 +47,21 @@ class _RiderWalletContentState extends State<RiderWalletContent> {
       stream: _walletStream,
       builder: (context, snapshot) {
         final wallet = snapshot.data;
-        return _RiderWalletView(
-          balanceKobo: wallet?.availableBalanceKobo ?? 0,
-          balanceStatusMessage: _walletStatusMessage(snapshot),
-          transactions: const <_RiderWalletTransactionUiModel>[],
-          onHelp: () {},
-          onTopUp: () => startWalletDepositFlow(context),
-          onWithdraw: () {},
-          onViewMore: () {},
+        return StreamBuilder<List<WalletWithdrawalReadModel>>(
+          stream: _withdrawalStream,
+          builder: (context, withdrawalsSnapshot) {
+            return _RiderWalletView(
+              balanceKobo: wallet?.availableBalanceKobo ?? 0,
+              balanceStatusMessage: _walletStatusMessage(snapshot, wallet),
+              transactions: _withdrawalsToTransactions(
+                withdrawalsSnapshot.data ?? const <WalletWithdrawalReadModel>[],
+              ),
+              onHelp: () {},
+              onTopUp: () => startWalletDepositFlow(context),
+              onWithdraw: () => startWalletWithdrawalFlow(context),
+              onViewMore: () {},
+            );
+          },
         );
       },
     );
@@ -575,9 +585,32 @@ String _formatPlainAmount(int amount) {
   return negative ? '-$value' : value;
 }
 
-String? _walletStatusMessage(AsyncSnapshot<WalletBalanceReadModel> snapshot) {
+List<_RiderWalletTransactionUiModel> _withdrawalsToTransactions(
+  List<WalletWithdrawalReadModel> withdrawals,
+) {
+  return [
+    for (final withdrawal in withdrawals)
+      _RiderWalletTransactionUiModel(
+        title: 'Withdrawal ${withdrawal.displayStatus}',
+        subtitle: withdrawal.bankName == null
+            ? 'Driver withdrawal'
+            : '${withdrawal.bankName} - ****${withdrawal.accountNumberLast4 ?? ''}',
+        amountKobo: withdrawal.amountKobo,
+        direction: _WalletAmountDirection.debit,
+        icon: _RiderWalletTransactionIcon.withdrawal,
+      ),
+  ];
+}
+
+String? _walletStatusMessage(
+  AsyncSnapshot<WalletBalanceReadModel> snapshot,
+  WalletBalanceReadModel? wallet,
+) {
   if (snapshot.hasError) return 'Unable to load wallet balance.';
   if (!snapshot.hasData) return 'Loading wallet balance...';
+  if ((wallet?.pendingWithdrawalBalanceNaira ?? 0) > 0) {
+    return 'Withdrawal processing. Most bank transfers complete shortly.';
+  }
 
   return switch (snapshot.data!.state) {
     WalletReadModelState.unavailable => 'Unable to load wallet balance.',

@@ -8,6 +8,10 @@ const WALLET_LEDGER_COLLECTION = "wallet_ledger";
 const DRIVER_PAYMENT_PROFILES_COLLECTION = "driver_payment_profiles";
 const WALLET_SECURITY_COLLECTION = "wallet_security";
 const PAYMENT_IDEMPOTENCY_COLLECTION = "payment_idempotency";
+const DRIVER_BANK_ACCOUNTS_COLLECTION = "driver_bank_accounts";
+const WITHDRAWALS_COLLECTION = "withdrawals";
+const WITHDRAWAL_IDEMPOTENCY_COLLECTION = "withdrawal_idempotency";
+const WITHDRAWAL_DAILY_LIMITS_COLLECTION = "withdrawal_daily_limits";
 const WALLET_CURRENCY = "NGN";
 const WALLET_PROVIDER_FLUTTERWAVE = "flutterwave";
 const DEPOSIT_COMMISSION_RATE_BPS = 1000;
@@ -140,6 +144,9 @@ function serializeWalletSecurity(snapshot) {
     walletPinSalt: data.walletPinSalt ?? null,
     walletPinAlgorithm: data.walletPinAlgorithm ?? null,
     walletPinUpdatedAt: data.walletPinUpdatedAt ?? null,
+    pinFailedAttempts: Number(data.pinFailedAttempts ?? 0),
+    pinLockedUntil: data.pinLockedUntil ?? null,
+    pinLastFailedAt: data.pinLastFailedAt ?? null,
     createdAt: data.createdAt ?? null,
     updatedAt: data.updatedAt ?? null,
   };
@@ -154,6 +161,7 @@ function buildWalletDocument({ userId, role, timestamp = FieldValue.serverTimest
     currency: WALLET_CURRENCY,
     availableBalance: 0,
     pendingBalance: 0,
+    pendingWithdrawalBalance: 0,
     totalDeposited: 0,
     totalDepositFees: 0,
     totalSpent: 0,
@@ -214,6 +222,7 @@ function serializeWallet(snapshot) {
     currency: data.currency ?? WALLET_CURRENCY,
     availableBalance: Number(data.availableBalance ?? 0),
     pendingBalance: Number(data.pendingBalance ?? 0),
+    pendingWithdrawalBalance: Number(data.pendingWithdrawalBalance ?? 0),
     totalDeposited: Number(data.totalDeposited ?? 0),
     totalDepositFees: Number(data.totalDepositFees ?? 0),
     totalSpent: Number(data.totalSpent ?? 0),
@@ -258,6 +267,58 @@ function serializeDeposit(snapshot) {
   };
 }
 
+function serializeDriverBankAccount(snapshot, { includeSecret = false } = {}) {
+  if (!snapshot?.exists) return null;
+  const data = snapshot.data() ?? {};
+  return omitUndefined({
+    bankAccountId: data.bankAccountId ?? snapshot.id,
+    userId: data.userId,
+    bankName: data.bankName,
+    bankCode: data.bankCode,
+    accountNumberLast4: data.accountNumberLast4,
+    encryptedAccountNumber: includeSecret ? data.encryptedAccountNumber : undefined,
+    accountName: data.accountName,
+    isVerified: data.isVerified === true,
+    isDefault: data.isDefault === true,
+    isDeleted: data.isDeleted === true,
+    createdAt: data.createdAt ?? null,
+    updatedAt: data.updatedAt ?? null,
+    deletedAt: data.deletedAt ?? null,
+  });
+}
+
+function serializeWithdrawal(snapshot) {
+  if (!snapshot?.exists) return null;
+  const data = snapshot.data() ?? {};
+  return {
+    withdrawalId: data.withdrawalId ?? snapshot.id,
+    driverId: data.driverId,
+    bankAccountId: data.bankAccountId ?? null,
+    amount: Number(data.amount ?? 0),
+    currency: data.currency ?? WALLET_CURRENCY,
+    feeAmount: Number(data.feeAmount ?? 0),
+    netAmount: Number(data.netAmount ?? data.amount ?? 0),
+    status: data.status,
+    bankCode: data.bankCode ?? null,
+    bankName: data.bankName ?? null,
+    accountNumberLast4: data.accountNumberLast4 ?? null,
+    accountName: data.accountName ?? null,
+    flutterwaveTransferId: data.flutterwaveTransferId ?? null,
+    flutterwaveReference: data.flutterwaveReference ?? null,
+    flutterwaveStatus: data.flutterwaveStatus ?? null,
+    idempotencyKey: data.idempotencyKey ?? null,
+    clientRequestId: data.clientRequestId ?? null,
+    failureReason: data.failureReason ?? null,
+    reviewReason: data.reviewReason ?? null,
+    retryCount: Number(data.retryCount ?? 0),
+    createdAt: data.createdAt ?? null,
+    updatedAt: data.updatedAt ?? null,
+    sentToFlutterwaveAt: data.sentToFlutterwaveAt ?? null,
+    completedAt: data.completedAt ?? null,
+    reversedAt: data.reversedAt ?? null,
+  };
+}
+
 function createWalletStore({ firestore = firebase.firestore() } = {}) {
   const wallets = firestore.collection(WALLET_COLLECTION);
   const transactions = firestore.collection(WALLET_TRANSACTIONS_COLLECTION);
@@ -265,6 +326,10 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
   const driverPaymentProfiles = firestore.collection(DRIVER_PAYMENT_PROFILES_COLLECTION);
   const walletSecurity = firestore.collection(WALLET_SECURITY_COLLECTION);
   const paymentIdempotency = firestore.collection(PAYMENT_IDEMPOTENCY_COLLECTION);
+  const driverBankAccounts = firestore.collection(DRIVER_BANK_ACCOUNTS_COLLECTION);
+  const withdrawals = firestore.collection(WITHDRAWALS_COLLECTION);
+  const withdrawalIdempotency = firestore.collection(WITHDRAWAL_IDEMPOTENCY_COLLECTION);
+  const withdrawalDailyLimits = firestore.collection(WITHDRAWAL_DAILY_LIMITS_COLLECTION);
 
   function walletRef(userId) {
     return wallets.doc(requireNonEmptyString(userId, "userId"));
@@ -290,6 +355,26 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
     const normalizedUserId = requireNonEmptyString(userId, "userId");
     const normalizedClientRequestId = normalizeClientRequestId(clientRequestId);
     return paymentIdempotency.doc(`${normalizedUserId}_${normalizedClientRequestId}`);
+  }
+
+  function driverBankAccountRef(bankAccountId) {
+    return driverBankAccounts.doc(requireNonEmptyString(bankAccountId, "bankAccountId"));
+  }
+
+  function withdrawalRef(withdrawalId) {
+    return withdrawals.doc(requireNonEmptyString(withdrawalId, "withdrawalId"));
+  }
+
+  function withdrawalIdempotencyRef({ driverId, clientRequestId } = {}) {
+    const normalizedDriverId = requireNonEmptyString(driverId, "driverId");
+    const normalizedClientRequestId = normalizeClientRequestId(clientRequestId);
+    return withdrawalIdempotency.doc(`${normalizedDriverId}_${normalizedClientRequestId}`);
+  }
+
+  function withdrawalDailyLimitRef({ driverId, dayKey } = {}) {
+    const normalizedDriverId = requireNonEmptyString(driverId, "driverId");
+    const normalizedDayKey = requireNonEmptyString(dayKey, "dayKey");
+    return withdrawalDailyLimits.doc(`${normalizedDriverId}_${normalizedDayKey}`);
   }
 
   async function getWallet(userId) {
@@ -711,6 +796,678 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
     return getDriverPaymentProfile(normalizedDriverId);
   }
 
+  async function createDriverBankAccount({
+    bankAccountId,
+    driverId,
+    bankName,
+    bankCode,
+    encryptedAccountNumber,
+    accountNumberLast4,
+    accountName,
+    isDefault = true,
+  } = {}) {
+    const normalizedBankAccountId = requireNonEmptyString(bankAccountId, "bankAccountId");
+    const normalizedDriverId = requireNonEmptyString(driverId, "driverId");
+    const normalizedBankName = requireNonEmptyString(bankName, "bankName");
+    const normalizedBankCode = requireNonEmptyString(bankCode, "bankCode");
+    const normalizedEncryptedAccountNumber = requireNonEmptyString(
+      encryptedAccountNumber,
+      "encryptedAccountNumber"
+    );
+    const normalizedLast4 = requireNonEmptyString(accountNumberLast4, "accountNumberLast4");
+    const normalizedAccountName = requireNonEmptyString(accountName, "accountName");
+    const ref = driverBankAccountRef(normalizedBankAccountId);
+
+    await firestore.runTransaction(async (transaction) => {
+      const existing = await transaction.get(ref);
+      if (existing.exists) {
+        const error = new Error("Driver bank account already exists.");
+        error.code = "wallet/bank-account-exists";
+        throw error;
+      }
+
+      const now = FieldValue.serverTimestamp();
+      transaction.create(ref, {
+        bankAccountId: normalizedBankAccountId,
+        userId: normalizedDriverId,
+        bankName: normalizedBankName,
+        bankCode: normalizedBankCode,
+        encryptedAccountNumber: normalizedEncryptedAccountNumber,
+        accountNumberLast4: normalizedLast4,
+        accountName: normalizedAccountName,
+        isVerified: true,
+        isDefault: isDefault === true,
+        isDeleted: false,
+        createdAt: now,
+        updatedAt: now,
+        deletedAt: null,
+      });
+    });
+
+    return getDriverBankAccount({
+      driverId: normalizedDriverId,
+      bankAccountId: normalizedBankAccountId,
+    });
+  }
+
+  async function getDriverBankAccount({
+    driverId,
+    bankAccountId,
+    includeSecret = false,
+  } = {}) {
+    const normalizedDriverId = requireNonEmptyString(driverId, "driverId");
+    const snapshot = await driverBankAccountRef(bankAccountId).get();
+    const account = serializeDriverBankAccount(snapshot, { includeSecret });
+    if (!account || account.userId !== normalizedDriverId || account.isDeleted) {
+      return null;
+    }
+    return account;
+  }
+
+  async function listDriverBankAccounts(driverId) {
+    const normalizedDriverId = requireNonEmptyString(driverId, "driverId");
+    const snapshot = await driverBankAccounts
+      .where("userId", "==", normalizedDriverId)
+      .where("isDeleted", "==", false)
+      .get();
+    return snapshot.docs
+      .map((doc) => serializeDriverBankAccount(doc))
+      .filter((account) => account && account.userId === normalizedDriverId);
+  }
+
+  async function deleteDriverBankAccount({ driverId, bankAccountId } = {}) {
+    const normalizedDriverId = requireNonEmptyString(driverId, "driverId");
+    const ref = driverBankAccountRef(bankAccountId);
+
+    return firestore.runTransaction(async (transaction) => {
+      const snapshot = await transaction.get(ref);
+      const account = serializeDriverBankAccount(snapshot);
+      if (!account || account.userId !== normalizedDriverId || account.isDeleted) {
+        const error = new Error("Driver bank account not found.");
+        error.code = "wallet/bank-account-not-found";
+        throw error;
+      }
+
+      transaction.set(
+        ref,
+        {
+          isDeleted: true,
+          isVerified: false,
+          isDefault: false,
+          deletedAt: FieldValue.serverTimestamp(),
+          updatedAt: FieldValue.serverTimestamp(),
+        },
+        { merge: true }
+      );
+
+      return { deleted: true, bankAccountId: account.bankAccountId };
+    });
+  }
+
+  async function findWithdrawalByReference(flutterwaveReference) {
+    const reference = requireNonEmptyString(flutterwaveReference, "flutterwaveReference");
+    const snapshot = await withdrawals
+      .where("flutterwaveReference", "==", reference)
+      .limit(1)
+      .get();
+    if (snapshot.empty) return null;
+    return serializeWithdrawal(snapshot.docs[0]);
+  }
+
+  async function listWithdrawalsForDriver({ driverId, limit = 25 } = {}) {
+    const normalizedDriverId = requireNonEmptyString(driverId, "driverId");
+    const safeLimit = Number.isInteger(limit) && limit > 0 ? limit : 25;
+    const snapshot = await withdrawals
+      .where("driverId", "==", normalizedDriverId)
+      .orderBy("createdAt", "desc")
+      .limit(safeLimit)
+      .get();
+    return snapshot.docs.map((doc) => serializeWithdrawal(doc)).filter(Boolean);
+  }
+
+  async function listAdminWithdrawals({ limit = 50, status = null } = {}) {
+    const safeLimit = Number.isInteger(limit) && limit > 0 ? limit : 50;
+    let query = withdrawals;
+    const normalizedStatus = asNonEmptyString(status);
+    if (normalizedStatus != null) {
+      query = query.where("status", "==", normalizedStatus);
+    }
+    const snapshot = await query.orderBy("createdAt", "desc").limit(safeLimit).get();
+    return snapshot.docs.map((doc) => serializeWithdrawal(doc)).filter(Boolean);
+  }
+
+  async function getWithdrawalForDriver({ driverId, withdrawalId } = {}) {
+    const normalizedDriverId = requireNonEmptyString(driverId, "driverId");
+    const snapshot = await withdrawalRef(withdrawalId).get();
+    const withdrawal = serializeWithdrawal(snapshot);
+    if (!withdrawal || withdrawal.driverId !== normalizedDriverId) return null;
+    return withdrawal;
+  }
+
+  async function getWithdrawalForAdmin(withdrawalId) {
+    const snapshot = await withdrawalRef(withdrawalId).get();
+    return serializeWithdrawal(snapshot);
+  }
+
+  async function lockWithdrawalRequest({
+    withdrawalId,
+    driverId,
+    bankAccountId,
+    amount,
+    clientRequestId,
+    flutterwaveReference,
+    idempotencyKey,
+    dayKey,
+    dailyLimitAmount,
+    feeAmount = 0,
+  } = {}) {
+    const normalizedWithdrawalId = requireNonEmptyString(withdrawalId, "withdrawalId");
+    const normalizedDriverId = requireNonEmptyString(driverId, "driverId");
+    const normalizedBankAccountId = requireNonEmptyString(bankAccountId, "bankAccountId");
+    const normalizedAmount = normalizeMoneyAmount(amount);
+    const normalizedClientRequestId = normalizeClientRequestId(clientRequestId);
+    const normalizedFlutterwaveReference = requireNonEmptyString(
+      flutterwaveReference,
+      "flutterwaveReference"
+    );
+    const normalizedIdempotencyKey = requireNonEmptyString(
+      idempotencyKey,
+      "idempotencyKey"
+    );
+    const normalizedDayKey = requireNonEmptyString(dayKey, "dayKey");
+    const normalizedFeeAmount = Number(feeAmount);
+    if (
+      !Number.isInteger(normalizedFeeAmount) ||
+      normalizedFeeAmount < 0 ||
+      normalizedFeeAmount >= normalizedAmount
+    ) {
+      throw new Error("feeAmount must be a non-negative integer below amount.");
+    }
+    const dailyLimit = normalizeMoneyAmount(dailyLimitAmount, "dailyLimitAmount");
+    const netAmount = normalizedAmount - normalizedFeeAmount;
+    const walletDocumentRef = walletRef(normalizedDriverId);
+    const bankRef = driverBankAccountRef(normalizedBankAccountId);
+    const profileRef = driverPaymentProfileRef(normalizedDriverId);
+    const withdrawalDocumentRef = withdrawalRef(normalizedWithdrawalId);
+    const ledgerDocumentRef = ledgerRef(`ledger_${normalizedWithdrawalId}_lock`);
+    const idempotencyRef = withdrawalIdempotencyRef({
+      driverId: normalizedDriverId,
+      clientRequestId: normalizedClientRequestId,
+    });
+    const dailyRef = withdrawalDailyLimitRef({
+      driverId: normalizedDriverId,
+      dayKey: normalizedDayKey,
+    });
+
+    return firestore.runTransaction(async (transaction) => {
+      const idempotencySnapshot = await transaction.get(idempotencyRef);
+      if (idempotencySnapshot.exists) {
+        const idem = idempotencySnapshot.data() ?? {};
+        if (
+          idem.driverId !== normalizedDriverId ||
+          idem.bankAccountId !== normalizedBankAccountId ||
+          Number(idem.amount) !== normalizedAmount
+        ) {
+          const error = new Error("Withdrawal request conflicts with a previous request.");
+          error.code = "wallet/withdrawal-idempotency-conflict";
+          throw error;
+        }
+        const existingWithdrawal = await transaction.get(
+          withdrawalRef(idem.withdrawalId)
+        );
+        return {
+          idempotent: true,
+          withdrawal: serializeWithdrawal(existingWithdrawal),
+          bankAccount: null,
+        };
+      }
+
+      const [walletSnapshot, bankSnapshot, profileSnapshot, dailySnapshot] =
+        await Promise.all([
+          transaction.get(walletDocumentRef),
+          transaction.get(bankRef),
+          transaction.get(profileRef),
+          transaction.get(dailyRef),
+        ]);
+
+      const bankAccount = serializeDriverBankAccount(bankSnapshot, {
+        includeSecret: true,
+      });
+      if (
+        !bankAccount ||
+        bankAccount.userId !== normalizedDriverId ||
+        bankAccount.isVerified !== true ||
+        bankAccount.isDeleted === true
+      ) {
+        const error = new Error("Verified bank account not found.");
+        error.code = "wallet/bank-account-not-verified";
+        throw error;
+      }
+
+      const driverProfile = serializeDriverPaymentProfile(profileSnapshot);
+      if (
+        !driverProfile ||
+        driverProfile.isActive !== true ||
+        driverProfile.canReceivePayment !== true
+      ) {
+        const error = new Error("Driver account is not active for withdrawals.");
+        error.code = "wallet/driver-withdrawal-disabled";
+        throw error;
+      }
+
+      if (!walletSnapshot.exists) {
+        const error = new Error("Driver wallet not found.");
+        error.code = "wallet/driver-wallet-not-found";
+        throw error;
+      }
+
+      const walletData = walletSnapshot.data() ?? {};
+      const availableBefore = Number(walletData.availableBalance ?? 0);
+      const pendingBefore = Number(walletData.pendingWithdrawalBalance ?? 0);
+      if (
+        !Number.isFinite(availableBefore) ||
+        !Number.isFinite(pendingBefore) ||
+        availableBefore < 0 ||
+        pendingBefore < 0
+      ) {
+        const error = new Error("Driver wallet balance requires review.");
+        error.code = "wallet/negative-balance";
+        throw error;
+      }
+      if (availableBefore < normalizedAmount) {
+        const error = new Error("Insufficient wallet balance.");
+        error.code = "wallet/insufficient-balance";
+        throw error;
+      }
+
+      const dailyData = dailySnapshot.exists ? dailySnapshot.data() ?? {} : {};
+      const dailyTotalBefore = Number(dailyData.amount ?? 0);
+      if (!Number.isFinite(dailyTotalBefore) || dailyTotalBefore < 0) {
+        const error = new Error("Withdrawal daily limit record requires review.");
+        error.code = "wallet/daily-limit-invalid";
+        throw error;
+      }
+      if (dailyTotalBefore + normalizedAmount > dailyLimit) {
+        const error = new Error("Daily withdrawal limit exceeded.");
+        error.code = "wallet/daily-withdrawal-limit";
+        throw error;
+      }
+
+      const now = FieldValue.serverTimestamp();
+      const availableAfter = availableBefore - normalizedAmount;
+      const pendingAfter = pendingBefore + normalizedAmount;
+
+      transaction.set(
+        walletDocumentRef,
+        {
+          availableBalance: availableAfter,
+          pendingWithdrawalBalance: pendingAfter,
+          currency: WALLET_CURRENCY,
+          updatedAt: now,
+        },
+        { merge: true }
+      );
+
+      const withdrawalDocument = {
+        withdrawalId: normalizedWithdrawalId,
+        driverId: normalizedDriverId,
+        bankAccountId: normalizedBankAccountId,
+        amount: normalizedAmount,
+        currency: WALLET_CURRENCY,
+        feeAmount: normalizedFeeAmount,
+        netAmount,
+        status: "processing",
+        bankCode: bankAccount.bankCode,
+        bankName: bankAccount.bankName,
+        accountNumberLast4: bankAccount.accountNumberLast4,
+        accountName: bankAccount.accountName,
+        flutterwaveTransferId: null,
+        flutterwaveReference: normalizedFlutterwaveReference,
+        flutterwaveStatus: null,
+        idempotencyKey: normalizedIdempotencyKey,
+        clientRequestId: normalizedClientRequestId,
+        failureReason: null,
+        reviewReason: null,
+        retryCount: 0,
+        createdAt: now,
+        updatedAt: now,
+        sentToFlutterwaveAt: null,
+        completedAt: null,
+        reversedAt: null,
+      };
+      transaction.create(withdrawalDocumentRef, withdrawalDocument);
+
+      transaction.create(ledgerDocumentRef, {
+        ledgerId: ledgerDocumentRef.path.split("/").pop(),
+        userId: normalizedDriverId,
+        withdrawalId: normalizedWithdrawalId,
+        type: "withdrawal_lock",
+        direction: "debit_available",
+        amount: normalizedAmount,
+        currency: WALLET_CURRENCY,
+        balanceBefore: availableBefore,
+        balanceAfter: availableAfter,
+        pendingWithdrawalBefore: pendingBefore,
+        pendingWithdrawalAfter: pendingAfter,
+        createdAt: now,
+      });
+
+      transaction.create(idempotencyRef, {
+        driverId: normalizedDriverId,
+        clientRequestId: normalizedClientRequestId,
+        withdrawalId: normalizedWithdrawalId,
+        bankAccountId: normalizedBankAccountId,
+        amount: normalizedAmount,
+        createdAt: now,
+      });
+
+      transaction.set(
+        dailyRef,
+        {
+          driverId: normalizedDriverId,
+          dayKey: normalizedDayKey,
+          amount: dailyTotalBefore + normalizedAmount,
+          updatedAt: now,
+          createdAt: dailySnapshot.exists ? dailyData.createdAt ?? now : now,
+        },
+        { merge: true }
+      );
+
+      return {
+        idempotent: false,
+        withdrawal: serializeWithdrawal({
+          id: normalizedWithdrawalId,
+          exists: true,
+          data: () => withdrawalDocument,
+        }),
+        bankAccount,
+      };
+    });
+  }
+
+  async function setWithdrawalTransferDispatch({
+    withdrawalId,
+    driverId,
+    flutterwaveTransferId = null,
+    flutterwaveStatus = null,
+    providerResponse = null,
+  } = {}) {
+    const normalizedWithdrawalId = requireNonEmptyString(withdrawalId, "withdrawalId");
+    const normalizedDriverId = requireNonEmptyString(driverId, "driverId");
+    const ref = withdrawalRef(normalizedWithdrawalId);
+
+    return firestore.runTransaction(async (transaction) => {
+      const snapshot = await transaction.get(ref);
+      const withdrawal = serializeWithdrawal(snapshot);
+      if (!withdrawal || withdrawal.driverId !== normalizedDriverId) {
+        const error = new Error("Withdrawal not found.");
+        error.code = "wallet/withdrawal-not-found";
+        throw error;
+      }
+      if (withdrawal.status !== "processing") {
+        return { updated: false, withdrawal };
+      }
+
+      transaction.set(
+        ref,
+        omitUndefined({
+          flutterwaveTransferId: asNonEmptyString(flutterwaveTransferId),
+          flutterwaveStatus: asNonEmptyString(flutterwaveStatus),
+          flutterwaveDispatchResponse: providerResponse ?? undefined,
+          sentToFlutterwaveAt: FieldValue.serverTimestamp(),
+          updatedAt: FieldValue.serverTimestamp(),
+        }),
+        { merge: true }
+      );
+      return { updated: true, withdrawal };
+    });
+  }
+
+  async function markWithdrawalReview({
+    withdrawalId,
+    reason,
+    status = "review_required",
+  } = {}) {
+    const normalizedWithdrawalId = requireNonEmptyString(withdrawalId, "withdrawalId");
+    const ref = withdrawalRef(normalizedWithdrawalId);
+    await ref.update({
+      status,
+      reviewReason: asNonEmptyString(reason) ?? "Withdrawal requires review.",
+      updatedAt: FieldValue.serverTimestamp(),
+    });
+    const snapshot = await ref.get();
+    return serializeWithdrawal(snapshot);
+  }
+
+  async function finalizeWithdrawal({
+    withdrawalId,
+    flutterwaveReference,
+    providerStatus,
+    providerTransferId = null,
+    amount,
+    currency,
+    failureReason = null,
+  } = {}) {
+    const normalizedWithdrawalId =
+      asNonEmptyString(withdrawalId) ??
+      (await findWithdrawalByReference(flutterwaveReference))?.withdrawalId;
+    if (normalizedWithdrawalId == null) {
+      const error = new Error("Withdrawal not found.");
+      error.code = "wallet/withdrawal-not-found";
+      throw error;
+    }
+    const normalizedProviderStatus = requireNonEmptyString(
+      providerStatus,
+      "providerStatus"
+    ).toLowerCase();
+    const successful = ["successful", "success", "completed", "complete"].includes(
+      normalizedProviderStatus
+    );
+    const failed = ["failed", "failure", "cancelled", "canceled", "reversed"].includes(
+      normalizedProviderStatus
+    );
+    if (!successful && !failed) {
+      return markWithdrawalReview({
+        withdrawalId: normalizedWithdrawalId,
+        reason: `Unsupported provider transfer status: ${providerStatus}.`,
+      });
+    }
+
+    const ref = withdrawalRef(normalizedWithdrawalId);
+    return firestore.runTransaction(async (transaction) => {
+      const snapshot = await transaction.get(ref);
+      const withdrawal = serializeWithdrawal(snapshot);
+      if (!withdrawal) {
+        const error = new Error("Withdrawal not found.");
+        error.code = "wallet/withdrawal-not-found";
+        throw error;
+      }
+      if (["successful", "failed", "reversed"].includes(withdrawal.status)) {
+        return {
+          alreadyFinalized: true,
+          withdrawal,
+        };
+      }
+
+      const providerAmount = amount == null ? withdrawal.amount : Number(amount);
+      const providerCurrency = asNonEmptyString(currency) ?? withdrawal.currency;
+      if (
+        Number(providerAmount) !== withdrawal.amount ||
+        providerCurrency !== WALLET_CURRENCY ||
+        (flutterwaveReference &&
+          withdrawal.flutterwaveReference !== asNonEmptyString(flutterwaveReference))
+      ) {
+        transaction.set(
+          ref,
+          {
+            status: "review_required",
+            reviewReason: "Provider transfer details did not match withdrawal.",
+            flutterwaveStatus: providerStatus,
+            updatedAt: FieldValue.serverTimestamp(),
+          },
+          { merge: true }
+        );
+        return {
+          alreadyFinalized: false,
+          withdrawal: { ...withdrawal, status: "review_required" },
+        };
+      }
+
+      const walletDocumentRef = walletRef(withdrawal.driverId);
+      const walletSnapshot = await transaction.get(walletDocumentRef);
+      if (!walletSnapshot.exists) {
+        const error = new Error("Driver wallet not found.");
+        error.code = "wallet/driver-wallet-not-found";
+        throw error;
+      }
+      const walletData = walletSnapshot.data() ?? {};
+      const availableBefore = Number(walletData.availableBalance ?? 0);
+      const pendingBefore = Number(walletData.pendingWithdrawalBalance ?? 0);
+      if (!Number.isFinite(pendingBefore) || pendingBefore < withdrawal.amount) {
+        transaction.set(
+          ref,
+          {
+            status: "review_required",
+            reviewReason: "Pending withdrawal balance is below withdrawal amount.",
+            flutterwaveStatus: providerStatus,
+            updatedAt: FieldValue.serverTimestamp(),
+          },
+          { merge: true }
+        );
+        return {
+          alreadyFinalized: false,
+          withdrawal: { ...withdrawal, status: "review_required" },
+        };
+      }
+
+      const now = FieldValue.serverTimestamp();
+      const nextStatus = successful ? "successful" : "failed";
+      const pendingAfter = pendingBefore - withdrawal.amount;
+      const availableAfter = successful ? availableBefore : availableBefore + withdrawal.amount;
+      const ledgerType = successful ? "withdrawal_success" : "withdrawal_reversal";
+      const ledgerDirection = successful ? "release_pending" : "credit_available";
+      const ledgerDocumentRef = ledgerRef(`ledger_${normalizedWithdrawalId}_${ledgerType}`);
+
+      transaction.set(
+        walletDocumentRef,
+        {
+          availableBalance: availableAfter,
+          pendingWithdrawalBalance: pendingAfter,
+          totalWithdrawn: successful
+            ? Number(walletData.totalWithdrawn ?? 0) + withdrawal.netAmount
+            : Number(walletData.totalWithdrawn ?? 0),
+          currency: WALLET_CURRENCY,
+          updatedAt: now,
+        },
+        { merge: true }
+      );
+
+      transaction.set(
+        ref,
+        omitUndefined({
+          status: nextStatus,
+          flutterwaveStatus: providerStatus,
+          flutterwaveTransferId:
+            asNonEmptyString(providerTransferId) ?? withdrawal.flutterwaveTransferId,
+          failureReason: successful
+            ? null
+            : asNonEmptyString(failureReason) ?? "Flutterwave transfer failed.",
+          completedAt: now,
+          reversedAt: successful ? null : now,
+          updatedAt: now,
+        }),
+        { merge: true }
+      );
+
+      transaction.create(ledgerDocumentRef, {
+        ledgerId: ledgerDocumentRef.path.split("/").pop(),
+        userId: withdrawal.driverId,
+        withdrawalId: normalizedWithdrawalId,
+        type: ledgerType,
+        direction: ledgerDirection,
+        amount: withdrawal.amount,
+        currency: WALLET_CURRENCY,
+        availableBalanceBefore: availableBefore,
+        availableBalanceAfter: availableAfter,
+        pendingWithdrawalBefore: pendingBefore,
+        pendingWithdrawalAfter: pendingAfter,
+        createdAt: now,
+      });
+
+      return {
+        alreadyFinalized: false,
+        withdrawal: { ...withdrawal, status: nextStatus },
+      };
+    });
+  }
+
+  async function listProcessingWithdrawalsForReconciliation({
+    olderThan,
+    limit = 25,
+  } = {}) {
+    const safeLimit = Number.isInteger(limit) && limit > 0 ? limit : 25;
+    const cutoff = olderThan instanceof Date ? olderThan : new Date(Number(olderThan));
+    if (Number.isNaN(cutoff.getTime())) {
+      throw new Error("olderThan must be a valid Date or timestamp.");
+    }
+    const snapshot = await withdrawals
+      .where("status", "==", "processing")
+      .where("createdAt", "<=", cutoff)
+      .orderBy("createdAt", "asc")
+      .limit(safeLimit)
+      .get();
+    return snapshot.docs.map((doc) => serializeWithdrawal(doc)).filter(Boolean);
+  }
+
+  async function prepareWithdrawalRetry({
+    withdrawalId,
+    flutterwaveReference,
+    idempotencyKey,
+  } = {}) {
+    const normalizedWithdrawalId = requireNonEmptyString(withdrawalId, "withdrawalId");
+    const normalizedReference = requireNonEmptyString(
+      flutterwaveReference,
+      "flutterwaveReference"
+    );
+    const normalizedIdempotencyKey = requireNonEmptyString(
+      idempotencyKey,
+      "idempotencyKey"
+    );
+    const ref = withdrawalRef(normalizedWithdrawalId);
+
+    return firestore.runTransaction(async (transaction) => {
+      const snapshot = await transaction.get(ref);
+      const withdrawal = serializeWithdrawal(snapshot);
+      if (!withdrawal) {
+        const error = new Error("Withdrawal not found.");
+        error.code = "wallet/withdrawal-not-found";
+        throw error;
+      }
+      if (!["processing", "review_required"].includes(withdrawal.status)) {
+        const error = new Error("Withdrawal cannot be retried.");
+        error.code = "wallet/withdrawal-not-retryable";
+        throw error;
+      }
+      transaction.set(
+        ref,
+        {
+          status: "processing",
+          flutterwaveReference: normalizedReference,
+          idempotencyKey: normalizedIdempotencyKey,
+          flutterwaveTransferId: null,
+          flutterwaveStatus: null,
+          failureReason: null,
+          reviewReason: null,
+          retryCount: withdrawal.retryCount + 1,
+          sentToFlutterwaveAt: null,
+          updatedAt: FieldValue.serverTimestamp(),
+        },
+        { merge: true }
+      );
+      return { ...withdrawal, flutterwaveReference: normalizedReference };
+    });
+  }
+
   async function getWalletSecurity(userId) {
     const snapshot = await walletSecurityRef(userId).get();
     return serializeWalletSecurity(snapshot);
@@ -742,8 +1499,86 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
           walletPinSalt: normalizedSalt,
           walletPinAlgorithm: normalizedAlgorithm,
           walletPinUpdatedAt: now,
+          pinFailedAttempts: 0,
+          pinLockedUntil: null,
+          pinLastFailedAt: null,
           updatedAt: now,
           ...(snapshot.exists ? {} : { createdAt: now }),
+        },
+        { merge: true }
+      );
+    });
+
+    return getWalletSecurity(normalizedUserId);
+  }
+
+  async function recordWalletPinFailure({
+    userId,
+    maxAttempts,
+    lockDurationMs,
+    nowMs = Date.now(),
+  } = {}) {
+    const normalizedUserId = requireNonEmptyString(userId, "userId");
+    const normalizedMaxAttempts = Number(maxAttempts);
+    const normalizedLockDurationMs = Number(lockDurationMs);
+    if (!Number.isInteger(normalizedMaxAttempts) || normalizedMaxAttempts <= 0) {
+      throw new Error("maxAttempts must be a positive integer.");
+    }
+    if (
+      !Number.isFinite(normalizedLockDurationMs) ||
+      normalizedLockDurationMs <= 0
+    ) {
+      throw new Error("lockDurationMs must be a positive number.");
+    }
+
+    const ref = walletSecurityRef(normalizedUserId);
+    let nextSecurity = null;
+    await firestore.runTransaction(async (transaction) => {
+      const snapshot = await transaction.get(ref);
+      if (!snapshot.exists) {
+        const error = new Error("Wallet PIN security record not found.");
+        error.code = "wallet/security-not-found";
+        throw error;
+      }
+
+      const data = snapshot.data() ?? {};
+      const failedAttempts = Math.max(0, Number(data.pinFailedAttempts ?? 0)) + 1;
+      const locked = failedAttempts >= normalizedMaxAttempts;
+      const lockUntil = locked
+        ? new Date(Number(nowMs) + normalizedLockDurationMs)
+        : null;
+      const update = {
+        pinFailedAttempts: failedAttempts,
+        pinLastFailedAt: FieldValue.serverTimestamp(),
+        pinLockedUntil: lockUntil,
+        updatedAt: FieldValue.serverTimestamp(),
+      };
+      transaction.set(ref, update, { merge: true });
+      nextSecurity = serializeWalletSecurity({
+        id: normalizedUserId,
+        exists: true,
+        data() {
+          return { ...data, ...update };
+        },
+      });
+    });
+
+    return nextSecurity;
+  }
+
+  async function resetWalletPinFailures(userId) {
+    const normalizedUserId = requireNonEmptyString(userId, "userId");
+    const ref = walletSecurityRef(normalizedUserId);
+    await firestore.runTransaction(async (transaction) => {
+      const snapshot = await transaction.get(ref);
+      if (!snapshot.exists) return;
+      transaction.set(
+        ref,
+        {
+          pinFailedAttempts: 0,
+          pinLockedUntil: null,
+          pinLastFailedAt: null,
+          updatedAt: FieldValue.serverTimestamp(),
         },
         { merge: true }
       );
@@ -982,6 +1817,10 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
       driverPaymentProfiles: DRIVER_PAYMENT_PROFILES_COLLECTION,
       walletSecurity: WALLET_SECURITY_COLLECTION,
       paymentIdempotency: PAYMENT_IDEMPOTENCY_COLLECTION,
+      driverBankAccounts: DRIVER_BANK_ACCOUNTS_COLLECTION,
+      withdrawals: WITHDRAWALS_COLLECTION,
+      withdrawalIdempotency: WITHDRAWAL_IDEMPOTENCY_COLLECTION,
+      withdrawalDailyLimits: WITHDRAWAL_DAILY_LIMITS_COLLECTION,
     },
     walletRef,
     transactionRef,
@@ -989,6 +1828,10 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
     driverPaymentProfileRef,
     walletSecurityRef,
     paymentIdempotencyRef,
+    driverBankAccountRef,
+    withdrawalRef,
+    withdrawalIdempotencyRef,
+    withdrawalDailyLimitRef,
     getWallet,
     ensureWallet,
     createPendingDeposit,
@@ -1001,8 +1844,25 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
     getUserProfile,
     getDriverPaymentProfile,
     ensureDriverPaymentProfile,
+    createDriverBankAccount,
+    getDriverBankAccount,
+    listDriverBankAccounts,
+    deleteDriverBankAccount,
+    findWithdrawalByReference,
+    listWithdrawalsForDriver,
+    listAdminWithdrawals,
+    getWithdrawalForDriver,
+    getWithdrawalForAdmin,
+    lockWithdrawalRequest,
+    setWithdrawalTransferDispatch,
+    markWithdrawalReview,
+    finalizeWithdrawal,
+    listProcessingWithdrawalsForReconciliation,
+    prepareWithdrawalRetry,
     getWalletSecurity,
     setWalletPin,
+    recordWalletPinFailure,
+    resetWalletPinFailures,
     payDriverWithWallet,
     buildWalletDocument,
     buildPendingDepositTransaction,
@@ -1017,12 +1877,18 @@ module.exports = {
   DRIVER_PAYMENT_PROFILES_COLLECTION,
   WALLET_SECURITY_COLLECTION,
   PAYMENT_IDEMPOTENCY_COLLECTION,
+  DRIVER_BANK_ACCOUNTS_COLLECTION,
+  WITHDRAWALS_COLLECTION,
+  WITHDRAWAL_IDEMPOTENCY_COLLECTION,
+  WITHDRAWAL_DAILY_LIMITS_COLLECTION,
   WALLET_CURRENCY,
   WALLET_PROVIDER_FLUTTERWAVE,
   DEPOSIT_COMMISSION_RATE_BPS,
   buildDriverQrPayload,
   buildWalletDocument,
   buildPendingDepositTransaction,
+  serializeDriverBankAccount,
+  serializeWithdrawal,
   calculateDepositCommission,
   createWalletStore,
 };

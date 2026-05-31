@@ -1,9 +1,41 @@
+                           PROUCTION RELEASE CHECKLIST In Sha Allah
+1. Audit wallet Deposit, Pay, and Withdraw architecture for thousands of concurrent users.
 
+1.5 Add logic to the Transaction history of the wallet screen. the logic is simple, display any action that caused money addition or removal. whether it's qr pay to x user, penalty fee on x to x ride, etc.
+
+2. Optimize app for speed, end-to-end. study and optimize frontend architecture for speed, then study ride request lifecycle, and see areas that could be optimized for speed.`
+
+3. Optimize User side UI(home screen refactor)/UX.
+
+4. Implement shared Scheduled ride logic, Also, implement a way that when a user requests a share scheduled ride and the driver is at the pickup point, if the user does not appear, the user is penalized. A certain amount is deducted, so plan for these two. On the driver's side, add a way to start the timeout or something like that. Just plan the flow to make users stick to the time. 
+
+4.5 Audit Private->On Demand, Private->Scheduled, Shared->On demand, Shared-> Scheduled ride logic for production readiness for thousands of concurrent users
+
+5. Clarify pricing
+
+6. Add pay button to user side active ride screen that navigates to ride pay screen
+
+7. Confirm user receives high urgency notification when a driver accepts 
+
+10. Add an "Active Ride" pill button on homescreen that takes user to any ride state they're actively in(applies to both user and driver).
+
+11. Order pickup and dropoff locations alphabetically
+
+12. Onboarding screens explaining app benefits and usage.
+
+13. Add a floating whatsapp icon to the homescreens that start a chat with customer care.
+
+14. Prompt users to allow required permissions, and make it possible to navigate to each permission setting from in-app
+
+15. Add an in app way that strictly prompts users to update the app when there's a new update. Block continous old version usage after a specific time window.
 
 
 flutter run --release --dart-define=APP_ENV=staging --dart-define=UNIRIDE_API_BASE_URL=https://uniride-api-staging.onrender.com
 
 flutter build appbundle --release --dart-define=UNIRIDE_API_BASE_URL=
+
+
+flutter run --flavor staging --dart-define=APP_ENV=staging --dart-define=UNIRIDE_API_BASE_URL=https://uniride-api-staging.onrender.com
 
 set SHARED_RIDE_SEAT_CAPACITY
 
@@ -96,14 +128,7 @@ FOR RLS, DO NOT STORE SUBSCRIPTION STATUS AND RATE LIMIT(IF ANY) ON THE SAME TAB
 ADD RATE LIMIT TO BACKEND
 
 WHEN SHARED_ROUTE_BUSY THROWS EXCESSIVELY
-
-Instead of doing full matching inside the student’s HTTP request:
-
-Student request is saved immediately as a shared intent.
-API returns success quickly.
-A backend worker groups intents per route using the advisory lock.
-Realtime/polling updates the student once assigned to a group.
-That is the most scalable version because students do not sit inside the hot route lock. The lock still exists, but only workers use it in controlled batches.
+ 
 
 -----------------------------------------------------------------.
 
@@ -165,8 +190,19 @@ Write simple, easy to understand, scalable, and production ready codes that foll
 Now we'll be moving to implementing the UI for the Pay Ride system. 
 But first of all, should we move the Pay Ride screen to a separate folder, that will later carry other frontend and backend related files for the Pay Ride implementation, or how should it be like?
 --------------------------------------------------------------.
-                      
+                      Pay ride flow
                     
+
+Medium/High: Firestore wallet balance documents can become hot documents under heavy concurrent payments.
+The transaction is correct for atomicity, but every payment to a driver reads/writes the same wallets/{driverId} doc. Thousands of concurrent users distributed across many drivers should be fine; many students paying the same driver at once can hit Firestore transaction contention/retry limits.
+Reference: walletStore.js (line 795)
+
+Medium: student payment service error handling is uneven.
+fetchDriverProfile maps socket/format/http failures to user-safe exceptions, but isWalletPinSet, setupWalletPin, and payDriver rely mostly on generic catch handling in the widget. Production diagnostics and user recovery would be better with consistent typed failures and retry states.
+Reference: student_qr_payment_service.dart (line 200)
+
+Medium: analyzer/full backend certification is incomplete.
+The focused backend tests passed, backend syntax checks passed, focused Flutter tests passed, and full Flutter tests passed. However, flutter analyze repeatedly timed out, and the full backend suite was interrupted by your audit request. I would not mark the implementation fully certified until those complete.
 
 
 
@@ -472,6 +508,37 @@ profileInput.js (line 30) trusts authToken.phone_number when present, otherwise 
 
 Low-Medium: Auth token attachment silently degrades to unauthenticated requests.
 Services like ride_service.dart (line 135) and account_service.dart (line 49) swallow token-fetch failures and continue. The backend rejects these, but the app loses the ability to distinguish “auth expired” from network/API failure cleanly.
+------------------------------------------------------------------------------.
+                  WITHDRAWAL IMPLEMENTATION FIXEFindings
+Critical: admin withdrawal endpoints are public.
+server/server.js (line 37) marks /admin/withdrawals and /admin/withdrawals/* as public routes, and server/server.js (line 270) wires retry/mark-review behind only public rate limiters. In production, anyone who can reach the API can list withdrawals and trigger retry/review actions. This is not production-ready.
 
+Critical: dispatch failure locks driver funds and still returns success.
+server/walletController.js (line 1347) catches Flutterwave dispatch failure, marks the withdrawal review_required, then server/walletController.js (line 1360) returns 201 success with the stale processing withdrawal. The funds remain in pendingWithdrawalBalance, and the reconciler only scans processing rows server/services/walletWithdrawalReconciler.js (line 124), so this can strand real driver money until manual admin action.
+
+High: production defaults point transfer traffic at Flutterwave sandbox.
+server/flutterwaveClient.js (line 96) defaults transferApiBaseUrl to https://developersandbox-api.flutterwave.com. If production forgets FLW_TRANSFER_API_BASE_URL, withdrawals will not go to live payouts even if other credentials are live. This needs an environment-mode guard or fail-fast behavior.
+
+High: transfer finalization can trust webhook payload without provider verification.
+The webhook handler retrieves provider status only if a transfer id is present server/walletController.js (line 1721). If a signed webhook has a withdrawal reference but no transfer id, it finalizes using webhook fields alone server/walletController.js (line 1739). Flutterwave’s docs emphasize verifying webhook data and checking amount/currency/reference before giving value; payout docs also describe initiate + verify as the transfer flow.
+
+High: encrypted bank account numbers are readable by clients.
+Firestore allows drivers to read their own driver_bank_accounts documents firestore.rules (line 158), but those documents include encryptedAccountNumber server/walletStore.js (line 835). Ciphertext is not plaintext, but exposing encrypted secrets to clients is avoidable risk and weakens the blast-radius boundary.
+
+Medium: review-required withdrawals are shown to drivers as “Processing”.
+review_required falls through to Processing lib/services/wallet_read_model_service.dart (line 129), and wallet banner copy is based only on pending balance lib/features/wallet/rider_wallet_screen.dart (line 611). A real driver with a stuck withdrawal receives no accurate “needs review” state.
+
+Medium: failed withdrawals keep consuming the daily limit.
+Daily limit is incremented during lock server/walletStore.js (line 1155), but finalizeWithdrawal does not decrement it on provider failure/reversal server/walletStore.js (line 1346). This can block a driver from retrying after a provider-side failure.
+
+Medium: full Flutter analyzer did not complete.
+Targeted Node tests pass, and one Flutter wallet test passed, but flutter analyze --no-pub timed out. I would not call the Flutter side production-ready until analyzer completion is confirmed.
+
+Docs Check
+The direct transfer payload shape largely matches Flutterwave’s current bank-transfer docs: access token, /direct-transfers, X-Trace-Id, X-Idempotency-Key, callback_url, reference, and payment_instruction are aligned. Official references used:
+https://developer.flutterwave.com/docs/bank-transfer
+https://developer.flutterwave.com/docs/making-a-transfer
+https://developer.flutterwave.com/docs/webhooks
+https://developer.flutterwave.com/v3.0.0/docs/bank-account-verification-1
 
 -
