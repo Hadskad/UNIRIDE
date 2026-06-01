@@ -8,6 +8,7 @@ const {
   verifyFlutterwaveWebhookSignature,
 } = require("./flutterwaveWebhook");
 const { calculateDepositCommission } = require("./walletStore");
+const { toErrorLogFields } = require("./errorUtils");
 const {
   accountNumberLast4,
   decryptBankAccountNumber,
@@ -411,6 +412,34 @@ function sanitizeFlutterwaveTransferData(value) {
     }
   }
   return safe;
+}
+
+function withdrawalDispatchLogContext({
+  withdrawal,
+  attempt = null,
+  bankAccount,
+  callbackUrl,
+}) {
+  return {
+    withdrawalId: withdrawal.withdrawalId,
+    driverId: withdrawal.driverId,
+    attemptId: attempt?.attemptId ?? withdrawal.activeAttemptId ?? null,
+    bankAccountId: bankAccount.bankAccountId,
+    bankCode: bankAccount.bankCode,
+    accountNumberLast4: bankAccount.accountNumberLast4,
+    amount: withdrawal.amount,
+    currency: withdrawal.currency,
+    providerReference: attempt?.providerReference ?? withdrawal.flutterwaveReference,
+    providerIdempotencyKey:
+      attempt?.providerIdempotencyKey ?? withdrawal.idempotencyKey,
+    traceId: attempt?.traceId ?? withdrawal.withdrawalId,
+    callbackUrl,
+  };
+}
+
+function sanitizeDispatchErrorResponse(error) {
+  const responseBody = error?.responseBody;
+  return responseBody == null ? null : sanitizeFlutterwaveTransferData(responseBody);
 }
 
 function extractFlutterwaveTransferReference(payload) {
@@ -1240,6 +1269,15 @@ async function dispatchWithdrawalTransfer({
   if (!callbackUrl) {
     throw new Error("Flutterwave transfer callback URL is not configured.");
   }
+  logger?.info?.({
+    event: "wallet_withdrawal_transfer_dispatch_started",
+    ...withdrawalDispatchLogContext({
+      withdrawal,
+      attempt,
+      bankAccount,
+      callbackUrl,
+    }),
+  });
   const response = await flutterwave.createDirectBankTransfer({
     accountBank: bankAccount.bankCode,
     accountNumber,
@@ -1357,10 +1395,20 @@ function requestWithdrawal({ wallets, flutterwave, logger, now = Date.now, rando
     if (!parsed.ok) return res.status(400).json({ error: parsed.error });
 
     const nowMs = now();
-    try {
-      const pinOk = await verifyWalletPinForRequest({
-        wallets,
-        userId: driverId,
+      try {
+        logger?.info?.({
+          event: "wallet_withdrawal_request_received",
+          driverId,
+          bankAccountId: parsed.bankAccountId,
+          amount: parsed.amount,
+          clientRequestId: parsed.clientRequestId,
+          minWithdrawalNgn: limits.minWithdrawalNgn,
+          maxWithdrawalNgn: limits.maxWithdrawalNgn,
+          dailyWithdrawalLimitNgn: limits.dailyWithdrawalLimitNgn,
+        });
+        const pinOk = await verifyWalletPinForRequest({
+          wallets,
+          userId: driverId,
         pin: parsed.pin,
         nowMs,
         res,
@@ -1383,6 +1431,19 @@ function requestWithdrawal({ wallets, flutterwave, logger, now = Date.now, rando
         idempotencyKey: `${driverId}_${parsed.clientRequestId}`,
         dayKey: withdrawalDayKey(nowMs),
         dailyLimitAmount: limits.dailyWithdrawalLimitNgn,
+      });
+
+      logger?.info?.({
+        event: "wallet_withdrawal_lock_committed",
+        driverId,
+        withdrawalId,
+        attemptId: result.attempt?.attemptId ?? result.withdrawal.activeAttemptId ?? null,
+        bankAccountId: parsed.bankAccountId,
+        amount: parsed.amount,
+        idempotent: result.idempotent === true,
+        withdrawalStatus: result.withdrawal?.status ?? null,
+        pendingWithdrawalBalance:
+          result.withdrawal?.pendingWithdrawalBalance ?? null,
       });
 
       if (result.idempotent === true) {
@@ -1419,7 +1480,11 @@ function requestWithdrawal({ wallets, flutterwave, logger, now = Date.now, rando
           event: "wallet_withdrawal_dispatch_failed",
           driverId,
           withdrawalId: result.withdrawal.withdrawalId,
-          err: String(dispatchError),
+          attemptId: result.attempt?.attemptId ?? result.withdrawal.activeAttemptId ?? null,
+          beforeProvider,
+          providerErrorStatus: dispatchError?.statusCode ?? null,
+          providerErrorResponse: sanitizeDispatchErrorResponse(dispatchError),
+          ...toErrorLogFields(dispatchError, "dispatchError"),
         });
         if (beforeProvider) {
           try {

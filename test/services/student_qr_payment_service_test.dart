@@ -63,6 +63,53 @@ void main() {
       expect(profile.plateNumberLast4, '1234');
     },
   );
+
+  test('isWalletPinSet reads wallet PIN status with bearer token', () async {
+    final server = await _startJsonServer((request) async {
+      expect(request.method, 'GET');
+      expect(request.uri.path, '/wallet/pin/status');
+      expect(
+        request.headers.value(HttpHeaders.authorizationHeader),
+        'Bearer token_1',
+      );
+      return {'pinSet': true};
+    });
+    addTearDown(() => server.close(force: true));
+
+    final service = StudentQrPaymentService(
+      apiBaseUri: Uri.parse('http://127.0.0.1:${server.port}'),
+      currentUidProvider: () => 'student_1',
+      idTokenProvider: () async => 'token_1',
+    );
+
+    expect(await service.isWalletPinSet(), isTrue);
+  });
+
+  test('changeWalletPin sends current and new PIN payload', () async {
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    server.listen((request) async {
+      expect(request.method, 'POST');
+      expect(request.uri.path, '/wallet/pin/setup');
+      expect(
+        request.headers.value(HttpHeaders.authorizationHeader),
+        'Bearer token_1',
+      );
+      final body = await utf8.decoder.bind(request).join();
+      expect(jsonDecode(body), {'currentPin': '1234', 'newPin': '5678'});
+      request.response.headers.contentType = ContentType.json;
+      request.response.write(jsonEncode({'success': true, 'pinSet': true}));
+      await request.response.close();
+    });
+    addTearDown(() => server.close(force: true));
+
+    final service = StudentQrPaymentService(
+      apiBaseUri: Uri.parse('http://127.0.0.1:${server.port}'),
+      currentUidProvider: () => 'student_1',
+      idTokenProvider: () async => 'token_1',
+    );
+
+    await service.changeWalletPin(currentPin: '1234', newPin: '5678');
+  });
 }
 
 Future<HttpServer> _startJsonServer(

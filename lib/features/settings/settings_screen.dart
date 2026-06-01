@@ -8,11 +8,13 @@ import 'package:url_launcher/url_launcher.dart';
 
 import '../../app/uniride_theme.dart';
 import '../../features/auth/auth_service.dart';
+import '../../features/wallet/widgets/wallet_pin_dialog.dart';
 import '../../services/account_service.dart';
 import '../../services/fcm_service.dart';
 import '../../services/firebase_services.dart';
 import '../../services/local_notification_service.dart';
 import '../../services/notification_settings_service.dart';
+import '../../services/student_qr_payment_service.dart';
 import '../../state/app_controller.dart';
 
 class SettingsScreen extends StatefulWidget {
@@ -30,6 +32,20 @@ class _SettingsScreenState extends State<SettingsScreen> {
   static const String _supportWhatsApp = '+2349167193299';
 
   bool _busy = false;
+  StudentQrPaymentService? _walletPinService;
+  bool _walletPinStatusLoading = true;
+  bool _walletPinBusy = false;
+  bool? _walletPinSet;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final walletPinService = context.read<StudentQrPaymentService>();
+    if (!identical(_walletPinService, walletPinService)) {
+      _walletPinService = walletPinService;
+      unawaited(_refreshWalletPinStatus());
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -50,7 +66,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
       localPhone: profile?.phone,
     );
 
-    final canChangePassword = firebaseUser != null && authService != null && _isPasswordAccount(firebaseUser);
+    final canChangePassword =
+        firebaseUser != null &&
+        authService != null &&
+        _isPasswordAccount(firebaseUser);
     final rider = controller.userType == UserType.rider;
 
     return Scaffold(
@@ -60,7 +79,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
         foregroundColor: Colors.white,
         elevation: 0,
         surfaceTintColor: Colors.transparent,
-        title: const Text('SETTINGS', style: TextStyle(fontWeight: FontWeight.w900)),
+        title: const Text(
+          'SETTINGS',
+          style: TextStyle(fontWeight: FontWeight.w900),
+        ),
       ),
       body: SafeArea(
         top: false,
@@ -91,11 +113,26 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   onTap: _busy
                       ? null
                       : () => _sendPasswordReset(
-                            authService: authService,
-                            email: firebaseUser.email,
-                          ),
+                          authService: authService,
+                          email: firebaseUser.email,
+                        ),
                 ),
               ],
+              const SizedBox(height: 10),
+              _SettingsTile(
+                icon: Icons.password_outlined,
+                title: _walletPinTileTitle,
+                trailing: _walletPinStatusLoading || _walletPinBusy
+                    ? const SizedBox(
+                        width: 18,
+                        height: 18,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : const Icon(Icons.chevron_right),
+                onTap: _busy || _walletPinStatusLoading || _walletPinBusy
+                    ? null
+                    : _handleWalletPinTileTap,
+              ),
               const SizedBox(height: 18),
               if (rider) ...[
                 _SectionTitle('SECTION 2: RIDER & VEHICLE'),
@@ -111,10 +148,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   icon: Icons.notifications_paused_outlined,
                   title: 'Driver Alert Setup',
                   trailing: const Icon(Icons.chevron_right),
-                  onTap: _busy ? null : () => _openDriverAlertSetup(
-                        notificationSettings: notificationSettings,
-                        localNotifications: localNotifications,
-                      ),
+                  onTap: _busy
+                      ? null
+                      : () => _openDriverAlertSetup(
+                          notificationSettings: notificationSettings,
+                          localNotifications: localNotifications,
+                        ),
                 ),
                 const SizedBox(height: 18),
               ],
@@ -129,12 +168,15 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       title: 'Notification Diagnostics',
                       trailing: Text(
                         _diagnosticSummary(diagnostics),
-                        style: Theme.of(context).textTheme.labelMedium?.copyWith(
+                        style: Theme.of(context).textTheme.labelMedium
+                            ?.copyWith(
                               fontWeight: FontWeight.w900,
                               color: _diagnosticSummaryColor(diagnostics),
                             ),
                       ),
-                      onTap: _busy ? null : () => _openNotificationDiagnostics(fcm),
+                      onTap: _busy
+                          ? null
+                          : () => _openNotificationDiagnostics(fcm),
                     );
                   },
                 ),
@@ -160,15 +202,25 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   style: FilledButton.styleFrom(
                     backgroundColor: UnirideTheme.splashBlueTop,
                     foregroundColor: Colors.white,
-                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-                    textStyle: const TextStyle(fontWeight: FontWeight.w900, letterSpacing: 0.5),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(16),
+                    ),
+                    textStyle: const TextStyle(
+                      fontWeight: FontWeight.w900,
+                      letterSpacing: 0.5,
+                    ),
                   ),
-                  onPressed: _busy ? null : () => _logout(controller, authService),
+                  onPressed: _busy
+                      ? null
+                      : () => _logout(controller, authService),
                   child: _busy
                       ? const SizedBox(
                           width: 18,
                           height: 18,
-                          child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                          child: CircularProgressIndicator(
+                            strokeWidth: 2,
+                            color: Colors.white,
+                          ),
                         )
                       : const Text('LOGOUT'),
                 ),
@@ -180,16 +232,21 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   style: OutlinedButton.styleFrom(
                     foregroundColor: const Color(0xFFD32F2F),
                     side: const BorderSide(color: Color(0xFFD32F2F)),
-                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-                    textStyle: const TextStyle(fontWeight: FontWeight.w900, letterSpacing: 0.5),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(16),
+                    ),
+                    textStyle: const TextStyle(
+                      fontWeight: FontWeight.w900,
+                      letterSpacing: 0.5,
+                    ),
                   ),
                   onPressed: _busy
                       ? null
                       : () => _confirmDeleteAccount(
-                            controller: controller,
-                            authService: authService,
-                            accountService: accountService,
-                          ),
+                          controller: controller,
+                          authService: authService,
+                          accountService: accountService,
+                        ),
                   child: const Text('DELETE ACCOUNT'),
                 ),
               ),
@@ -198,9 +255,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 'v 1.0.0',
                 textAlign: TextAlign.center,
                 style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                      color: Colors.black.withValues(alpha: 0.55),
-                      fontWeight: FontWeight.w700,
-                    ),
+                  color: Colors.black.withValues(alpha: 0.55),
+                  fontWeight: FontWeight.w700,
+                ),
               ),
             ],
           ),
@@ -216,7 +273,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
     final trimmed = email?.trim() ?? '';
     if (trimmed.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Email address not available for this account.')),
+        const SnackBar(
+          content: Text('Email address not available for this account.'),
+        ),
       );
       return;
     }
@@ -226,19 +285,148 @@ class _SettingsScreenState extends State<SettingsScreen> {
       await authService.sendPasswordResetEmail(trimmed);
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Password reset email sent, check your spam folder if you don\'t see the email.')),
+        const SnackBar(
+          content: Text(
+            'Password reset email sent, check your spam folder if you don\'t see the email.',
+          ),
+        ),
       );
     } catch (_) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Could not send password reset email. Please try again.')),
+        const SnackBar(
+          content: Text(
+            'Could not send password reset email. Please try again.',
+          ),
+        ),
       );
     } finally {
       if (mounted) setState(() => _busy = false);
     }
   }
 
-  Future<void> _logout(AppController controller, AuthService? authService) async {
+  String get _walletPinTileTitle {
+    final pinSet = _walletPinSet;
+    if (pinSet == null) return 'Wallet PIN';
+    return pinSet ? 'Change Wallet PIN' : 'Set Wallet PIN';
+  }
+
+  Future<void> _refreshWalletPinStatus({bool showError = false}) async {
+    final service = _walletPinService;
+    if (service == null) return;
+    if (mounted) {
+      setState(() {
+        _walletPinStatusLoading = true;
+      });
+    }
+
+    try {
+      final pinSet = await service.isWalletPinSet();
+      if (!mounted) return;
+      setState(() {
+        _walletPinSet = pinSet;
+        _walletPinStatusLoading = false;
+      });
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _walletPinStatusLoading = false;
+      });
+      if (showError) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text(
+              'Unable to load wallet PIN status. Please try again.',
+            ),
+          ),
+        );
+      }
+    }
+  }
+
+  Future<void> _handleWalletPinTileTap() async {
+    if (_walletPinBusy) return;
+    if (_walletPinSet == null) {
+      await _refreshWalletPinStatus(showError: true);
+      if (!mounted || _walletPinSet == null) return;
+    }
+
+    final isSetup = _walletPinSet != true;
+    final result = await showDialog<WalletPinDialogResult>(
+      context: context,
+      barrierDismissible: false,
+      builder: (context) {
+        return WalletPinDialog(
+          mode: isSetup
+              ? WalletPinDialogMode.setup
+              : WalletPinDialogMode.change,
+          title: isSetup ? 'Set Wallet PIN' : 'Change Wallet PIN',
+          actionLabel: isSetup ? 'Set PIN' : 'Save PIN',
+          message: isSetup
+              ? 'Use this PIN to approve wallet payments and withdrawals.'
+              : 'Update the PIN used to approve wallet payments and withdrawals.',
+        );
+      },
+    );
+    if (result == null || !mounted) return;
+
+    setState(() => _walletPinBusy = true);
+    try {
+      final service = _walletPinService;
+      if (service == null) {
+        throw const StudentQrPaymentException(
+          'Wallet PIN service is unavailable.',
+        );
+      }
+
+      if (isSetup) {
+        await service.setupWalletPin(result.newPin!);
+      } else {
+        await service.changeWalletPin(
+          currentPin: result.currentPin!,
+          newPin: result.newPin!,
+        );
+      }
+
+      await _refreshWalletPinStatus();
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            isSetup
+                ? 'Wallet PIN set successfully.'
+                : 'Wallet PIN changed successfully.',
+          ),
+        ),
+      );
+    } on StudentQrPaymentException catch (error) {
+      if (!mounted) return;
+      if (error.code == 'WALLET_PIN_NOT_SET' ||
+          error.code == 'WALLET_PIN_ALREADY_SET') {
+        await _refreshWalletPinStatus();
+      }
+      if (!mounted) return;
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text(error.message)));
+    } catch (_) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Unable to update wallet PIN. Please try again.'),
+        ),
+      );
+    } finally {
+      if (mounted) {
+        setState(() => _walletPinBusy = false);
+      }
+    }
+  }
+
+  Future<void> _logout(
+    AppController controller,
+    AuthService? authService,
+  ) async {
     setState(() => _busy = true);
     try {
       await authService?.signOut();
@@ -292,9 +480,14 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       }
                     },
                     onSubmitted: (_) {
-                      final matches = confirmationController.text.trim().toUpperCase() == 'DELETE';
+                      final matches =
+                          confirmationController.text.trim().toUpperCase() ==
+                          'DELETE';
                       if (!matches) {
-                        setDialogState(() => validationError = 'Type DELETE exactly to continue.');
+                        setDialogState(
+                          () => validationError =
+                              'Type DELETE exactly to continue.',
+                        );
                         return;
                       }
                       Navigator.of(dialogContext).pop(true);
@@ -313,9 +506,14 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     foregroundColor: Colors.white,
                   ),
                   onPressed: () {
-                    final matches = confirmationController.text.trim().toUpperCase() == 'DELETE';
+                    final matches =
+                        confirmationController.text.trim().toUpperCase() ==
+                        'DELETE';
                     if (!matches) {
-                      setDialogState(() => validationError = 'Type DELETE exactly to continue.');
+                      setDialogState(
+                        () => validationError =
+                            'Type DELETE exactly to continue.',
+                      );
                       return;
                     }
                     Navigator.of(dialogContext).pop(true);
@@ -345,13 +543,17 @@ class _SettingsScreenState extends State<SettingsScreen> {
       );
     } on AccountServiceException catch (e) {
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(e.message)),
-      );
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text(e.message)));
     } catch (_) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Could not delete account right now. Please try again.')),
+        const SnackBar(
+          content: Text(
+            'Could not delete account right now. Please try again.',
+          ),
+        ),
       );
     } finally {
       if (mounted) setState(() => _busy = false);
@@ -381,11 +583,17 @@ class _SettingsScreenState extends State<SettingsScreen> {
   }
 
   static String _initials(String name) {
-    final parts = name.trim().split(RegExp(r'\\s+')).where((p) => p.isNotEmpty).toList();
+    final parts = name
+        .trim()
+        .split(RegExp(r'\\s+'))
+        .where((p) => p.isNotEmpty)
+        .toList();
     if (parts.isEmpty) return 'U';
     if (parts.length == 1) {
       final first = parts.first;
-      return first.length >= 2 ? first.substring(0, 2).toUpperCase() : first.substring(0, 1).toUpperCase();
+      return first.length >= 2
+          ? first.substring(0, 2).toUpperCase()
+          : first.substring(0, 1).toUpperCase();
     }
     return (parts[0][0] + parts[1][0]).toUpperCase();
   }
@@ -399,13 +607,17 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
       if (!ok && mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Could not open Privacy Policy. Please try again.')),
+          const SnackBar(
+            content: Text('Could not open Privacy Policy. Please try again.'),
+          ),
         );
       }
     } catch (_) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Could not open Privacy Policy. Please try again.')),
+        const SnackBar(
+          content: Text('Could not open Privacy Policy. Please try again.'),
+        ),
       );
     }
   }
@@ -447,9 +659,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
     try {
       await Clipboard.setData(ClipboardData(text: value));
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Copied to clipboard')),
-      );
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(const SnackBar(content: Text('Copied to clipboard')));
     } catch (_) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
@@ -458,12 +670,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
     }
   }
 
-  Future<void> _openDriverAlertSetup(
-    {
+  Future<void> _openDriverAlertSetup({
     required NotificationSettingsService notificationSettings,
     required LocalNotificationService localNotifications,
-  }
-  ) async {
+  }) async {
     await showDialog<void>(
       context: context,
       builder: (dialogContext) {
@@ -477,33 +687,32 @@ class _SettingsScreenState extends State<SettingsScreen> {
               children: [
                 Text(
                   'UniRide now uses a dedicated Ride requests alert channel with a stronger sound. To make it harder to miss ride requests on Android, enable sound, Pop on screen, and lock-screen visibility for that channel.',
-                  style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                        fontWeight: FontWeight.w700,
-                      ),
+                  style: Theme.of(
+                    context,
+                  ).textTheme.bodyMedium?.copyWith(fontWeight: FontWeight.w700),
                 ),
                 const SizedBox(height: 12),
                 Text(
                   'Unlocked phone: Android can show a heads-up popup.',
                   style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                        color: Colors.black.withValues(alpha: 0.72),
-                        fontWeight: FontWeight.w600,
-                      ),
+                    color: Colors.black.withValues(alpha: 0.72),
+                    fontWeight: FontWeight.w600,
+                  ),
                 ),
                 const SizedBox(height: 6),
                 Text(
                   'Screen off or locked: Android should still sound and show on the lock screen, but normal notifications do not guarantee waking the screen on every device.',
                   style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                        color: Colors.black.withValues(alpha: 0.72),
-                        fontWeight: FontWeight.w600,
+                    color: Colors.black.withValues(alpha: 0.72),
+                    fontWeight: FontWeight.w600,
                   ),
                 ),
                 const SizedBox(height: 14),
                 SizedBox(
                   width: double.infinity,
                   child: FilledButton.icon(
-                    onPressed: () => unawaited(
-                      _playDriverAlertTest(localNotifications),
-                    ),
+                    onPressed: () =>
+                        unawaited(_playDriverAlertTest(localNotifications)),
                     icon: const Icon(Icons.volume_up_outlined),
                     label: const Text('Play test alert'),
                   ),
@@ -580,7 +789,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
   String _diagnosticSummary(FcmDiagnostics diagnostics) {
     final token = (diagnostics.fcmToken ?? '').trim();
     if (diagnostics.permissionStatus == 'denied') return 'Permission denied';
-    if (diagnostics.platform == 'ios' && diagnostics.apnsStatus != 'available') {
+    if (diagnostics.platform == 'ios' &&
+        diagnostics.apnsStatus != 'available') {
       return 'Waiting for APNs';
     }
     if (token.isEmpty) return 'No token';
@@ -624,7 +834,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     mainAxisSize: MainAxisSize.min,
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      _DiagnosticRow(label: 'Platform', value: diagnostics.platform),
+                      _DiagnosticRow(
+                        label: 'Platform',
+                        value: diagnostics.platform,
+                      ),
                       _DiagnosticRow(
                         label: 'Initialized',
                         value: diagnostics.initialized ? 'yes' : 'no',
@@ -639,7 +852,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       ),
                       _DiagnosticRow(
                         label: 'Initial message',
-                        value: diagnostics.hasInitialMessage ? 'available' : 'none',
+                        value: diagnostics.hasInitialMessage
+                            ? 'available'
+                            : 'none',
                       ),
                       _DiagnosticRow(
                         label: 'Firestore sync',
@@ -670,7 +885,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       const SizedBox(height: 12),
                       Text(
                         'FCM token',
-                        style: Theme.of(context).textTheme.labelLarge?.copyWith(fontWeight: FontWeight.w900),
+                        style: Theme.of(context).textTheme.labelLarge?.copyWith(
+                          fontWeight: FontWeight.w900,
+                        ),
                       ),
                       const SizedBox(height: 4),
                       SelectableText(
@@ -690,7 +907,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
                         const SizedBox(height: 8),
                         Text(
                           'APNs token',
-                          style: Theme.of(context).textTheme.labelLarge?.copyWith(fontWeight: FontWeight.w900),
+                          style: Theme.of(context).textTheme.labelLarge
+                              ?.copyWith(fontWeight: FontWeight.w900),
                         ),
                         const SizedBox(height: 4),
                         SelectableText(
@@ -702,9 +920,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       Text(
                         'Apple devices still require Push Notifications, Background Modes, valid signing, and an APNs key uploaded in Firebase.',
                         style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                              color: Colors.black.withValues(alpha: 0.7),
-                              fontWeight: FontWeight.w600,
-                            ),
+                          color: Colors.black.withValues(alpha: 0.7),
+                          fontWeight: FontWeight.w600,
+                        ),
                       ),
                     ],
                   ),
@@ -741,9 +959,9 @@ class _CopyRow extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final textStyle = Theme.of(context).textTheme.bodyMedium?.copyWith(
-          fontWeight: FontWeight.w700,
-        );
+    final textStyle = Theme.of(
+      context,
+    ).textTheme.bodyMedium?.copyWith(fontWeight: FontWeight.w700);
 
     return Row(
       children: [
@@ -751,7 +969,12 @@ class _CopyRow extends StatelessWidget {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Text(label, style: Theme.of(context).textTheme.labelLarge?.copyWith(fontWeight: FontWeight.w800)),
+              Text(
+                label,
+                style: Theme.of(
+                  context,
+                ).textTheme.labelLarge?.copyWith(fontWeight: FontWeight.w800),
+              ),
               const SizedBox(height: 4),
               SelectableText(value, style: textStyle),
             ],
@@ -777,9 +1000,9 @@ class _SectionTitle extends StatelessWidget {
     return Text(
       text,
       style: Theme.of(context).textTheme.labelLarge?.copyWith(
-            fontWeight: FontWeight.w900,
-            color: Colors.black.withValues(alpha: 0.75),
-          ),
+        fontWeight: FontWeight.w900,
+        color: Colors.black.withValues(alpha: 0.75),
+      ),
     );
   }
 }
@@ -821,7 +1044,9 @@ class _AccountCard extends StatelessWidget {
                     name,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
-                    style: Theme.of(context).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w900),
+                    style: Theme.of(context).textTheme.titleMedium?.copyWith(
+                      fontWeight: FontWeight.w900,
+                    ),
                   ),
                   const SizedBox(height: 4),
                   Text(
@@ -829,9 +1054,9 @@ class _AccountCard extends StatelessWidget {
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                          color: Colors.black.withValues(alpha: 0.65),
-                          fontWeight: FontWeight.w600,
-                        ),
+                      color: Colors.black.withValues(alpha: 0.65),
+                      fontWeight: FontWeight.w600,
+                    ),
                   ),
                 ],
               ),
@@ -844,10 +1069,7 @@ class _AccountCard extends StatelessWidget {
 }
 
 class _RoleVehicleCard extends StatelessWidget {
-  const _RoleVehicleCard({
-    required this.roleLabel,
-    required this.plateNumber,
-  });
+  const _RoleVehicleCard({required this.roleLabel, required this.plateNumber});
 
   final String roleLabel;
   final String? plateNumber;
@@ -867,9 +1089,9 @@ class _RoleVehicleCard extends StatelessWidget {
           children: [
             Text(
               roleLabel,
-              style: Theme.of(context).textTheme.titleMedium?.copyWith(
-                    fontWeight: FontWeight.w900,
-                  ),
+              style: Theme.of(
+                context,
+              ).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w900),
             ),
             const SizedBox(height: 10),
             Row(
@@ -882,17 +1104,17 @@ class _RoleVehicleCard extends StatelessWidget {
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: Theme.of(context).textTheme.bodyLarge?.copyWith(
-                          fontWeight: FontWeight.w800,
-                        ),
+                      fontWeight: FontWeight.w800,
+                    ),
                   ),
                 ),
                 const SizedBox(width: 10),
                 Text(
                   'Not editable',
                   style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                        color: Colors.black.withValues(alpha: 0.55),
-                        fontWeight: FontWeight.w700,
-                      ),
+                    color: Colors.black.withValues(alpha: 0.55),
+                    fontWeight: FontWeight.w700,
+                  ),
                 ),
               ],
             ),
@@ -937,7 +1159,9 @@ class _SettingsTile extends StatelessWidget {
               Expanded(
                 child: Text(
                   title,
-                  style: Theme.of(context).textTheme.bodyLarge?.copyWith(fontWeight: FontWeight.w800),
+                  style: Theme.of(
+                    context,
+                  ).textTheme.bodyLarge?.copyWith(fontWeight: FontWeight.w800),
                 ),
               ),
               trailing,
@@ -950,11 +1174,7 @@ class _SettingsTile extends StatelessWidget {
 }
 
 class _DiagnosticRow extends StatelessWidget {
-  const _DiagnosticRow({
-    required this.label,
-    required this.value,
-    this.detail,
-  });
+  const _DiagnosticRow({required this.label, required this.value, this.detail});
 
   final String label;
   final String value;
@@ -962,9 +1182,9 @@ class _DiagnosticRow extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final bodyStyle = Theme.of(context).textTheme.bodyMedium?.copyWith(
-          fontWeight: FontWeight.w700,
-        );
+    final bodyStyle = Theme.of(
+      context,
+    ).textTheme.bodyMedium?.copyWith(fontWeight: FontWeight.w700);
     final detailText = detail?.trim() ?? '';
 
     return Padding(
@@ -974,7 +1194,9 @@ class _DiagnosticRow extends StatelessWidget {
         children: [
           Text(
             label,
-            style: Theme.of(context).textTheme.labelLarge?.copyWith(fontWeight: FontWeight.w900),
+            style: Theme.of(
+              context,
+            ).textTheme.labelLarge?.copyWith(fontWeight: FontWeight.w900),
           ),
           const SizedBox(height: 2),
           SelectableText(value, style: bodyStyle),
@@ -983,9 +1205,9 @@ class _DiagnosticRow extends StatelessWidget {
             Text(
               detailText,
               style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                    color: Colors.black.withValues(alpha: 0.68),
-                    fontWeight: FontWeight.w600,
-                  ),
+                color: Colors.black.withValues(alpha: 0.68),
+                fontWeight: FontWeight.w600,
+              ),
             ),
           ],
         ],

@@ -237,6 +237,38 @@ class StudentQrPaymentService {
     }
   }
 
+  Future<void> changeWalletPin({
+    required String currentPin,
+    required String newPin,
+  }) async {
+    _validatePin(currentPin);
+    _validatePin(newPin);
+    final base = _requireBase();
+    final client = HttpClient();
+    try {
+      final request = await client
+          .postUrl(_endpoint(base, '/wallet/pin/setup'))
+          .timeout(const Duration(seconds: 8));
+      request.headers.contentType = ContentType.json;
+      await _attachAuth(request);
+      request.add(
+        utf8.encode(
+          jsonEncode({
+            'currentPin': currentPin.trim(),
+            'newPin': newPin.trim(),
+          }),
+        ),
+      );
+
+      await _readResponse(
+        await request.close().timeout(const Duration(seconds: 20)),
+        fallbackError: 'Unable to change wallet PIN.',
+      );
+    } finally {
+      client.close(force: true);
+    }
+  }
+
   Future<QrPaymentResult> payDriver({
     required String driverId,
     required int amountNaira,

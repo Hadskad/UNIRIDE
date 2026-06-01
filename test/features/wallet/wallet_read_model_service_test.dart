@@ -242,8 +242,8 @@ void main() {
       await tester.tap(find.text('Withdrawal'));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 350));
-      await tester.enterText(find.byType(TextField).at(0), '1000');
-      await tester.enterText(find.byType(TextField).at(1), '1234');
+      await tester.enterText(find.byType(TextFormField).at(0), '1000');
+      await tester.enterText(find.byType(TextFormField).at(1), '1234');
       await tester.tap(find.text('Request withdrawal'));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 350));
@@ -273,6 +273,50 @@ void main() {
       expect(find.text('Withdraw'), findsOneWidget);
     },
   );
+
+  testWidgets('withdrawal sheet shows inline amount validation errors', (
+    tester,
+  ) async {
+    final walletController = StreamController<WalletBalanceReadModel>();
+    final readModel = _FakeWalletReadModelService(walletController.stream);
+    final withdrawalService = _FakeWalletWithdrawalService(
+      Completer<WalletWithdrawalResult>(),
+    );
+    addTearDown(walletController.close);
+
+    await tester.pumpWidget(
+      MultiProvider(
+        providers: [
+          Provider<WalletReadModelService>.value(value: readModel),
+          Provider<WalletWithdrawalService>.value(value: withdrawalService),
+        ],
+        child: const MaterialApp(home: Scaffold(body: RiderWalletContent())),
+      ),
+    );
+
+    walletController.add(
+      WalletBalanceReadModel.fromMap(
+        userId: 'rider_123',
+        exists: true,
+        data: const {'currency': 'NGN', 'availableBalance': 2750},
+      ),
+    );
+    await tester.pump();
+
+    await tester.tap(find.text('Withdrawal'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 350));
+
+    await tester.enterText(find.byType(TextFormField).at(0), '100');
+    await tester.enterText(find.byType(TextFormField).at(1), '12');
+    await tester.tap(find.text('Request withdrawal'));
+    await tester.pump();
+
+    expect(find.text('Minimum withdrawal is NGN 200.'), findsOneWidget);
+    expect(find.text('Wallet PIN must be exactly 4 digits.'), findsOneWidget);
+    expect(withdrawalService.requestCount, 0);
+    expect(find.byType(SnackBar), findsNothing);
+  });
 }
 
 Finder _richTextWithPlainText(String text) {

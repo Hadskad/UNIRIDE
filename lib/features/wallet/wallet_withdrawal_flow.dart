@@ -3,7 +3,7 @@ import 'package:provider/provider.dart';
 
 import '../../services/wallet_withdrawal_service.dart';
 
-const int kMinWalletWithdrawalNaira = 500;
+const int kMinWalletWithdrawalNaira = 200;
 const int kMaxWalletWithdrawalNaira = 20000;
 
 enum WalletWithdrawalFlowOutcome { none, submitted, checkingStatus }
@@ -90,9 +90,11 @@ class _WithdrawalSheet extends StatefulWidget {
 }
 
 class _WithdrawalSheetState extends State<_WithdrawalSheet> {
+  final _formKey = GlobalKey<FormState>();
   final _amountController = TextEditingController();
   final _pinController = TextEditingController();
   DriverBankAccount? _selected;
+  AutovalidateMode _autovalidateMode = AutovalidateMode.disabled;
 
   @override
   void initState() {
@@ -115,83 +117,104 @@ class _WithdrawalSheetState extends State<_WithdrawalSheet> {
     final inset = MediaQuery.viewInsetsOf(context).bottom;
     return Padding(
       padding: EdgeInsets.fromLTRB(20, 18, 20, 20 + inset),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Text(
-            'Withdraw',
-            style: Theme.of(
-              context,
-            ).textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w800),
-          ),
-          const SizedBox(height: 18),
-          DropdownButtonFormField<DriverBankAccount>(
-            value: _selected,
-            items: [
-              for (final account in widget.accounts)
-                DropdownMenuItem(value: account, child: Text(account.label)),
-            ],
-            onChanged: (value) => setState(() => _selected = value),
-            decoration: const InputDecoration(labelText: 'Bank account'),
-          ),
-          const SizedBox(height: 12),
-          TextField(
-            controller: _amountController,
-            keyboardType: TextInputType.number,
-            decoration: const InputDecoration(
-              labelText: 'Amount',
-              prefixText: 'NGN ',
+      child: Form(
+        key: _formKey,
+        autovalidateMode: _autovalidateMode,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Text(
+              'Withdraw',
+              style: Theme.of(
+                context,
+              ).textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w800),
             ),
-          ),
-          const SizedBox(height: 12),
-          TextField(
-            controller: _pinController,
-            keyboardType: TextInputType.number,
-            obscureText: true,
-            maxLength: 4,
-            decoration: const InputDecoration(
-              labelText: 'Wallet PIN',
-              counterText: '',
+            const SizedBox(height: 18),
+            DropdownButtonFormField<DriverBankAccount>(
+              value: _selected,
+              items: [
+                for (final account in widget.accounts)
+                  DropdownMenuItem(value: account, child: Text(account.label)),
+              ],
+              onChanged: (value) => setState(() => _selected = value),
+              decoration: const InputDecoration(labelText: 'Bank account'),
             ),
-          ),
-          const SizedBox(height: 18),
-          FilledButton.icon(
-            onPressed: _submit,
-            icon: const Icon(Icons.account_balance_rounded),
-            label: const Text('Request withdrawal'),
-          ),
-        ],
+            const SizedBox(height: 12),
+            TextFormField(
+              controller: _amountController,
+              keyboardType: TextInputType.number,
+              decoration: InputDecoration(
+                labelText: 'Amount',
+                prefixText: 'NGN ',
+                helperText:
+                    'Minimum NGN $kMinWalletWithdrawalNaira. Maximum NGN $kMaxWalletWithdrawalNaira.',
+              ),
+              validator: _validateAmount,
+            ),
+            const SizedBox(height: 12),
+            TextFormField(
+              controller: _pinController,
+              keyboardType: TextInputType.number,
+              obscureText: true,
+              maxLength: 4,
+              decoration: const InputDecoration(
+                labelText: 'Wallet PIN',
+                counterText: '',
+              ),
+              validator: _validatePin,
+            ),
+            const SizedBox(height: 18),
+            FilledButton.icon(
+              onPressed: _submit,
+              icon: const Icon(Icons.account_balance_rounded),
+              label: const Text('Request withdrawal'),
+            ),
+          ],
+        ),
       ),
     );
   }
 
   void _submit() {
     final account = _selected;
-    final amount = int.tryParse(_amountController.text.trim());
-    final pin = _pinController.text.trim();
     if (account == null) return;
-    if (amount == null ||
-        amount < kMinWalletWithdrawalNaira ||
-        amount > kMaxWalletWithdrawalNaira) {
-      _showMessage(
-        'Enter an amount from NGN $kMinWalletWithdrawalNaira to NGN $kMaxWalletWithdrawalNaira.',
-      );
+    final formState = _formKey.currentState;
+    if (formState == null || !formState.validate()) {
+      setState(() => _autovalidateMode = AutovalidateMode.onUserInteraction);
       return;
     }
-    if (!RegExp(r'^[0-9]{4}$').hasMatch(pin)) {
-      _showMessage('Wallet PIN must be exactly 4 digits.');
-      return;
-    }
+    final amount = int.parse(_amountController.text.trim());
+    final pin = _pinController.text.trim();
     Navigator.of(context).pop(
       _WithdrawalRequest(amountNaira: amount, bankAccount: account, pin: pin),
     );
   }
 
-  void _showMessage(String message) {
-    ScaffoldMessenger.of(
-      context,
-    ).showSnackBar(SnackBar(content: Text(message)));
+  String? _validateAmount(String? value) {
+    final raw = value?.trim() ?? '';
+    if (raw.isEmpty) {
+      return 'Enter a withdrawal amount.';
+    }
+    final amount = int.tryParse(raw);
+    if (amount == null) {
+      return 'Enter a valid whole number.';
+    }
+    if (amount < kMinWalletWithdrawalNaira) {
+      return 'Minimum withdrawal is NGN $kMinWalletWithdrawalNaira.';
+    }
+    if (amount > kMaxWalletWithdrawalNaira) {
+      return 'Maximum withdrawal is NGN $kMaxWalletWithdrawalNaira.';
+    }
+    return null;
+  }
+
+  String? _validatePin(String? value) {
+    final pin = value?.trim() ?? '';
+    if (!RegExp(r'^[0-9]{4}$').hasMatch(pin)) {
+      return 'Wallet PIN must be exactly 4 digits.';
+    }
+    return null;
   }
 }
 

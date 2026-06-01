@@ -29,6 +29,15 @@
 
 15. Add an in app way that strictly prompts users to update the app when there's a new update. Block continous old version usage after a specific time window.
 
+16. Change deposit beneficiary name to NeuraX Tech
+
+17. During the sign up flow, don't let users need to specify country code, since Uniride is mainly in Naija. They can simply input their phone number anyhow.
+What we need to do is just validate:
+- If the number starts with zero, you remove the first zero and add +234 that's for Firebase.
+- If it starts with +234, you continue like that.
+- If it starts without the first zero, add +234.
+You just need to validate the phone number to +234, but it doesn't need to be directly from the user.
+
 
 flutter run --release --dart-define=APP_ENV=staging --dart-define=UNIRIDE_API_BASE_URL=https://uniride-api-staging.onrender.com
 
@@ -395,12 +404,25 @@ npm --prefix server run soak:ride-lifecycle
 
 
 
+$apiKey="AIzaSyBdJkp2z5DS6FWkHATrSTZMKAwGmWlcoq4"; $email="obi12@gmail.com"; $password="musbaujr99"; Invoke-RestMethod -Method Post -Uri "https://identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key=$apiKey" -ContentType "application/json" -Body (@{email=$email;password=$password;returnSecureToken=$true} | ConvertTo-Json)
 
 
+$token="eyJhbGciOiJSUzI1NiIsImtpZCI6Ijg1NGFhNGMyM2VkZTdiOGNhODc1OWZiMDZlNmExZDU4OTI0MjVkMDYiLCJ0eXAiOiJKV1QifQ.eyJyb2xlIjoiYXV0aGVudGljYXRlZCIsImFwcF9yb2xlIjoicmlkZXIiLCJpc19hZG1pbiI6dHJ1ZSwiaXNzIjoiaHR0cHM6Ly9zZWN1cmV0b2tlbi5nb29nbGUuY29tL3VuaXJpZGUtc3RhZ2luZyIsImF1ZCI6InVuaXJpZGUtc3RhZ2luZyIsImF1dGhfdGltZSI6MTc4MDMyODE5NCwidXNlcl9pZCI6IkJrYmNueWRBZXhnd1lGc0FSS2hOMktkYWVObDIiLCJzdWIiOiJCa2JjbnlkQWV4Z3dZRnNBUktoTjJLZGFlTmwyIiwiaWF0IjoxNzgwMzI4MTk0LCJleHAiOjE3ODAzMzE3OTQsImVtYWlsIjoib2JpMTJAZ21haWwuY29tIiwiZW1haWxfdmVyaWZpZWQiOmZhbHNlLCJmaXJlYmFzZSI6eyJpZGVudGl0aWVzIjp7ImVtYWlsIjpbIm9iaTEyQGdtYWlsLmNvbSJdfSwic2lnbl9pbl9wcm92aWRlciI6InBhc3N3b3JkIn19.IFt0tcxKpQ_yrY36g6m_p6iScCQvGd9RubWJ8MaPMKd8TSGunp9Ix0VhCqRomkHhbHWRuRf3jhi3iwfX4FZ9CX3A9bC3v5147uvPKn2YmfBAZ8MR5pLbk-mmSexCQPxlqyxi8ilna_uc2oObOj8LuRWnhuMOWkIfySo_PR-rjJ7Fa4D2C4SleuPsPLAg3FgCizKTEsN0kS4uBKDaN_J2RAWOW1wHUCwKy8Z0Lpbk3NNfDIp48WrLH-9qmPwUDsFphDHpm82WNKrBhmMa_G8xmlbViMuF3q8X3JwT5H_70AAZYaYmQu4xZoKYhkks2rxYLX_4jDQiLlmH-2thRYg9hQ"
+$base="https://uniride-api-staging.onrender.com"
+Invoke-RestMethod -Headers @{Authorization="Bearer $token"} -Uri "$base/admin/withdrawals"
 
 
+$withdrawalId="UNIRIDE_WD_BkbcnydA_20260601_748721bfa2" $body = @{
+  reason = "Flutterwave payout rule was missing during initial attempt."
+  failureReason = "Withdrawal failed and funds were returned to wallet."
+} | ConvertTo-Json
 
-
+Invoke-RestMethod `
+  -Method Post `
+  -Headers @{Authorization="Bearer $token"} `
+  -ContentType "application/json" `
+  -Body $body `
+  -Uri "$base/admin/withdrawals/$withdrawalId/return-funds"
 
                 FUTURE OPTIMIZATIONS WHEN NECESSARY
 

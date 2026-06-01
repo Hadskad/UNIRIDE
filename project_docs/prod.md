@@ -171,6 +171,56 @@ no duplicate pending offers for same ride_id + driver_id
 --------------------------------------------------------------------------
 
 
+FLUTTERWAVE DASH
 
+What you must set up
+Flutterwave dashboard / account
+For this codebase, you need all of these:
 
+v4 live API credentials
 
+Client ID
+Client Secret
+official auth doc: https://developer.flutterwave.com/docs/authentication
+Production payout base environment
+
+production host is https://f4bexperience.flutterwave.com/
+official environments doc: https://developer.flutterwave.com/docs/environments
+Payout / transfer access enabled on the account
+
+your “payout rule” change likely belongs here
+official transfer orchestrator docs explicitly say direct transfers require payout setup/access:
+https://developer.flutterwave.com/docs/direct-transfer-flow
+IP whitelisting
+
+Flutterwave’s payout docs list this as a requirement
+if your Render service outbound IPs are not the same IPs whitelisted on Flutterwave, payout requests can fail
+docs: https://developer.flutterwave.com/docs/direct-transfer-flow
+Sufficient Flutterwave payout balance
+
+also an explicit requirement in the payout docs
+docs: https://developer.flutterwave.com/docs/direct-transfer-flow
+Webhook configured on Flutterwave dashboard
+
+URL should point to your backend webhook endpoint
+set a secret hash in Flutterwave dashboard
+enable webhook events / retries
+docs: https://developer.flutterwave.com/docs/webhooks
+UniRide backend env vars
+Set these on the API service:
+
+FLW_CLIENT_ID=...
+FLW_CLIENT_SECRET=...
+FLW_TRANSFER_API_BASE_URL=https://f4bexperience.flutterwave.com
+FLW_IDP_BASE_URL=https://idp.flutterwave.com/realms/flutterwave/protocol/openid-connect
+
+FLW_SECRET_KEY=...
+FLW_SECRET_HASH=...   # or FLW_WEBHOOK_SECRET_HASH
+FLW_TRANSFER_CALLBACK_URL=https://YOUR-API-DOMAIN/webhooks/flutterwave
+# or set UNIRIDE_PUBLIC_API_BASE_URL and let the code derive the callback URL
+
+WALLET_BANK_ACCOUNT_ENCRYPTION_KEY=YOUR_RANDOM_BASE64_KEY
+
+MIN_WITHDRAWAL_NGN=200
+MAX_WITHDRAWAL_NGN=20000
+DAILY_WITHDRAWAL_LIMIT_NGN=50000

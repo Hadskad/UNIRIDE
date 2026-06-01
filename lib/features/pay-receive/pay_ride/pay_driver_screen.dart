@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 
 import '../../../app/uniride_theme.dart';
+import '../../wallet/widgets/wallet_pin_dialog.dart';
 import '../../../services/student_qr_payment_service.dart';
 import '../../../services/wallet_read_model_service.dart';
 
@@ -163,17 +164,19 @@ class _PayDriverScreenState extends State<PayDriverScreen> {
     required String actionLabel,
     String? message,
   }) async {
-    return showDialog<String>(
+    final result = await showDialog<WalletPinDialogResult>(
       context: context,
       barrierDismissible: false,
       builder: (context) {
-        return _WalletPinDialog(
+        return WalletPinDialog(
+          mode: WalletPinDialogMode.confirm,
           title: title,
           actionLabel: actionLabel,
           message: message,
         );
       },
     );
+    return result?.pin;
   }
 
   Future<void> _showSuccess(QrPaymentResult result) {
@@ -323,76 +326,6 @@ class _PayDriverScreenState extends State<PayDriverScreen> {
       return 'Insufficient wallet balance.';
     }
     return null;
-  }
-}
-
-class _WalletPinDialog extends StatefulWidget {
-  const _WalletPinDialog({
-    required this.title,
-    required this.actionLabel,
-    this.message,
-  });
-
-  final String title;
-  final String actionLabel;
-  final String? message;
-
-  @override
-  State<_WalletPinDialog> createState() => _WalletPinDialogState();
-}
-
-class _WalletPinDialogState extends State<_WalletPinDialog> {
-  final TextEditingController _controller = TextEditingController();
-
-  @override
-  void dispose() {
-    _controller.dispose();
-    super.dispose();
-  }
-
-  void _submit() {
-    final pin = _controller.text.trim();
-    if (!RegExp(r'^[0-9]{4}$').hasMatch(pin)) return;
-    Navigator.of(context).pop(pin);
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return AlertDialog(
-      title: Text(widget.title),
-      content: SingleChildScrollView(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            if (widget.message != null) ...[
-              Text(widget.message!),
-              const SizedBox(height: 14),
-            ],
-            TextField(
-              controller: _controller,
-              autofocus: true,
-              obscureText: true,
-              maxLength: 4,
-              keyboardType: TextInputType.number,
-              inputFormatters: [FilteringTextInputFormatter.digitsOnly],
-              decoration: const InputDecoration(
-                labelText: 'Wallet PIN',
-                counterText: '',
-              ),
-              onSubmitted: (_) => _submit(),
-            ),
-          ],
-        ),
-      ),
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.of(context).pop(),
-          child: const Text('Cancel'),
-        ),
-        FilledButton(onPressed: _submit, child: Text(widget.actionLabel)),
-      ],
-    );
   }
 }
 
