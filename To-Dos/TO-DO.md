@@ -38,6 +38,8 @@ What we need to do is just validate:
 - If it starts without the first zero, add +234.
 You just need to validate the phone number to +234, but it doesn't need to be directly from the user.
 
+18. Map out expected app usage, In Sha Allah, then carry out script tests for exactly that, to see if any instance upgrade is needed on render, supabase, or firebase.
+
 
 flutter run --release --dart-define=APP_ENV=staging --dart-define=UNIRIDE_API_BASE_URL=https://uniride-api-staging.onrender.com
 

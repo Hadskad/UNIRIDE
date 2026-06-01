@@ -56,6 +56,17 @@ test("getWallet requires an authenticated Firebase user", async () => {
   assert.deepEqual(res.body, { error: "Authentication required." });
 });
 
+test("createWithdrawalReference returns an alphanumeric Flutterwave-safe reference", () => {
+  const reference = walletController.createWithdrawalReference({
+    driverId: "BkbcnydAexgwYFsARKhN2KdaeNl2",
+    nowMs: Date.parse("2026-06-01T10:15:00.000Z"),
+    randomToken: "73913a50bb",
+  });
+
+  assert.equal(reference, "UNIRIDEWDBkbcnydA2026060173913a50bb");
+  assert.match(reference, /^[A-Za-z0-9]+$/);
+});
+
 test("getDriverQrProfile returns 404 when driver has not generated a QR profile", async () => {
   const handler = walletController.getDriverQrProfile({
     wallets: {
@@ -1792,6 +1803,127 @@ test("requestWithdrawal returns funds immediately when dispatch fails before pro
     flutterwave: {
       async createDirectBankTransfer() {
         throw new Error("Flutterwave transfer callback URL is not configured.");
+      },
+    },
+    logger: createTestLogger(),
+  });
+  const res = createJsonResponseCapture();
+
+  try {
+    await handler(
+      {
+        auth: { uid: "driver_1", appRole: "rider" },
+        body: {
+          amount: 1000,
+          bankAccountId: "ba_1",
+          clientRequestId: "withdraw_123",
+          pin: "1234",
+        },
+      },
+      res
+    );
+  } finally {
+    if (previousCallback == null) delete process.env.FLW_TRANSFER_CALLBACK_URL;
+    else process.env.FLW_TRANSFER_CALLBACK_URL = previousCallback;
+    if (previousKey == null) delete process.env.WALLET_BANK_ACCOUNT_ENCRYPTION_KEY;
+    else process.env.WALLET_BANK_ACCOUNT_ENCRYPTION_KEY = previousKey;
+  }
+
+  assert.equal(res.statusCode, 503);
+  assert.equal(res.body.code, "WITHDRAWAL_DISPATCH_FAILED_FUNDS_RETURNED");
+  assert.equal(res.body.withdrawal.status, "failed");
+  assert.deepEqual(calls, [
+    ["dispatch_failed", true],
+    ["reverse", "wd_1", "wd_1_attempt_1"],
+  ]);
+});
+
+test("requestWithdrawal auto-reverses when Flutterwave rejects the request as invalid", async () => {
+  const previousCallback = process.env.FLW_TRANSFER_CALLBACK_URL;
+  const previousKey = process.env.WALLET_BANK_ACCOUNT_ENCRYPTION_KEY;
+  process.env.FLW_TRANSFER_CALLBACK_URL = "https://api.uniride.app/webhooks/flutterwave";
+  process.env.WALLET_BANK_ACCOUNT_ENCRYPTION_KEY =
+    "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+  const storedSecurity = await walletController.createWalletPinHash("1234");
+  const encryptedAccountNumber = encryptBankAccountNumber("0123456789");
+  const calls = [];
+  const handler = walletController.requestWithdrawal({
+    wallets: {
+      async getWalletSecurity() {
+        return storedSecurity;
+      },
+      async recordWalletPinFailure() {
+        throw new Error("should not record failure");
+      },
+      async resetWalletPinFailures() {},
+      async lockWithdrawalRequest() {
+        return {
+          idempotent: false,
+          withdrawal: {
+            withdrawalId: "wd_1",
+            driverId: "driver_1",
+            bankAccountId: "ba_1",
+            amount: 1000,
+            currency: "NGN",
+            status: "processing",
+            activeAttemptId: "wd_1_attempt_1",
+            flutterwaveReference: "UNIRIDEWDdrv20260531a",
+            idempotencyKey: "idem_1",
+          },
+          attempt: {
+            attemptId: "wd_1_attempt_1",
+            providerReference: "UNIRIDEWDdrv20260531a",
+            providerIdempotencyKey: "idem_1",
+            traceId: "trace_1",
+          },
+          bankAccount: {
+            bankCode: "058",
+            encryptedAccountNumber,
+          },
+        };
+      },
+      async setWithdrawalTransferDispatch() {
+        throw new Error("should not store provider dispatch");
+      },
+      async markWithdrawalAttemptDispatchFailed(input) {
+        calls.push(["dispatch_failed", input.beforeProvider]);
+        return {
+          withdrawal: {
+            withdrawalId: input.withdrawalId,
+            status: "review_required",
+          },
+        };
+      },
+      async reverseWithdrawalPending(input) {
+        calls.push(["reverse", input.withdrawalId, input.attemptId]);
+        return {
+          withdrawal: {
+            withdrawalId: input.withdrawalId,
+            status: "failed",
+            failureReason: input.failureReason,
+          },
+        };
+      },
+    },
+    flutterwave: {
+      async createDirectBankTransfer() {
+        const error = new Error("Request is not valid");
+        error.statusCode = 400;
+        error.responseBody = {
+          status: "failed",
+          error: {
+            type: "REQUEST_NOT_VALID",
+            code: "10400",
+            message: "Request is not valid",
+            validation_errors: [
+              {
+                field_name: "reference",
+                message: "must be an alphanumeric string",
+              },
+            ],
+          },
+        };
+        throw error;
       },
     },
     logger: createTestLogger(),

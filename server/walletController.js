@@ -491,6 +491,7 @@ function isFlutterwaveTransferWebhook(payload) {
   const transfer = extractFlutterwaveTransferReference(payload);
   return (
     transfer.reference?.startsWith("UNIRIDE_WD_") ||
+    transfer.reference?.startsWith("UNIRIDEWD") ||
     transfer.event?.toLowerCase().includes("transfer") === true
   );
 }
@@ -525,6 +526,10 @@ function sanitizeTxRefSegment(value) {
   return value.toString().replace(/[^A-Za-z0-9_-]/g, "_");
 }
 
+function sanitizeAlphaNumericSegment(value) {
+  return value.toString().replace(/[^A-Za-z0-9]/g, "");
+}
+
 function createRandomToken() {
   return crypto.randomBytes(8).toString("hex");
 }
@@ -546,10 +551,10 @@ function createWithdrawalReference({
   nowMs = Date.now(),
   randomToken = createRandomToken(),
 } = {}) {
-  const safeDriverId = sanitizeTxRefSegment(driverId).slice(0, 8);
+  const safeDriverId = sanitizeAlphaNumericSegment(driverId).slice(0, 8);
   const date = new Date(nowMs).toISOString().slice(0, 10).replace(/-/g, "");
-  const safeRandom = sanitizeTxRefSegment(randomToken).slice(0, 10);
-  return `UNIRIDE_WD_${safeDriverId}_${date}_${safeRandom}`;
+  const safeRandom = sanitizeAlphaNumericSegment(randomToken).slice(0, 10);
+  return `UNIRIDEWD${safeDriverId}${date}${safeRandom}`;
 }
 
 function createDepositReference({ userId, nowMs = Date.now(), randomToken = createRandomToken() }) {
@@ -1361,11 +1366,30 @@ async function dispatchWithdrawalRetry({
 
 function isPreProviderDispatchError(error) {
   const message = error?.message?.toString?.() ?? "";
+  const statusCode = Number(error?.statusCode);
+  const responseBody = error?.responseBody;
+  const providerError =
+    responseBody?.error && typeof responseBody.error === "object"
+      ? responseBody.error
+      : null;
+  const providerErrorType = providerError?.type?.toString?.().trim?.() ?? "";
+  const providerErrorCode = providerError?.code?.toString?.().trim?.() ?? "";
+  const validationErrors = Array.isArray(providerError?.validation_errors)
+    ? providerError.validation_errors
+    : [];
+  const isDeterministicProviderValidationReject =
+    statusCode === 400 &&
+    (
+      providerErrorType === "REQUEST_NOT_VALID" ||
+      providerErrorCode === "10400" ||
+      validationErrors.length > 0
+    );
   return (
     message.includes("callback URL is not configured") ||
     message.includes("Invalid Flutterwave transfer") ||
     message.includes("Missing Flutterwave transfer client credentials") ||
-    message.includes("Missing Flutterwave credentials")
+    message.includes("Missing Flutterwave credentials") ||
+    isDeterministicProviderValidationReject
   );
 }
 
