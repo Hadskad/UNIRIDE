@@ -93,7 +93,7 @@ function createFlutterwaveClient({
   logger,
   apiBaseUrl = "https://api.flutterwave.com/v3",
   idpBaseUrl = "https://idp.flutterwave.com/realms/flutterwave/protocol/openid-connect",
-  transferApiBaseUrl = "https://developersandbox-api.flutterwave.com",
+  transferApiBaseUrl = "https://f4bexperience.flutterwave.com",
   request = requestJson,
 } = {}) {
   const key = asNonEmptyString(secretKey);
@@ -422,6 +422,47 @@ function createFlutterwaveClient({
     return response.body?.data ?? response.body ?? null;
   }
 
+  async function retryTransfer({
+    transferId,
+    reference,
+    callbackUrl,
+    idempotencyKey,
+    traceId,
+    meta,
+  } = {}) {
+    const id = asNonEmptyString(transferId);
+    const retryReference = asNonEmptyString(reference);
+    const callback = asNonEmptyString(callbackUrl);
+    const retryIdempotencyKey = asNonEmptyString(idempotencyKey);
+    const retryTraceId = asNonEmptyString(traceId);
+    if (id == null) throw new Error("Invalid Flutterwave transfer id.");
+    if (retryReference == null) throw new Error("Invalid Flutterwave retry reference.");
+    if (callback == null) throw new Error("Missing Flutterwave transfer callback URL.");
+    if (retryIdempotencyKey == null) {
+      throw new Error("Invalid Flutterwave retry idempotency key.");
+    }
+    if (retryTraceId == null) throw new Error("Invalid Flutterwave retry trace id.");
+
+    const token = await getTransferAccessToken();
+    const response = await request({
+      method: "POST",
+      url: `${transferApiBaseUrl}/transfers/${encodeURIComponent(id)}/retries`,
+      headers: {
+        Authorization: `Bearer ${token}`,
+        "X-Trace-Id": retryTraceId,
+        "X-Idempotency-Key": retryIdempotencyKey,
+      },
+      body: {
+        action: "retry",
+        reference: retryReference,
+        callback_url: callback,
+        meta: meta ?? undefined,
+      },
+    });
+
+    return response.body?.data ?? response.body ?? null;
+  }
+
   async function listSubscriptions() {
     const response = await request({
       method: "GET",
@@ -463,6 +504,7 @@ function createFlutterwaveClient({
     getTransferAccessToken,
     createDirectBankTransfer,
     retrieveTransfer,
+    retryTransfer,
     listSubscriptions,
     cancelSubscription,
   };

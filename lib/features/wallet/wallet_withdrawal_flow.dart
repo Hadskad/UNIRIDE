@@ -6,33 +6,47 @@ import '../../services/wallet_withdrawal_service.dart';
 const int kMinWalletWithdrawalNaira = 500;
 const int kMaxWalletWithdrawalNaira = 20000;
 
-Future<void> startWalletWithdrawalFlow(BuildContext context) async {
+enum WalletWithdrawalFlowOutcome { none, submitted, checkingStatus }
+
+Future<WalletWithdrawalFlowOutcome> startWalletWithdrawalFlow(
+  BuildContext context,
+) async {
   final service = context.read<WalletWithdrawalService>();
   final messenger = ScaffoldMessenger.of(context);
   try {
     final accounts = await _ensureBankAccount(context, service);
-    if (!context.mounted || accounts.isEmpty) return;
+    if (!context.mounted || accounts.isEmpty) {
+      return WalletWithdrawalFlowOutcome.none;
+    }
     final request = await showModalBottomSheet<_WithdrawalRequest>(
       context: context,
       isScrollControlled: true,
       useSafeArea: true,
       builder: (_) => _WithdrawalSheet(accounts: accounts),
     );
-    if (request == null || !context.mounted) return;
+    if (request == null || !context.mounted) {
+      return WalletWithdrawalFlowOutcome.none;
+    }
 
     final result = await service.requestWithdrawal(
       amountNaira: request.amountNaira,
       bankAccountId: request.bankAccount.bankAccountId,
       pin: request.pin,
     );
-    if (!context.mounted) return;
+    if (!context.mounted) return WalletWithdrawalFlowOutcome.submitted;
     messenger.showSnackBar(SnackBar(content: Text(result.message)));
+    return WalletWithdrawalFlowOutcome.submitted;
+  } on WalletWithdrawalStatusUnknownException catch (error) {
+    messenger.showSnackBar(SnackBar(content: Text(error.message)));
+    return WalletWithdrawalFlowOutcome.checkingStatus;
   } on WalletWithdrawalException catch (error) {
     messenger.showSnackBar(SnackBar(content: Text(error.message)));
+    return WalletWithdrawalFlowOutcome.none;
   } catch (_) {
     messenger.showSnackBar(
       const SnackBar(content: Text('Unable to request withdrawal.')),
     );
+    return WalletWithdrawalFlowOutcome.none;
   }
 }
 

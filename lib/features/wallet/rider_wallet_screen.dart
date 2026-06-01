@@ -29,6 +29,8 @@ class _RiderWalletContentState extends State<RiderWalletContent> {
   WalletReadModelService? _walletReadModel;
   Stream<WalletBalanceReadModel>? _walletStream;
   Stream<List<WalletWithdrawalReadModel>>? _withdrawalStream;
+  bool _withdrawalLocked = false;
+  bool _checkingWithdrawalStatus = false;
 
   @override
   void didChangeDependencies() {
@@ -50,21 +52,68 @@ class _RiderWalletContentState extends State<RiderWalletContent> {
         return StreamBuilder<List<WalletWithdrawalReadModel>>(
           stream: _withdrawalStream,
           builder: (context, withdrawalsSnapshot) {
+            final withdrawals =
+                withdrawalsSnapshot.data ?? const <WalletWithdrawalReadModel>[];
             return _RiderWalletView(
               balanceKobo: wallet?.availableBalanceKobo ?? 0,
-              balanceStatusMessage: _walletStatusMessage(snapshot, wallet),
-              transactions: _withdrawalsToTransactions(
-                withdrawalsSnapshot.data ?? const <WalletWithdrawalReadModel>[],
-              ),
+              balanceStatusMessage: _checkingWithdrawalStatus
+                  ? 'Checking withdrawal status...'
+                  : _walletStatusMessage(snapshot, wallet, withdrawals),
+              transactions: _withdrawalsToTransactions(withdrawals),
               onHelp: () {},
               onTopUp: () => startWalletDepositFlow(context),
-              onWithdraw: () => startWalletWithdrawalFlow(context),
+              onWithdraw: _withdrawalLocked ? null : _handleWithdraw,
+              withdrawalBusy: _withdrawalLocked,
               onViewMore: () {},
             );
           },
         );
       },
     );
+  }
+
+  Future<void> _handleWithdraw() async {
+    if (_withdrawalLocked) return;
+    setState(() {
+      _withdrawalLocked = true;
+      _checkingWithdrawalStatus = false;
+    });
+
+    var outcome = WalletWithdrawalFlowOutcome.none;
+    try {
+      outcome = await startWalletWithdrawalFlow(context);
+      if (!mounted) return;
+      if (outcome == WalletWithdrawalFlowOutcome.checkingStatus) {
+        setState(() => _checkingWithdrawalStatus = true);
+      }
+      if (outcome != WalletWithdrawalFlowOutcome.none) {
+        await _refreshWithdrawalHistory();
+      }
+    } finally {
+      if (!mounted) return;
+      setState(() {
+        _withdrawalLocked = false;
+        _checkingWithdrawalStatus = false;
+      });
+    }
+  }
+
+  Future<void> _refreshWithdrawalHistory() async {
+    final walletReadModel = _walletReadModel;
+    if (walletReadModel == null) return;
+    try {
+      await walletReadModel.fetchRecentWithdrawalsOnce();
+    } catch (_) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Unable to refresh withdrawal history.')),
+      );
+    }
+    if (!mounted) return;
+    setState(() {
+      _walletStream = walletReadModel.watchCurrentUserWallet();
+      _withdrawalStream = walletReadModel.watchRecentWithdrawals();
+    });
   }
 }
 
@@ -76,6 +125,7 @@ class _RiderWalletView extends StatelessWidget {
     required this.onHelp,
     required this.onTopUp,
     required this.onWithdraw,
+    required this.withdrawalBusy,
     required this.onViewMore,
   });
 
@@ -84,7 +134,8 @@ class _RiderWalletView extends StatelessWidget {
   final List<_RiderWalletTransactionUiModel> transactions;
   final VoidCallback onHelp;
   final VoidCallback onTopUp;
-  final VoidCallback onWithdraw;
+  final VoidCallback? onWithdraw;
+  final bool withdrawalBusy;
   final VoidCallback onViewMore;
 
   @override
@@ -101,6 +152,7 @@ class _RiderWalletView extends StatelessWidget {
             statusMessage: balanceStatusMessage,
             onTopUp: onTopUp,
             onWithdraw: onWithdraw,
+            withdrawalBusy: withdrawalBusy,
           ),
           const SizedBox(height: 36),
           _RiderTransactionsCard(
@@ -158,12 +210,14 @@ class _RiderBalanceCard extends StatelessWidget {
     required this.statusMessage,
     required this.onTopUp,
     required this.onWithdraw,
+    required this.withdrawalBusy,
   });
 
   final int balanceKobo;
   final String? statusMessage;
   final VoidCallback onTopUp;
-  final VoidCallback onWithdraw;
+  final VoidCallback? onWithdraw;
+  final bool withdrawalBusy;
 
   @override
   Widget build(BuildContext context) {
@@ -230,6 +284,7 @@ class _RiderBalanceCard extends StatelessWidget {
                   label: 'Withdrawal',
                   icon: Icons.keyboard_arrow_down_rounded,
                   onPressed: onWithdraw,
+                  busy: withdrawalBusy,
                 ),
               ),
             ],
@@ -281,11 +336,13 @@ class _RiderWalletActionButton extends StatelessWidget {
     required this.label,
     required this.icon,
     required this.onPressed,
+    this.busy = false,
   });
 
   final String label;
   final IconData icon;
-  final VoidCallback onPressed;
+  final VoidCallback? onPressed;
+  final bool busy;
 
   @override
   Widget build(BuildContext context) {
@@ -309,7 +366,15 @@ class _RiderWalletActionButton extends StatelessWidget {
                     color: const Color(0xFFC49A2C),
                     borderRadius: BorderRadius.circular(6),
                   ),
-                  child: Icon(icon, color: Colors.black, size: 18),
+                  child: busy
+                      ? const Padding(
+                          padding: EdgeInsets.all(4),
+                          child: CircularProgressIndicator(
+                            strokeWidth: 2,
+                            color: Colors.black,
+                          ),
+                        )
+                      : Icon(icon, color: Colors.black, size: 18),
                 ),
                 const SizedBox(width: 10),
                 Flexible(
@@ -605,9 +670,17 @@ List<_RiderWalletTransactionUiModel> _withdrawalsToTransactions(
 String? _walletStatusMessage(
   AsyncSnapshot<WalletBalanceReadModel> snapshot,
   WalletBalanceReadModel? wallet,
+  List<WalletWithdrawalReadModel> withdrawals,
 ) {
   if (snapshot.hasError) return 'Unable to load wallet balance.';
   if (!snapshot.hasData) return 'Loading wallet balance...';
+  final latestWithdrawal = withdrawals.isEmpty ? null : withdrawals.first;
+  if (_isReviewRequiredWithdrawal(latestWithdrawal)) {
+    return 'Withdrawal needs review. Your funds are being checked by support.';
+  }
+  if (_isProcessingWithdrawal(latestWithdrawal)) {
+    return 'Withdrawal processing. Most bank transfers complete shortly.';
+  }
   if ((wallet?.pendingWithdrawalBalanceNaira ?? 0) > 0) {
     return 'Withdrawal processing. Most bank transfers complete shortly.';
   }
@@ -617,4 +690,14 @@ String? _walletStatusMessage(
     WalletReadModelState.signedOut => 'Sign in to view wallet balance.',
     WalletReadModelState.ready => null,
   };
+}
+
+bool _isReviewRequiredWithdrawal(WalletWithdrawalReadModel? withdrawal) {
+  final status = withdrawal?.status;
+  return status == 'review_required' || status == 'dispatch_failed';
+}
+
+bool _isProcessingWithdrawal(WalletWithdrawalReadModel? withdrawal) {
+  final status = withdrawal?.status;
+  return status == 'processing';
 }

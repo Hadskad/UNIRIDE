@@ -364,8 +364,58 @@ test("acceptRide calculates fare from stored route fare plus driver pickup surch
 
     assert.equal(accepted.statusCode, 200);
     assert.equal(accepted.body?.routeBaseFareNaira, 1800);
+    assert.ok(accepted.body?.driverToPickupMeters > 200);
+    assert.ok(accepted.body?.driverToPickupMeters < 300);
     assert.equal(accepted.body?.driverPickupSurchargeNaira, 0);
     assert.equal(accepted.body?.fareNaira, 1800);
+    assert.equal(accepted.body?.fareMessage, null);
+  } finally {
+    ctx.cleanup();
+  }
+});
+
+test("acceptRide stores estimated route distance and charges proportional pickup surcharge after 500m", async () => {
+  const ctx = createTempSqliteStores();
+  try {
+    const handlers = createRideHandlers(ctx.stores);
+    await ctx.stores.routeFares.upsertRouteFare({
+      pickupId: "female_hostel",
+      destinationId: "library",
+      baseFareNaira: 1800,
+      updatedAt: Date.now(),
+    });
+
+    const created = await invokeHandler(handlers.createRideRequest, {
+      body: buildRideBody({
+        id: "ride_pickup_surcharge",
+        pickupLat: 0,
+        pickupLng: 0,
+        destLat: 0,
+        destLng: 0.02,
+      }),
+      user: { uid: "student_1" },
+    });
+    assert.equal(created.statusCode, 201);
+
+    const accepted = await invokeHandler(handlers.acceptRide, {
+      body: {
+        rideId: "ride_pickup_surcharge",
+        driverId: "driver_1",
+        driverName: "Driver One",
+        driverPhone: "+2348011111111",
+        vehicleInfo: "ABC-123",
+        driverLat: 0,
+        driverLng: 0.01,
+      },
+      user: { uid: "driver_1" },
+    });
+
+    assert.equal(accepted.statusCode, 200);
+    assert.equal(accepted.body?.routeBaseFareNaira, 1800);
+    assert.ok(accepted.body?.driverToPickupMeters > 1600);
+    assert.ok(accepted.body?.driverToPickupMeters < 1700);
+    assert.equal(accepted.body?.driverPickupSurchargeNaira, 160);
+    assert.equal(accepted.body?.fareNaira, 1960);
     assert.equal(accepted.body?.fareMessage, null);
   } finally {
     ctx.cleanup();

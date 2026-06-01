@@ -1,7 +1,7 @@
                            PROUCTION RELEASE CHECKLIST In Sha Allah
 1. Audit wallet Deposit, Pay, and Withdraw architecture for thousands of concurrent users.
 
-1.5 Add logic to the Transaction history of the wallet screen. the logic is simple, display any action that caused money addition or removal. whether it's qr pay to x user, penalty fee on x to x ride, etc.
+1.5 Add logic to the Transaction history of the wallet screen. the logic is simple, display any action that caused money addition or removal. whether it's qr pay to x driver, penalty fee on missed [pickup] to [destination] ride, etc.
 
 2. Optimize app for speed, end-to-end. study and optimize frontend architecture for speed, then study ride request lifecycle, and see areas that could be optimized for speed.`
 
@@ -13,7 +13,7 @@
 
 5. Clarify pricing
 
-6. Add pay button to user side active ride screen that navigates to ride pay screen
+6. Add pay button to user side active ride screen that navigates to the pay ride screen
 
 7. Confirm user receives high urgency notification when a driver accepts 
 
@@ -509,36 +509,5 @@ profileInput.js (line 30) trusts authToken.phone_number when present, otherwise 
 Low-Medium: Auth token attachment silently degrades to unauthenticated requests.
 Services like ride_service.dart (line 135) and account_service.dart (line 49) swallow token-fetch failures and continue. The backend rejects these, but the app loses the ability to distinguish “auth expired” from network/API failure cleanly.
 ------------------------------------------------------------------------------.
-                  WITHDRAWAL IMPLEMENTATION FIXEFindings
-Critical: admin withdrawal endpoints are public.
-server/server.js (line 37) marks /admin/withdrawals and /admin/withdrawals/* as public routes, and server/server.js (line 270) wires retry/mark-review behind only public rate limiters. In production, anyone who can reach the API can list withdrawals and trigger retry/review actions. This is not production-ready.
 
-Critical: dispatch failure locks driver funds and still returns success.
-server/walletController.js (line 1347) catches Flutterwave dispatch failure, marks the withdrawal review_required, then server/walletController.js (line 1360) returns 201 success with the stale processing withdrawal. The funds remain in pendingWithdrawalBalance, and the reconciler only scans processing rows server/services/walletWithdrawalReconciler.js (line 124), so this can strand real driver money until manual admin action.
 
-High: production defaults point transfer traffic at Flutterwave sandbox.
-server/flutterwaveClient.js (line 96) defaults transferApiBaseUrl to https://developersandbox-api.flutterwave.com. If production forgets FLW_TRANSFER_API_BASE_URL, withdrawals will not go to live payouts even if other credentials are live. This needs an environment-mode guard or fail-fast behavior.
-
-High: transfer finalization can trust webhook payload without provider verification.
-The webhook handler retrieves provider status only if a transfer id is present server/walletController.js (line 1721). If a signed webhook has a withdrawal reference but no transfer id, it finalizes using webhook fields alone server/walletController.js (line 1739). Flutterwave’s docs emphasize verifying webhook data and checking amount/currency/reference before giving value; payout docs also describe initiate + verify as the transfer flow.
-
-High: encrypted bank account numbers are readable by clients.
-Firestore allows drivers to read their own driver_bank_accounts documents firestore.rules (line 158), but those documents include encryptedAccountNumber server/walletStore.js (line 835). Ciphertext is not plaintext, but exposing encrypted secrets to clients is avoidable risk and weakens the blast-radius boundary.
-
-Medium: review-required withdrawals are shown to drivers as “Processing”.
-review_required falls through to Processing lib/services/wallet_read_model_service.dart (line 129), and wallet banner copy is based only on pending balance lib/features/wallet/rider_wallet_screen.dart (line 611). A real driver with a stuck withdrawal receives no accurate “needs review” state.
-
-Medium: failed withdrawals keep consuming the daily limit.
-Daily limit is incremented during lock server/walletStore.js (line 1155), but finalizeWithdrawal does not decrement it on provider failure/reversal server/walletStore.js (line 1346). This can block a driver from retrying after a provider-side failure.
-
-Medium: full Flutter analyzer did not complete.
-Targeted Node tests pass, and one Flutter wallet test passed, but flutter analyze --no-pub timed out. I would not call the Flutter side production-ready until analyzer completion is confirmed.
-
-Docs Check
-The direct transfer payload shape largely matches Flutterwave’s current bank-transfer docs: access token, /direct-transfers, X-Trace-Id, X-Idempotency-Key, callback_url, reference, and payment_instruction are aligned. Official references used:
-https://developer.flutterwave.com/docs/bank-transfer
-https://developer.flutterwave.com/docs/making-a-transfer
-https://developer.flutterwave.com/docs/webhooks
-https://developer.flutterwave.com/v3.0.0/docs/bank-account-verification-1
-
--

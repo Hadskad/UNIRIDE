@@ -879,3 +879,444 @@ test("payDriverWithWallet rejects disabled drivers and insufficient balance", as
     /Insufficient wallet balance/
   );
 });
+
+test("lockWithdrawalRequest creates an immutable provider attempt record", async () => {
+  const firestore = createFakeFirestore();
+  const store = createWalletStore({ firestore });
+
+  firestore.documents.set("wallets/driver_1", {
+    ...buildWalletDocument({ userId: "driver_1", role: "rider" }),
+    availableBalance: 2000,
+  });
+  firestore.documents.set("driver_payment_profiles/driver_1", {
+    driverId: "driver_1",
+    displayName: "Ada Driver",
+    isActive: true,
+    canReceivePayment: true,
+  });
+  firestore.documents.set("driver_bank_accounts/ba_1", {
+    bankAccountId: "ba_1",
+    userId: "driver_1",
+    bankName: "GTBank",
+    bankCode: "058",
+    accountNumberLast4: "6789",
+    encryptedAccountNumber: "encrypted-account",
+    accountName: "ADA DRIVER",
+    isVerified: true,
+    isDefault: true,
+    isDeleted: false,
+  });
+
+  const result = await store.lockWithdrawalRequest({
+    withdrawalId: "wd_1",
+    driverId: "driver_1",
+    bankAccountId: "ba_1",
+    amount: 1000,
+    clientRequestId: "withdraw_123",
+    flutterwaveReference: "UNIRIDE_WD_drv_20260531_a",
+    idempotencyKey: "driver_1_withdraw_123",
+    dayKey: "2026-05-31",
+    dailyLimitAmount: 50000,
+  });
+
+  const wallet = firestore.documents.get("wallets/driver_1");
+  const withdrawal = firestore.documents.get("withdrawals/wd_1");
+  const attempt = firestore.documents.get("withdrawal_attempts/wd_1_attempt_1");
+
+  assert.equal(result.attempt.attemptId, "wd_1_attempt_1");
+  assert.equal(wallet.availableBalance, 1000);
+  assert.equal(wallet.pendingWithdrawalBalance, 1000);
+  assert.equal(withdrawal.activeAttemptId, "wd_1_attempt_1");
+  assert.equal(attempt.providerReference, "UNIRIDE_WD_drv_20260531_a");
+  assert.equal(attempt.providerIdempotencyKey, "driver_1_withdraw_123");
+  assert.equal(attempt.status, "processing");
+});
+
+test("createWithdrawalRetryAttempt requires a verified failed active attempt", async () => {
+  const firestore = createFakeFirestore();
+  const store = createWalletStore({ firestore });
+
+  firestore.documents.set("withdrawals/wd_1", {
+    withdrawalId: "wd_1",
+    driverId: "driver_1",
+    bankAccountId: "ba_1",
+    amount: 1000,
+    currency: "NGN",
+    feeAmount: 0,
+    netAmount: 1000,
+    status: "review_required",
+    activeAttemptId: "wd_1_attempt_1",
+    finalizedAttemptId: null,
+    retryCount: 0,
+  });
+  firestore.documents.set("withdrawal_attempts/wd_1_attempt_1", {
+    attemptId: "wd_1_attempt_1",
+    withdrawalId: "wd_1",
+    driverId: "driver_1",
+    attemptNumber: 1,
+    provider: "flutterwave",
+    providerTransferId: "trf_1",
+    providerReference: "UNIRIDE_WD_drv_20260531_a",
+    providerIdempotencyKey: "idem_1",
+    traceId: "trace_1",
+    status: "processing",
+    dispatchStatus: "sent",
+  });
+
+  await assert.rejects(
+    () =>
+      store.createWithdrawalRetryAttempt({
+        withdrawalId: "wd_1",
+        providerReference: "UNIRIDE_WD_drv_20260531_b",
+        idempotencyKey: "idem_2",
+        adminId: "admin_1",
+      }),
+    /not safely retryable/
+  );
+
+  await store.recordWithdrawalAttemptProviderStatus({
+    attemptId: "wd_1_attempt_1",
+    providerTransferId: "trf_1",
+    providerReference: "UNIRIDE_WD_drv_20260531_a",
+    providerStatus: "failed",
+    amount: 1000,
+    currency: "NGN",
+  });
+
+  const retry = await store.createWithdrawalRetryAttempt({
+    withdrawalId: "wd_1",
+    providerReference: "UNIRIDE_WD_drv_20260531_b",
+    idempotencyKey: "idem_2",
+    adminId: "admin_1",
+  });
+
+  const original = firestore.documents.get("withdrawal_attempts/wd_1_attempt_1");
+  const next = firestore.documents.get("withdrawal_attempts/wd_1_attempt_2");
+  const withdrawal = firestore.documents.get("withdrawals/wd_1");
+
+  assert.equal(retry.attempt.attemptId, "wd_1_attempt_2");
+  assert.equal(original.providerTransferId, "trf_1");
+  assert.equal(original.providerReference, "UNIRIDE_WD_drv_20260531_a");
+  assert.equal(next.retryOfAttemptId, "wd_1_attempt_1");
+  assert.equal(next.providerReference, "UNIRIDE_WD_drv_20260531_b");
+  assert.equal(withdrawal.activeAttemptId, "wd_1_attempt_2");
+  assert.equal(withdrawal.retryCount, 1);
+});
+
+test("reverseWithdrawalPending returns locked funds only for safe failed attempts", async () => {
+  const firestore = createFakeFirestore();
+  const store = createWalletStore({ firestore });
+
+  firestore.documents.set("wallets/driver_1", {
+    ...buildWalletDocument({ userId: "driver_1", role: "rider" }),
+    availableBalance: 1000,
+    pendingWithdrawalBalance: 1000,
+  });
+  firestore.documents.set("withdrawals/wd_1", {
+    withdrawalId: "wd_1",
+    driverId: "driver_1",
+    amount: 1000,
+    currency: "NGN",
+    feeAmount: 0,
+    netAmount: 1000,
+    status: "review_required",
+    activeAttemptId: "wd_1_attempt_1",
+    finalizedAttemptId: null,
+    dayKey: "2026-05-31",
+  });
+  firestore.documents.set("withdrawal_attempts/wd_1_attempt_1", {
+    attemptId: "wd_1_attempt_1",
+    withdrawalId: "wd_1",
+    driverId: "driver_1",
+    attemptNumber: 1,
+    provider: "flutterwave",
+    providerReference: "UNIRIDE_WD_drv_20260531_a",
+    status: "failed",
+    dispatchStatus: "failed_before_provider",
+  });
+  firestore.documents.set("withdrawal_daily_limits/driver_1_2026-05-31", {
+    driverId: "driver_1",
+    dayKey: "2026-05-31",
+    amount: 1000,
+  });
+
+  const result = await store.reverseWithdrawalPending({
+    withdrawalId: "wd_1",
+    attemptId: "wd_1_attempt_1",
+    reason: "Provider dispatch never started.",
+    adminId: "admin_1",
+  });
+
+  const wallet = firestore.documents.get("wallets/driver_1");
+  const withdrawal = firestore.documents.get("withdrawals/wd_1");
+  const attempt = firestore.documents.get("withdrawal_attempts/wd_1_attempt_1");
+  const ledger = firestore.documents.get("wallet_ledger/ledger_wd_1_withdrawal_reversal");
+  const daily = firestore.documents.get("withdrawal_daily_limits/driver_1_2026-05-31");
+
+  assert.equal(result.withdrawal.status, "failed");
+  assert.equal(wallet.availableBalance, 2000);
+  assert.equal(wallet.pendingWithdrawalBalance, 0);
+  assert.equal(withdrawal.status, "failed");
+  assert.ok(withdrawal.reversedAt);
+  assert.equal(withdrawal.closedByAdminId, "admin_1");
+  assert.equal(attempt.status, "failed");
+  assert.equal(ledger.type, "withdrawal_reversal");
+  assert.equal(ledger.direction, "credit_available");
+  assert.equal(daily.amount, 0);
+
+  const second = await store.reverseWithdrawalPending({
+    withdrawalId: "wd_1",
+    attemptId: "wd_1_attempt_1",
+  });
+  assert.equal(second.alreadyReversed, true);
+  assert.equal(firestore.documents.get("wallets/driver_1").availableBalance, 2000);
+
+  firestore.documents.set("withdrawals/wd_unknown", {
+    withdrawalId: "wd_unknown",
+    driverId: "driver_1",
+    amount: 500,
+    currency: "NGN",
+    status: "review_required",
+    activeAttemptId: "wd_unknown_attempt_1",
+    finalizedAttemptId: null,
+  });
+  firestore.documents.set("withdrawal_attempts/wd_unknown_attempt_1", {
+    attemptId: "wd_unknown_attempt_1",
+    withdrawalId: "wd_unknown",
+    driverId: "driver_1",
+    status: "processing",
+    dispatchStatus: "dispatch_unknown",
+  });
+
+  await assert.rejects(
+    () =>
+      store.reverseWithdrawalPending({
+        withdrawalId: "wd_unknown",
+        attemptId: "wd_unknown_attempt_1",
+      }),
+    /not safely returnable/
+  );
+});
+
+test("finalizeWithdrawal auto-reverses verified failed provider transfers and restores daily limit", async () => {
+  const firestore = createFakeFirestore();
+  const store = createWalletStore({ firestore });
+
+  firestore.documents.set("wallets/driver_1", {
+    ...buildWalletDocument({ userId: "driver_1", role: "rider" }),
+    availableBalance: 1000,
+    pendingWithdrawalBalance: 1000,
+  });
+  firestore.documents.set("withdrawals/wd_1", {
+    withdrawalId: "wd_1",
+    driverId: "driver_1",
+    amount: 1000,
+    currency: "NGN",
+    feeAmount: 0,
+    netAmount: 1000,
+    status: "processing",
+    activeAttemptId: "wd_1_attempt_1",
+    finalizedAttemptId: null,
+    flutterwaveReference: "UNIRIDE_WD_drv_20260531_a",
+    dayKey: "2026-05-31",
+  });
+  firestore.documents.set("withdrawal_attempts/wd_1_attempt_1", {
+    attemptId: "wd_1_attempt_1",
+    withdrawalId: "wd_1",
+    driverId: "driver_1",
+    attemptNumber: 1,
+    provider: "flutterwave",
+    providerTransferId: "trf_1",
+    providerReference: "UNIRIDE_WD_drv_20260531_a",
+    providerIdempotencyKey: "idem_1",
+    traceId: "trace_1",
+    status: "processing",
+    dispatchStatus: "sent",
+  });
+  firestore.documents.set("withdrawal_daily_limits/driver_1_2026-05-31", {
+    driverId: "driver_1",
+    dayKey: "2026-05-31",
+    amount: 1000,
+  });
+
+  const result = await store.finalizeWithdrawal({
+    withdrawalId: "wd_1",
+    attemptId: "wd_1_attempt_1",
+    flutterwaveReference: "UNIRIDE_WD_drv_20260531_a",
+    providerTransferId: "trf_1",
+    providerStatus: "failed",
+    amount: 1000,
+    currency: "NGN",
+    failureReason: "Flutterwave transfer failed.",
+  });
+
+  const wallet = firestore.documents.get("wallets/driver_1");
+  const withdrawal = firestore.documents.get("withdrawals/wd_1");
+  const attempt = firestore.documents.get("withdrawal_attempts/wd_1_attempt_1");
+  const ledger = firestore.documents.get("wallet_ledger/ledger_wd_1_withdrawal_reversal");
+  const daily = firestore.documents.get("withdrawal_daily_limits/driver_1_2026-05-31");
+
+  assert.equal(result.withdrawal.status, "failed");
+  assert.equal(wallet.availableBalance, 2000);
+  assert.equal(wallet.pendingWithdrawalBalance, 0);
+  assert.equal(withdrawal.status, "failed");
+  assert.equal(withdrawal.flutterwaveStatus, "failed");
+  assert.equal(withdrawal.flutterwaveTransferId, "trf_1");
+  assert.ok(withdrawal.reversedAt);
+  assert.equal(attempt.status, "failed");
+  assert.equal(attempt.providerStatus, "failed");
+  assert.ok(attempt.verifiedAt);
+  assert.equal(ledger.type, "withdrawal_reversal");
+  assert.equal(daily.amount, 0);
+});
+
+test("reverseWithdrawalPending persists review status when pending balance is inconsistent", async () => {
+  const firestore = createFakeFirestore();
+  const store = createWalletStore({ firestore });
+
+  firestore.documents.set("wallets/driver_1", {
+    ...buildWalletDocument({ userId: "driver_1", role: "rider" }),
+    availableBalance: 1000,
+    pendingWithdrawalBalance: 500,
+  });
+  firestore.documents.set("withdrawals/wd_1", {
+    withdrawalId: "wd_1",
+    driverId: "driver_1",
+    amount: 1000,
+    currency: "NGN",
+    feeAmount: 0,
+    netAmount: 1000,
+    status: "review_required",
+    activeAttemptId: "wd_1_attempt_1",
+    finalizedAttemptId: null,
+    dayKey: "2026-05-31",
+  });
+  firestore.documents.set("withdrawal_attempts/wd_1_attempt_1", {
+    attemptId: "wd_1_attempt_1",
+    withdrawalId: "wd_1",
+    driverId: "driver_1",
+    attemptNumber: 1,
+    provider: "flutterwave",
+    providerTransferId: "trf_1",
+    providerReference: "UNIRIDE_WD_drv_20260531_a",
+    status: "failed",
+    dispatchStatus: "sent",
+    verifiedAt: "verified",
+  });
+
+  await assert.rejects(
+    () =>
+      store.reverseWithdrawalPending({
+        withdrawalId: "wd_1",
+        attemptId: "wd_1_attempt_1",
+      }),
+    /Pending withdrawal balance is below withdrawal amount/
+  );
+
+  const stored = firestore.documents.get("withdrawals/wd_1");
+  assert.equal(stored.status, "review_required");
+  assert.equal(
+    stored.reviewReason,
+    "Pending withdrawal balance is below withdrawal amount."
+  );
+});
+
+test("finalizeWithdrawal returns review-required when failed reversal finds inconsistent pending balance", async () => {
+  const firestore = createFakeFirestore();
+  const store = createWalletStore({ firestore });
+
+  firestore.documents.set("wallets/driver_1", {
+    ...buildWalletDocument({ userId: "driver_1", role: "rider" }),
+    availableBalance: 1000,
+    pendingWithdrawalBalance: 500,
+  });
+  firestore.documents.set("withdrawals/wd_1", {
+    withdrawalId: "wd_1",
+    driverId: "driver_1",
+    amount: 1000,
+    currency: "NGN",
+    feeAmount: 0,
+    netAmount: 1000,
+    status: "processing",
+    activeAttemptId: "wd_1_attempt_1",
+    finalizedAttemptId: null,
+    flutterwaveReference: "UNIRIDE_WD_drv_20260531_a",
+    dayKey: "2026-05-31",
+  });
+  firestore.documents.set("withdrawal_attempts/wd_1_attempt_1", {
+    attemptId: "wd_1_attempt_1",
+    withdrawalId: "wd_1",
+    driverId: "driver_1",
+    attemptNumber: 1,
+    provider: "flutterwave",
+    providerTransferId: "trf_1",
+    providerReference: "UNIRIDE_WD_drv_20260531_a",
+    status: "processing",
+    dispatchStatus: "sent",
+  });
+
+  const result = await store.finalizeWithdrawal({
+    withdrawalId: "wd_1",
+    attemptId: "wd_1_attempt_1",
+    flutterwaveReference: "UNIRIDE_WD_drv_20260531_a",
+    providerTransferId: "trf_1",
+    providerStatus: "failed",
+    amount: 1000,
+    currency: "NGN",
+    failureReason: "Flutterwave transfer failed.",
+  });
+
+  const stored = firestore.documents.get("withdrawals/wd_1");
+  assert.equal(result.alreadyFinalized, false);
+  assert.equal(result.withdrawal.status, "review_required");
+  assert.equal(stored.status, "review_required");
+  assert.equal(
+    stored.reviewReason,
+    "Pending withdrawal balance is below withdrawal amount."
+  );
+});
+
+test("markWithdrawalReview records admin audit fields and rejects finalized withdrawals", async () => {
+  const firestore = createFakeFirestore();
+  const store = createWalletStore({ firestore });
+
+  firestore.documents.set("withdrawals/wd_review", {
+    withdrawalId: "wd_review",
+    driverId: "driver_1",
+    amount: 1000,
+    currency: "NGN",
+    status: "processing",
+    finalizedAttemptId: null,
+  });
+  const reviewed = await store.markWithdrawalReview({
+    withdrawalId: "wd_review",
+    reason: "Provider details need manual review.",
+    adminId: "admin_1",
+  });
+
+  const stored = firestore.documents.get("withdrawals/wd_review");
+  assert.equal(reviewed.status, "review_required");
+  assert.equal(stored.reviewReason, "Provider details need manual review.");
+  assert.equal(stored.reviewMarkedByAdminId, "admin_1");
+  assert.ok(stored.reviewMarkedAt);
+
+  firestore.documents.set("withdrawals/wd_success", {
+    withdrawalId: "wd_success",
+    driverId: "driver_1",
+    amount: 1000,
+    currency: "NGN",
+    status: "successful",
+    finalizedAttemptId: "wd_success_attempt_1",
+  });
+
+  await assert.rejects(
+    () =>
+      store.markWithdrawalReview({
+        withdrawalId: "wd_success",
+        reason: "should not apply",
+        adminId: "admin_1",
+      }),
+    /Terminal withdrawals cannot be marked for review/
+  );
+  assert.equal(firestore.documents.get("withdrawals/wd_success").status, "successful");
+});

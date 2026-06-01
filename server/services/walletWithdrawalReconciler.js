@@ -4,6 +4,7 @@ const DEFAULT_PENDING_AGE_MS = 2 * 60 * 1000;
 const DEFAULT_BATCH_SIZE = 25;
 const DEFAULT_CONCURRENCY = 3;
 const DEFAULT_REVIEW_AFTER_MS = 60 * 60 * 1000;
+const DEFAULT_REVIEW_ALERT_AGE_MS = 15 * 60 * 1000;
 
 function positiveInteger(value, fallback) {
   const parsed = Number(value);
@@ -69,6 +70,23 @@ function readTransferFields(transfer) {
   };
 }
 
+function sanitizeProviderTransferData(value) {
+  if (Array.isArray(value)) return value.map((item) => sanitizeProviderTransferData(item));
+  if (value == null || typeof value !== "object") return value;
+  const safe = {};
+  for (const [key, entry] of Object.entries(value)) {
+    const normalized = key.toLowerCase();
+    safe[key] =
+      normalized.includes("account_number") ||
+      normalized.includes("accountnumber") ||
+      normalized.includes("authorization") ||
+      normalized.includes("secret")
+        ? "[redacted]"
+        : sanitizeProviderTransferData(entry);
+  }
+  return safe;
+}
+
 async function processWithConcurrency(items, limit, worker) {
   const queue = Array.isArray(items) ? items.slice() : [];
   const workerCount = Math.max(1, Math.min(limit, queue.length));
@@ -87,11 +105,16 @@ function createWalletWithdrawalReconciler({
   flutterwave,
   pendingAgeMs = DEFAULT_PENDING_AGE_MS,
   reviewAfterMs = DEFAULT_REVIEW_AFTER_MS,
+  reviewAlertAgeMs = DEFAULT_REVIEW_ALERT_AGE_MS,
   batchSize = DEFAULT_BATCH_SIZE,
   concurrency = DEFAULT_CONCURRENCY,
 } = {}) {
   const safePendingAgeMs = positiveInteger(pendingAgeMs, DEFAULT_PENDING_AGE_MS);
   const safeReviewAfterMs = positiveInteger(reviewAfterMs, DEFAULT_REVIEW_AFTER_MS);
+  const safeReviewAlertAgeMs = positiveInteger(
+    reviewAlertAgeMs,
+    DEFAULT_REVIEW_ALERT_AGE_MS
+  );
   const safeBatchSize = positiveInteger(batchSize, DEFAULT_BATCH_SIZE);
   const safeConcurrency = positiveInteger(concurrency, DEFAULT_CONCURRENCY);
 
@@ -103,10 +126,11 @@ function createWalletWithdrawalReconciler({
       pending: 0,
       failed: 0,
       reviewRequired: 0,
+      reviewAlerts: 0,
       errored: 0,
     };
 
-    if (!wallets?.listProcessingWithdrawalsForReconciliation) {
+    if (!wallets?.listProcessingWithdrawalAttemptsForReconciliation) {
       logger?.warn?.({
         event: "wallet_withdrawal_reconcile_skipped",
         reason: "wallet_store_missing",
@@ -121,19 +145,43 @@ function createWalletWithdrawalReconciler({
       return summary;
     }
 
-    const withdrawals = await wallets.listProcessingWithdrawalsForReconciliation({
+    const attempts = await wallets.listProcessingWithdrawalAttemptsForReconciliation({
       olderThan: new Date(currentNow - safePendingAgeMs),
       limit: safeBatchSize,
     });
-    summary.scanned = withdrawals.length;
+    summary.scanned = attempts.length;
 
-    await processWithConcurrency(withdrawals, safeConcurrency, async (withdrawal) => {
+    if (wallets?.listReviewRequiredWithdrawalsForAlert) {
+      const staleReviewWithdrawals = await wallets.listReviewRequiredWithdrawalsForAlert({
+        olderThan: new Date(currentNow - safeReviewAlertAgeMs),
+        limit: safeBatchSize,
+      });
+      summary.reviewAlerts = staleReviewWithdrawals.length;
+      for (const withdrawal of staleReviewWithdrawals) {
+        logger?.warn?.({
+          event: "wallet_withdrawal_review_required_sla_breached",
+          withdrawalId: withdrawal.withdrawalId,
+          driverId: withdrawal.driverId,
+          status: withdrawal.status,
+          activeAttemptId: withdrawal.activeAttemptId,
+          reviewReason: withdrawal.reviewReason,
+          updatedAt: withdrawal.updatedAt,
+        });
+      }
+    }
+
+    await processWithConcurrency(attempts, safeConcurrency, async (attempt) => {
       try {
-        const createdAtMs = timestampMillis(withdrawal.createdAt);
+        const withdrawal = await wallets.getWithdrawalForAdmin?.(attempt.withdrawalId);
+        if (!withdrawal) {
+          summary.reviewRequired += 1;
+          return;
+        }
+        const createdAtMs = timestampMillis(attempt.createdAt ?? withdrawal.createdAt);
         if (
           createdAtMs != null &&
           currentNow - createdAtMs >= safeReviewAfterMs &&
-          !withdrawal.flutterwaveTransferId
+          !attempt.providerTransferId
         ) {
           await wallets.markWithdrawalReview({
             withdrawalId: withdrawal.withdrawalId,
@@ -143,24 +191,35 @@ function createWalletWithdrawalReconciler({
           return;
         }
 
-        if (!withdrawal.flutterwaveTransferId) {
+        if (!attempt.providerTransferId) {
           summary.pending += 1;
           return;
         }
 
-        const transfer = await flutterwave.retrieveTransfer(withdrawal.flutterwaveTransferId, {
-          idempotencyKey: withdrawal.idempotencyKey,
-          traceId: withdrawal.withdrawalId,
+        const transfer = await flutterwave.retrieveTransfer(attempt.providerTransferId, {
+          idempotencyKey: attempt.providerIdempotencyKey,
+          traceId: attempt.traceId,
         });
         const fields = readTransferFields(transfer);
         if (fields.status === "processing") {
           summary.pending += 1;
           return;
         }
+        await wallets.recordWithdrawalAttemptProviderStatus?.({
+          attemptId: attempt.attemptId,
+          providerTransferId: fields.transferId ?? attempt.providerTransferId,
+          providerReference: fields.reference ?? attempt.providerReference,
+          providerStatus: fields.status,
+          amount: fields.amount ?? withdrawal.amount,
+          currency: fields.currency ?? withdrawal.currency,
+          providerResponse: sanitizeProviderTransferData(transfer),
+          failureReason: fields.status === "failed" ? "Flutterwave transfer failed." : null,
+        });
         const result = await wallets.finalizeWithdrawal({
           withdrawalId: withdrawal.withdrawalId,
-          flutterwaveReference: fields.reference ?? withdrawal.flutterwaveReference,
-          providerTransferId: fields.transferId ?? withdrawal.flutterwaveTransferId,
+          attemptId: attempt.attemptId,
+          flutterwaveReference: fields.reference ?? attempt.providerReference,
+          providerTransferId: fields.transferId ?? attempt.providerTransferId,
           providerStatus: fields.status,
           amount: fields.amount ?? withdrawal.amount,
           currency: fields.currency ?? withdrawal.currency,
@@ -174,8 +233,9 @@ function createWalletWithdrawalReconciler({
         summary.errored += 1;
         logger?.error?.({
           event: "wallet_withdrawal_reconcile_item_failed",
-          withdrawalId: withdrawal.withdrawalId,
-          driverId: withdrawal.driverId,
+          withdrawalId: attempt.withdrawalId,
+          driverId: attempt.driverId,
+          attemptId: attempt.attemptId,
           ...toErrorLogFields(error),
         });
       }

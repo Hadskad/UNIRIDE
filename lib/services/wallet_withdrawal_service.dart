@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
@@ -5,12 +6,20 @@ import 'dart:math';
 import 'package:firebase_auth/firebase_auth.dart';
 
 class WalletWithdrawalException implements Exception {
-  const WalletWithdrawalException(this.message);
+  const WalletWithdrawalException(this.message, {this.withdrawal});
 
   final String message;
+  final WalletWithdrawalResult? withdrawal;
 
   @override
   String toString() => message;
+}
+
+class WalletWithdrawalStatusUnknownException extends WalletWithdrawalException {
+  const WalletWithdrawalStatusUnknownException()
+    : super(
+        'Checking withdrawal status. Do not submit another withdrawal yet.',
+      );
 }
 
 class WithdrawalBank {
@@ -95,6 +104,30 @@ class WalletWithdrawalResult {
   final String withdrawalId;
   final String status;
   final String message;
+
+  bool get requiresSupportReview => status == 'review_required';
+  bool get fundsReturned => status == 'failed' || status == 'reversed';
+
+  static WalletWithdrawalResult? fromApiResponse(
+    Object? decoded, {
+    required String fallbackMessage,
+  }) {
+    if (decoded is! Map) return null;
+    final withdrawal = decoded['withdrawal'];
+    if (withdrawal is! Map) return null;
+    final withdrawalId = _readString(withdrawal['withdrawalId']);
+    if (withdrawalId == null) return null;
+    final status = _readString(withdrawal['status']) ?? 'processing';
+    final message =
+        _readString(decoded['message']) ??
+        _readString(decoded['error']) ??
+        fallbackMessage;
+    return WalletWithdrawalResult(
+      withdrawalId: withdrawalId,
+      status: status,
+      message: message,
+    );
+  }
 }
 
 class WalletWithdrawalService {
@@ -213,37 +246,37 @@ class WalletWithdrawalService {
     required String bankAccountId,
     required String pin,
   }) async {
-    final decoded = await _request(
-      'POST',
-      '/wallet/withdrawals/request',
-      body: {
-        'amount': amountNaira,
-        'bankAccountId': bankAccountId.trim(),
-        'clientRequestId': createClientRequestId(),
-        'pin': pin.trim(),
-      },
-    );
+    final clientRequestId = createClientRequestId();
+    final Object? decoded;
+    try {
+      decoded = await _request(
+        'POST',
+        '/wallet/withdrawals/request',
+        statusUnknownOnTransportFailure: true,
+        body: {
+          'amount': amountNaira,
+          'bankAccountId': bankAccountId.trim(),
+          'clientRequestId': clientRequestId,
+          'pin': pin.trim(),
+        },
+      );
+    } on WalletWithdrawalException catch (error) {
+      final withdrawal = error.withdrawal;
+      if (withdrawal != null) return withdrawal;
+      rethrow;
+    }
     if (decoded is! Map) {
       throw const WalletWithdrawalException('Withdrawal response was invalid.');
     }
-    final withdrawal = decoded['withdrawal'];
-    final withdrawalId = withdrawal is Map
-        ? _readString(withdrawal['withdrawalId'])
-        : null;
-    final status = withdrawal is Map
-        ? _readString(withdrawal['status']) ?? 'processing'
-        : 'processing';
-    final message =
-        _readString(decoded['message']) ??
-        'Withdrawal processing. Most bank transfers complete shortly.';
-    if (withdrawalId == null) {
+    final result = WalletWithdrawalResult.fromApiResponse(
+      decoded,
+      fallbackMessage:
+          'Withdrawal processing. Most bank transfers complete shortly.',
+    );
+    if (result == null) {
       throw const WalletWithdrawalException('Withdrawal response was invalid.');
     }
-    return WalletWithdrawalResult(
-      withdrawalId: withdrawalId,
-      status: status,
-      message: message,
-    );
+    return result;
   }
 
   String createClientRequestId() {
@@ -260,12 +293,14 @@ class WalletWithdrawalService {
     String method,
     String path, {
     Map<String, Object?>? body,
+    bool statusUnknownOnTransportFailure = false,
   }) async {
     final base = _apiBaseUri;
     if (base == null) {
       throw const WalletWithdrawalException('Withdrawals are not configured.');
     }
     final client = HttpClient();
+    var requestSent = false;
     try {
       final requestFuture = switch (method) {
         'GET' => client.getUrl(_endpoint(base, path)),
@@ -278,6 +313,7 @@ class WalletWithdrawalService {
       }
       await _attachAuth(request);
       if (body != null) request.add(utf8.encode(jsonEncode(body)));
+      requestSent = true;
       final response = await request.close().timeout(
         const Duration(seconds: 25),
       );
@@ -289,14 +325,32 @@ class WalletWithdrawalService {
           ? null
           : jsonDecode(utf8.decode(bytes, allowMalformed: true));
       if (response.statusCode < 200 || response.statusCode >= 300) {
+        final message = _errorMessage(
+          decoded,
+          fallback: 'Withdrawal request failed.',
+        );
         throw WalletWithdrawalException(
-          _errorMessage(decoded, fallback: 'Withdrawal request failed.'),
+          message,
+          withdrawal: WalletWithdrawalResult.fromApiResponse(
+            decoded,
+            fallbackMessage: message,
+          ),
         );
       }
       return decoded;
     } on WalletWithdrawalException {
       rethrow;
+    } on TimeoutException {
+      if (statusUnknownOnTransportFailure && requestSent) {
+        throw const WalletWithdrawalStatusUnknownException();
+      }
+      throw const WalletWithdrawalException(
+        'Check your connection and try again.',
+      );
     } on SocketException {
+      if (statusUnknownOnTransportFailure && requestSent) {
+        throw const WalletWithdrawalStatusUnknownException();
+      }
       throw const WalletWithdrawalException(
         'Check your connection and try again.',
       );

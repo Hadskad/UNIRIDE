@@ -769,10 +769,14 @@ function acceptRide({
       const driverLng = shouldPreferClientLocation
         ? driverLngFromClient
         : (storedDriverLng ?? driverLngFromClient);
-      const driverToPickupMeters =
+      const straightLineDriverToPickupMeters =
         driverLat == null || driverLng == null
           ? null
           : haversineMeters(driverLat, driverLng, accepted.pickupLat, accepted.pickupLng);
+      const driverToPickupMeters =
+        straightLineDriverToPickupMeters == null
+          ? null
+          : estimateRouteMetersFromStraightLine(straightLineDriverToPickupMeters);
       const routeFare = await routeFares?.getRouteFare?.({
         pickupId: accepted.pickupId,
         destinationId: accepted.destinationId,
@@ -920,16 +924,24 @@ function haversineMeters(lat1, lng1, lat2, lng2) {
   return meters;
 }
 
+function estimateRouteMetersFromStraightLine(straightLineMeters) {
+  const meters = asNumber(straightLineMeters);
+  if (meters == null || meters < 0) {
+    throw new Error("Invalid straightLineMeters for route distance estimation.");
+  }
+
+  return meters * 1.5;
+}
+
 function calculateDriverPickupSurchargeNaira({ driverToPickupMeters }) {
   const meters = asNumber(driverToPickupMeters);
   if (meters == null || meters < 0) {
     throw new Error("Invalid driverToPickupMeters for fare calculation.");
   }
 
-  // rounded to nearest ₦10.
   if (meters <= 500) return 0;
-  if (meters <= 2000) return 600;
-  return 1000;
+  const proportionalSurchargeNaira = (meters / 1000) * 100;
+  return Math.floor(proportionalSurchargeNaira / 10) * 10;
 }
 
 async function buildRideSearchProgress({ ride, rideNotifications, workflow, hybridFlags }) {

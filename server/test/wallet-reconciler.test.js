@@ -6,6 +6,9 @@ const {
   isProviderTransactionNotFoundError,
   shouldAbandonPendingDeposit,
 } = require("../services/walletDepositReconciler");
+const {
+  createWalletWithdrawalReconciler,
+} = require("../services/walletWithdrawalReconciler");
 
 function createDeposit(overrides = {}) {
   return {
@@ -456,5 +459,162 @@ test("wallet reconciler abandonment helper requires a provable age", () => {
   assert.equal(
     shouldAbandonPendingDeposit(createDeposit({ createdAt: null }), 86_400_001, 86_400_000),
     false
+  );
+});
+
+test("withdrawal reconciler verifies active attempts and finalizes successful transfers", async () => {
+  const calls = [];
+  const reconciler = createWalletWithdrawalReconciler({
+    wallets: {
+      async listProcessingWithdrawalAttemptsForReconciliation(input) {
+        calls.push(["list", input.limit, input.olderThan.getTime()]);
+        return [
+          {
+            attemptId: "wd_1_attempt_1",
+            withdrawalId: "wd_1",
+            driverId: "driver_1",
+            providerTransferId: "trf_1",
+            providerReference: "UNIRIDE_WD_drv_20260531_a",
+            providerIdempotencyKey: "idem_1",
+            traceId: "trace_1",
+            createdAt: new Date(0),
+          },
+        ];
+      },
+      async getWithdrawalForAdmin(id) {
+        assert.equal(id, "wd_1");
+        return {
+          withdrawalId: "wd_1",
+          driverId: "driver_1",
+          amount: 1000,
+          currency: "NGN",
+        };
+      },
+      async recordWithdrawalAttemptProviderStatus(input) {
+        calls.push(["record", input.attemptId, input.providerStatus]);
+      },
+      async finalizeWithdrawal(input) {
+        calls.push(["finalize", input.withdrawalId, input.attemptId]);
+        return { withdrawal: { status: "successful" } };
+      },
+    },
+    flutterwave: {
+      async retrieveTransfer(id) {
+        assert.equal(id, "trf_1");
+        return {
+          id: "trf_1",
+          reference: "UNIRIDE_WD_drv_20260531_a",
+          status: "SUCCESSFUL",
+          amount: { value: 1000 },
+          currency: "NGN",
+        };
+      },
+    },
+    pendingAgeMs: 120000,
+  });
+
+  const summary = await reconciler({ logger: createLogger(), now: () => 180000 });
+
+  assert.equal(summary.successful, 1);
+  assert.deepEqual(calls, [
+    ["list", 25, 60000],
+    ["record", "wd_1_attempt_1", "successful"],
+    ["finalize", "wd_1", "wd_1_attempt_1"],
+  ]);
+});
+
+test("withdrawal reconciler auto-reverses verified failed transfers", async () => {
+  const calls = [];
+  const reconciler = createWalletWithdrawalReconciler({
+    wallets: {
+      async listProcessingWithdrawalAttemptsForReconciliation() {
+        return [
+          {
+            attemptId: "wd_1_attempt_1",
+            withdrawalId: "wd_1",
+            driverId: "driver_1",
+            providerTransferId: "trf_1",
+            providerReference: "UNIRIDE_WD_drv_20260531_a",
+            providerIdempotencyKey: "idem_1",
+            traceId: "trace_1",
+            createdAt: new Date(0),
+          },
+        ];
+      },
+      async getWithdrawalForAdmin() {
+        return {
+          withdrawalId: "wd_1",
+          driverId: "driver_1",
+          amount: 1000,
+          currency: "NGN",
+        };
+      },
+      async recordWithdrawalAttemptProviderStatus(input) {
+        calls.push(["record", input.attemptId, input.providerStatus]);
+      },
+      async finalizeWithdrawal(input) {
+        calls.push(["finalize", input.withdrawalId, input.attemptId, input.providerStatus]);
+        return { withdrawal: { status: "failed" } };
+      },
+    },
+    flutterwave: {
+      async retrieveTransfer() {
+        return {
+          id: "trf_1",
+          reference: "UNIRIDE_WD_drv_20260531_a",
+          status: "FAILED",
+          amount: { value: 1000 },
+          currency: "NGN",
+        };
+      },
+    },
+  });
+
+  const summary = await reconciler({ logger: createLogger(), now: () => 180000 });
+
+  assert.equal(summary.failed, 1);
+  assert.deepEqual(calls, [
+    ["record", "wd_1_attempt_1", "failed"],
+    ["finalize", "wd_1", "wd_1_attempt_1", "failed"],
+  ]);
+});
+
+test("withdrawal reconciler logs stale review-required withdrawals", async () => {
+  const logger = createLogger();
+  const reconciler = createWalletWithdrawalReconciler({
+    wallets: {
+      async listProcessingWithdrawalAttemptsForReconciliation() {
+        return [];
+      },
+      async listReviewRequiredWithdrawalsForAlert(input) {
+        assert.equal(input.limit, 25);
+        return [
+          {
+            withdrawalId: "wd_review",
+            driverId: "driver_1",
+            status: "review_required",
+            activeAttemptId: "wd_review_attempt_1",
+            reviewReason: "Provider state unknown.",
+            updatedAt: new Date(0),
+          },
+        ];
+      },
+    },
+    flutterwave: {
+      async retrieveTransfer() {
+        throw new Error("should not verify review-only alert");
+      },
+    },
+    reviewAlertAgeMs: 60000,
+  });
+
+  const summary = await reconciler({ logger, now: () => 120000 });
+
+  assert.equal(summary.reviewAlerts, 1);
+  assert.equal(
+    logger.entries.some(
+      (entry) => entry.event === "wallet_withdrawal_review_required_sla_breached"
+    ),
+    true
   );
 });

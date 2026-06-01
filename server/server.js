@@ -16,6 +16,7 @@ const {
 } = require("./authMiddleware");
 const {
   requireAuthenticated,
+  requireAdmin,
   requireStudent,
   requireRider,
 } = require("./authz");
@@ -43,12 +44,8 @@ function isPublicRoutePath(path) {
     path === "/billing/flutterwave-return" ||
     path === "/payments/flutterwave/redirect" ||
     path === "/webhooks/flutterwave" ||
-    // Admin remains on the legacy passcode/session path until the later
-    // admin-hardening phase cuts it over to Firebase-authenticated access.
     path === "/admin/rides" ||
     path === "/admin/drivers" ||
-    path === "/admin/withdrawals" ||
-    path.startsWith("/admin/withdrawals/") ||
     path.startsWith("/admin/rides/")
   );
 }
@@ -259,15 +256,29 @@ async function main() {
   );
   app.get(
     "/admin/withdrawals",
-    publicReadLimiter,
+    requireVerifiedToken,
+    authReadLimiter,
+    requireAdmin,
     walletController.listAdminWithdrawals({
+      wallets: walletStore,
+      logger,
+    })
+  );
+  app.get(
+    "/admin/withdrawals/:id",
+    requireVerifiedToken,
+    authReadLimiter,
+    requireAdmin,
+    walletController.getAdminWithdrawal({
       wallets: walletStore,
       logger,
     })
   );
   app.post(
     "/admin/withdrawals/:id/retry",
-    publicWriteLimiter,
+    requireVerifiedToken,
+    authWriteLimiter,
+    requireAdmin,
     walletController.retryAdminWithdrawal({
       wallets: walletStore,
       flutterwave,
@@ -276,9 +287,22 @@ async function main() {
   );
   app.post(
     "/admin/withdrawals/:id/mark-review",
-    publicWriteLimiter,
+    requireVerifiedToken,
+    authWriteLimiter,
+    requireAdmin,
     walletController.markAdminWithdrawalReview({
       wallets: walletStore,
+      logger,
+    })
+  );
+  app.post(
+    "/admin/withdrawals/:id/return-funds",
+    requireVerifiedToken,
+    authWriteLimiter,
+    requireAdmin,
+    walletController.returnAdminWithdrawalFunds({
+      wallets: walletStore,
+      flutterwave,
       logger,
     })
   );

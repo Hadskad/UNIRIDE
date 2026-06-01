@@ -130,6 +130,7 @@ class WalletWithdrawalReadModel {
     return switch (status) {
       'successful' => 'Successful',
       'failed' || 'reversed' => 'Failed',
+      'review_required' || 'dispatch_failed' => 'Needs review',
       _ => 'Processing',
     };
   }
@@ -237,6 +238,32 @@ class WalletReadModelService {
                 .toList(growable: false);
           });
     });
+  }
+
+  Future<List<WalletWithdrawalReadModel>> fetchRecentWithdrawalsOnce({
+    int limit = 5,
+  }) async {
+    final auth = _auth;
+    final firestore = _firestore;
+    final user = auth?.currentUser;
+    if (auth == null || firestore == null || user == null) {
+      return const [];
+    }
+
+    final snapshot = await firestore
+        .collection('withdrawals')
+        .where('driverId', isEqualTo: user.uid)
+        .orderBy('createdAt', descending: true)
+        .limit(limit)
+        .get();
+    return snapshot.docs
+        .map((doc) {
+          return WalletWithdrawalReadModel.fromMap(
+            withdrawalId: doc.id,
+            data: doc.data(),
+          );
+        })
+        .toList(growable: false);
   }
 }
 
