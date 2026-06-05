@@ -39,6 +39,60 @@ test("combined reconciler runs search and wallet reconciliation in one cycle", a
   });
 });
 
+test("combined reconciler runs scheduled dispatch before search reconciliation", async () => {
+  const calls = [];
+  const reconciler = createCombinedReconciler({
+    scheduledDispatchReconcile: async () => {
+      calls.push("scheduled");
+      return { dueCount: 1, dispatchedCount: 1, enqueuedCount: 1 };
+    },
+    searchReconcile: async () => {
+      calls.push("search");
+      return { dueCount: 2, enqueuedCount: 1 };
+    },
+  });
+
+  const result = await reconciler({ logger: createLogger() });
+
+  assert.deepEqual(calls, ["scheduled", "search"]);
+  assert.deepEqual(result, {
+    dueCount: 2,
+    enqueuedCount: 1,
+    scheduledDispatch: {
+      dueCount: 1,
+      dispatchedCount: 1,
+      enqueuedCount: 1,
+    },
+    wallet: null,
+  });
+});
+
+test("combined reconciler logs scheduled dispatch errors without blocking search", async () => {
+  const logger = createLogger();
+  const calls = [];
+  const reconciler = createCombinedReconciler({
+    scheduledDispatchReconcile: async () => {
+      calls.push("scheduled");
+      throw new Error("scheduled dispatch unavailable");
+    },
+    searchReconcile: async () => {
+      calls.push("search");
+      return { dueCount: 2, enqueuedCount: 1 };
+    },
+  });
+
+  const result = await reconciler({ logger });
+
+  assert.deepEqual(calls, ["scheduled", "search"]);
+  assert.equal(result.dueCount, 2);
+  assert.equal(result.enqueuedCount, 1);
+  assert.equal(result.scheduledDispatch.errored, 1);
+  assert.equal(
+    logger.entries.some((entry) => entry.event === "scheduled_dispatch_reconcile_failed"),
+    true
+  );
+});
+
 test("combined reconciler logs wallet errors without failing search reconciliation", async () => {
   const logger = createLogger();
   const reconciler = createCombinedReconciler({

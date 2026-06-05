@@ -14,19 +14,69 @@ class RideServiceException implements Exception {
     this.code,
     this.statusCode,
     this.existingRide,
+    this.scheduledBatchAlternatives = const [],
   });
 
   final String message;
   final String? code;
   final int? statusCode;
   final RideStatusSnapshot? existingRide;
+  final List<ScheduledBatchAlternative> scheduledBatchAlternatives;
 
   bool get isActiveRideExists => code == 'ACTIVE_RIDE_EXISTS';
   bool get isSharedRouteBusy => code == 'SHARED_ROUTE_BUSY';
   bool get isInvalidSharedSeatCount => code == 'INVALID_SHARED_SEAT_COUNT';
+  bool get isScheduledBatchFull => code == 'SCHEDULED_BATCH_FULL';
 
   @override
   String toString() => message;
+}
+
+class ScheduledBatchAlternative {
+  const ScheduledBatchAlternative({
+    required this.scheduledDate,
+    required this.scheduledTimeLabel,
+    required this.scheduledDepartureAt,
+    this.latestArrivalAt,
+    this.dispatchAt,
+    this.batchCapacity,
+    this.bookedSeats,
+    this.availableSeats,
+  });
+
+  final String scheduledDate;
+  final String scheduledTimeLabel;
+  final int scheduledDepartureAt;
+  final int? latestArrivalAt;
+  final int? dispatchAt;
+  final int? batchCapacity;
+  final int? bookedSeats;
+  final int? availableSeats;
+
+  static ScheduledBatchAlternative? fromJson(Object? json) {
+    if (json is! Map) return null;
+    final scheduledDate = (json['scheduledDate'] as String?)?.trim();
+    final scheduledTimeLabel = (json['scheduledTimeLabel'] as String?)?.trim();
+    final scheduledDepartureAt = (json['scheduledDepartureAt'] as num?)
+        ?.toInt();
+    if (scheduledDate == null ||
+        scheduledDate.isEmpty ||
+        scheduledTimeLabel == null ||
+        scheduledTimeLabel.isEmpty ||
+        scheduledDepartureAt == null) {
+      return null;
+    }
+    return ScheduledBatchAlternative(
+      scheduledDate: scheduledDate,
+      scheduledTimeLabel: scheduledTimeLabel,
+      scheduledDepartureAt: scheduledDepartureAt,
+      latestArrivalAt: (json['latestArrivalAt'] as num?)?.toInt(),
+      dispatchAt: (json['dispatchAt'] as num?)?.toInt(),
+      batchCapacity: (json['batchCapacity'] as num?)?.toInt(),
+      bookedSeats: (json['bookedSeats'] as num?)?.toInt(),
+      availableSeats: (json['availableSeats'] as num?)?.toInt(),
+    );
+  }
 }
 
 class RideStatusSnapshot {
@@ -48,6 +98,13 @@ class RideStatusSnapshot {
     this.driverPhone,
     this.vehicleInfo,
     this.scheduledTimeLabel,
+    this.matchingStatus,
+    this.scheduleType,
+    this.scheduledDate,
+    this.scheduledDepartureAt,
+    this.latestArrivalAt,
+    this.dispatchAt,
+    this.scheduleGroupKey,
     this.rideType,
     this.seatCount,
     this.seatCapacity,
@@ -94,6 +151,13 @@ class RideStatusSnapshot {
   final String? driverPhone;
   final String? vehicleInfo;
   final String? scheduledTimeLabel;
+  final String? matchingStatus;
+  final String? scheduleType;
+  final String? scheduledDate;
+  final int? scheduledDepartureAt;
+  final int? latestArrivalAt;
+  final int? dispatchAt;
+  final String? scheduleGroupKey;
   final String? rideType;
   final int? seatCount;
   final int? seatCapacity;
@@ -177,6 +241,16 @@ class RideService {
               'studentPhone': request.studentPhone,
             if (request.scheduledTimeLabel != null)
               'scheduledTimeLabel': request.scheduledTimeLabel,
+            'scheduleType': request.scheduleType,
+            if (request.scheduledDate != null)
+              'scheduledDate': request.scheduledDate,
+            if (request.scheduledDepartureAt != null)
+              'scheduledDepartureAt': request.scheduledDepartureAt,
+            if (request.latestArrivalAt != null)
+              'latestArrivalAt': request.latestArrivalAt,
+            if (request.dispatchAt != null) 'dispatchAt': request.dispatchAt,
+            if (request.scheduleGroupKey != null)
+              'scheduleGroupKey': request.scheduleGroupKey,
             'rideType': request.rideType,
             'seatCount': request.seatCount,
           }),
@@ -545,6 +619,13 @@ class RideService {
       driverPhone: asTrimmedString(decoded['driverPhone']),
       vehicleInfo: asTrimmedString(decoded['vehicleInfo']),
       scheduledTimeLabel: asTrimmedString(decoded['scheduledTimeLabel']),
+      matchingStatus: asTrimmedString(decoded['matchingStatus']),
+      scheduleType: asTrimmedString(decoded['scheduleType']),
+      scheduledDate: asTrimmedString(decoded['scheduledDate']),
+      scheduledDepartureAt: asInt(decoded['scheduledDepartureAt']),
+      latestArrivalAt: asInt(decoded['latestArrivalAt']),
+      dispatchAt: asInt(decoded['dispatchAt']),
+      scheduleGroupKey: asTrimmedString(decoded['scheduleGroupKey']),
       rideType: asTrimmedString(decoded['rideType']),
       seatCount: asInt(decoded['seatCount']),
       seatCapacity: asInt(decoded['seatCapacity']),
@@ -603,6 +684,9 @@ class RideService {
           code: (decoded['code'] as String?)?.trim(),
           statusCode: statusCode,
           existingRide: existingRide,
+          scheduledBatchAlternatives: _parseScheduledBatchAlternatives(
+            decoded['alternatives'],
+          ),
         );
       }
     } catch (_) {}
@@ -611,5 +695,15 @@ class RideService {
       message: 'Backend returned $statusCode.',
       statusCode: statusCode,
     );
+  }
+
+  List<ScheduledBatchAlternative> _parseScheduledBatchAlternatives(
+    Object? payload,
+  ) {
+    if (payload is! List) return const [];
+    return payload
+        .map(ScheduledBatchAlternative.fromJson)
+        .whereType<ScheduledBatchAlternative>()
+        .toList(growable: false);
   }
 }

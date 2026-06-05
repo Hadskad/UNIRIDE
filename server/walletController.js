@@ -258,6 +258,34 @@ function parsePayDriverBody(body) {
   return { ok: true, driverId, clientRequestId, pin, amount };
 }
 
+function parsePayDriverStatusRequest(req) {
+  const clientRequestId = req.params?.clientRequestId?.toString().trim();
+  if (!/^[A-Za-z0-9_-]{8,128}$/.test(clientRequestId ?? "")) {
+    return {
+      ok: false,
+      error:
+        "clientRequestId must be 8 to 128 characters of letters, numbers, underscores, or hyphens.",
+    };
+  }
+
+  const driverId = req.query?.driverId?.toString().trim() || null;
+  const rawAmount = req.query?.amount;
+  const amount =
+    rawAmount == null || rawAmount === "" ? null : Number(rawAmount);
+  if (rawAmount != null && rawAmount !== "") {
+    if (!Number.isFinite(amount) || !Number.isInteger(amount) || amount <= 0) {
+      return { ok: false, error: "Payment amount must be a positive whole number." };
+    }
+  }
+
+  return {
+    ok: true,
+    clientRequestId,
+    driverId,
+    amount,
+  };
+}
+
 function parseResolveBankAccountBody(body) {
   const payload = body && typeof body === "object" && !Array.isArray(body) ? body : null;
   if (payload == null) {
@@ -1068,6 +1096,47 @@ function payDriver({ wallets, logger, now = Date.now, randomToken = createRandom
         event: "wallet_pay_driver_failed",
         userId,
         driverId: parsed.driverId,
+        code,
+        err: String(error),
+      });
+      return res.status(statusCode).json({ error: message, code });
+    }
+  };
+}
+
+function getPayDriverStatus({ wallets, logger } = {}) {
+  return async (req, res) => {
+    const userId = req.auth?.uid;
+    if (!userId) {
+      return res.status(401).json({ error: "Authentication required." });
+    }
+    if (!wallets?.getPayDriverPaymentStatus) {
+      logger?.error?.({
+        event: "wallet_pay_driver_status_store_missing",
+        userId,
+      });
+      return res.status(503).json({ error: "Wallet payment status service is unavailable." });
+    }
+
+    const parsed = parsePayDriverStatusRequest(req);
+    if (!parsed.ok) {
+      return res.status(400).json({ error: parsed.error });
+    }
+
+    try {
+      const result = await wallets.getPayDriverPaymentStatus({
+        studentId: userId,
+        clientRequestId: parsed.clientRequestId,
+        driverId: parsed.driverId,
+        amount: parsed.amount,
+      });
+      return res.status(200).json(result);
+    } catch (error) {
+      const [statusCode, code, message] = qrPaymentErrorResponse(error);
+      logger?.error?.({
+        event: "wallet_pay_driver_status_failed",
+        userId,
+        clientRequestId: parsed.clientRequestId,
         code,
         err: String(error),
       });
@@ -2691,6 +2760,7 @@ module.exports = {
   getWithdrawal,
   getDriverQrProfile,
   getDriverPaymentProfile,
+  getPayDriverStatus,
   getAdminWithdrawal,
   getWallet,
   getWalletPinStatus,

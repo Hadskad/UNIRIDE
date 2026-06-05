@@ -25,17 +25,17 @@ class _PayDriverScreenState extends State<PayDriverScreen> {
   StudentQrPaymentService? _paymentService;
   WalletReadModelService? _walletService;
   Stream<WalletBalanceReadModel>? _walletStream;
-  String? _clientRequestId;
-  int? _clientRequestAmount;
   bool _loadingPinStatus = true;
   bool _pinSet = false;
   bool _paying = false;
+  bool _recoveringPayment = false;
+  bool _pendingPaymentBlocksNewPayment = false;
   String? _errorMessage;
 
   @override
   void initState() {
     super.initState();
-    _amountController.addListener(_resetClientRequestIdWhenAmountChanges);
+    _amountController.addListener(_handleAmountChanged);
   }
 
   @override
@@ -45,6 +45,7 @@ class _PayDriverScreenState extends State<PayDriverScreen> {
     if (!identical(_paymentService, nextPaymentService)) {
       _paymentService = nextPaymentService;
       unawaited(_loadPinStatus());
+      unawaited(_recoverPendingPayment());
     }
 
     final nextWalletService = context.read<WalletReadModelService>();
@@ -57,7 +58,7 @@ class _PayDriverScreenState extends State<PayDriverScreen> {
   @override
   void dispose() {
     _amountController
-      ..removeListener(_resetClientRequestIdWhenAmountChanges)
+      ..removeListener(_handleAmountChanged)
       ..dispose();
     super.dispose();
   }
@@ -86,13 +87,65 @@ class _PayDriverScreenState extends State<PayDriverScreen> {
     }
   }
 
-  void _resetClientRequestIdWhenAmountChanges() {
-    final amount = _readAmount();
-    if (amount != _clientRequestAmount) {
-      _clientRequestId = null;
-      _clientRequestAmount = null;
-    }
+  void _handleAmountChanged() {
     if (mounted) setState(() {});
+  }
+
+  Future<void> _recoverPendingPayment() async {
+    final service = _paymentService;
+    if (service == null || _recoveringPayment) return;
+    setState(() => _recoveringPayment = true);
+    try {
+      final recovery = await service.recoverPendingQrPayment(
+        driverId: widget.driverProfile.driverId,
+      );
+      if (!mounted) return;
+      if (recovery == null) {
+        setState(() {
+          _recoveringPayment = false;
+          _pendingPaymentBlocksNewPayment = false;
+        });
+        return;
+      }
+
+      final sameDriver =
+          recovery.attempt.driverId == widget.driverProfile.driverId;
+      if (sameDriver && _amountController.text.trim().isEmpty) {
+        _amountController.text = recovery.attempt.amountNaira.toString();
+      }
+
+      if (recovery.isSuccessful && recovery.payment != null) {
+        setState(() {
+          _recoveringPayment = false;
+          _errorMessage = null;
+        });
+        await _showSuccess(recovery.payment!);
+        if (mounted) Navigator.of(context).pop();
+        return;
+      }
+
+      if (recovery.isNotFound) {
+        setState(() {
+          _recoveringPayment = false;
+          _pendingPaymentBlocksNewPayment = false;
+          _errorMessage = sameDriver
+              ? 'Previous payment was not completed. You can try again.'
+              : null;
+        });
+        return;
+      }
+
+      setState(() {
+        _recoveringPayment = false;
+        _pendingPaymentBlocksNewPayment = !sameDriver;
+        _errorMessage = sameDriver
+            ? 'A previous payment is still being checked. Retry from this screen to safely reuse the same payment request.'
+            : 'A previous QR payment is still being checked. Finish that payment before starting another.';
+      });
+    } catch (_) {
+      if (!mounted) return;
+      setState(() => _recoveringPayment = false);
+    }
   }
 
   Future<void> _pay(WalletBalanceReadModel? wallet) async {
@@ -131,19 +184,20 @@ class _PayDriverScreenState extends State<PayDriverScreen> {
         _errorMessage = null;
       });
 
-      _clientRequestId ??= service.createClientRequestId();
-      _clientRequestAmount = amount;
-      final result = await service.payDriver(
+      final result = await service.payDriverWithRecovery(
         driverId: widget.driverProfile.driverId,
         amountNaira: amount,
-        clientRequestId: _clientRequestId!,
         pin: confirmedPin,
       );
       if (!mounted) return;
-      _clientRequestId = null;
-      _clientRequestAmount = null;
       await _showSuccess(result);
       if (mounted) Navigator.of(context).pop();
+    } on QrPaymentStatusUnknownException catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _paying = false;
+        _errorMessage = error.message;
+      });
     } on StudentQrPaymentException catch (error) {
       if (!mounted) return;
       setState(() {
@@ -218,6 +272,8 @@ class _PayDriverScreenState extends State<PayDriverScreen> {
           final canPay =
               !_loadingPinStatus &&
               !_paying &&
+              !_recoveringPayment &&
+              !_pendingPaymentBlocksNewPayment &&
               widget.driverProfile.canReceivePayment &&
               amount != null &&
               amountError == null;

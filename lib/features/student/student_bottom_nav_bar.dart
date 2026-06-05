@@ -14,68 +14,64 @@ class StudentBottomNavBar extends StatelessWidget {
   final StudentNavDestination current;
   final ValueChanged<StudentNavDestination> onDestinationSelected;
 
-  static const double height = 74;
-  static const double reservedBodyHeight = height + 12;
+  static const double height = 86;
+  static const double reservedBodyHeight = height + 10;
 
   @override
   Widget build(BuildContext context) {
     return SafeArea(
       top: false,
-      minimum: const EdgeInsets.fromLTRB(18, 8, 18, 6),
-      child: Padding(
-        padding: EdgeInsets.zero,
-        child: SizedBox(
-          height: height,
-          child: DecoratedBox(
-            decoration: BoxDecoration(
-              color: UnirideTheme.splashBlueTop,
-              borderRadius: BorderRadius.circular(999),
-              boxShadow: [
-                BoxShadow(
-                  color: Colors.black.withValues(alpha: 0.24),
-                  blurRadius: 22,
-                  offset: const Offset(0, 10),
+      child: SizedBox(
+        height: height,
+        child: DecoratedBox(
+          decoration: BoxDecoration(
+            color: Colors.white,
+            borderRadius: const BorderRadius.vertical(top: Radius.circular(28)),
+            boxShadow: [
+              BoxShadow(
+                color: Colors.black.withValues(alpha: 0.10),
+                blurRadius: 24,
+                offset: const Offset(0, -8),
+              ),
+            ],
+          ),
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(18, 0, 18, 8),
+            child: Row(
+              children: [
+                _StudentNavItem(
+                  destination: StudentNavDestination.home,
+                  current: current,
+                  icon: Icons.home_outlined,
+                  selectedIcon: Icons.home,
+                  label: 'Home',
+                  onSelected: onDestinationSelected,
+                ),
+                _StudentNavItem(
+                  destination: StudentNavDestination.payRide,
+                  current: current,
+                  icon: Icons.add_card_outlined,
+                  selectedIcon: Icons.add_card,
+                  label: 'Pay Ride',
+                  onSelected: onDestinationSelected,
+                ),
+                _StudentNavItem(
+                  destination: StudentNavDestination.wallet,
+                  current: current,
+                  icon: Icons.account_balance_wallet_outlined,
+                  selectedIcon: Icons.account_balance_wallet,
+                  label: 'Wallet',
+                  onSelected: onDestinationSelected,
+                ),
+                _StudentNavItem(
+                  destination: StudentNavDestination.settings,
+                  current: current,
+                  icon: Icons.settings_outlined,
+                  selectedIcon: Icons.settings,
+                  label: 'Settings',
+                  onSelected: onDestinationSelected,
                 ),
               ],
-            ),
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
-              child: Row(
-                children: [
-                  _StudentNavItem(
-                    destination: StudentNavDestination.home,
-                    current: current,
-                    icon: Icons.home_outlined,
-                    selectedIcon: Icons.home,
-                    label: 'Home',
-                    onSelected: onDestinationSelected,
-                  ),
-                  _StudentNavItem(
-                    destination: StudentNavDestination.payRide,
-                    current: current,
-                    icon: Icons.add_card_outlined,
-                    selectedIcon: Icons.add_card,
-                    label: 'Pay Ride',
-                    onSelected: onDestinationSelected,
-                  ),
-                  _StudentNavItem(
-                    destination: StudentNavDestination.wallet,
-                    current: current,
-                    icon: Icons.account_balance_wallet_outlined,
-                    selectedIcon: Icons.account_balance_wallet,
-                    label: 'Wallet',
-                    onSelected: onDestinationSelected,
-                  ),
-                  _StudentNavItem(
-                    destination: StudentNavDestination.settings,
-                    current: current,
-                    icon: Icons.settings_outlined,
-                    selectedIcon: Icons.settings,
-                    label: 'Settings',
-                    onSelected: onDestinationSelected,
-                  ),
-                ],
-              ),
             ),
           ),
         ),
@@ -105,52 +101,61 @@ class _StudentNavItem extends StatelessWidget {
   Widget build(BuildContext context) {
     final selected = destination == current;
     final contentColor = selected
-        ? UnirideTheme.splashBlueBottom
-        : Colors.white.withValues(alpha: 0.68);
+        ? UnirideTheme.splashBlueTop
+        : const Color(0xFF7B808A);
 
     return Expanded(
-      flex: selected ? 2 : 1,
       child: Semantics(
         selected: selected,
         button: true,
         label: label,
         child: Material(
-          color: selected ? Colors.white : Colors.transparent,
-          borderRadius: BorderRadius.circular(999),
+          color: Colors.transparent,
+          borderRadius: BorderRadius.circular(16),
           child: InkWell(
-            borderRadius: BorderRadius.circular(999),
+            borderRadius: BorderRadius.circular(16),
             onTap: () => onSelected(destination),
-            child: AnimatedContainer(
-              duration: const Duration(milliseconds: 180),
-              curve: Curves.easeOutCubic,
-              padding: EdgeInsets.symmetric(
-                horizontal: selected ? 14 : 8,
-                vertical: 10,
-              ),
-              child: Row(
-                mainAxisAlignment: MainAxisAlignment.center,
-                mainAxisSize: MainAxisSize.min,
+            child: SizedBox(
+              height: StudentBottomNavBar.height,
+              child: Column(
+                mainAxisAlignment: MainAxisAlignment.start,
                 children: [
+                  AnimatedContainer(
+                    duration: const Duration(milliseconds: 180),
+                    curve: Curves.easeOutCubic,
+                    width: selected ? 48 : 0,
+                    height: 4,
+                    margin: const EdgeInsets.only(bottom: 14),
+                    decoration: BoxDecoration(
+                      color: selected
+                          ? UnirideTheme.splashBlueTop
+                          : Colors.transparent,
+                      borderRadius: BorderRadius.circular(999),
+                    ),
+                  ),
                   Icon(
                     selected ? selectedIcon : icon,
                     color: contentColor,
-                    size: 24,
+                    size: 26,
                   ),
-                  if (selected) ...[
-                    const SizedBox(width: 10),
-                    Flexible(
-                      child: Text(
-                        label,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(
-                          color: UnirideTheme.splashBlueBottom,
-                          fontSize: 16,
-                          fontWeight: FontWeight.w900,
-                        ),
+                  const SizedBox(height: 6),
+                  Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 2),
+                    child: Text(
+                      label,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      textAlign: TextAlign.center,
+                      style: TextStyle(
+                        color: contentColor,
+                        fontSize: 12,
+                        fontWeight: selected
+                            ? FontWeight.w800
+                            : FontWeight.w500,
+                        height: 1,
                       ),
                     ),
-                  ],
+                  ),
                 ],
               ),
             ),

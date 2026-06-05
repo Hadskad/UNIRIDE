@@ -343,12 +343,14 @@ async function main() {
   app.post(
     "/wallet/deposit/initiate",
     depositInitiateLimiter,
+    requireRevocationCheckedToken,
     requireAuthenticated,
     walletController.initiateDeposit({ wallets: walletStore, flutterwave, logger })
   );
   app.post(
     "/wallet/deposit/verify",
     depositVerifyLimiter,
+    requireRevocationCheckedToken,
     requireAuthenticated,
     walletController.verifyDeposit({ wallets: walletStore, flutterwave, logger })
   );
@@ -385,6 +387,7 @@ async function main() {
   app.post(
     "/wallet/withdrawals/request",
     authWriteLimiter,
+    requireRevocationCheckedToken,
     requireRider,
     walletController.requestWithdrawal({ wallets: walletStore, flutterwave, logger })
   );
@@ -412,6 +415,12 @@ async function main() {
     requireAuthenticated,
     walletController.getWalletPinStatus({ wallets: walletStore, logger })
   );
+  app.get(
+    "/wallet/pay-driver/status/:clientRequestId",
+    authReadLimiter,
+    requireStudent,
+    walletController.getPayDriverStatus({ wallets: walletStore, logger })
+  );
   app.post(
     "/wallet/pin/setup",
     walletPinSetupLimiter,
@@ -421,6 +430,7 @@ async function main() {
   app.post(
     "/wallet/pay-driver",
     walletPayDriverLimiter,
+    requireRevocationCheckedToken,
     requireStudent,
     walletController.payDriver({ wallets: walletStore, logger })
   );

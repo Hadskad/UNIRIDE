@@ -53,7 +53,17 @@ services:
         sync: false
       - key: FLW_SECRET_KEY
         sync: false
+      - key: FLW_CLIENT_ID
+        sync: false
+      - key: FLW_CLIENT_SECRET
+        sync: false
+      - key: FLW_TRANSFER_API_BASE_URL
+        value: "https://f4bexperience.flutterwave.com"
+      - key: FLW_IDP_BASE_URL
+        value: "https://idp.flutterwave.com/realms/flutterwave/protocol/openid-connect"
       - key: FLW_SECRET_HASH
+        sync: false
+      - key: WALLET_BANK_ACCOUNT_ENCRYPTION_KEY
         sync: false
       - key: UNIRIDE_PUBLIC_API_BASE_URL
         sync: false
@@ -141,6 +151,14 @@ services:
         sync: false
       - key: FLW_SECRET_KEY
         sync: false
+      - key: FLW_CLIENT_ID
+        sync: false
+      - key: FLW_CLIENT_SECRET
+        sync: false
+      - key: FLW_TRANSFER_API_BASE_URL
+        value: "https://f4bexperience.flutterwave.com"
+      - key: FLW_IDP_BASE_URL
+        value: "https://idp.flutterwave.com/realms/flutterwave/protocol/openid-connect"
 
   - name: uniride-student-web-production
     type: web

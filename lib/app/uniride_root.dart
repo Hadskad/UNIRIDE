@@ -14,6 +14,7 @@ import '../services/local_notification_service.dart';
 import '../services/pickup_service.dart';
 import '../services/ride_realtime_service.dart';
 import '../services/ride_recovery_service.dart';
+import '../services/student_qr_payment_service.dart';
 import '../services/supabase_auth_bridge.dart';
 import '../models/realtime/recovery_reason.dart';
 import '../state/app_controller.dart';
@@ -41,6 +42,7 @@ class _UnirideRootState extends State<UnirideRoot> with WidgetsBindingObserver {
   StreamSubscription? _authSub;
   ConnectivityService? _connectivity;
   DriverOffersRealtimeService? _driverOffersRealtime;
+  StudentQrPaymentService? _studentQrPaymentService;
   AppLifecycleState _lifecycleState = AppLifecycleState.resumed;
 
   String? _latestFcmToken;
@@ -61,10 +63,12 @@ class _UnirideRootState extends State<UnirideRoot> with WidgetsBindingObserver {
   void didChangeDependencies() {
     super.didChangeDependencies();
     final driverOffers = context.read<DriverOffersRealtimeService>();
-    if (identical(_driverOffersRealtime, driverOffers)) return;
-    _driverOffersRealtime?.removeListener(_handleDriverOfferAlertsChanged);
-    _driverOffersRealtime = driverOffers;
-    _driverOffersRealtime?.addListener(_handleDriverOfferAlertsChanged);
+    if (!identical(_driverOffersRealtime, driverOffers)) {
+      _driverOffersRealtime?.removeListener(_handleDriverOfferAlertsChanged);
+      _driverOffersRealtime = driverOffers;
+      _driverOffersRealtime?.addListener(_handleDriverOfferAlertsChanged);
+    }
+    _studentQrPaymentService = context.read<StudentQrPaymentService>();
   }
 
   Future<void> _initFcm() async {
@@ -116,6 +120,7 @@ class _UnirideRootState extends State<UnirideRoot> with WidgetsBindingObserver {
           return;
         }
         unawaited(_refreshTokenAndRegister());
+        unawaited(_recoverPendingQrPaymentQuietly());
         unawaited(pickupService.syncManagedHubs());
       });
     }
@@ -134,6 +139,22 @@ class _UnirideRootState extends State<UnirideRoot> with WidgetsBindingObserver {
       unawaited(_refreshTokenAndRegister());
       unawaited(context.read<DriverOffersRealtimeService>().handleAppResumed());
       unawaited(context.read<RideRealtimeService>().handleAppResumed());
+      unawaited(_recoverPendingQrPaymentQuietly());
+    }
+  }
+
+  Future<void> _recoverPendingQrPaymentQuietly() async {
+    final service = _studentQrPaymentService;
+    if (service == null) return;
+    try {
+      final recovery = await service.recoverPendingQrPayment();
+      if (!mounted || recovery == null || !recovery.isSuccessful) return;
+      final messenger = ScaffoldMessenger.maybeOf(context);
+      messenger?.showSnackBar(
+        const SnackBar(content: Text('A previous QR payment was confirmed.')),
+      );
+    } catch (_) {
+      // Payment recovery is opportunistic; the Pay Driver screen can retry safely.
     }
   }
 

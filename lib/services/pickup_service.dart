@@ -18,9 +18,9 @@ class PickupService extends ChangeNotifier {
     required ConnectivityService connectivity,
     required UploadService uploadService,
     String hubsAssetPath = 'data/pickup_hubs.json',
-  })  : _connectivity = connectivity,
-        _uploadService = uploadService,
-        _hubsAssetPath = hubsAssetPath {
+  }) : _connectivity = connectivity,
+       _uploadService = uploadService,
+       _hubsAssetPath = hubsAssetPath {
     _connectivity.addListener(_onConnectivityChanged);
   }
 
@@ -36,6 +36,13 @@ class PickupService extends ChangeNotifier {
   final List<PickupHub> _managedHubs = [];
   final List<CustomPickup> _customPickups = [];
   final List<RemotePickupPoint> _remotePickups = [];
+  List<PickupHub>? _effectiveHubsCache;
+  List<MapLocation>? _hubLocationsCache;
+  List<MapLocation>? _hubPickupLocationsCache;
+  List<MapLocation>? _hubDestinationLocationsCache;
+  List<MapLocation>? _remoteLocationsCache;
+  List<MapLocation>? _customLocationsCache;
+  List<MapLocation>? _allLocationsCache;
   Box<Map>? _customBox;
   Box<Map>? _remoteBox;
   Box<Map>? _managedHubBox;
@@ -44,25 +51,36 @@ class PickupService extends ChangeNotifier {
   bool _uploading = false;
   bool _syncingManagedHubs = false;
 
-  List<PickupHub> get _effectiveHubs => _mergeHubs(_bundledHubs, _managedHubs);
+  List<PickupHub> get _effectiveHubs =>
+      _effectiveHubsCache ??= _mergeHubs(_bundledHubs, _managedHubs);
 
-  List<MapLocation> get hubLocations => List.unmodifiable(
+  List<MapLocation> get hubLocations =>
+      _hubLocationsCache ??= List.unmodifiable(
         _effectiveHubs.where((hub) => hub.enabled).map(_hubToLocation),
       );
 
-  List<MapLocation> get hubPickupLocations => List.unmodifiable(
-        _effectiveHubs.where((hub) => hub.enabled && hub.pickupEnabled).map(_hubToLocation),
+  List<MapLocation> get hubPickupLocations =>
+      _hubPickupLocationsCache ??= List.unmodifiable(
+        _effectiveHubs
+            .where((hub) => hub.enabled && hub.pickupEnabled)
+            .map(_hubToLocation),
       );
 
-  List<MapLocation> get hubDestinationLocations => List.unmodifiable(
-        _effectiveHubs.where((hub) => hub.enabled && hub.destinationEnabled).map(_hubToLocation),
+  List<MapLocation> get hubDestinationLocations =>
+      _hubDestinationLocationsCache ??= List.unmodifiable(
+        _effectiveHubs
+            .where((hub) => hub.enabled && hub.destinationEnabled)
+            .map(_hubToLocation),
       );
 
-  List<MapLocation> get remoteLocations => List.unmodifiable(_remotePickups.map(_remoteToLocation));
+  List<MapLocation> get remoteLocations => _remoteLocationsCache ??=
+      List.unmodifiable(_remotePickups.map(_remoteToLocation));
 
-  List<MapLocation> get customLocations => List.unmodifiable(_customPickups.map(_customToLocation));
+  List<MapLocation> get customLocations => _customLocationsCache ??=
+      List.unmodifiable(_customPickups.map(_customToLocation));
 
-  List<MapLocation> get allLocations => List.unmodifiable([
+  List<MapLocation> get allLocations =>
+      _allLocationsCache ??= List.unmodifiable([
         ..._effectiveHubs.map(_hubToLocation),
         ..._remotePickups.map(_remoteToLocation),
         ..._customPickups.map(_customToLocation),
@@ -105,6 +123,7 @@ class PickupService extends ChangeNotifier {
     );
 
     _customPickups.add(item);
+    _invalidateLocationCaches();
     await _customBox?.put(item.id, item.toJson());
     notifyListeners();
 
@@ -151,7 +170,9 @@ class PickupService extends ChangeNotifier {
 
     final sinceMs = _remotePickups.isEmpty
         ? null
-        : _remotePickups.map((p) => p.createdAtMs).fold<int>(0, (a, b) => a > b ? a : b);
+        : _remotePickups
+              .map((p) => p.createdAtMs)
+              .fold<int>(0, (a, b) => a > b ? a : b);
 
     final fetched = await _uploadService.fetchPickupPoints(sinceMs: sinceMs);
     if (fetched.isEmpty) return;
@@ -167,6 +188,7 @@ class PickupService extends ChangeNotifier {
 
     if (changed) {
       _remotePickups.sort((a, b) => a.createdAtMs.compareTo(b.createdAtMs));
+      _invalidateLocationCaches();
       notifyListeners();
     }
   }
@@ -182,11 +204,16 @@ class PickupService extends ChangeNotifier {
       if (fetched == null) return;
 
       final normalized = _sortedHubs(
-        fetched.where((hub) => hub.id.trim().isNotEmpty && hub.name.trim().isNotEmpty).toList(),
+        fetched
+            .where(
+              (hub) => hub.id.trim().isNotEmpty && hub.name.trim().isNotEmpty,
+            )
+            .toList(),
       );
       _managedHubs
         ..clear()
         ..addAll(normalized);
+      _invalidateLocationCaches();
 
       await _replaceManagedHubCache(normalized);
 
@@ -207,17 +234,21 @@ class PickupService extends ChangeNotifier {
       if (decoded is! List) return;
       final hubs = _sortedHubs(
         decoded
-          .whereType<Map>()
-          .map((m) => PickupHub.fromJson(m.cast<String, dynamic>()))
-          .where((hub) => hub.id.trim().isNotEmpty && hub.name.trim().isNotEmpty)
-          .toList(),
+            .whereType<Map>()
+            .map((m) => PickupHub.fromJson(m.cast<String, dynamic>()))
+            .where(
+              (hub) => hub.id.trim().isNotEmpty && hub.name.trim().isNotEmpty,
+            )
+            .toList(),
       );
       _bundledHubs
         ..clear()
         ..addAll(hubs);
+      _invalidateLocationCaches();
     } catch (_) {
       // Leave hubs empty (map still works; custom points still function).
       _bundledHubs.clear();
+      _invalidateLocationCaches();
     }
   }
 
@@ -231,29 +262,44 @@ class PickupService extends ChangeNotifier {
     _managedHubs
       ..clear()
       ..addAll(_sortedHubs(items));
+    _invalidateLocationCaches();
   }
 
   void _loadCustomPickups() {
-    final items = (_customBox?.values ?? const <Map>[])
-        .whereType<Map>()
-        .map((m) => CustomPickup.fromJson(m.cast<String, dynamic>()))
-        .toList()
-      ..sort((a, b) => a.createdAtMs.compareTo(b.createdAtMs));
+    final items =
+        (_customBox?.values ?? const <Map>[])
+            .whereType<Map>()
+            .map((m) => CustomPickup.fromJson(m.cast<String, dynamic>()))
+            .toList()
+          ..sort((a, b) => a.createdAtMs.compareTo(b.createdAtMs));
     _customPickups
       ..clear()
       ..addAll(items);
+    _invalidateLocationCaches();
   }
 
   void _loadRemotePickups() {
-    final items = (_remoteBox?.values ?? const <Map>[])
-        .whereType<Map>()
-        .map((m) => RemotePickupPoint.fromJson(m.cast<String, dynamic>()))
-        .where((p) => p.id.trim().isNotEmpty && p.name.trim().isNotEmpty)
-        .toList()
-      ..sort((a, b) => a.createdAtMs.compareTo(b.createdAtMs));
+    final items =
+        (_remoteBox?.values ?? const <Map>[])
+            .whereType<Map>()
+            .map((m) => RemotePickupPoint.fromJson(m.cast<String, dynamic>()))
+            .where((p) => p.id.trim().isNotEmpty && p.name.trim().isNotEmpty)
+            .toList()
+          ..sort((a, b) => a.createdAtMs.compareTo(b.createdAtMs));
     _remotePickups
       ..clear()
       ..addAll(items);
+    _invalidateLocationCaches();
+  }
+
+  void _invalidateLocationCaches() {
+    _effectiveHubsCache = null;
+    _hubLocationsCache = null;
+    _hubPickupLocationsCache = null;
+    _hubDestinationLocationsCache = null;
+    _remoteLocationsCache = null;
+    _customLocationsCache = null;
+    _allLocationsCache = null;
   }
 
   MapLocation _hubToLocation(PickupHub hub) {

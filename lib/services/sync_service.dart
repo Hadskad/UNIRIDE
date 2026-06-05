@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
@@ -184,6 +185,17 @@ class SyncService extends ChangeNotifier {
       vehicleInfo: snapshot.vehicleInfo ?? existing?.vehicleInfo,
       scheduledTimeLabel:
           snapshot.scheduledTimeLabel ?? existing?.scheduledTimeLabel,
+      matchingStatus: snapshot.matchingStatus ?? existing?.matchingStatus,
+      scheduleType:
+          snapshot.scheduleType ??
+          existing?.scheduleType ??
+          RideRequest.scheduleTypeOnDemand,
+      scheduledDate: snapshot.scheduledDate ?? existing?.scheduledDate,
+      scheduledDepartureAt:
+          snapshot.scheduledDepartureAt ?? existing?.scheduledDepartureAt,
+      latestArrivalAt: snapshot.latestArrivalAt ?? existing?.latestArrivalAt,
+      dispatchAt: snapshot.dispatchAt ?? existing?.dispatchAt,
+      scheduleGroupKey: snapshot.scheduleGroupKey ?? existing?.scheduleGroupKey,
       rideType:
           snapshot.rideType ??
           existing?.rideType ??
@@ -250,6 +262,12 @@ class SyncService extends ChangeNotifier {
     String? studentName,
     String? studentPhone,
     String? scheduledTimeLabel,
+    String scheduleType = RideRequest.scheduleTypeOnDemand,
+    String? scheduledDate,
+    int? scheduledDepartureAt,
+    int? latestArrivalAt,
+    int? dispatchAt,
+    String? scheduleGroupKey,
     String rideType = RideRequest.rideTypePrivate,
     int seatCount = 1,
   }) async {
@@ -288,6 +306,16 @@ class SyncService extends ChangeNotifier {
       scheduledTimeLabel: scheduledTimeLabel?.trim().isEmpty ?? true
           ? null
           : scheduledTimeLabel?.trim(),
+      scheduleType: scheduleType,
+      scheduledDate: scheduledDate?.trim().isEmpty ?? true
+          ? null
+          : scheduledDate?.trim(),
+      scheduledDepartureAt: scheduledDepartureAt,
+      latestArrivalAt: latestArrivalAt,
+      dispatchAt: dispatchAt,
+      scheduleGroupKey: scheduleGroupKey?.trim().isEmpty ?? true
+          ? null
+          : scheduleGroupKey?.trim(),
     );
 
     await _db.upsert(request);
@@ -318,10 +346,33 @@ class SyncService extends ChangeNotifier {
           await _refreshPendingCounts();
           _setSyncMessage(e.message);
           rethrow;
+        } else if (e.isScheduledBatchFull) {
+          await _db.deleteById(request.id);
+          _cache.remove(request.id);
+          _forgetRideState(request.id);
+          await _refreshPendingCounts();
+          _setSyncMessage(e.message);
+          rethrow;
+        } else if (_shouldDiscardFailedCreate(request)) {
+          await _db.deleteById(request.id);
+          _cache.remove(request.id);
+          _forgetRideState(request.id);
+          await _refreshPendingCounts();
+          _setSyncMessage(e.message);
+          rethrow;
         } else {
           _setSyncMessage(e.message);
         }
       } catch (e) {
+        if (_shouldDiscardFailedCreate(request) &&
+            !_isRetryableCreateFailure(e)) {
+          await _db.deleteById(request.id);
+          _cache.remove(request.id);
+          _forgetRideState(request.id);
+          await _refreshPendingCounts();
+          _setSyncMessage(UserFacingMessages.forNetworkException(e));
+          rethrow;
+        }
         _setSyncMessage(UserFacingMessages.forNetworkException(e));
       }
     }
@@ -374,11 +425,15 @@ class SyncService extends ChangeNotifier {
       if (r.status == RideRequest.statusCancelled) continue;
       try {
         final snapshot = await _sendCreateRideRequest(r);
+        final remote = await upsertRemoteRide(snapshot);
         if (snapshot.rideId != r.id) {
           await _db.deleteById(r.id);
           _cache.remove(r.id);
           _forgetRideState(r.id);
-          await upsertRemoteRide(snapshot);
+          changed = true;
+          continue;
+        }
+        if (remote != null) {
           changed = true;
           continue;
         }
@@ -410,11 +465,28 @@ class SyncService extends ChangeNotifier {
           changed = true;
           continue;
         }
+        if (e.isScheduledBatchFull || _shouldDiscardFailedCreate(r)) {
+          await _db.deleteById(r.id);
+          _cache.remove(r.id);
+          _forgetRideState(r.id);
+          _setSyncMessage(e.message);
+          hadFailure = true;
+          changed = true;
+          continue;
+        }
         _setSyncMessage(e.message);
         hadFailure = true;
         continue;
       } catch (e) {
         _setSyncMessage(UserFacingMessages.forNetworkException(e));
+        if (_shouldDiscardFailedCreate(r) && !_isRetryableCreateFailure(e)) {
+          await _db.deleteById(r.id);
+          _cache.remove(r.id);
+          _forgetRideState(r.id);
+          hadFailure = true;
+          changed = true;
+          continue;
+        }
         hadFailure = true;
         continue;
       }
@@ -456,6 +528,17 @@ class SyncService extends ChangeNotifier {
       delay: _retryDelay,
       random: _retryRandom,
     );
+  }
+
+  bool _shouldDiscardFailedCreate(RideRequest request) {
+    return request.rideType == RideRequest.rideTypeShared ||
+        request.scheduleType == RideRequest.scheduleTypeScheduled;
+  }
+
+  bool _isRetryableCreateFailure(Object error) {
+    return error is TimeoutException ||
+        error is SocketException ||
+        error is HttpException;
   }
 
   void _schedulePendingCreateRetry() {
@@ -528,6 +611,10 @@ class SyncService extends ChangeNotifier {
     final driverPhone = snapshot.driverPhone?.trim();
     final vehicleInfo = snapshot.vehicleInfo?.trim();
     final scheduledTimeLabel = snapshot.scheduledTimeLabel?.trim();
+    final matchingStatus = snapshot.matchingStatus?.trim();
+    final scheduleType = snapshot.scheduleType?.trim();
+    final scheduledDate = snapshot.scheduledDate?.trim();
+    final scheduleGroupKey = snapshot.scheduleGroupKey?.trim();
 
     final shouldUpdateStatus =
         current.statusSynced || current.status == snapshot.status;
@@ -574,6 +661,25 @@ class SyncService extends ChangeNotifier {
         (scheduledTimeLabel == null || scheduledTimeLabel.isEmpty)
         ? current.scheduledTimeLabel
         : scheduledTimeLabel;
+    final nextMatchingStatus =
+        (matchingStatus == null || matchingStatus.isEmpty)
+        ? current.matchingStatus
+        : matchingStatus;
+    final nextScheduleType = scheduleType == RideRequest.scheduleTypeScheduled
+        ? RideRequest.scheduleTypeScheduled
+        : current.scheduleType;
+    final nextScheduledDate = (scheduledDate == null || scheduledDate.isEmpty)
+        ? current.scheduledDate
+        : scheduledDate;
+    final nextScheduledDepartureAt =
+        snapshot.scheduledDepartureAt ?? current.scheduledDepartureAt;
+    final nextLatestArrivalAt =
+        snapshot.latestArrivalAt ?? current.latestArrivalAt;
+    final nextDispatchAt = snapshot.dispatchAt ?? current.dispatchAt;
+    final nextScheduleGroupKey =
+        (scheduleGroupKey == null || scheduleGroupKey.isEmpty)
+        ? current.scheduleGroupKey
+        : scheduleGroupKey;
     final nextRideType = snapshot.rideType ?? current.rideType;
     final nextSeatCount = snapshot.seatCount ?? current.seatCount;
     final nextSeatCapacity = snapshot.seatCapacity ?? current.seatCapacity;
@@ -631,6 +737,13 @@ class SyncService extends ChangeNotifier {
         current.studentName == nextStudentName &&
         current.studentPhone == nextStudentPhone &&
         current.scheduledTimeLabel == nextScheduledTimeLabel &&
+        current.matchingStatus == nextMatchingStatus &&
+        current.scheduleType == nextScheduleType &&
+        current.scheduledDate == nextScheduledDate &&
+        current.scheduledDepartureAt == nextScheduledDepartureAt &&
+        current.latestArrivalAt == nextLatestArrivalAt &&
+        current.dispatchAt == nextDispatchAt &&
+        current.scheduleGroupKey == nextScheduleGroupKey &&
         current.rideType == nextRideType &&
         current.seatCount == nextSeatCount &&
         current.seatCapacity == nextSeatCapacity &&
@@ -665,6 +778,13 @@ class SyncService extends ChangeNotifier {
       studentName: nextStudentName,
       studentPhone: nextStudentPhone,
       scheduledTimeLabel: nextScheduledTimeLabel,
+      matchingStatus: nextMatchingStatus,
+      scheduleType: nextScheduleType,
+      scheduledDate: nextScheduledDate,
+      scheduledDepartureAt: nextScheduledDepartureAt,
+      latestArrivalAt: nextLatestArrivalAt,
+      dispatchAt: nextDispatchAt,
+      scheduleGroupKey: nextScheduleGroupKey,
       rideType: nextRideType,
       seatCount: nextSeatCount,
       seatCapacity: nextSeatCapacity,
@@ -784,7 +904,7 @@ class _RideRequestsDb {
     final dbPath = p.join(dbRoot, 'uniride.db');
     _db = await openDatabase(
       dbPath,
-      version: 9,
+      version: 11,
       onCreate: (db, _) async {
         await db.execute('''
           CREATE TABLE ride_requests (
@@ -808,6 +928,13 @@ class _RideRequestsDb {
             driverPhone TEXT,
             vehicleInfo TEXT,
             scheduledTimeLabel TEXT,
+            matchingStatus TEXT,
+            scheduleType TEXT NOT NULL DEFAULT 'on_demand',
+            scheduledDate TEXT,
+            scheduledDepartureAt INTEGER,
+            latestArrivalAt INTEGER,
+            dispatchAt INTEGER,
+            scheduleGroupKey TEXT,
             rideType TEXT NOT NULL DEFAULT 'private',
             seatCount INTEGER NOT NULL DEFAULT 1,
             seatCapacity INTEGER NOT NULL DEFAULT 1,
@@ -942,6 +1069,31 @@ class _RideRequestsDb {
             'ALTER TABLE ride_requests ADD COLUMN passengerCount INTEGER NOT NULL DEFAULT 1',
           );
         }
+        if (oldVersion < 10) {
+          await db.execute(
+            "ALTER TABLE ride_requests ADD COLUMN scheduleType TEXT NOT NULL DEFAULT 'on_demand'",
+          );
+          await db.execute(
+            'ALTER TABLE ride_requests ADD COLUMN scheduledDate TEXT',
+          );
+          await db.execute(
+            'ALTER TABLE ride_requests ADD COLUMN scheduledDepartureAt INTEGER',
+          );
+          await db.execute(
+            'ALTER TABLE ride_requests ADD COLUMN latestArrivalAt INTEGER',
+          );
+          await db.execute(
+            'ALTER TABLE ride_requests ADD COLUMN dispatchAt INTEGER',
+          );
+          await db.execute(
+            'ALTER TABLE ride_requests ADD COLUMN scheduleGroupKey TEXT',
+          );
+        }
+        if (oldVersion < 11) {
+          await db.execute(
+            'ALTER TABLE ride_requests ADD COLUMN matchingStatus TEXT',
+          );
+        }
       },
     );
   }
@@ -1047,6 +1199,13 @@ class _RideRequestsDb {
     'driverPhone': r.driverPhone,
     'vehicleInfo': r.vehicleInfo,
     'scheduledTimeLabel': r.scheduledTimeLabel,
+    'matchingStatus': r.matchingStatus,
+    'scheduleType': r.scheduleType,
+    'scheduledDate': r.scheduledDate,
+    'scheduledDepartureAt': r.scheduledDepartureAt,
+    'latestArrivalAt': r.latestArrivalAt,
+    'dispatchAt': r.dispatchAt,
+    'scheduleGroupKey': r.scheduleGroupKey,
     'rideType': r.rideType,
     'seatCount': r.seatCount,
     'seatCapacity': r.seatCapacity,
@@ -1094,6 +1253,15 @@ class _RideRequestsDb {
       driverPhone: (row['driverPhone'] as String?)?.trim(),
       vehicleInfo: (row['vehicleInfo'] as String?)?.trim(),
       scheduledTimeLabel: (row['scheduledTimeLabel'] as String?)?.trim(),
+      matchingStatus: (row['matchingStatus'] as String?)?.trim(),
+      scheduleType:
+          (row['scheduleType'] as String?)?.trim() ??
+          RideRequest.scheduleTypeOnDemand,
+      scheduledDate: (row['scheduledDate'] as String?)?.trim(),
+      scheduledDepartureAt: (row['scheduledDepartureAt'] as num?)?.toInt(),
+      latestArrivalAt: (row['latestArrivalAt'] as num?)?.toInt(),
+      dispatchAt: (row['dispatchAt'] as num?)?.toInt(),
+      scheduleGroupKey: (row['scheduleGroupKey'] as String?)?.trim(),
       rideType: (row['rideType'] ?? RideRequest.rideTypePrivate).toString(),
       seatCount: (row['seatCount'] as num?)?.toInt() ?? 1,
       seatCapacity: (row['seatCapacity'] as num?)?.toInt() ?? 1,

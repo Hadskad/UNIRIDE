@@ -10,6 +10,10 @@ function asNumber(value) {
   return Number.isFinite(parsed) ? parsed : null;
 }
 
+function asScheduleType(value) {
+  return value === "scheduled" ? "scheduled" : "on_demand";
+}
+
 async function loadSupabaseCreateClient() {
   try {
     // Prefer CommonJS require when supported.
@@ -80,6 +84,12 @@ function rideToDb(ride) {
     seat_count: ride.seatCount ?? 1,
     seat_capacity: ride.seatCapacity ?? 1,
     passenger_count: ride.passengerCount ?? 1,
+    schedule_type: asScheduleType(ride.scheduleType),
+    scheduled_date: ride.scheduledDate ?? null,
+    scheduled_departure_at: ride.scheduledDepartureAt ?? null,
+    latest_arrival_at: ride.latestArrivalAt ?? null,
+    dispatch_at: ride.dispatchAt ?? null,
+    schedule_group_key: ride.scheduleGroupKey ?? null,
     student_id: ride.studentId ?? null,
     student_name: ride.studentName ?? null,
     student_phone: ride.studentPhone ?? null,
@@ -124,6 +134,12 @@ function rideFromDb(row) {
     seatCount: row.seat_count ?? 1,
     seatCapacity: row.seat_capacity ?? 1,
     passengerCount: row.passenger_count ?? 1,
+    scheduleType: asScheduleType(row.schedule_type),
+    scheduledDate: row.scheduled_date ?? null,
+    scheduledDepartureAt: row.scheduled_departure_at ?? null,
+    latestArrivalAt: row.latest_arrival_at ?? null,
+    dispatchAt: row.dispatch_at ?? null,
+    scheduleGroupKey: row.schedule_group_key ?? null,
     studentId: row.student_id ?? null,
     studentName: row.student_name ?? null,
     studentPhone: row.student_phone ?? null,
@@ -300,6 +316,12 @@ function driverOfferFromDb(row) {
     seatCount: row.seat_count ?? 1,
     passengerCount: row.passenger_count ?? 1,
     seatCapacity: row.seat_capacity ?? 1,
+    scheduleType: asScheduleType(row.schedule_type),
+    scheduledDate: row.scheduled_date ?? null,
+    scheduledDepartureAt: row.scheduled_departure_at ?? null,
+    latestArrivalAt: row.latest_arrival_at ?? null,
+    dispatchAt: row.dispatch_at ?? null,
+    scheduleGroupKey: row.schedule_group_key ?? null,
     scheduledTimeLabel: row.scheduled_time_label ?? null,
     farePreviewNaira: row.fare_preview_naira ?? null,
     farePreviewMessage: row.fare_preview_message ?? null,
@@ -343,6 +365,12 @@ function driverOfferDraftToRpcJson(offer) {
     seat_count: offer.seatCount ?? 1,
     passenger_count: offer.passengerCount ?? 1,
     seat_capacity: offer.seatCapacity ?? 1,
+    schedule_type: asScheduleType(offer.scheduleType),
+    scheduled_date: offer.scheduledDate ?? null,
+    scheduled_departure_at: offer.scheduledDepartureAt ?? null,
+    latest_arrival_at: offer.latestArrivalAt ?? null,
+    dispatch_at: offer.dispatchAt ?? null,
+    schedule_group_key: offer.scheduleGroupKey ?? null,
     fare_preview_naira: offer.farePreviewNaira ?? null,
     fare_preview_message: offer.farePreviewMessage ?? null,
   };
@@ -466,7 +494,33 @@ async function createSupabaseStores({ supabaseUrl, serviceKey, logger } = {}) {
     async listWaitingRides() {
       const { data, error } = await supabase
         .from("rides")
-        .select("id,pickup_name,pickup_lat,pickup_lng,dest_lat,dest_lng,destination_name,status,scheduled_time_label,created_at")
+        .select(
+          [
+            "id",
+            "pickup_id",
+            "pickup_name",
+            "pickup_lat",
+            "pickup_lng",
+            "destination_id",
+            "dest_lat",
+            "dest_lng",
+            "destination_name",
+            "status",
+            "ride_type",
+            "seat_count",
+            "seat_capacity",
+            "passenger_count",
+            "scheduled_time_label",
+            "schedule_type",
+            "scheduled_date",
+            "scheduled_departure_at",
+            "latest_arrival_at",
+            "dispatch_at",
+            "schedule_group_key",
+            "created_at",
+            "updated_at",
+          ].join(",")
+        )
         .eq("status", "waiting");
       if (error) throw error;
       return (data ?? []).map(rideFromDb).filter(Boolean);
@@ -1096,6 +1150,13 @@ async function createSupabaseStores({ supabaseUrl, serviceKey, logger } = {}) {
         rideType = "private",
         seatCount = 1,
         seatCapacity = 1,
+        scheduleType = "on_demand",
+        scheduledDate = null,
+        scheduledDepartureAt = null,
+        latestArrivalAt = null,
+        dispatchAt = null,
+        scheduleGroupKey = null,
+        scheduledBatchCapacity = null,
         createdAt,
         updatedAt,
         stepMeters,
@@ -1124,6 +1185,13 @@ async function createSupabaseStores({ supabaseUrl, serviceKey, logger } = {}) {
           p_step_meters: stepMeters,
           p_max_meters: maxMeters,
           p_step_interval_ms: stepIntervalMs,
+          p_schedule_type: asScheduleType(scheduleType),
+          p_scheduled_date: scheduledDate ?? null,
+          p_scheduled_departure_at: scheduledDepartureAt ?? null,
+          p_latest_arrival_at: latestArrivalAt ?? null,
+          p_dispatch_at: dispatchAt ?? null,
+          p_schedule_group_key: scheduleGroupKey ?? null,
+          p_scheduled_batch_capacity: scheduledBatchCapacity ?? null,
         });
       },
       async claimRideAcceptance({
@@ -1361,6 +1429,12 @@ async function createSupabaseStores({ supabaseUrl, serviceKey, logger } = {}) {
                 seatCount: item.seatCount ?? 1,
                 passengerCount: item.passengerCount ?? 1,
                 seatCapacity: item.seatCapacity ?? 1,
+                scheduleType: asScheduleType(item.scheduleType),
+                scheduledDate: item.scheduledDate ?? null,
+                scheduledDepartureAt: item.scheduledDepartureAt ?? null,
+                latestArrivalAt: item.latestArrivalAt ?? null,
+                dispatchAt: item.dispatchAt ?? null,
+                scheduleGroupKey: item.scheduleGroupKey ?? null,
                 farePreviewNaira: item.farePreviewNaira ?? null,
                 farePreviewMessage: item.farePreviewMessage ?? null,
                 createdAt: item.createdAt,
@@ -1368,6 +1442,30 @@ async function createSupabaseStores({ supabaseUrl, serviceKey, logger } = {}) {
               }))
             : [],
           searchState: result?.searchState ?? null,
+        };
+      },
+    },
+    scheduledDispatch: {
+      async claimDue({
+        now,
+        limit,
+        stepMeters,
+        maxMeters,
+        stepIntervalMs,
+      } = {}) {
+        const result = await callApiRpc("dispatch_due_scheduled_rides", {
+          p_now: now,
+          p_limit: limit ?? 100,
+          p_step_meters: stepMeters,
+          p_max_meters: maxMeters,
+          p_step_interval_ms: stepIntervalMs,
+        });
+        return {
+          ok: result?.ok === true,
+          claimedCount: Number(result?.claimedCount ?? 0),
+          dispatchedCount: Number(result?.dispatchedCount ?? 0),
+          enqueuedCount: Number(result?.enqueuedCount ?? 0),
+          rideIds: Array.isArray(result?.rideIds) ? result.rideIds : [],
         };
       },
     },

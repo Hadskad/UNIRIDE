@@ -14,7 +14,7 @@ const ADMIN_SECRET_HEADER = "x-uniride-admin-secret";
 const DRIVER_ONLINE_WINDOW_MS = 90 * 1000;
 const ADMIN_MUTABLE_RIDE_STATUSES = new Set(["cancelled", "completed"]);
 const RIDE_BUCKETS = {
-  waiting: ["waiting"],
+  waiting: ["waiting_for_match", "scheduled_confirmed", "scheduled_dispatching", "waiting"],
   active: ["accepted", "picked_up", "in_progress"],
   completed: ["completed"],
 };
@@ -73,6 +73,12 @@ function toAdminRideResponse(ride) {
     driverPhone: ride.driverPhone ?? null,
     vehicleInfo: ride.vehicleInfo ?? null,
     scheduledTimeLabel: ride.scheduledTimeLabel ?? null,
+    scheduleType: ride.scheduleType ?? "on_demand",
+    scheduledDate: ride.scheduledDate ?? null,
+    scheduledDepartureAt: ride.scheduledDepartureAt ?? null,
+    latestArrivalAt: ride.latestArrivalAt ?? null,
+    dispatchAt: ride.dispatchAt ?? null,
+    scheduleGroupKey: ride.scheduleGroupKey ?? null,
     fareNaira: ride.fareNaira ?? null,
     createdAt: ride.createdAt ?? null,
     updatedAt: ride.updatedAt ?? null,
@@ -263,7 +269,13 @@ function updateAdminRideStatus({
       });
     }
 
-    if (status === "cancelled" && currentStatus !== "waiting" && currentStatus !== "accepted") {
+    if (
+      status === "cancelled" &&
+      currentStatus !== "waiting" &&
+      currentStatus !== "accepted" &&
+      currentStatus !== "scheduled_confirmed" &&
+      currentStatus !== "scheduled_dispatching"
+    ) {
       return res.status(409).json({
         error: "Ride cannot be cancelled from this status.",
         status: currentStatus,

@@ -119,6 +119,9 @@ class RideStateEvent {
       snapshot: RideStatusSnapshot(
         rideId: normalizedRideId,
         status: switch (status) {
+          RideRequest.statusWaitingForMatch ||
+          RideRequest.statusScheduledConfirmed ||
+          RideRequest.statusScheduledDispatching ||
           RideRequest.statusWaiting ||
           RideRequest.statusAccepted ||
           RideRequest.statusArriving ||
@@ -143,6 +146,13 @@ class RideStateEvent {
         driverPhone: asTrimmed(payload['driverPhone']),
         vehicleInfo: asTrimmed(payload['vehicleInfo']),
         scheduledTimeLabel: asTrimmed(payload['scheduledTimeLabel']),
+        matchingStatus: asTrimmed(payload['matchingStatus']),
+        scheduleType: asTrimmed(payload['scheduleType']),
+        scheduledDate: asTrimmed(payload['scheduledDate']),
+        scheduledDepartureAt: asInt(payload['scheduledDepartureAt']),
+        latestArrivalAt: asInt(payload['latestArrivalAt']),
+        dispatchAt: asInt(payload['dispatchAt']),
+        scheduleGroupKey: asTrimmed(payload['scheduleGroupKey']),
         rideType: asTrimmed(payload['rideType']),
         seatCount: asInt(payload['seatCount']),
         seatCapacity: asInt(payload['seatCapacity']),

@@ -173,6 +173,26 @@ service cloud.firestore {
       allow read, write: if false;
     }
 
+    match /accounting_accounts/{accountId} {
+      allow read, write: if false;
+    }
+
+    match /accounting_journals/{journalId} {
+      allow read, write: if false;
+    }
+
+    match /accounting_entries/{entryId} {
+      allow read, write: if false;
+    }
+
+    match /accounting_opening_balances/{openingBalanceId} {
+      allow read, write: if false;
+    }
+
+    match /provider_settlements/{settlementId} {
+      allow read, write: if false;
+    }
+
     match /{document=**} {
       allow read, write: if false;
     }

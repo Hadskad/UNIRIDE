@@ -67,6 +67,12 @@ test("driverOfferDraftToRpcJson maps worker offer drafts to apply_search_dispatc
     destLat: 6.2,
     destLng: 3.2,
     scheduledTimeLabel: "Now",
+    scheduleType: "scheduled",
+    scheduledDate: "2026-06-04",
+    scheduledDepartureAt: 1_780_548_000_000,
+    latestArrivalAt: 1_780_550_400_000,
+    dispatchAt: 1_780_547_100_000,
+    scheduleGroupKey: "pickup:destination:2026-06-04:1780548000000",
     farePreviewNaira: 1200,
     farePreviewMessage: "Estimated fare",
   });
@@ -86,6 +92,12 @@ test("driverOfferDraftToRpcJson maps worker offer drafts to apply_search_dispatc
     seat_count: 1,
     passenger_count: 1,
     seat_capacity: 1,
+    schedule_type: "scheduled",
+    scheduled_date: "2026-06-04",
+    scheduled_departure_at: 1_780_548_000_000,
+    latest_arrival_at: 1_780_550_400_000,
+    dispatch_at: 1_780_547_100_000,
+    schedule_group_key: "pickup:destination:2026-06-04:1780548000000",
     fare_preview_naira: 1200,
     fare_preview_message: "Estimated fare",
   });
@@ -203,6 +215,128 @@ test("getLatestActiveRideByStudent skips passenger lookup when direct active rid
   });
 });
 
+test("workflow createRideRequest passes shared scheduled batch capacity to Supabase RPC", async () => {
+  let rpcCall = null;
+  const fakeSupabase = {
+    from() {
+      throw new Error("table API should not be used in this test.");
+    },
+    schema(name) {
+      assert.equal(name, "api");
+      return {
+        async rpc(functionName, args) {
+          rpcCall = { functionName, args };
+          return {
+            data: { ok: true, rideId: args.p_ride_id, status: "waiting_for_match" },
+            error: null,
+          };
+        },
+      };
+    },
+  };
+
+  await withMockedSupabaseClient(fakeSupabase, async () => {
+    const stores = await createSupabaseStores({
+      supabaseUrl: "https://example.supabase.co",
+      serviceKey: "service-role-key",
+    });
+
+    const result = await stores.workflow.rides.createRideRequest({
+      rideId: "scheduled_rpc_ride",
+      pickupId: "female_hostel",
+      pickupName: "Female Hostel",
+      pickupLat: 11.85,
+      pickupLng: 13.16,
+      destinationId: "library",
+      destLat: 11.86,
+      destLng: 13.17,
+      destinationName: "Library",
+      studentId: "student-rpc",
+      studentName: "Ada",
+      studentPhone: "+2348000000000",
+      scheduledTimeLabel: "6:20 AM",
+      rideType: "shared",
+      seatCount: 2,
+      seatCapacity: 5,
+      scheduleType: "scheduled",
+      scheduledDate: "2026-06-04",
+      scheduledDepartureAt: 1_780_548_000_000,
+      latestArrivalAt: 1_780_550_400_000,
+      dispatchAt: 1_780_547_100_000,
+      scheduleGroupKey: "female_hostel:library:2026-06-04:1780548000000",
+      scheduledBatchCapacity: 50,
+      createdAt: 123,
+      updatedAt: 456,
+      stepMeters: 500,
+      maxMeters: 3000,
+      stepIntervalMs: 30_000,
+    });
+
+    assert.equal(result?.ok, true);
+    assert.equal(rpcCall?.functionName, "create_ride_request");
+    assert.equal(rpcCall?.args?.p_schedule_type, "scheduled");
+    assert.equal(rpcCall?.args?.p_scheduled_batch_capacity, 50);
+  });
+});
+
+test("workflow scheduledDispatch.claimDue calls Supabase dispatch RPC with matching config", async () => {
+  let rpcCall = null;
+  const fakeSupabase = {
+    from() {
+      throw new Error("table API should not be used in this test.");
+    },
+    schema(name) {
+      assert.equal(name, "api");
+      return {
+        async rpc(functionName, args) {
+          rpcCall = { functionName, args };
+          return {
+            data: {
+              ok: true,
+              claimedCount: 1,
+              dispatchedCount: 1,
+              enqueuedCount: 1,
+              rideIds: ["scheduled_rpc_ride"],
+            },
+            error: null,
+          };
+        },
+      };
+    },
+  };
+
+  await withMockedSupabaseClient(fakeSupabase, async () => {
+    const stores = await createSupabaseStores({
+      supabaseUrl: "https://example.supabase.co",
+      serviceKey: "service-role-key",
+    });
+
+    const result = await stores.workflow.scheduledDispatch.claimDue({
+      now: 1_780_547_100_000,
+      limit: 25,
+      stepMeters: 500,
+      maxMeters: 5000,
+      stepIntervalMs: 30_000,
+    });
+
+    assert.deepEqual(result, {
+      ok: true,
+      claimedCount: 1,
+      dispatchedCount: 1,
+      enqueuedCount: 1,
+      rideIds: ["scheduled_rpc_ride"],
+    });
+    assert.equal(rpcCall?.functionName, "dispatch_due_scheduled_rides");
+    assert.deepEqual(rpcCall?.args, {
+      p_now: 1_780_547_100_000,
+      p_limit: 25,
+      p_step_meters: 500,
+      p_max_meters: 5000,
+      p_step_interval_ms: 30_000,
+    });
+  });
+});
+
 test("rideToDb writes a PostGIS pickup geography point from lng/lat", () => {
   const payload = rideToDb({
     id: "ride-1",
@@ -219,6 +353,12 @@ test("rideToDb writes a PostGIS pickup geography point from lng/lat", () => {
     studentName: "Ada",
     studentPhone: "+2348000000000",
     scheduledTimeLabel: null,
+    scheduleType: "scheduled",
+    scheduledDate: "2026-06-04",
+    scheduledDepartureAt: 1_780_548_000_000,
+    latestArrivalAt: 1_780_550_400_000,
+    dispatchAt: 1_780_547_100_000,
+    scheduleGroupKey: "female_hostel:library:2026-06-04:1780548000000",
     driverId: null,
     driverName: null,
     driverPhone: null,
@@ -230,6 +370,15 @@ test("rideToDb writes a PostGIS pickup geography point from lng/lat", () => {
   assert.equal(payload.pickup_lat, 11.855);
   assert.equal(payload.pickup_lng, 13.152);
   assert.equal(payload.pickup_geog, "SRID=4326;POINT(13.152 11.855)");
+  assert.equal(payload.schedule_type, "scheduled");
+  assert.equal(payload.scheduled_date, "2026-06-04");
+  assert.equal(payload.scheduled_departure_at, 1_780_548_000_000);
+  assert.equal(payload.latest_arrival_at, 1_780_550_400_000);
+  assert.equal(payload.dispatch_at, 1_780_547_100_000);
+  assert.equal(
+    payload.schedule_group_key,
+    "female_hostel:library:2026-06-04:1780548000000"
+  );
   assert.equal(
     ridePickupGeographyEwkt({ pickupLat: 11.855, pickupLng: 13.152 }),
     "SRID=4326;POINT(13.152 11.855)"

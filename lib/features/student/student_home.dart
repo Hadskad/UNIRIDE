@@ -14,30 +14,19 @@ class StudentHome extends StatelessWidget {
   Widget build(BuildContext context) {
     return Scaffold(
       extendBody: true,
-      appBar: AppBar(
-        backgroundColor: UnirideTheme.splashBlueTop,
-        foregroundColor: Colors.white,
-        title: const Text(
-          'Uniride',
-          style: TextStyle(fontWeight: FontWeight.w800),
-        ),
-        actions: [
-          IconButton(
-            tooltip: 'Settings',
-            onPressed: () => Navigator.of(
-              context,
-            ).push(MaterialPageRoute(builder: (_) => const SettingsScreen())),
-            icon: const Icon(Icons.settings),
-          ),
-        ],
-      ),
-      body: const ColoredBox(
-        color: Colors.white,
+      backgroundColor: Colors.white,
+      body: SafeArea(
+        bottom: false,
         child: Padding(
-          padding: EdgeInsets.only(
+          padding: const EdgeInsets.only(
             bottom: StudentBottomNavBar.reservedBodyHeight,
           ),
-          child: RequestRideScreen(),
+          child: Column(
+            children: const [
+              _StudentHomeHeader(),
+              Expanded(child: RequestRideScreen()),
+            ],
+          ),
         ),
       ),
       bottomNavigationBar: StudentBottomNavBar(
@@ -75,5 +64,93 @@ class StudentHome extends StatelessWidget {
         ).push(MaterialPageRoute(builder: (_) => const SettingsScreen()));
         break;
     }
+  }
+}
+
+class _StudentHomeHeader extends StatelessWidget {
+  const _StudentHomeHeader();
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(22, 18, 22, 14),
+      child: Row(
+        children: [
+          const Expanded(
+            child: Text(
+              'UniRide',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                color: UnirideTheme.splashBlueTop,
+                fontSize: 31,
+                fontWeight: FontWeight.w900,
+                height: 1,
+              ),
+            ),
+          ),
+          _NotificationButton(onPressed: () {}),
+        ],
+      ),
+    );
+  }
+}
+
+class _NotificationButton extends StatelessWidget {
+  const _NotificationButton({required this.onPressed});
+
+  final VoidCallback onPressed;
+
+  @override
+  Widget build(BuildContext context) {
+    return Stack(
+      clipBehavior: Clip.none,
+      children: [
+        Material(
+          color: Colors.white,
+          shape: const CircleBorder(),
+          elevation: 0,
+          child: InkWell(
+            customBorder: const CircleBorder(),
+            onTap: onPressed,
+            child: Container(
+              width: 46,
+              height: 46,
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                border: Border.all(color: const Color(0xFFE9EDF5)),
+              ),
+              child: const Icon(
+                Icons.notifications_none_rounded,
+                color: Color(0xFF111827),
+                size: 24,
+              ),
+            ),
+          ),
+        ),
+        Positioned(
+          right: 0,
+          top: 0,
+          child: Container(
+            width: 17,
+            height: 17,
+            alignment: Alignment.center,
+            decoration: const BoxDecoration(
+              color: Color(0xFFFF4B6A),
+              shape: BoxShape.circle,
+            ),
+            child: const Text(
+              '2',
+              style: TextStyle(
+                color: Colors.white,
+                fontSize: 10,
+                fontWeight: FontWeight.w900,
+                height: 1,
+              ),
+            ),
+          ),
+        ),
+      ],
+    );
   }
 }

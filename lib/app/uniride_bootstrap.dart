@@ -28,6 +28,7 @@ import '../services/ride_action_service.dart';
 import '../services/ride_config_service.dart';
 import '../services/ride_realtime_service.dart';
 import '../services/ride_recovery_service.dart';
+import '../services/shared_scheduled_ride_onboarding_service.dart';
 import '../services/sync_service.dart';
 import '../services/ride_session_service.dart';
 import '../services/student_qr_payment_service.dart';
@@ -146,11 +147,14 @@ class _UnirideBootstrapState extends State<UnirideBootstrap> {
     final studentQrPaymentService = StudentQrPaymentService(
       apiBaseUri: apiBaseUri,
       auth: firebase?.auth,
+      storage: storage,
     );
     final walletDepositDeepLinkService = WalletDepositDeepLinkService(
       walletDepositService: walletDepositService,
     );
     final rideSessionService = RideSessionService(storage: storage);
+    final sharedScheduledRideOnboardingService =
+        SharedScheduledRideOnboardingService(storage: storage);
     final rideRecoveryService = RideRecoveryService();
     final fcmRegistrationService = FcmRegistrationService(
       apiBaseUri: apiBaseUri,
@@ -241,6 +245,8 @@ class _UnirideBootstrapState extends State<UnirideBootstrap> {
       androidDriverTrackingSnapshotService:
           androidDriverTrackingSnapshotService,
       rideSessionService: rideSessionService,
+      sharedScheduledRideOnboardingService:
+          sharedScheduledRideOnboardingService,
       rideRecoveryService: rideRecoveryService,
       syncService: syncService,
       supabase: supabase,
@@ -358,6 +364,9 @@ class _UnirideBootstrapState extends State<UnirideBootstrap> {
             ChangeNotifierProvider<RideSessionService>.value(
               value: boot.rideSessionService,
             ),
+            Provider<SharedScheduledRideOnboardingService>.value(
+              value: boot.sharedScheduledRideOnboardingService,
+            ),
             Provider<RideRecoveryService>.value(
               value: boot.rideRecoveryService,
             ),
@@ -434,6 +443,7 @@ class _Bootstrapped {
     required this.androidDriverTrackingBridge,
     required this.androidDriverTrackingSnapshotService,
     required this.rideSessionService,
+    required this.sharedScheduledRideOnboardingService,
     required this.rideRecoveryService,
     required this.syncService,
     required this.supabase,
@@ -469,6 +479,8 @@ class _Bootstrapped {
   final AndroidDriverTrackingSnapshotService
   androidDriverTrackingSnapshotService;
   final RideSessionService rideSessionService;
+  final SharedScheduledRideOnboardingService
+  sharedScheduledRideOnboardingService;
   final RideRecoveryService rideRecoveryService;
   final SyncService syncService;
   final SupabaseClientService supabase;

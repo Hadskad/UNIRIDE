@@ -62,3 +62,47 @@ test("buildRideStateSnapshot does not expose a non-assigned driver location", ()
 
   assert.equal(snapshot.driverLocation, null);
 });
+
+test("buildRideStateSnapshot includes shared scheduled contract fields", () => {
+  const snapshot = buildRideStateSnapshot(
+    buildRide({
+      status: "scheduled_confirmed",
+      rideType: "shared",
+      scheduledTimeLabel: "6:20 AM",
+      scheduleType: "scheduled",
+      scheduledDate: "2026-06-04",
+      scheduledDepartureAt: 1_780_548_000_000,
+      latestArrivalAt: 1_780_550_400_000,
+      dispatchAt: 1_780_547_100_000,
+      scheduleGroupKey: "park:library:2026-06-04:1780548000000",
+    })
+  );
+
+  assert.equal(snapshot.matchingStatus, "scheduled_confirmed");
+  assert.equal(snapshot.scheduleType, "scheduled");
+  assert.equal(snapshot.scheduledDate, "2026-06-04");
+  assert.equal(snapshot.scheduledDepartureAt, 1_780_548_000_000);
+  assert.equal(snapshot.latestArrivalAt, 1_780_550_400_000);
+  assert.equal(snapshot.dispatchAt, 1_780_547_100_000);
+  assert.equal(
+    snapshot.scheduleGroupKey,
+    "park:library:2026-06-04:1780548000000"
+  );
+});
+
+test("buildRideStateSnapshot keeps matchingStatus visible for scheduled waiting rides", () => {
+  const snapshot = buildRideStateSnapshot(
+    buildRide({
+      status: "waiting",
+      rideType: "shared",
+      scheduleType: "scheduled",
+      scheduledDate: "2026-06-04",
+      scheduledDepartureAt: 1_780_548_000_000,
+      dispatchAt: 1_780_547_100_000,
+    })
+  );
+
+  assert.equal(snapshot.matchingStatus, "waiting");
+  assert.equal(snapshot.studentName, null);
+  assert.equal(snapshot.studentPhone, null);
+});

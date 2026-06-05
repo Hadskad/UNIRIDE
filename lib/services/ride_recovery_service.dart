@@ -115,9 +115,7 @@ class RideRecoveryService {
           );
           if (recovered == null) return false;
           if (!context.mounted) return false;
-          final route =
-              recovered.status == RideRequest.statusWaiting ||
-                  recovered.status == RideRequest.statusWaitingForMatch
+          final route = _isStudentWaitingStatus(recovered.status)
               ? MaterialPageRoute(
                   builder: (_) =>
                       WaitingForDriverScreen(requestId: recovered.id),
@@ -211,8 +209,7 @@ class RideRecoveryService {
       return null;
     }
 
-    if (request.status == RideRequest.statusWaiting ||
-        request.status == RideRequest.statusWaitingForMatch) {
+    if (_isStudentWaitingStatus(request.status)) {
       await sessions.saveStudentWaiting(request.id);
     } else {
       await sessions.saveStudentMatched(request.id);
@@ -328,6 +325,20 @@ class RideRecoveryService {
       scheduledTimeLabel:
           _normalize(snapshot.scheduledTimeLabel) ??
           existing?.offer.scheduledTimeLabel,
+      scheduleType:
+          _normalize(snapshot.scheduleType) ??
+          existing?.offer.scheduleType ??
+          RideRequest.scheduleTypeOnDemand,
+      scheduledDate:
+          _normalize(snapshot.scheduledDate) ?? existing?.offer.scheduledDate,
+      scheduledDepartureAt:
+          snapshot.scheduledDepartureAt ?? existing?.offer.scheduledDepartureAt,
+      latestArrivalAt:
+          snapshot.latestArrivalAt ?? existing?.offer.latestArrivalAt,
+      dispatchAt: snapshot.dispatchAt ?? existing?.offer.dispatchAt,
+      scheduleGroupKey:
+          _normalize(snapshot.scheduleGroupKey) ??
+          existing?.offer.scheduleGroupKey,
       rideType:
           _normalize(snapshot.rideType) ??
           existing?.offer.rideType ??
@@ -385,6 +396,14 @@ class RideRecoveryService {
     return normalized == RideRequest.statusAccepted ||
         normalized == RideRequest.statusPickedUp ||
         normalized == RideRequest.statusInProgress;
+  }
+
+  bool _isStudentWaitingStatus(String status) {
+    final normalized = status.trim().toLowerCase();
+    return normalized == RideRequest.statusWaiting ||
+        normalized == RideRequest.statusWaitingForMatch ||
+        normalized == RideRequest.statusScheduledConfirmed ||
+        normalized == RideRequest.statusScheduledDispatching;
   }
 
   String? _normalize(String? value) {

@@ -44,7 +44,7 @@ async function driverAvailabilityRefreshedHandler(event, context) {
       continue;
     }
 
-    const searchWindow = deriveRideSearchWindow(ride, nowMs);
+    const searchWindow = deriveRideSearchWindow(ride, nowMs, searchState);
     const distanceMeters = haversineMeters(driverLat, driverLng, ride.pickupLat, ride.pickupLng);
     if (distanceMeters > searchWindow.currentRadiusMeters) {
       continue;

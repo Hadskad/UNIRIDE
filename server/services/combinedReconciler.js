@@ -1,7 +1,29 @@
 const { toErrorLogFields } = require("../errorUtils");
 
-function createCombinedReconciler({ searchReconcile, walletReconcile } = {}) {
+function createCombinedReconciler({
+  scheduledDispatchReconcile,
+  searchReconcile,
+  walletReconcile,
+} = {}) {
   return async function reconcile(context = {}) {
+    let scheduledDispatch = null;
+    if (typeof scheduledDispatchReconcile === "function") {
+      try {
+        scheduledDispatch = await scheduledDispatchReconcile(context);
+      } catch (error) {
+        context.logger?.error?.({
+          event: "scheduled_dispatch_reconcile_failed",
+          ...toErrorLogFields(error),
+        });
+        scheduledDispatch = {
+          dueCount: 0,
+          dispatchedCount: 0,
+          enqueuedCount: 0,
+          errored: 1,
+        };
+      }
+    }
+
     let search = {};
     if (typeof searchReconcile === "function") {
       try {
@@ -43,6 +65,7 @@ function createCombinedReconciler({ searchReconcile, walletReconcile } = {}) {
 
     return {
       ...search,
+      ...(scheduledDispatch === null ? {} : { scheduledDispatch }),
       wallet,
     };
   };

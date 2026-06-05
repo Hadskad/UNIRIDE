@@ -2,10 +2,19 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 
 const {
+  ACCOUNTING_ACCOUNTS_COLLECTION,
+  ACCOUNTING_ENTRIES_COLLECTION,
+  ACCOUNTING_JOURNALS_COLLECTION,
   DEPOSIT_COMMISSION_RATE_BPS,
   WALLET_CURRENCY,
   WALLET_PROVIDER_FLUTTERWAVE,
+  buildFlutterwaveClearingAccountId,
+  buildOpeningBalanceOffsetAccountId,
+  buildOperatingBankAccountId,
   buildPendingDepositTransaction,
+  buildPlatformFeeRevenueAccountId,
+  buildUserAvailableLiabilityAccountId,
+  buildUserPendingWithdrawalLiabilityAccountId,
   buildWalletDocument,
   calculateDepositCommission,
   createWalletStore,
@@ -217,6 +226,237 @@ test("buildPendingDepositTransaction rejects invalid money amounts", () => {
         txRef: "UNIRIDE_DEP_student_1_123",
       }),
     /amount must be a positive integer/
+  );
+});
+
+test("accounting account builders create deterministic NGN account IDs", () => {
+  assert.equal(
+    buildFlutterwaveClearingAccountId(),
+    "asset:provider:flutterwave:clearing:NGN"
+  );
+  assert.equal(buildOperatingBankAccountId(), "asset:bank:operating:NGN");
+  assert.equal(
+    buildUserAvailableLiabilityAccountId("student_1"),
+    "liability:user:student_1:available:NGN"
+  );
+  assert.equal(
+    buildUserPendingWithdrawalLiabilityAccountId("driver_1"),
+    "liability:user:driver_1:pending_withdrawal:NGN"
+  );
+  assert.equal(
+    buildPlatformFeeRevenueAccountId("deposit_fee"),
+    "revenue:platform:deposit_fee:NGN"
+  );
+  assert.equal(
+    buildOpeningBalanceOffsetAccountId(),
+    "equity:platform:opening_balance_offset:NGN"
+  );
+});
+
+test("postAccountingJournal posts a balanced journal and immutable entries", async () => {
+  const firestore = createFakeFirestore();
+  const store = createWalletStore({ firestore });
+  const clearingAccountId = buildFlutterwaveClearingAccountId();
+  const userLiabilityAccountId = buildUserAvailableLiabilityAccountId("student_1");
+
+  const result = await store.postAccountingJournal({
+    journal: {
+      journalId: "journal_deposit_1",
+      sourceType: "wallet_deposit",
+      sourceId: "dep_1",
+      idempotencyKey: "dep_1",
+      currency: WALLET_CURRENCY,
+      description: "Verified deposit",
+      occurredAt: "provider-time",
+      metadata: { provider: WALLET_PROVIDER_FLUTTERWAVE },
+    },
+    entries: [
+      {
+        accountId: clearingAccountId,
+        accountType: "asset",
+        ownerType: "provider",
+        provider: WALLET_PROVIDER_FLUTTERWAVE,
+        debitMinor: 100_000,
+        creditMinor: 0,
+        currency: WALLET_CURRENCY,
+      },
+      {
+        accountId: userLiabilityAccountId,
+        accountType: "liability",
+        ownerType: "user",
+        userId: "student_1",
+        debitMinor: 0,
+        creditMinor: 100_000,
+        currency: WALLET_CURRENCY,
+      },
+    ],
+  });
+
+  const journal = firestore.documents.get(`${ACCOUNTING_JOURNALS_COLLECTION}/journal_deposit_1`);
+  const firstEntry = firestore.documents.get(
+    `${ACCOUNTING_ENTRIES_COLLECTION}/journal_deposit_1_entry_001`
+  );
+  const secondEntry = firestore.documents.get(
+    `${ACCOUNTING_ENTRIES_COLLECTION}/journal_deposit_1_entry_002`
+  );
+  const clearingAccount = firestore.documents.get(
+    `${ACCOUNTING_ACCOUNTS_COLLECTION}/${clearingAccountId}`
+  );
+  const userLiabilityAccount = firestore.documents.get(
+    `${ACCOUNTING_ACCOUNTS_COLLECTION}/${userLiabilityAccountId}`
+  );
+
+  assert.equal(result.journal.journalId, "journal_deposit_1");
+  assert.equal(result.entries.length, 2);
+  assert.equal(journal.totalDebitsMinor, 100_000);
+  assert.equal(journal.totalCreditsMinor, 100_000);
+  assert.equal(journal.currency, WALLET_CURRENCY);
+  assert.equal(firstEntry.entryId, "journal_deposit_1_entry_001");
+  assert.equal(firstEntry.accountId, clearingAccountId);
+  assert.equal(firstEntry.debitMinor, 100_000);
+  assert.equal(secondEntry.entryId, "journal_deposit_1_entry_002");
+  assert.equal(secondEntry.accountId, userLiabilityAccountId);
+  assert.equal(secondEntry.creditMinor, 100_000);
+  assert.equal(clearingAccount.accountType, "asset");
+  assert.equal(userLiabilityAccount.ownerType, "user");
+});
+
+test("postAccountingJournal rejects unbalanced journals", async () => {
+  const store = createWalletStore({ firestore: createFakeFirestore() });
+
+  await assert.rejects(
+    () =>
+      store.postAccountingJournal({
+        journal: {
+          journalId: "journal_unbalanced_1",
+          sourceType: "test",
+          sourceId: "source_1",
+          currency: WALLET_CURRENCY,
+        },
+        entries: [
+          {
+            accountId: buildFlutterwaveClearingAccountId(),
+            accountType: "asset",
+            ownerType: "provider",
+            provider: WALLET_PROVIDER_FLUTTERWAVE,
+            debitMinor: 100_000,
+            creditMinor: 0,
+            currency: WALLET_CURRENCY,
+          },
+          {
+            accountId: buildUserAvailableLiabilityAccountId("student_1"),
+            accountType: "liability",
+            ownerType: "user",
+            userId: "student_1",
+            debitMinor: 0,
+            creditMinor: 90_000,
+            currency: WALLET_CURRENCY,
+          },
+        ],
+      }),
+    /debits and credits must balance/
+  );
+});
+
+test("postAccountingJournal blocks duplicate deterministic journal IDs", async () => {
+  const store = createWalletStore({ firestore: createFakeFirestore() });
+  const journal = {
+    journalId: "journal_duplicate_1",
+    sourceType: "test",
+    sourceId: "source_1",
+    idempotencyKey: "source_1",
+    currency: WALLET_CURRENCY,
+  };
+  const entries = [
+    {
+      accountId: buildFlutterwaveClearingAccountId(),
+      accountType: "asset",
+      ownerType: "provider",
+      provider: WALLET_PROVIDER_FLUTTERWAVE,
+      debitMinor: 1_000,
+      creditMinor: 0,
+      currency: WALLET_CURRENCY,
+    },
+    {
+      accountId: buildUserAvailableLiabilityAccountId("student_1"),
+      accountType: "liability",
+      ownerType: "user",
+      userId: "student_1",
+      debitMinor: 0,
+      creditMinor: 1_000,
+      currency: WALLET_CURRENCY,
+    },
+  ];
+
+  await store.postAccountingJournal({ journal, entries });
+
+  await assert.rejects(
+    () => store.postAccountingJournal({ journal, entries }),
+    (error) =>
+      error.message === "Accounting journal already exists." &&
+      error.code === "accounting/journal-exists"
+  );
+});
+
+test("postAccountingJournal rejects invalid minor amounts and currency", async () => {
+  const store = createWalletStore({ firestore: createFakeFirestore() });
+  const validJournal = {
+    journalId: "journal_invalid_1",
+    sourceType: "test",
+    sourceId: "source_1",
+    currency: WALLET_CURRENCY,
+  };
+
+  await assert.rejects(
+    () =>
+      store.postAccountingJournal({
+        journal: validJournal,
+        entries: [
+          {
+            accountId: buildFlutterwaveClearingAccountId(),
+            accountType: "asset",
+            ownerType: "provider",
+            debitMinor: 10.5,
+            creditMinor: 0,
+            currency: WALLET_CURRENCY,
+          },
+          {
+            accountId: buildUserAvailableLiabilityAccountId("student_1"),
+            accountType: "liability",
+            ownerType: "user",
+            debitMinor: 0,
+            creditMinor: 10.5,
+            currency: WALLET_CURRENCY,
+          },
+        ],
+      }),
+    /debitMinor must be a non-negative integer/
+  );
+
+  await assert.rejects(
+    () =>
+      store.postAccountingJournal({
+        journal: { ...validJournal, journalId: "journal_invalid_2", currency: "USD" },
+        entries: [
+          {
+            accountId: buildFlutterwaveClearingAccountId(),
+            accountType: "asset",
+            ownerType: "provider",
+            debitMinor: 1,
+            creditMinor: 0,
+            currency: WALLET_CURRENCY,
+          },
+          {
+            accountId: buildUserAvailableLiabilityAccountId("student_1"),
+            accountType: "liability",
+            ownerType: "user",
+            debitMinor: 0,
+            creditMinor: 1,
+            currency: WALLET_CURRENCY,
+          },
+        ],
+      }),
+    /currency must be NGN/
   );
 });
 
@@ -829,6 +1069,56 @@ test("payDriverWithWallet returns prior QR payment for idempotent retry", async 
   assert.equal(result.idempotent, true);
   assert.equal(result.txId, "wtx_qr_existing");
   assert.equal(firestore.documents.has("wallet_transactions/wtx_qr_new"), false);
+});
+
+test("getPayDriverPaymentStatus returns successful idempotent QR payment status", async () => {
+  const firestore = createFakeFirestore();
+  const store = createWalletStore({ firestore });
+
+  firestore.documents.set("payment_idempotency/student_1_qrpay_student_123", {
+    userId: "student_1",
+    clientRequestId: "qrpay_student_123",
+    transactionId: "wtx_qr_existing",
+    driverId: "driver_1",
+    amount: 300,
+    driverAmount: 300,
+    commissionAmount: 0,
+    walletBalanceAfter: 1200,
+  });
+
+  const result = await store.getPayDriverPaymentStatus({
+    studentId: "student_1",
+    clientRequestId: "qrpay_student_123",
+    driverId: "driver_1",
+    amount: 300,
+  });
+
+  assert.deepEqual(result, {
+    status: "successful",
+    txId: "wtx_qr_existing",
+    clientRequestId: "qrpay_student_123",
+    amount: 300,
+    driverId: "driver_1",
+    driverAmount: 300,
+    commissionAmount: 0,
+    walletBalance: 1200,
+    currency: "NGN",
+  });
+});
+
+test("getPayDriverPaymentStatus returns not_found for unknown client request", async () => {
+  const firestore = createFakeFirestore();
+  const store = createWalletStore({ firestore });
+
+  const result = await store.getPayDriverPaymentStatus({
+    studentId: "student_1",
+    clientRequestId: "qrpay_student_123",
+  });
+
+  assert.deepEqual(result, {
+    status: "not_found",
+    clientRequestId: "qrpay_student_123",
+  });
 });
 
 test("payDriverWithWallet rejects disabled drivers and insufficient balance", async () => {

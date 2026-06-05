@@ -56,6 +56,15 @@ class DriverOfferEvent {
             destLng: _asDouble(payload['destLng']),
             destinationName: (payload['destinationName'] ?? '').toString(),
             scheduledTimeLabel: _asTrimmedString(payload['scheduledTimeLabel']),
+            scheduleType:
+                _asTrimmedString(payload['scheduleType']) == 'scheduled'
+                ? 'scheduled'
+                : 'on_demand',
+            scheduledDate: _asTrimmedString(payload['scheduledDate']),
+            scheduledDepartureAt: _asInt(payload['scheduledDepartureAt']),
+            latestArrivalAt: _asInt(payload['latestArrivalAt']),
+            dispatchAt: _asInt(payload['dispatchAt']),
+            scheduleGroupKey: _asTrimmedString(payload['scheduleGroupKey']),
             rideType: _asTrimmedString(payload['rideType']) == 'shared'
                 ? 'shared'
                 : 'private',

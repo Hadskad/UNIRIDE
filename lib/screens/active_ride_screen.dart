@@ -22,6 +22,7 @@ import '../services/ride_session_service.dart';
 import '../state/app_controller.dart';
 import '../ui/formatters.dart';
 import '../ui/manual_retry_throttle.dart';
+import '../ui/schedule_options.dart';
 import '../ui/user_facing_messages.dart';
 import '../widgets/driver_tracking_panel.dart';
 import '../widgets/ride_realtime_diagnostics_banner.dart';
@@ -164,7 +165,10 @@ class _ActiveRideScreenState extends State<ActiveRideScreen> {
     final pickupDetail = (widget.pickupDetail?.trim().isNotEmpty ?? false)
         ? widget.pickupDetail!.trim()
         : 'Drop-off: ${offer.destinationName}';
-    final scheduledTimeLabel = activeScheduledTimeLabel?.trim();
+    final scheduledTimeLabel = scheduleDateTimeLabel(
+      scheduledDate: offer.scheduledDate,
+      scheduledTimeLabel: activeScheduledTimeLabel ?? offer.scheduledTimeLabel,
+    );
 
     return PopScope<void>(
       canPop: _allowExit,
@@ -256,8 +260,7 @@ class _ActiveRideScreenState extends State<ActiveRideScreen> {
                               _driverPickupSurchargeNaira,
                           fareMessage: activeData?.fareMessage ?? _fareMessage,
                         ),
-                        if (scheduledTimeLabel != null &&
-                            scheduledTimeLabel.isNotEmpty) ...[
+                        if (scheduledTimeLabel.isNotEmpty) ...[
                           const SizedBox(height: 10),
                           _ScheduleCard(scheduledTimeLabel: scheduledTimeLabel),
                         ],

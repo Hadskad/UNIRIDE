@@ -56,6 +56,11 @@ function buildRideBody(overrides = {}) {
   };
 }
 
+function scheduledDateInLagos(timestampMs) {
+  const date = new Date(timestampMs + 60 * 60 * 1000);
+  return date.toISOString().slice(0, 10);
+}
+
 function listOutboxEventTypes(dbPath, aggregateId) {
   const db = new Database(dbPath, { readonly: true });
   try {
@@ -70,9 +75,58 @@ function listOutboxEventTypes(dbPath, aggregateId) {
   }
 }
 
+function countRideSearchStateRows(dbPath, rideId) {
+  const db = new Database(dbPath, { readonly: true });
+  try {
+    return (
+      db
+        .prepare("SELECT COUNT(*) AS count FROM ride_search_state WHERE rideId = ?")
+        .get(rideId)?.count ?? 0
+    );
+  } finally {
+    db.close();
+  }
+}
+
+function countRideRows(dbPath, rideId) {
+  const db = new Database(dbPath, { readonly: true });
+  try {
+    return (
+      db
+        .prepare("SELECT COUNT(*) AS count FROM rides WHERE id = ?")
+        .get(rideId)?.count ?? 0
+    );
+  } finally {
+    db.close();
+  }
+}
+
+function listScheduledBatchGroups(dbPath, pickupId, destinationId, scheduledDepartureAt) {
+  const db = new Database(dbPath, { readonly: true });
+  try {
+    return db
+      .prepare(
+        `SELECT id, status, seatCount, seatCapacity, passengerCount
+           FROM rides
+          WHERE rideType = 'shared'
+            AND scheduleType = 'scheduled'
+            AND pickupId = ?
+            AND destinationId = ?
+            AND scheduledDepartureAt = ?
+          ORDER BY createdAt ASC, updatedAt ASC`
+      )
+      .all(pickupId, destinationId, scheduledDepartureAt);
+  } finally {
+    db.close();
+  }
+}
+
 test("getRideConfig returns the configured shared ride seat capacity", async () => {
   const handler = rideController.getRideConfig({
-    env: { SHARED_RIDE_SEAT_CAPACITY: "7" },
+    env: {
+      SHARED_RIDE_SEAT_CAPACITY: "7",
+      SHARED_SCHEDULED_MAX_DRIVERS_PER_BATCH: "3",
+    },
   });
 
   const response = await invokeHandler(handler);
@@ -81,6 +135,10 @@ test("getRideConfig returns the configured shared ride seat capacity", async () 
   assert.deepEqual(response.body, {
     sharedRide: {
       seatCapacity: 7,
+    },
+    sharedScheduledRide: {
+      maxDriversPerBatch: 3,
+      batchCapacity: 21,
     },
   });
 });
@@ -92,6 +150,8 @@ test("getRideConfig falls back to five shared ride seats", async () => {
 
   assert.equal(response.statusCode, 200);
   assert.equal(response.body?.sharedRide?.seatCapacity, 5);
+  assert.equal(response.body?.sharedScheduledRide?.maxDriversPerBatch, 10);
+  assert.equal(response.body?.sharedScheduledRide?.batchCapacity, 50);
 });
 
 test("createRideRequest is idempotent for the same student and ride id", async () => {
@@ -923,6 +983,616 @@ test("shared ride requests wait for exact-route seat match before dispatch", asy
     assert.deepEqual(listOutboxEventTypes(ctx.dbPath, "shared_group"), [
       "ride.requested",
     ]);
+  } finally {
+    ctx.cleanup();
+  }
+});
+
+test("shared scheduled ride requests confirm full pools without dispatching immediately", async () => {
+  const ctx = createTempSqliteStores();
+  try {
+    const handler = rideController.createRideRequest({
+      rides: ctx.stores.rides,
+      workflow: ctx.stores.workflow,
+      entitlements: ctx.stores.entitlements,
+      subscriptions: ctx.stores.subscriptions,
+      logger: createTestLogger(),
+      notificationService: createTestNotificationService(),
+      driverLocations: ctx.stores.driverLocations,
+      rideNotifications: ctx.stores.rideNotifications,
+      fcmTokens: ctx.stores.fcmTokens,
+      hybridFlags: {
+        outboxWriteEnabled: true,
+        legacySideEffectsEnabled: false,
+      },
+    });
+
+    const schedule = {
+      scheduleType: "scheduled",
+      scheduledDate: "2100-01-01",
+      scheduledTimeLabel: "6:20 AM",
+      scheduledDepartureAt: 4_102_464_000_000,
+      latestArrivalAt: 4_102_466_400_000,
+      dispatchAt: 4_102_463_100_000,
+    };
+
+    const first = await invokeHandler(handler, {
+      body: buildRideBody({
+        id: "scheduled_group",
+        rideType: "shared",
+        seatCount: 3,
+        ...schedule,
+      }),
+      user: { uid: "student_scheduled_a" },
+    });
+    assert.equal(first.statusCode, 201);
+    assert.equal(first.body?.status, "waiting_for_match");
+    assert.equal(first.body?.scheduleType, "scheduled");
+    assert.equal(first.body?.scheduledDepartureAt, schedule.scheduledDepartureAt);
+
+    const second = await invokeHandler(handler, {
+      body: buildRideBody({
+        id: "scheduled_joiner",
+        rideType: "shared",
+        seatCount: 2,
+        studentName: "Bola",
+        studentPhone: "+2348111111111",
+        ...schedule,
+      }),
+      user: { uid: "student_scheduled_b" },
+    });
+    assert.equal(second.statusCode, 201);
+    assert.equal(second.body?.id, "scheduled_group");
+    assert.equal(second.body?.status, "scheduled_confirmed");
+    assert.equal(second.body?.seatCount, 5);
+    assert.equal(second.body?.passengerCount, 2);
+    assert.equal(second.body?.dispatchAt, schedule.dispatchAt);
+    assert.deepEqual(listOutboxEventTypes(ctx.dbPath, "scheduled_group"), [
+      "ride.status_changed",
+    ]);
+    assert.equal(countRideSearchStateRows(ctx.dbPath, "scheduled_group"), 0);
+  } finally {
+    ctx.cleanup();
+  }
+});
+
+test("scheduled shared rides accept only after dispatch opens waiting state", async () => {
+  const ctx = createTempSqliteStores();
+  try {
+    const logger = createTestLogger();
+    const notificationService = createTestNotificationService();
+    const createHandler = rideController.createRideRequest({
+      rides: ctx.stores.rides,
+      workflow: ctx.stores.workflow,
+      entitlements: ctx.stores.entitlements,
+      subscriptions: ctx.stores.subscriptions,
+      logger,
+      notificationService,
+      driverLocations: ctx.stores.driverLocations,
+      rideNotifications: ctx.stores.rideNotifications,
+      fcmTokens: ctx.stores.fcmTokens,
+      hybridFlags: {
+        outboxWriteEnabled: true,
+        legacySideEffectsEnabled: false,
+      },
+    });
+    const acceptHandler = rideController.acceptRide({
+      rides: ctx.stores.rides,
+      workflow: ctx.stores.workflow,
+      ridePassengers: ctx.stores.ridePassengers,
+      routeFares: ctx.stores.routeFares,
+      driverLocations: ctx.stores.driverLocations,
+      logger,
+      notificationService,
+      fcmTokens: ctx.stores.fcmTokens,
+      hybridFlags: {
+        outboxWriteEnabled: true,
+        legacySideEffectsEnabled: false,
+      },
+    });
+
+    await ctx.stores.routeFares.upsertRouteFare({
+      pickupId: "female_hostel",
+      destinationId: "library",
+      baseFareNaira: 1800,
+      updatedAt: Date.now(),
+    });
+
+    const dispatchAt = Date.now() + 60_000;
+    const scheduledDepartureAt = dispatchAt + 15 * 60_000;
+    const schedule = {
+      scheduleType: "scheduled",
+      scheduledDate: scheduledDateInLagos(scheduledDepartureAt),
+      scheduledTimeLabel: "6:20 AM",
+      scheduledDepartureAt,
+      latestArrivalAt: dispatchAt + 55 * 60_000,
+      dispatchAt,
+      scheduleGroupKey: `female_hostel:library:${scheduledDepartureAt}`,
+    };
+
+    const first = await invokeHandler(createHandler, {
+      body: buildRideBody({
+        id: "scheduled_accept_pool",
+        rideType: "shared",
+        seatCount: 3,
+        ...schedule,
+      }),
+      user: { uid: "student_scheduled_accept_a" },
+    });
+    assert.equal(first.statusCode, 201);
+    assert.equal(first.body?.status, "waiting_for_match");
+
+    const second = await invokeHandler(createHandler, {
+      body: buildRideBody({
+        id: "scheduled_accept_joiner",
+        rideType: "shared",
+        seatCount: 2,
+        studentName: "Bola",
+        studentPhone: "+2348111111111",
+        ...schedule,
+      }),
+      user: { uid: "student_scheduled_accept_b" },
+    });
+    assert.equal(second.statusCode, 201);
+    assert.equal(second.body?.id, "scheduled_accept_pool");
+    assert.equal(second.body?.status, "scheduled_confirmed");
+
+    const earlyAccept = await invokeHandler(acceptHandler, {
+      body: {
+        rideId: "scheduled_accept_pool",
+        driverId: "driver_early",
+        driverName: "Driver Early",
+        driverPhone: "+2348011111111",
+        vehicleInfo: "EARLY-1",
+        driverLat: 11.851,
+        driverLng: 13.161,
+      },
+      user: { uid: "driver_early" },
+    });
+    assert.equal(earlyAccept.statusCode, 409);
+    assert.equal(earlyAccept.body?.status, "scheduled_confirmed");
+
+    const dispatch = await ctx.stores.workflow.scheduledDispatch.claimDue({
+      now: dispatchAt,
+      limit: 10,
+      stepMeters: 1000,
+      maxMeters: 13000,
+      stepIntervalMs: 25_000,
+    });
+    assert.equal(dispatch.dispatchedCount, 1);
+
+    const dispatchedRide = await ctx.stores.rides.getRideById(
+      "scheduled_accept_pool"
+    );
+    await ctx.stores.workflow.rideSearchState.applyDispatch({
+      rideId: "scheduled_accept_pool",
+      currentStep: 1,
+      currentRadiusMeters: 1000,
+      nextExpansionAt: dispatchAt + 25_000,
+      updatedAt: dispatchAt + 1,
+      offers: [
+        {
+          driverId: "driver_winner",
+          searchStep: 1,
+          distanceMeters: 200,
+          pickupName: dispatchedRide.pickupName,
+          pickupLat: dispatchedRide.pickupLat,
+          pickupLng: dispatchedRide.pickupLng,
+          destinationName: dispatchedRide.destinationName,
+          destLat: dispatchedRide.destLat,
+          destLng: dispatchedRide.destLng,
+          scheduledTimeLabel: dispatchedRide.scheduledTimeLabel,
+          rideType: dispatchedRide.rideType,
+          seatCount: dispatchedRide.seatCount,
+          passengerCount: dispatchedRide.passengerCount,
+          seatCapacity: dispatchedRide.seatCapacity,
+          scheduleType: dispatchedRide.scheduleType,
+          scheduledDate: dispatchedRide.scheduledDate,
+          scheduledDepartureAt: dispatchedRide.scheduledDepartureAt,
+          latestArrivalAt: dispatchedRide.latestArrivalAt,
+          dispatchAt: dispatchedRide.dispatchAt,
+          scheduleGroupKey: dispatchedRide.scheduleGroupKey,
+        },
+        {
+          driverId: "driver_loser",
+          searchStep: 1,
+          distanceMeters: 250,
+          pickupName: dispatchedRide.pickupName,
+          pickupLat: dispatchedRide.pickupLat,
+          pickupLng: dispatchedRide.pickupLng,
+          destinationName: dispatchedRide.destinationName,
+          destLat: dispatchedRide.destLat,
+          destLng: dispatchedRide.destLng,
+          scheduledTimeLabel: dispatchedRide.scheduledTimeLabel,
+          rideType: dispatchedRide.rideType,
+          seatCount: dispatchedRide.seatCount,
+          passengerCount: dispatchedRide.passengerCount,
+          seatCapacity: dispatchedRide.seatCapacity,
+          scheduleType: dispatchedRide.scheduleType,
+          scheduledDate: dispatchedRide.scheduledDate,
+          scheduledDepartureAt: dispatchedRide.scheduledDepartureAt,
+          latestArrivalAt: dispatchedRide.latestArrivalAt,
+          dispatchAt: dispatchedRide.dispatchAt,
+          scheduleGroupKey: dispatchedRide.scheduleGroupKey,
+        },
+      ],
+    });
+
+    const accepted = await invokeHandler(acceptHandler, {
+      body: {
+        rideId: "scheduled_accept_pool",
+        driverId: "driver_winner",
+        driverName: "Driver Winner",
+        driverPhone: "+2348022222222",
+        vehicleInfo: "WIN-123",
+        driverLat: 11.851,
+        driverLng: 13.161,
+      },
+      user: { uid: "driver_winner" },
+    });
+    assert.equal(accepted.statusCode, 200);
+    assert.equal(accepted.body?.status, "accepted");
+    assert.equal(accepted.body?.scheduleType, "scheduled");
+    assert.equal(accepted.body?.scheduledTimeLabel, schedule.scheduledTimeLabel);
+    assert.equal(accepted.body?.scheduledDate, schedule.scheduledDate);
+    assert.equal(
+      accepted.body?.scheduledDepartureAt,
+      schedule.scheduledDepartureAt
+    );
+    assert.equal(accepted.body?.dispatchAt, schedule.dispatchAt);
+    assert.equal(accepted.body?.seatCount, 5);
+    assert.equal(accepted.body?.passengerCount, 2);
+    assert.equal(accepted.body?.passengers?.length, 2);
+    assert.equal(accepted.body?.routeBaseFareNaira, 1800);
+    assert.equal(accepted.body?.fareNaira, 1800);
+
+    const stored = await ctx.stores.rides.getRideById("scheduled_accept_pool");
+    assert.equal(stored.status, "accepted");
+    assert.equal(stored.driverId, "driver_winner");
+
+    const offers = await ctx.stores.workflow.driverOffers.listByRideId(
+      "scheduled_accept_pool"
+    );
+    assert.equal(
+      offers.find((offer) => offer.driverId === "driver_winner")?.status,
+      "accepted"
+    );
+    assert.equal(
+      offers.find((offer) => offer.driverId === "driver_loser")?.status,
+      "withdrawn"
+    );
+
+    const searchState = await ctx.stores.workflow.rideSearchState.getByRideId(
+      "scheduled_accept_pool"
+    );
+    assert.equal(searchState.status, "matched");
+    assert.equal(searchState.nextExpansionAt, null);
+  } finally {
+    ctx.cleanup();
+  }
+});
+
+test("shared scheduled batches create groups up to the configured tricycle limit", async () => {
+  const ctx = createTempSqliteStores();
+  const originalMaxDrivers = process.env.SHARED_SCHEDULED_MAX_DRIVERS_PER_BATCH;
+  process.env.SHARED_SCHEDULED_MAX_DRIVERS_PER_BATCH = "2";
+  try {
+    const handler = rideController.createRideRequest({
+      rides: ctx.stores.rides,
+      workflow: ctx.stores.workflow,
+      entitlements: ctx.stores.entitlements,
+      subscriptions: ctx.stores.subscriptions,
+      logger: createTestLogger(),
+      notificationService: createTestNotificationService(),
+      driverLocations: ctx.stores.driverLocations,
+      rideNotifications: ctx.stores.rideNotifications,
+      fcmTokens: ctx.stores.fcmTokens,
+      hybridFlags: {
+        outboxWriteEnabled: true,
+        legacySideEffectsEnabled: false,
+      },
+    });
+    const schedule = {
+      scheduleType: "scheduled",
+      scheduledDate: "2100-01-01",
+      scheduledTimeLabel: "6:20 AM",
+      scheduledDepartureAt: 4_102_464_000_000,
+      latestArrivalAt: 4_102_466_400_000,
+      dispatchAt: 4_102_463_100_000,
+    };
+
+    const first = await invokeHandler(handler, {
+      body: buildRideBody({
+        id: "scheduled_batch_pool_a",
+        rideType: "shared",
+        seatCount: 4,
+        ...schedule,
+      }),
+      user: { uid: "student_batch_a" },
+    });
+    assert.equal(first.statusCode, 201);
+    assert.equal(first.body?.id, "scheduled_batch_pool_a");
+    assert.equal(first.body?.status, "waiting_for_match");
+
+    const second = await invokeHandler(handler, {
+      body: buildRideBody({
+        id: "scheduled_batch_pool_b",
+        rideType: "shared",
+        seatCount: 2,
+        studentName: "Bola",
+        studentPhone: "+2348111111111",
+        ...schedule,
+      }),
+      user: { uid: "student_batch_b" },
+    });
+    assert.equal(second.statusCode, 201);
+    assert.equal(second.body?.id, "scheduled_batch_pool_b");
+    assert.equal(second.body?.status, "waiting_for_match");
+
+    const joiner = await invokeHandler(handler, {
+      body: buildRideBody({
+        id: "scheduled_batch_joiner",
+        rideType: "shared",
+        seatCount: 1,
+        studentName: "Dayo",
+        studentPhone: "+2348333333333",
+        ...schedule,
+      }),
+      user: { uid: "student_batch_joiner" },
+    });
+    assert.equal(joiner.statusCode, 201);
+    assert.equal(joiner.body?.id, "scheduled_batch_pool_a");
+    assert.equal(joiner.body?.status, "scheduled_confirmed");
+    assert.deepEqual(
+      listScheduledBatchGroups(
+        ctx.dbPath,
+        "female_hostel",
+        "library",
+        schedule.scheduledDepartureAt
+      ).map((group) => ({
+        id: group.id,
+        status: group.status,
+        seatCount: group.seatCount,
+      })),
+      [
+        { id: "scheduled_batch_pool_a", status: "scheduled_confirmed", seatCount: 5 },
+        { id: "scheduled_batch_pool_b", status: "waiting_for_match", seatCount: 2 },
+      ]
+    );
+
+    const overflow = await invokeHandler(handler, {
+      body: buildRideBody({
+        id: "scheduled_batch_overflow",
+        rideType: "shared",
+        seatCount: 4,
+        studentName: "Chidi",
+        studentPhone: "+2348222222222",
+        ...schedule,
+      }),
+      user: { uid: "student_batch_overflow" },
+    });
+    assert.equal(overflow.statusCode, 409);
+    assert.equal(overflow.body?.code, "SCHEDULED_BATCH_FULL");
+    assert.equal(overflow.body?.batchCapacity, 10);
+    assert.equal(overflow.body?.bookedSeats, 7);
+    assert.equal(overflow.body?.requestedSeats, 4);
+    assert.deepEqual(
+      overflow.body?.alternatives?.map((alternative) => alternative.scheduledTimeLabel),
+      ["6:40 AM", "7:00 AM", "7:20 AM"]
+    );
+    assert.equal(overflow.body?.alternatives?.[0]?.availableSeats, 5);
+    assert.equal(overflow.body?.alternatives?.[0]?.scheduledDate, schedule.scheduledDate);
+    assert.equal(countRideRows(ctx.dbPath, "scheduled_batch_overflow"), 0);
+    assert.deepEqual(listOutboxEventTypes(ctx.dbPath, "scheduled_batch_overflow"), []);
+
+    const cancelled = await ctx.stores.workflow.rides.cancelSharedSeat({
+      rideId: "scheduled_batch_pool_b",
+      studentId: "student_batch_b",
+      updatedAt: Date.now(),
+      cancelledAt: Date.now(),
+    });
+    assert.equal(cancelled.ok, true);
+    assert.equal(cancelled.status, "cancelled");
+
+    const afterCancel = await invokeHandler(handler, {
+      body: buildRideBody({
+        id: "scheduled_batch_after_cancel",
+        rideType: "shared",
+        seatCount: 4,
+        studentName: "Emeka",
+        studentPhone: "+2348444444444",
+        ...schedule,
+      }),
+      user: { uid: "student_batch_after_cancel" },
+    });
+    assert.equal(afterCancel.statusCode, 201);
+    assert.equal(afterCancel.body?.id, "scheduled_batch_after_cancel");
+  } finally {
+    if (originalMaxDrivers == null) {
+      delete process.env.SHARED_SCHEDULED_MAX_DRIVERS_PER_BATCH;
+    } else {
+      process.env.SHARED_SCHEDULED_MAX_DRIVERS_PER_BATCH = originalMaxDrivers;
+    }
+    ctx.cleanup();
+  }
+});
+
+test("scheduled private ride requests are rejected without dispatch side effects", async () => {
+  const ctx = createTempSqliteStores();
+  try {
+    const handler = rideController.createRideRequest({
+      rides: ctx.stores.rides,
+      workflow: ctx.stores.workflow,
+      entitlements: ctx.stores.entitlements,
+      subscriptions: ctx.stores.subscriptions,
+      logger: createTestLogger(),
+      notificationService: createTestNotificationService(),
+      driverLocations: ctx.stores.driverLocations,
+      rideNotifications: ctx.stores.rideNotifications,
+      fcmTokens: ctx.stores.fcmTokens,
+      hybridFlags: {
+        outboxWriteEnabled: true,
+        legacySideEffectsEnabled: false,
+      },
+    });
+
+    const response = await invokeHandler(handler, {
+      body: buildRideBody({
+        id: "scheduled_private",
+        rideType: "private",
+        scheduleType: "scheduled",
+        scheduledDate: "2026-06-04",
+        scheduledTimeLabel: "6:20 AM",
+        scheduledDepartureAt: 1_780_548_000_000,
+        latestArrivalAt: 1_780_550_400_000,
+        dispatchAt: 1_780_547_100_000,
+      }),
+      user: { uid: "student_scheduled_private" },
+    });
+
+    assert.equal(response.statusCode, 400);
+    assert.equal(response.body?.code, "INVALID_SCHEDULED_PRIVATE_RIDE");
+    assert.equal(countRideRows(ctx.dbPath, "scheduled_private"), 0);
+    assert.equal(countRideSearchStateRows(ctx.dbPath, "scheduled_private"), 0);
+    assert.deepEqual(listOutboxEventTypes(ctx.dbPath, "scheduled_private"), []);
+  } finally {
+    ctx.cleanup();
+  }
+});
+
+test("scheduled shared ride requests are rejected after dispatch cutoff", async () => {
+  const ctx = createTempSqliteStores();
+  try {
+    const handler = rideController.createRideRequest({
+      rides: ctx.stores.rides,
+      workflow: ctx.stores.workflow,
+      entitlements: ctx.stores.entitlements,
+      subscriptions: ctx.stores.subscriptions,
+      logger: createTestLogger(),
+      notificationService: createTestNotificationService(),
+      driverLocations: ctx.stores.driverLocations,
+      rideNotifications: ctx.stores.rideNotifications,
+      fcmTokens: ctx.stores.fcmTokens,
+      hybridFlags: {
+        outboxWriteEnabled: true,
+        legacySideEffectsEnabled: false,
+      },
+    });
+
+    const response = await invokeHandler(handler, {
+      body: buildRideBody({
+        id: "scheduled_dispatch_cutoff_closed",
+        rideType: "shared",
+        scheduleType: "scheduled",
+        scheduledDate: "2026-06-05",
+        scheduledTimeLabel: "6:20 AM",
+        scheduledDepartureAt: Date.now() + 24 * 60 * 60 * 1000,
+        latestArrivalAt: Date.now() + 24 * 60 * 60 * 1000 + 40 * 60 * 1000,
+        dispatchAt: 1,
+      }),
+      user: { uid: "student_dispatch_cutoff_closed" },
+    });
+
+    assert.equal(response.statusCode, 400);
+    assert.equal(response.body?.code, "INVALID_SCHEDULED_RIDE");
+    assert.equal(countRideRows(ctx.dbPath, "scheduled_dispatch_cutoff_closed"), 0);
+    assert.deepEqual(listOutboxEventTypes(ctx.dbPath, "scheduled_dispatch_cutoff_closed"), []);
+  } finally {
+    ctx.cleanup();
+  }
+});
+
+test("scheduled confirmed shared seats can be cancelled but not switched to private", async () => {
+  const ctx = createTempSqliteStores();
+  try {
+    const createHandler = rideController.createRideRequest({
+      rides: ctx.stores.rides,
+      workflow: ctx.stores.workflow,
+      entitlements: ctx.stores.entitlements,
+      subscriptions: ctx.stores.subscriptions,
+      logger: createTestLogger(),
+      notificationService: createTestNotificationService(),
+      driverLocations: ctx.stores.driverLocations,
+      rideNotifications: ctx.stores.rideNotifications,
+      fcmTokens: ctx.stores.fcmTokens,
+      hybridFlags: {
+        outboxWriteEnabled: true,
+        legacySideEffectsEnabled: false,
+      },
+    });
+    const cancelHandler = rideController.cancelSharedSeat({
+      rides: ctx.stores.rides,
+      workflow: ctx.stores.workflow,
+      logger: createTestLogger(),
+    });
+    const switchHandler = rideController.switchSharedSeatToPrivate({
+      rides: ctx.stores.rides,
+      workflow: ctx.stores.workflow,
+      logger: createTestLogger(),
+    });
+    const schedule = {
+      scheduleType: "scheduled",
+      scheduledDate: "2100-01-01",
+      scheduledTimeLabel: "6:20 AM",
+      scheduledDepartureAt: 4_102_464_000_000,
+      latestArrivalAt: 4_102_466_400_000,
+      dispatchAt: 4_102_463_100_000,
+    };
+
+    assert.equal(
+      (
+        await invokeHandler(createHandler, {
+          body: buildRideBody({
+            id: "scheduled_cancel_group",
+            rideType: "shared",
+            seatCount: 3,
+            ...schedule,
+          }),
+          user: { uid: "student_scheduled_cancel_a" },
+        })
+      ).statusCode,
+      201
+    );
+    const confirmed = await invokeHandler(createHandler, {
+      body: buildRideBody({
+        id: "scheduled_cancel_joiner",
+        rideType: "shared",
+        seatCount: 2,
+        studentName: "Bola",
+        studentPhone: "+2348111111111",
+        ...schedule,
+      }),
+      user: { uid: "student_scheduled_cancel_b" },
+    });
+    assert.equal(confirmed.statusCode, 201);
+    assert.equal(confirmed.body?.status, "scheduled_confirmed");
+
+    const switched = await invokeHandler(switchHandler, {
+      params: { rideId: "scheduled_cancel_group" },
+      user: { uid: "student_scheduled_cancel_b" },
+    });
+    assert.equal(switched.statusCode, 409);
+    assert.equal(switched.body?.reason, "not_waiting_for_match");
+
+    const cancelled = await invokeHandler(cancelHandler, {
+      params: { rideId: "scheduled_cancel_group" },
+      user: { uid: "student_scheduled_cancel_b" },
+    });
+    assert.equal(cancelled.statusCode, 200);
+    assert.equal(cancelled.body?.ride?.status, "waiting_for_match");
+    assert.equal(cancelled.body?.ride?.seatCount, 3);
+    assert.equal(cancelled.body?.ride?.passengerCount, 1);
+
+    const privateAfterCancel = await invokeHandler(createHandler, {
+      body: buildRideBody({
+        id: "private_after_scheduled_cancel",
+        pickupName: "Gate",
+        destinationName: "Senate",
+      }),
+      user: { uid: "student_scheduled_cancel_b" },
+    });
+    assert.equal(privateAfterCancel.statusCode, 201);
+    assert.equal(privateAfterCancel.body?.id, "private_after_scheduled_cancel");
   } finally {
     ctx.cleanup();
   }

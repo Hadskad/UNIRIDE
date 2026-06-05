@@ -13,10 +13,26 @@ const WITHDRAWALS_COLLECTION = "withdrawals";
 const WITHDRAWAL_ATTEMPTS_COLLECTION = "withdrawal_attempts";
 const WITHDRAWAL_IDEMPOTENCY_COLLECTION = "withdrawal_idempotency";
 const WITHDRAWAL_DAILY_LIMITS_COLLECTION = "withdrawal_daily_limits";
+const ACCOUNTING_ACCOUNTS_COLLECTION = "accounting_accounts";
+const ACCOUNTING_JOURNALS_COLLECTION = "accounting_journals";
+const ACCOUNTING_ENTRIES_COLLECTION = "accounting_entries";
+const ACCOUNTING_OPENING_BALANCES_COLLECTION = "accounting_opening_balances";
+const PROVIDER_SETTLEMENTS_COLLECTION = "provider_settlements";
 const WALLET_CURRENCY = "NGN";
 const WALLET_PROVIDER_FLUTTERWAVE = "flutterwave";
 const DEPOSIT_COMMISSION_RATE_BPS = 1000;
 const BASIS_POINTS = 10000;
+const ACCOUNTING_SCHEMA_VERSION = 1;
+const ACCOUNTING_MINOR_UNITS_PER_NAIRA = 100;
+
+const VALID_ACCOUNTING_ACCOUNT_TYPES = new Set([
+  "asset",
+  "liability",
+  "revenue",
+  "expense",
+  "equity",
+]);
+const VALID_ACCOUNTING_OWNER_TYPES = new Set(["platform", "provider", "user", "bank"]);
 
 const VALID_USER_ROLES = new Set(["student", "rider"]);
 
@@ -102,6 +118,179 @@ function omitUndefined(value) {
   return Object.fromEntries(
     Object.entries(value).filter(([, entryValue]) => entryValue !== undefined)
   );
+}
+
+function normalizeAccountingCurrency(value) {
+  const normalized = requireNonEmptyString(value, "currency").toUpperCase();
+  if (normalized !== WALLET_CURRENCY) {
+    throw new Error(`currency must be ${WALLET_CURRENCY}.`);
+  }
+  return normalized;
+}
+
+function normalizeAccountingIdSegment(value, fieldName) {
+  const normalized = requireNonEmptyString(value, fieldName);
+  if (!/^[A-Za-z0-9_-]{1,128}$/.test(normalized)) {
+    throw new Error(
+      `${fieldName} must be 1 to 128 characters of letters, numbers, underscores, or hyphens.`
+    );
+  }
+  return normalized;
+}
+
+function normalizeAccountingAccountId(value) {
+  const normalized = requireNonEmptyString(value, "accountId");
+  if (!/^[A-Za-z0-9_:-]{1,256}$/.test(normalized)) {
+    throw new Error(
+      "accountId must be 1 to 256 characters of letters, numbers, underscores, hyphens, or colons."
+    );
+  }
+  return normalized;
+}
+
+function normalizeAccountingMinorAmount(value, fieldName) {
+  const amount = Number(value);
+  if (!Number.isSafeInteger(amount) || amount <= 0) {
+    throw new Error(`${fieldName} must be a positive integer minor-unit amount.`);
+  }
+  return amount;
+}
+
+function buildFlutterwaveClearingAccountId({ currency = WALLET_CURRENCY } = {}) {
+  return `asset:provider:flutterwave:clearing:${normalizeAccountingCurrency(currency)}`;
+}
+
+function buildOperatingBankAccountId({ currency = WALLET_CURRENCY } = {}) {
+  return `asset:bank:operating:${normalizeAccountingCurrency(currency)}`;
+}
+
+function buildUserAvailableLiabilityAccountId(userId, { currency = WALLET_CURRENCY } = {}) {
+  return `liability:user:${normalizeAccountingIdSegment(
+    userId,
+    "userId"
+  )}:available:${normalizeAccountingCurrency(currency)}`;
+}
+
+function buildUserPendingWithdrawalLiabilityAccountId(
+  userId,
+  { currency = WALLET_CURRENCY } = {}
+) {
+  return `liability:user:${normalizeAccountingIdSegment(
+    userId,
+    "userId"
+  )}:pending_withdrawal:${normalizeAccountingCurrency(currency)}`;
+}
+
+function buildPlatformFeeRevenueAccountId(feeType, { currency = WALLET_CURRENCY } = {}) {
+  return `revenue:platform:${normalizeAccountingIdSegment(
+    feeType,
+    "feeType"
+  )}:${normalizeAccountingCurrency(currency)}`;
+}
+
+function buildOpeningBalanceOffsetAccountId({ currency = WALLET_CURRENCY } = {}) {
+  return `equity:platform:opening_balance_offset:${normalizeAccountingCurrency(currency)}`;
+}
+
+function buildAccountingEntryId(journalId, lineNumber) {
+  return `${normalizeAccountingIdSegment(journalId, "journalId")}_entry_${String(
+    lineNumber
+  ).padStart(3, "0")}`;
+}
+
+function normalizeAccountingJournal(journal) {
+  if (journal == null || typeof journal !== "object") {
+    throw new Error("journal is required.");
+  }
+
+  return {
+    journalId: normalizeAccountingIdSegment(journal.journalId, "journalId"),
+    sourceType: normalizeAccountingIdSegment(journal.sourceType, "sourceType"),
+    sourceId: normalizeAccountingIdSegment(journal.sourceId, "sourceId"),
+    idempotencyKey:
+      journal.idempotencyKey == null
+        ? null
+        : normalizeAccountingIdSegment(journal.idempotencyKey, "idempotencyKey"),
+    currency: normalizeAccountingCurrency(journal.currency),
+    description: asNonEmptyString(journal.description),
+    metadata:
+      journal.metadata != null && typeof journal.metadata === "object" && !Array.isArray(journal.metadata)
+        ? journal.metadata
+        : {},
+    occurredAt: journal.occurredAt ?? FieldValue.serverTimestamp(),
+  };
+}
+
+function normalizeAccountingEntry(entry, index, journalCurrency) {
+  if (entry == null || typeof entry !== "object") {
+    throw new Error(`entries[${index}] is required.`);
+  }
+
+  const currency = normalizeAccountingCurrency(entry.currency);
+  if (currency !== journalCurrency) {
+    throw new Error(`entries[${index}].currency must match journal currency.`);
+  }
+
+  const debitMinor = Number(entry.debitMinor ?? 0);
+  const creditMinor = Number(entry.creditMinor ?? 0);
+  if (!Number.isSafeInteger(debitMinor) || debitMinor < 0) {
+    throw new Error(`entries[${index}].debitMinor must be a non-negative integer.`);
+  }
+  if (!Number.isSafeInteger(creditMinor) || creditMinor < 0) {
+    throw new Error(`entries[${index}].creditMinor must be a non-negative integer.`);
+  }
+  if ((debitMinor > 0 && creditMinor > 0) || (debitMinor === 0 && creditMinor === 0)) {
+    throw new Error(`entries[${index}] must contain exactly one debit or credit amount.`);
+  }
+  if (debitMinor > 0) {
+    normalizeAccountingMinorAmount(debitMinor, `entries[${index}].debitMinor`);
+  }
+  if (creditMinor > 0) {
+    normalizeAccountingMinorAmount(creditMinor, `entries[${index}].creditMinor`);
+  }
+
+  const accountType = normalizeAccountingIdSegment(entry.accountType, `entries[${index}].accountType`);
+  if (!VALID_ACCOUNTING_ACCOUNT_TYPES.has(accountType)) {
+    throw new Error(`entries[${index}].accountType is invalid.`);
+  }
+
+  const ownerType = normalizeAccountingIdSegment(entry.ownerType, `entries[${index}].ownerType`);
+  if (!VALID_ACCOUNTING_OWNER_TYPES.has(ownerType)) {
+    throw new Error(`entries[${index}].ownerType is invalid.`);
+  }
+
+  return omitUndefined({
+    accountId: normalizeAccountingAccountId(entry.accountId),
+    accountType,
+    ownerType,
+    ownerId: asNonEmptyString(entry.ownerId),
+    userId: asNonEmptyString(entry.userId),
+    provider: asNonEmptyString(entry.provider),
+    name: asNonEmptyString(entry.name),
+    debitMinor,
+    creditMinor,
+    currency,
+    metadata:
+      entry.metadata != null && typeof entry.metadata === "object" && !Array.isArray(entry.metadata)
+        ? entry.metadata
+        : {},
+  });
+}
+
+function buildAccountingAccountDocument(entry, timestamp) {
+  return omitUndefined({
+    accountId: entry.accountId,
+    accountType: entry.accountType,
+    ownerType: entry.ownerType,
+    ownerId: entry.ownerId ?? entry.userId ?? entry.provider ?? null,
+    userId: entry.userId,
+    provider: entry.provider,
+    name: entry.name ?? entry.accountId,
+    currency: entry.currency,
+    createdAt: timestamp,
+    updatedAt: timestamp,
+    schemaVersion: ACCOUNTING_SCHEMA_VERSION,
+  });
 }
 
 function buildDriverQrPayload(driverId) {
@@ -380,6 +569,11 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
   const withdrawalAttempts = firestore.collection(WITHDRAWAL_ATTEMPTS_COLLECTION);
   const withdrawalIdempotency = firestore.collection(WITHDRAWAL_IDEMPOTENCY_COLLECTION);
   const withdrawalDailyLimits = firestore.collection(WITHDRAWAL_DAILY_LIMITS_COLLECTION);
+  const accountingAccounts = firestore.collection(ACCOUNTING_ACCOUNTS_COLLECTION);
+  const accountingJournals = firestore.collection(ACCOUNTING_JOURNALS_COLLECTION);
+  const accountingEntries = firestore.collection(ACCOUNTING_ENTRIES_COLLECTION);
+  const accountingOpeningBalances = firestore.collection(ACCOUNTING_OPENING_BALANCES_COLLECTION);
+  const providerSettlements = firestore.collection(PROVIDER_SETTLEMENTS_COLLECTION);
 
   function walletRef(userId) {
     return wallets.doc(requireNonEmptyString(userId, "userId"));
@@ -438,6 +632,150 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
     const normalizedDriverId = requireNonEmptyString(driverId, "driverId");
     const normalizedDayKey = requireNonEmptyString(dayKey, "dayKey");
     return withdrawalDailyLimits.doc(`${normalizedDriverId}_${normalizedDayKey}`);
+  }
+
+  function accountingAccountRef(accountId) {
+    return accountingAccounts.doc(normalizeAccountingAccountId(accountId));
+  }
+
+  function accountingJournalRef(journalId) {
+    return accountingJournals.doc(normalizeAccountingIdSegment(journalId, "journalId"));
+  }
+
+  function accountingEntryRef(entryId) {
+    return accountingEntries.doc(normalizeAccountingIdSegment(entryId, "entryId"));
+  }
+
+  function accountingOpeningBalanceRef(openingBalanceId) {
+    return accountingOpeningBalances.doc(
+      normalizeAccountingIdSegment(openingBalanceId, "openingBalanceId")
+    );
+  }
+
+  function providerSettlementRef(settlementId) {
+    return providerSettlements.doc(normalizeAccountingIdSegment(settlementId, "settlementId"));
+  }
+
+  async function postAccountingJournalInTransaction({ transaction, journal, entries } = {}) {
+    if (transaction == null || typeof transaction.get !== "function") {
+      throw new Error("transaction is required.");
+    }
+    if (!Array.isArray(entries) || entries.length < 2) {
+      throw new Error("entries must contain at least two accounting lines.");
+    }
+
+    const normalizedJournal = normalizeAccountingJournal(journal);
+    const normalizedEntries = entries.map((entry, index) =>
+      normalizeAccountingEntry(entry, index, normalizedJournal.currency)
+    );
+
+    const totalDebitsMinor = normalizedEntries.reduce(
+      (total, entry) => total + entry.debitMinor,
+      0
+    );
+    const totalCreditsMinor = normalizedEntries.reduce(
+      (total, entry) => total + entry.creditMinor,
+      0
+    );
+
+    if (totalDebitsMinor !== totalCreditsMinor) {
+      throw new Error("Accounting journal debits and credits must balance.");
+    }
+
+    const journalRef = accountingJournalRef(normalizedJournal.journalId);
+    const uniqueAccountRefs = new Map();
+    for (const entry of normalizedEntries) {
+      if (!uniqueAccountRefs.has(entry.accountId)) {
+        uniqueAccountRefs.set(entry.accountId, accountingAccountRef(entry.accountId));
+      }
+    }
+
+    const journalSnapshot = await transaction.get(journalRef);
+    if (journalSnapshot.exists) {
+      const error = new Error("Accounting journal already exists.");
+      error.code = "accounting/journal-exists";
+      throw error;
+    }
+
+    const accountSnapshots = new Map();
+    for (const [accountId, accountRef] of uniqueAccountRefs.entries()) {
+      accountSnapshots.set(accountId, await transaction.get(accountRef));
+    }
+
+    const now = FieldValue.serverTimestamp();
+    const journalDocument = omitUndefined({
+      journalId: normalizedJournal.journalId,
+      sourceType: normalizedJournal.sourceType,
+      sourceId: normalizedJournal.sourceId,
+      idempotencyKey: normalizedJournal.idempotencyKey,
+      description: normalizedJournal.description,
+      currency: normalizedJournal.currency,
+      totalDebitsMinor,
+      totalCreditsMinor,
+      entryCount: normalizedEntries.length,
+      metadata: normalizedJournal.metadata,
+      occurredAt: normalizedJournal.occurredAt,
+      createdAt: now,
+      schemaVersion: ACCOUNTING_SCHEMA_VERSION,
+    });
+
+    transaction.create(journalRef, journalDocument);
+
+    const entryDocuments = normalizedEntries.map((entry, index) => {
+      const lineNumber = index + 1;
+      const entryId = buildAccountingEntryId(normalizedJournal.journalId, lineNumber);
+      const entryDocument = omitUndefined({
+        entryId,
+        journalId: normalizedJournal.journalId,
+        lineNumber,
+        sourceType: normalizedJournal.sourceType,
+        sourceId: normalizedJournal.sourceId,
+        accountId: entry.accountId,
+        accountType: entry.accountType,
+        ownerType: entry.ownerType,
+        ownerId: entry.ownerId ?? entry.userId ?? entry.provider ?? null,
+        userId: entry.userId,
+        provider: entry.provider,
+        name: entry.name,
+        debitMinor: entry.debitMinor,
+        creditMinor: entry.creditMinor,
+        currency: entry.currency,
+        metadata: entry.metadata,
+        createdAt: now,
+        schemaVersion: ACCOUNTING_SCHEMA_VERSION,
+      });
+
+      transaction.create(accountingEntryRef(entryId), entryDocument);
+      return entryDocument;
+    });
+
+    for (const [accountId, accountRef] of uniqueAccountRefs.entries()) {
+      const accountEntry = normalizedEntries.find((entry) => entry.accountId === accountId);
+      const accountSnapshot = accountSnapshots.get(accountId);
+      if (accountSnapshot?.exists) {
+        transaction.set(
+          accountRef,
+          {
+            updatedAt: now,
+            schemaVersion: ACCOUNTING_SCHEMA_VERSION,
+          },
+          { merge: true }
+        );
+      } else {
+        transaction.create(accountRef, buildAccountingAccountDocument(accountEntry, now));
+      }
+    }
+
+    return {
+      journal: journalDocument,
+      entries: entryDocuments,
+    };
+  }
+
+  async function postAccountingJournal({ journal, entries } = {}) {
+    return firestore.runTransaction((transaction) =>
+      postAccountingJournalInTransaction({ transaction, journal, entries })
+    );
   }
 
   async function applyWithdrawalPendingReversalInTransaction({
@@ -2618,6 +2956,52 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
     });
   }
 
+  async function getPayDriverPaymentStatus({
+    studentId,
+    clientRequestId,
+    driverId = null,
+    amount = null,
+  } = {}) {
+    const normalizedStudentId = requireNonEmptyString(studentId, "studentId");
+    const normalizedClientRequestId = normalizeClientRequestId(clientRequestId);
+    const expectedDriverId = asNonEmptyString(driverId);
+    const expectedAmount = amount == null ? null : normalizeMoneyAmount(amount);
+    const snapshot = await paymentIdempotencyRef({
+      userId: normalizedStudentId,
+      clientRequestId: normalizedClientRequestId,
+    }).get();
+
+    if (!snapshot.exists) {
+      return {
+        status: "not_found",
+        clientRequestId: normalizedClientRequestId,
+      };
+    }
+
+    const idempotency = snapshot.data() ?? {};
+    if (
+      idempotency.userId !== normalizedStudentId ||
+      (expectedDriverId != null && idempotency.driverId !== expectedDriverId) ||
+      (expectedAmount != null && Number(idempotency.amount) !== expectedAmount)
+    ) {
+      const error = new Error("Payment status request conflicts with a previous payment.");
+      error.code = "wallet/idempotency-conflict";
+      throw error;
+    }
+
+    return {
+      status: "successful",
+      txId: idempotency.transactionId,
+      clientRequestId: normalizedClientRequestId,
+      amount: Number(idempotency.amount),
+      driverId: idempotency.driverId,
+      driverAmount: Number(idempotency.driverAmount ?? idempotency.amount),
+      commissionAmount: Number(idempotency.commissionAmount ?? 0),
+      walletBalance: Number(idempotency.walletBalanceAfter ?? 0),
+      currency: WALLET_CURRENCY,
+    };
+  }
+
   return {
     collectionNames: {
       wallets: WALLET_COLLECTION,
@@ -2631,6 +3015,11 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
       withdrawalAttempts: WITHDRAWAL_ATTEMPTS_COLLECTION,
       withdrawalIdempotency: WITHDRAWAL_IDEMPOTENCY_COLLECTION,
       withdrawalDailyLimits: WITHDRAWAL_DAILY_LIMITS_COLLECTION,
+      accountingAccounts: ACCOUNTING_ACCOUNTS_COLLECTION,
+      accountingJournals: ACCOUNTING_JOURNALS_COLLECTION,
+      accountingEntries: ACCOUNTING_ENTRIES_COLLECTION,
+      accountingOpeningBalances: ACCOUNTING_OPENING_BALANCES_COLLECTION,
+      providerSettlements: PROVIDER_SETTLEMENTS_COLLECTION,
     },
     walletRef,
     transactionRef,
@@ -2643,6 +3032,13 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
     withdrawalAttemptRef,
     withdrawalIdempotencyRef,
     withdrawalDailyLimitRef,
+    accountingAccountRef,
+    accountingJournalRef,
+    accountingEntryRef,
+    accountingOpeningBalanceRef,
+    providerSettlementRef,
+    postAccountingJournalInTransaction,
+    postAccountingJournal,
     getWallet,
     ensureWallet,
     createPendingDeposit,
@@ -2684,9 +3080,16 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
     recordWalletPinFailure,
     resetWalletPinFailures,
     payDriverWithWallet,
+    getPayDriverPaymentStatus,
     buildWalletDocument,
     buildPendingDepositTransaction,
     calculateDepositCommission,
+    buildFlutterwaveClearingAccountId,
+    buildOperatingBankAccountId,
+    buildUserAvailableLiabilityAccountId,
+    buildUserPendingWithdrawalLiabilityAccountId,
+    buildPlatformFeeRevenueAccountId,
+    buildOpeningBalanceOffsetAccountId,
   };
 }
 
@@ -2702,12 +3105,25 @@ module.exports = {
   WITHDRAWAL_ATTEMPTS_COLLECTION,
   WITHDRAWAL_IDEMPOTENCY_COLLECTION,
   WITHDRAWAL_DAILY_LIMITS_COLLECTION,
+  ACCOUNTING_ACCOUNTS_COLLECTION,
+  ACCOUNTING_JOURNALS_COLLECTION,
+  ACCOUNTING_ENTRIES_COLLECTION,
+  ACCOUNTING_OPENING_BALANCES_COLLECTION,
+  PROVIDER_SETTLEMENTS_COLLECTION,
   WALLET_CURRENCY,
   WALLET_PROVIDER_FLUTTERWAVE,
   DEPOSIT_COMMISSION_RATE_BPS,
+  ACCOUNTING_SCHEMA_VERSION,
+  ACCOUNTING_MINOR_UNITS_PER_NAIRA,
   buildDriverQrPayload,
   buildWalletDocument,
   buildPendingDepositTransaction,
+  buildFlutterwaveClearingAccountId,
+  buildOperatingBankAccountId,
+  buildUserAvailableLiabilityAccountId,
+  buildUserPendingWithdrawalLiabilityAccountId,
+  buildPlatformFeeRevenueAccountId,
+  buildOpeningBalanceOffsetAccountId,
   serializeDriverBankAccount,
   serializeWithdrawal,
   serializeWithdrawalAttempt,

@@ -16,14 +16,26 @@ void main() {
       status: RideRequest.statusWaiting,
       synced: false,
       statusSynced: true,
+      matchingStatus: RideRequest.statusWaiting,
       scheduledTimeLabel: '8:30 AM',
+      scheduleType: RideRequest.scheduleTypeScheduled,
+      scheduledDate: '2026-06-04',
+      scheduledDepartureAt: 1780548000000,
+      latestArrivalAt: 1780550400000,
+      dispatchAt: 1780547100000,
     );
 
     final decoded = RideRequest.fromJson(request.toJson());
     expect(decoded.id, 'r1');
     expect(decoded.pickupName, 'Gate');
     expect(decoded.status, RideRequest.statusWaiting);
+    expect(decoded.matchingStatus, RideRequest.statusWaiting);
     expect(decoded.scheduledTimeLabel, '8:30 AM');
+    expect(decoded.scheduleType, RideRequest.scheduleTypeScheduled);
+    expect(decoded.scheduledDate, '2026-06-04');
+    expect(decoded.scheduledDepartureAt, 1780548000000);
+    expect(decoded.latestArrivalAt, 1780550400000);
+    expect(decoded.dispatchAt, 1780547100000);
   });
 
   test('Parses optional driver offer delivery identity metadata', () {

@@ -25,7 +25,12 @@ async function searchExpansionDueHandler(event, context) {
   }
   const nowMs = context.now();
   const targetStep = Math.min(searchState.maxStep, searchState.currentStep + 1);
-  const searchWindow = deriveRideSearchWindowForStep(ride, targetStep, searchState.maxStep);
+  const searchWindow = deriveRideSearchWindowForStep(
+    ride,
+    targetStep,
+    searchState.maxStep,
+    searchState
+  );
 
   const sweepConfig = buildNotificationSweepConfig();
   const candidates = await listAvailableDriversWithinRadius({

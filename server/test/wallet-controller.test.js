@@ -391,6 +391,88 @@ test("payDriver rejects wrong wallet PIN before moving money", async () => {
   });
 });
 
+test("getPayDriverStatus returns an idempotent successful QR payment", async () => {
+  const handler = walletController.getPayDriverStatus({
+    wallets: {
+      async getPayDriverPaymentStatus(input) {
+        assert.deepEqual(input, {
+          studentId: "student_1",
+          clientRequestId: "qrpay_student_123",
+          driverId: "driver_1",
+          amount: 300,
+        });
+        return {
+          status: "successful",
+          txId: "wtx_qr_123",
+          clientRequestId: "qrpay_student_123",
+          driverId: "driver_1",
+          amount: 300,
+          driverAmount: 300,
+          commissionAmount: 0,
+          walletBalance: 1200,
+          currency: "NGN",
+        };
+      },
+    },
+    logger: createTestLogger(),
+  });
+  const res = createJsonResponseCapture();
+
+  await handler(
+    {
+      auth: { uid: "student_1", appRole: "student" },
+      params: { clientRequestId: "qrpay_student_123" },
+      query: { driverId: "driver_1", amount: "300" },
+    },
+    res
+  );
+
+  assert.equal(res.statusCode, 200);
+  assert.deepEqual(res.body, {
+    status: "successful",
+    txId: "wtx_qr_123",
+    clientRequestId: "qrpay_student_123",
+    driverId: "driver_1",
+    amount: 300,
+    driverAmount: 300,
+    commissionAmount: 0,
+    walletBalance: 1200,
+    currency: "NGN",
+  });
+});
+
+test("getPayDriverStatus returns not_found for unresolved QR payment attempts", async () => {
+  const handler = walletController.getPayDriverStatus({
+    wallets: {
+      async getPayDriverPaymentStatus(input) {
+        assert.equal(input.studentId, "student_1");
+        assert.equal(input.clientRequestId, "qrpay_student_123");
+        return {
+          status: "not_found",
+          clientRequestId: "qrpay_student_123",
+        };
+      },
+    },
+    logger: createTestLogger(),
+  });
+  const res = createJsonResponseCapture();
+
+  await handler(
+    {
+      auth: { uid: "student_1", appRole: "student" },
+      params: { clientRequestId: "qrpay_student_123" },
+      query: {},
+    },
+    res
+  );
+
+  assert.equal(res.statusCode, 200);
+  assert.deepEqual(res.body, {
+    status: "not_found",
+    clientRequestId: "qrpay_student_123",
+  });
+});
+
 test("setupWalletPin requires current PIN before replacing an existing PIN", async () => {
   let storedSecurity = await walletController.createWalletPinHash("1234");
   storedSecurity = {

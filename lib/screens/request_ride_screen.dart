@@ -10,11 +10,13 @@ import '../services/pickup_service.dart';
 import '../services/ride_config_service.dart';
 import '../services/ride_service.dart';
 import '../services/ride_session_service.dart';
+import '../services/shared_scheduled_ride_onboarding_service.dart';
 import '../services/sync_service.dart';
 import '../state/app_controller.dart';
 import '../ui/schedule_options.dart';
 import '../ui/user_facing_messages.dart';
 import '../widgets/ride_request_panel.dart';
+import '../widgets/shared_scheduled_ride_onboarding_dialog.dart';
 import 'waiting_for_driver_screen.dart';
 
 class RequestRideScreen extends StatefulWidget {
@@ -25,14 +27,13 @@ class RequestRideScreen extends StatefulWidget {
 }
 
 class _RequestRideScreenState extends State<RequestRideScreen> {
-  static final List<String> _scheduleOptions = buildScheduleTimeOptions();
-
   MapLocation? _selectedPickup;
   MapLocation? _selectedDestination;
   LatLng? _draftPickupPoint;
   bool _scheduleEnabled = false;
+  String? _selectedScheduleDate;
   String? _selectedScheduleTime;
-  bool _sharedRide = false;
+  bool _sharedRide = true;
   int _seatCount = 1;
   bool _requesting = false;
 
@@ -51,6 +52,25 @@ class _RequestRideScreenState extends State<RequestRideScreen> {
       });
     }
     final destinationLocations = pickupService.hubDestinationLocations;
+    final scheduleDateOptions = buildScheduleDateOptions();
+    final availableScheduleDates = scheduleDateOptions
+        .map((option) => option.value)
+        .toSet();
+    final panelScheduleDate =
+        _scheduleEnabled &&
+            _selectedScheduleDate != null &&
+            availableScheduleDates.contains(_selectedScheduleDate)
+        ? _selectedScheduleDate
+        : null;
+    final panelScheduleOptions = _scheduleEnabled && panelScheduleDate != null
+        ? buildFutureScheduleTimeOptions(scheduledDate: panelScheduleDate)
+        : const <String>[];
+    final hasValidSelectedScheduleTime =
+        _selectedScheduleTime != null &&
+        panelScheduleOptions.contains(_selectedScheduleTime);
+    final selectedScheduleTime = hasValidSelectedScheduleTime
+        ? _selectedScheduleTime
+        : null;
 
     final base = Theme.of(context);
     final scheme = base.colorScheme;
@@ -77,8 +97,8 @@ class _RequestRideScreenState extends State<RequestRideScreen> {
       ),
       filledButtonTheme: FilledButtonThemeData(
         style: FilledButton.styleFrom(
-          backgroundColor: UnirideTheme.splashGold,
-          foregroundColor: Colors.black,
+          backgroundColor: UnirideTheme.splashBlueTop,
+          foregroundColor: Colors.white,
           padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
           shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(14),
@@ -88,7 +108,7 @@ class _RequestRideScreenState extends State<RequestRideScreen> {
       ),
       textButtonTheme: TextButtonThemeData(
         style: TextButton.styleFrom(
-          foregroundColor: Colors.white.withValues(alpha: 0.95),
+          foregroundColor: UnirideTheme.splashBlueTop,
           textStyle: const TextStyle(fontWeight: FontWeight.w700),
         ),
       ),
@@ -96,88 +116,182 @@ class _RequestRideScreenState extends State<RequestRideScreen> {
 
     return Theme(
       data: themed,
-      child: Column(
-        children: [
-          Padding(
-            padding: const EdgeInsets.fromLTRB(12, 12, 12, 10),
-            child: _StatusBanner(
-              isOnline: controller.isOnline,
-              pendingNewRequests: sync.pendingNewRequests,
-              pendingStatusUpdates: sync.pendingStatusUpdates,
-              lastSyncMessage: sync.lastSyncMessage,
-              lastSyncMessageAt: sync.lastSyncMessageAt,
-            ),
-          ),
-          Expanded(
-            child: Padding(
-              padding: const EdgeInsets.fromLTRB(12, 0, 12, 0),
-              child: Container(
-                decoration: BoxDecoration(
-                  borderRadius: BorderRadius.circular(18),
-                  border: Border.all(
-                    color: Colors.white.withValues(alpha: 0.14),
-                  ),
-                  color: Colors.white.withValues(alpha: 0.06),
-                ),
-                clipBehavior: Clip.antiAlias,
-                child: OfflineMapView(
-                  hubLocations: pickupService.hubLocations,
-                  customLocations: pickupService.customLocations,
-                  selectedLocation: _selectedPickup,
-                  onSelectPickup: (value) =>
-                      setState(() => _selectedPickup = value),
-                  draftPickupPoint: _draftPickupPoint,
-                  onLongPressMap: (point) =>
-                      _createCustomPickup(context, point),
-                ),
-              ),
-            ),
-          ),
-          RideRequestPanel(
-            selectedPickup: _selectedPickup,
-            selectedDestination: _selectedDestination,
-            destinationOptions: destinationLocations,
-            scheduleEnabled: _scheduleEnabled,
-            scheduleOptions: _scheduleOptions,
-            selectedScheduleTime: _selectedScheduleTime,
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final metrics = _HomeLayoutMetrics.resolve(
+            availableHeight: constraints.maxHeight,
+            availableWidth: constraints.maxWidth,
             sharedRide: _sharedRide,
-            seatCount: effectiveSeatCount,
-            sharedSeatCapacity: sharedSeatCapacity,
-            onChangePickup: () =>
-                _openPickupSearch(context, pickupService.hubPickupLocations),
-            onSharedRideChanged: (value) => setState(() {
-              _sharedRide = value;
-              if (!value) {
-                _seatCount = 1;
-              } else if (_seatCount > sharedSeatCapacity) {
-                _seatCount = sharedSeatCapacity;
-              }
-              if (value) {
-                _scheduleEnabled = false;
-                _selectedScheduleTime = null;
-              }
-            }),
-            onSeatCountChanged: (value) => setState(() => _seatCount = value),
-            onScheduleEnabledChanged: (enabled) {
-              setState(() {
-                _scheduleEnabled = enabled;
-                if (!enabled) {
-                  _selectedScheduleTime = null;
-                } else {
-                  _selectedScheduleTime ??= _scheduleOptions.first;
-                }
-              });
-            },
-            onScheduleTimeChanged: (value) =>
-                setState(() => _selectedScheduleTime = value),
-            onSelectedDestination: (d) =>
-                setState(() => _selectedDestination = d),
-            onRequestRide: _requesting ? null : () => _requestRide(context),
-          ),
-          const SizedBox(height: 12),
-        ],
+            scheduleEnabled: _scheduleEnabled,
+            showPending:
+                sync.pendingNewRequests + sync.pendingStatusUpdates > 0,
+            showLastMessage:
+                sync.lastSyncMessage != null &&
+                sync.lastSyncMessageAt != null &&
+                DateTime.now().difference(sync.lastSyncMessageAt!).inMinutes <=
+                    3,
+          );
+
+          final content = Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              _StatusBanner(
+                isOnline: controller.isOnline,
+                pendingNewRequests: sync.pendingNewRequests,
+                pendingStatusUpdates: sync.pendingStatusUpdates,
+                lastSyncMessage: sync.lastSyncMessage,
+                lastSyncMessageAt: sync.lastSyncMessageAt,
+                compactLayout: metrics.compact,
+                veryCompactLayout: metrics.veryCompact,
+              ),
+              SizedBox(height: metrics.statusToMapGap),
+              if (metrics.useScrollFallback)
+                SizedBox(
+                  height: metrics.fallbackMapHeight,
+                  child: _MapCard(
+                    pickupService: pickupService,
+                    selectedPickup: _selectedPickup,
+                    draftPickupPoint: _draftPickupPoint,
+                    onSelectPickup: (value) =>
+                        setState(() => _selectedPickup = value),
+                    onLongPressMap: (point) =>
+                        _createCustomPickup(context, point),
+                  ),
+                )
+              else
+                Expanded(
+                  child: _MapCard(
+                    pickupService: pickupService,
+                    selectedPickup: _selectedPickup,
+                    draftPickupPoint: _draftPickupPoint,
+                    onSelectPickup: (value) =>
+                        setState(() => _selectedPickup = value),
+                    onLongPressMap: (point) =>
+                        _createCustomPickup(context, point),
+                  ),
+                ),
+              SizedBox(height: metrics.mapToPanelGap),
+              RideRequestPanel(
+                selectedPickup: _selectedPickup,
+                selectedDestination: _selectedDestination,
+                destinationOptions: destinationLocations,
+                scheduleEnabled: _scheduleEnabled,
+                scheduleDateOptions: scheduleDateOptions,
+                selectedScheduleDate: panelScheduleDate,
+                scheduleOptions: panelScheduleOptions,
+                selectedScheduleTime: selectedScheduleTime,
+                sharedRide: _sharedRide,
+                seatCount: effectiveSeatCount,
+                sharedSeatCapacity: sharedSeatCapacity,
+                onChangePickup: () => _openPickupSearch(
+                  context,
+                  pickupService.hubPickupLocations,
+                ),
+                onSharedRideChanged: (value) => setState(() {
+                  _sharedRide = value;
+                  if (!value) {
+                    _seatCount = 1;
+                  } else if (_seatCount > sharedSeatCapacity) {
+                    _seatCount = sharedSeatCapacity;
+                  }
+                }),
+                onSeatCountChanged: (value) =>
+                    setState(() => _seatCount = value),
+                onScheduleEnabledChanged: (enabled) {
+                  setState(() {
+                    _scheduleEnabled = enabled;
+                    if (!enabled) {
+                      _selectedScheduleDate = null;
+                      _selectedScheduleTime = null;
+                    } else {
+                      _selectNextAvailableSchedule();
+                    }
+                  });
+                },
+                onScheduleDateChanged: (value) => setState(() {
+                  _selectedScheduleDate = value;
+                  final nextTimes = value == null
+                      ? const <String>[]
+                      : buildFutureScheduleTimeOptions(scheduledDate: value);
+                  if (!nextTimes.contains(_selectedScheduleTime)) {
+                    _selectedScheduleTime = nextTimes.isEmpty
+                        ? null
+                        : nextTimes.first;
+                  }
+                }),
+                onScheduleTimeChanged: (value) =>
+                    setState(() => _selectedScheduleTime = value),
+                onSelectedDestination: (d) =>
+                    setState(() => _selectedDestination = d),
+                onRequestRide: _requesting
+                    ? null
+                    : () => _handleRequestRidePressed(context),
+                compactLayout: metrics.compact,
+                veryCompactLayout: metrics.veryCompact,
+                requestButtonHeight: metrics.requestButtonHeight,
+                requestButtonLabel: _isSharedScheduledRide
+                    ? 'Schedule Ride'
+                    : 'Request Ride',
+              ),
+            ],
+          );
+
+          if (metrics.useScrollFallback) {
+            return SingleChildScrollView(
+              physics: const ClampingScrollPhysics(),
+              padding: EdgeInsets.fromLTRB(
+                metrics.horizontalPadding,
+                0,
+                metrics.horizontalPadding,
+                metrics.bottomPadding,
+              ),
+              child: content,
+            );
+          }
+
+          return Padding(
+            padding: EdgeInsets.fromLTRB(
+              metrics.horizontalPadding,
+              0,
+              metrics.horizontalPadding,
+              metrics.bottomPadding,
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [Expanded(child: content)],
+            ),
+          );
+        },
       ),
     );
+  }
+
+  bool get _isSharedScheduledRide =>
+      _sharedRide &&
+      _scheduleEnabled &&
+      (_selectedScheduleDate?.trim().isNotEmpty ?? false) &&
+      (_selectedScheduleTime?.trim().isNotEmpty ?? false);
+
+  void _selectNextAvailableSchedule() {
+    final schedule = defaultScheduledRideSchedule();
+    _selectedScheduleDate = schedule?.scheduledDate;
+    _selectedScheduleTime = schedule?.scheduledTimeLabel;
+  }
+
+  Future<void> _handleRequestRidePressed(BuildContext context) async {
+    if (_isSharedScheduledRide) {
+      final onboarding = context.read<SharedScheduledRideOnboardingService>();
+      if (!onboarding.hasCompleted) {
+        final shouldContinue = await SharedScheduledRideOnboardingDialog.show(
+          context,
+        );
+        if (!context.mounted || !shouldContinue) return;
+        await onboarding.markCompleted();
+        if (!context.mounted) return;
+      }
+    }
+
+    await _requestRide(context);
   }
 
   Future<void> _requestRide(BuildContext context) async {
@@ -185,12 +299,55 @@ class _RequestRideScreenState extends State<RequestRideScreen> {
     final pickup = _selectedPickup;
     final destination = _selectedDestination;
     if (pickup == null || destination == null) return;
+    final scheduledDate = _scheduleEnabled ? _selectedScheduleDate : null;
     final scheduledTimeLabel = _scheduleEnabled ? _selectedScheduleTime : null;
-    if (_scheduleEnabled &&
-        (scheduledTimeLabel == null || scheduledTimeLabel.trim().isEmpty)) {
+    if (_scheduleEnabled && !_sharedRide) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
-          content: Text('Select a schedule time before requesting the ride.'),
+          content: Text(
+            'Scheduled rides are currently available for shared rides.',
+          ),
+        ),
+      );
+      return;
+    }
+    if (_scheduleEnabled &&
+        ((scheduledDate == null || scheduledDate.trim().isEmpty) ||
+            (scheduledTimeLabel == null ||
+                scheduledTimeLabel.trim().isEmpty))) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+            'Select a schedule day and time before requesting the ride.',
+          ),
+        ),
+      );
+      return;
+    }
+    final schedule = _scheduleEnabled
+        ? buildScheduledRideSchedule(
+            scheduledDate: scheduledDate!,
+            scheduledTimeLabel: scheduledTimeLabel!,
+          )
+        : null;
+    if (_scheduleEnabled && schedule == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Choose a valid schedule day and time.')),
+      );
+      return;
+    }
+    if (schedule != null && !schedule.isFuture()) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Choose a future scheduled departure.')),
+      );
+      return;
+    }
+    if (schedule != null && !schedule.hasOpenDispatchWindow()) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+            'Choose a time with enough notice for driver matching.',
+          ),
         ),
       );
       return;
@@ -200,6 +357,7 @@ class _RequestRideScreenState extends State<RequestRideScreen> {
     final rideConfig = context.read<RideConfigService>();
     final rideSession = context.read<RideSessionService>();
     final app = context.read<AppController>();
+    final pickupService = context.read<PickupService>();
     final profile = app.profile;
     final navigator = Navigator.of(context);
     setState(() => _requesting = true);
@@ -208,6 +366,22 @@ class _RequestRideScreenState extends State<RequestRideScreen> {
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(
             content: Text('Shared rides need internet to match passengers.'),
+          ),
+        );
+        return;
+      }
+      if (_sharedRide &&
+          (!pickupService.hubPickupLocations.any(
+                (location) => location.id == pickup.id,
+              ) ||
+              !pickupService.hubDestinationLocations.any(
+                (location) => location.id == destination.id,
+              ))) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text(
+              'Shared rides require a listed pickup and destination hub.',
+            ),
           ),
         );
         return;
@@ -231,7 +405,14 @@ class _RequestRideScreenState extends State<RequestRideScreen> {
         destination: destination,
         studentName: profile?.name,
         studentPhone: profile?.phone,
-        scheduledTimeLabel: scheduledTimeLabel,
+        scheduledTimeLabel: schedule?.scheduledTimeLabel,
+        scheduleType: schedule == null
+            ? RideRequest.scheduleTypeOnDemand
+            : RideRequest.scheduleTypeScheduled,
+        scheduledDate: schedule?.scheduledDate,
+        scheduledDepartureAt: schedule?.scheduledDepartureAt,
+        latestArrivalAt: schedule?.latestArrivalAt,
+        dispatchAt: schedule?.dispatchAt,
         rideType: _sharedRide
             ? RideRequest.rideTypeShared
             : RideRequest.rideTypePrivate,
@@ -270,6 +451,27 @@ class _RequestRideScreenState extends State<RequestRideScreen> {
         );
         return;
       }
+      if (e.isScheduledBatchFull) {
+        final alternative = await _showScheduledBatchFullDialog(
+          context,
+          requestedTimeLabel: scheduledTimeLabel?.trim(),
+          alternatives: e.scheduledBatchAlternatives,
+        );
+        if (!context.mounted || alternative == null) return;
+        setState(() {
+          _scheduleEnabled = true;
+          _selectedScheduleDate = alternative.scheduledDate;
+          _selectedScheduleTime = alternative.scheduledTimeLabel;
+        });
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              'Selected ${alternative.scheduledTimeLabel}. Tap Schedule Ride to continue.',
+            ),
+          ),
+        );
+        return;
+      }
       if (!context.mounted) return;
       ScaffoldMessenger.of(
         context,
@@ -298,6 +500,60 @@ class _RequestRideScreenState extends State<RequestRideScreen> {
     );
     if (!context.mounted || selected == null) return;
     setState(() => _selectedPickup = selected);
+  }
+
+  Future<ScheduledBatchAlternative?> _showScheduledBatchFullDialog(
+    BuildContext context, {
+    required String? requestedTimeLabel,
+    required List<ScheduledBatchAlternative> alternatives,
+  }) {
+    final requested = requestedTimeLabel == null || requestedTimeLabel.isEmpty
+        ? 'That time'
+        : requestedTimeLabel;
+    return showDialog<ScheduledBatchAlternative>(
+      context: context,
+      builder: (context) {
+        return AlertDialog(
+          title: Text('$requested is full'),
+          content: alternatives.isEmpty
+              ? const Text(
+                  'No nearby batches are available on this route right now.',
+                )
+              : Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    const Text('Choose another available time.'),
+                    const SizedBox(height: 12),
+                    ...alternatives.map((alternative) {
+                      final seats = alternative.availableSeats;
+                      final seatLabel = seats == null
+                          ? null
+                          : '$seats seat${seats == 1 ? '' : 's'} left';
+                      return ListTile(
+                        contentPadding: EdgeInsets.zero,
+                        title: Text(
+                          scheduleDateTimeLabel(
+                            scheduledDate: alternative.scheduledDate,
+                            scheduledTimeLabel: alternative.scheduledTimeLabel,
+                          ),
+                        ),
+                        subtitle: seatLabel == null ? null : Text(seatLabel),
+                        trailing: const Icon(Icons.chevron_right),
+                        onTap: () => Navigator.of(context).pop(alternative),
+                      );
+                    }),
+                  ],
+                ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(context).pop(),
+              child: const Text('Keep Current Time'),
+            ),
+          ],
+        );
+      },
+    );
   }
 
   Future<void> _createCustomPickup(BuildContext context, LatLng point) async {
@@ -346,6 +602,197 @@ class _RequestRideScreenState extends State<RequestRideScreen> {
   }
 }
 
+class _MapCard extends StatelessWidget {
+  const _MapCard({
+    required this.pickupService,
+    required this.selectedPickup,
+    required this.draftPickupPoint,
+    required this.onSelectPickup,
+    required this.onLongPressMap,
+  });
+
+  final PickupService pickupService;
+  final MapLocation? selectedPickup;
+  final LatLng? draftPickupPoint;
+  final ValueChanged<MapLocation> onSelectPickup;
+  final ValueChanged<LatLng> onLongPressMap;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      decoration: BoxDecoration(
+        color: const Color(0xFFF7FAFC),
+        borderRadius: BorderRadius.circular(22),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withValues(alpha: 0.08),
+            blurRadius: 18,
+            offset: const Offset(0, 8),
+          ),
+        ],
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: OfflineMapView(
+        hubLocations: pickupService.hubLocations,
+        customLocations: pickupService.customLocations,
+        selectedLocation: selectedPickup,
+        onSelectPickup: onSelectPickup,
+        draftPickupPoint: draftPickupPoint,
+        onLongPressMap: onLongPressMap,
+      ),
+    );
+  }
+}
+
+class _HomeLayoutMetrics {
+  const _HomeLayoutMetrics({
+    required this.compact,
+    required this.veryCompact,
+    required this.useScrollFallback,
+    required this.horizontalPadding,
+    required this.bottomPadding,
+    required this.statusToMapGap,
+    required this.mapToPanelGap,
+    required this.requestButtonHeight,
+    required this.fallbackMapHeight,
+  });
+
+  final bool compact;
+  final bool veryCompact;
+  final bool useScrollFallback;
+  final double horizontalPadding;
+  final double bottomPadding;
+  final double statusToMapGap;
+  final double mapToPanelGap;
+  final double requestButtonHeight;
+  final double fallbackMapHeight;
+
+  static _HomeLayoutMetrics resolve({
+    required double availableHeight,
+    required double availableWidth,
+    required bool sharedRide,
+    required bool scheduleEnabled,
+    required bool showPending,
+    required bool showLastMessage,
+  }) {
+    final veryCompact = availableHeight < 610;
+    final compact = availableHeight < 700;
+    final horizontalPadding = compact ? 18.0 : 22.0;
+    final bottomPadding = veryCompact
+        ? 10.0
+        : compact
+        ? 12.0
+        : 20.0;
+    final statusToMapGap = veryCompact
+        ? 8.0
+        : compact
+        ? 12.0
+        : 22.0;
+    final mapToPanelGap = veryCompact
+        ? 10.0
+        : compact
+        ? 14.0
+        : 22.0;
+    final requestButtonHeight = veryCompact
+        ? 52.0
+        : compact
+        ? 58.0
+        : 68.0;
+    final fieldIconExtent = veryCompact
+        ? 42.0
+        : compact
+        ? 46.0
+        : 50.0;
+    final fieldVerticalPadding = veryCompact
+        ? 6.0
+        : compact
+        ? 8.0
+        : 12.0;
+    final cardPaddingVertical = veryCompact
+        ? 20.0
+        : compact
+        ? 24.0
+        : 32.0;
+    final segmentHeight = veryCompact
+        ? 40.0
+        : compact
+        ? 43.0
+        : 47.0;
+    final panelGap = veryCompact
+        ? 8.0
+        : compact
+        ? 10.0
+        : 14.0;
+    final segmentTopGap = veryCompact ? 8.0 : 12.0;
+    final dropdownHeight = compact ? 54.0 : 60.0;
+    final scheduleIconExtent = veryCompact
+        ? 42.0
+        : compact
+        ? 46.0
+        : 50.0;
+    final schedulePaddingVertical = veryCompact
+        ? 16.0
+        : compact
+        ? 20.0
+        : 28.0;
+
+    final fieldHeight = fieldIconExtent + (fieldVerticalPadding * 2);
+    final selectionCardHeight =
+        cardPaddingVertical +
+        fieldHeight +
+        1 +
+        fieldHeight +
+        segmentTopGap +
+        segmentHeight +
+        (sharedRide ? segmentTopGap + dropdownHeight : 0);
+    final scheduleCardHeight =
+        schedulePaddingVertical +
+        scheduleIconExtent +
+        (scheduleEnabled ? panelGap + dropdownHeight : 0);
+    final statusHeight =
+        (veryCompact
+            ? 54.0
+            : compact
+            ? 58.0
+            : 68.0) +
+        (showPending ? 18.0 : 0.0) +
+        (showLastMessage ? 34.0 : 0.0);
+    final panelHeight =
+        selectionCardHeight +
+        panelGap +
+        scheduleCardHeight +
+        panelGap +
+        requestButtonHeight;
+    final reservedHeight =
+        bottomPadding +
+        statusHeight +
+        statusToMapGap +
+        mapToPanelGap +
+        panelHeight;
+    final minMapHeight = veryCompact
+        ? 132.0
+        : compact
+        ? 170.0
+        : 220.0;
+    final remainingForMap = availableHeight - reservedHeight;
+    final fallbackMapHeight = (availableWidth - (horizontalPadding * 2)) * 0.62;
+
+    return _HomeLayoutMetrics(
+      compact: compact,
+      veryCompact: veryCompact,
+      useScrollFallback: remainingForMap < minMapHeight,
+      horizontalPadding: horizontalPadding,
+      bottomPadding: bottomPadding,
+      statusToMapGap: statusToMapGap,
+      mapToPanelGap: mapToPanelGap,
+      requestButtonHeight: requestButtonHeight,
+      fallbackMapHeight: fallbackMapHeight
+          .clamp(minMapHeight, 260.0)
+          .toDouble(),
+    );
+  }
+}
+
 class _PickupSearchSheet extends StatefulWidget {
   const _PickupSearchSheet({required this.locations, required this.selectedId});
 
@@ -385,7 +832,6 @@ class _PickupSearchSheetState extends State<_PickupSearchSheet> {
                 prefixIcon: Icon(Icons.search),
                 hintText: 'Search landmarks…',
               ),
-              autofocus: true,
               onChanged: (_) => setState(() {}),
             ),
             const SizedBox(height: 12),
@@ -425,6 +871,8 @@ class _StatusBanner extends StatelessWidget {
     required this.pendingStatusUpdates,
     required this.lastSyncMessage,
     required this.lastSyncMessageAt,
+    required this.compactLayout,
+    required this.veryCompactLayout,
   });
 
   final bool isOnline;
@@ -432,11 +880,16 @@ class _StatusBanner extends StatelessWidget {
   final int pendingStatusUpdates;
   final String? lastSyncMessage;
   final DateTime? lastSyncMessageAt;
+  final bool compactLayout;
+  final bool veryCompactLayout;
 
   @override
   Widget build(BuildContext context) {
-    final text = isOnline ? 'Online' : 'Offline: your request will be queued';
+    final statusText = isOnline ? 'Online' : 'Offline';
     final icon = isOnline ? Icons.wifi : Icons.wifi_off;
+    final statusColor = isOnline
+        ? const Color(0xFF14B86A)
+        : const Color(0xFFDE6A1F);
 
     final pendingTotal = pendingNewRequests + pendingStatusUpdates;
     final showPending = pendingTotal > 0;
@@ -446,34 +899,68 @@ class _StatusBanner extends StatelessWidget {
         DateTime.now().difference(lastSyncMessageAt!).inMinutes <= 3;
 
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+      padding: EdgeInsets.fromLTRB(
+        14,
+        veryCompactLayout
+            ? 9
+            : compactLayout
+            ? 10
+            : 13,
+        14,
+        veryCompactLayout
+            ? 9
+            : compactLayout
+            ? 10
+            : 13,
+      ),
       decoration: BoxDecoration(
-        color: Colors.white.withValues(alpha: 0.14),
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: Colors.white.withValues(alpha: 0.18)),
+        color: const Color(0xFFF6F8FC),
+        borderRadius: BorderRadius.circular(17),
+        border: Border.all(color: const Color(0xFFEEF1F7)),
       ),
       child: Row(
         children: [
-          Icon(icon, color: Colors.white),
-          const SizedBox(width: 10),
+          Container(
+            width: veryCompactLayout ? 36 : 42,
+            height: veryCompactLayout ? 36 : 42,
+            decoration: const BoxDecoration(
+              color: Colors.white,
+              shape: BoxShape.circle,
+            ),
+            child: Icon(
+              icon,
+              color: const Color(0xFF11B96B),
+              size: veryCompactLayout ? 21 : 24,
+            ),
+          ),
+          const SizedBox(width: 14),
           Expanded(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(
-                  text,
-                  style: const TextStyle(
-                    color: Colors.white,
-                    fontWeight: FontWeight.w800,
-                  ),
+                RichText(
+                  maxLines: 1,
                   overflow: TextOverflow.ellipsis,
+                  text: TextSpan(
+                    style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                      color: const Color(0xFF101828),
+                      fontWeight: FontWeight.w800,
+                    ),
+                    children: [
+                      const TextSpan(text: 'You are '),
+                      TextSpan(
+                        text: statusText,
+                        style: TextStyle(color: statusColor),
+                      ),
+                    ],
+                  ),
                 ),
                 if (showPending) ...[
                   const SizedBox(height: 4),
                   Text(
                     'Sync pending: $pendingTotal',
                     style: TextStyle(
-                      color: Colors.white.withValues(alpha: 0.85),
+                      color: const Color(0xFF667085),
                       fontWeight: FontWeight.w700,
                       fontSize: 12,
                     ),
@@ -485,7 +972,7 @@ class _StatusBanner extends StatelessWidget {
                   Text(
                     lastSyncMessage!,
                     style: TextStyle(
-                      color: Colors.white.withValues(alpha: 0.8),
+                      color: const Color(0xFF667085),
                       fontWeight: FontWeight.w600,
                       fontSize: 12,
                     ),
@@ -495,6 +982,12 @@ class _StatusBanner extends StatelessWidget {
                 ],
               ],
             ),
+          ),
+          const SizedBox(width: 10),
+          const Icon(
+            Icons.chevron_right_rounded,
+            color: Color(0xFF111827),
+            size: 25,
           ),
         ],
       ),

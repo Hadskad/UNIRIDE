@@ -56,6 +56,14 @@ function buildRideStateSnapshot(
   const revealStudent =
     (ride?.rideType ?? "private") !== "shared" && ride?.status !== "waiting";
   const revealFare = ride?.status !== "waiting";
+  const isScheduledWaiting =
+    (ride?.scheduleType ?? "on_demand") === "scheduled" &&
+    ride?.status === "waiting";
+  const isMatchingStatus = [
+    "waiting_for_match",
+    "scheduled_confirmed",
+    "scheduled_dispatching",
+  ].includes(ride?.status);
   const revealDriverLocation =
     DRIVER_LOCATION_VISIBLE_STATUSES.has(ride?.status) &&
     driverLocation &&
@@ -78,8 +86,7 @@ function buildRideStateSnapshot(
     seatCount: ride.seatCount ?? 1,
     seatCapacity: ride.seatCapacity ?? 1,
     passengerCount: ride.passengerCount ?? 1,
-    matchingStatus:
-      ride.status === "waiting_for_match" ? "waiting_for_match" : null,
+    matchingStatus: isMatchingStatus || isScheduledWaiting ? ride.status : null,
     studentName: revealStudent ? (ride.studentName ?? null) : null,
     studentPhone: revealStudent ? (ride.studentPhone ?? null) : null,
     driverId: ride.driverId ?? null,
@@ -87,6 +94,12 @@ function buildRideStateSnapshot(
     driverPhone: ride.driverPhone ?? null,
     vehicleInfo: ride.vehicleInfo ?? null,
     scheduledTimeLabel: ride.scheduledTimeLabel ?? null,
+    scheduleType: ride.scheduleType ?? "on_demand",
+    scheduledDate: ride.scheduledDate ?? null,
+    scheduledDepartureAt: ride.scheduledDepartureAt ?? null,
+    latestArrivalAt: ride.latestArrivalAt ?? null,
+    dispatchAt: ride.dispatchAt ?? null,
+    scheduleGroupKey: ride.scheduleGroupKey ?? null,
     driverToPickupMeters: revealFare ? (ride.driverToPickupMeters ?? null) : null,
     pickupToDestinationMeters: revealFare
       ? (ride.pickupToDestinationMeters ?? null)

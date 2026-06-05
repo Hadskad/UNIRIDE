@@ -2,6 +2,8 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:uniride/services/local_storage.dart';
 import 'package:uniride/services/student_qr_payment_service.dart';
 
 void main() {
@@ -110,6 +112,166 @@ void main() {
 
     await service.changeWalletPin(currentPin: '1234', newPin: '5678');
   });
+
+  test(
+    'payDriverWithRecovery reuses a persisted clientRequestId after bad response',
+    () async {
+      SharedPreferences.setMockInitialValues({});
+      final storage = await LocalStorage.create();
+      final bodies = <Map<String, dynamic>>[];
+      var payCallCount = 0;
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      server.listen((request) async {
+        expect(request.method, 'POST');
+        expect(request.uri.path, '/wallet/pay-driver');
+        final body = jsonDecode(await utf8.decoder.bind(request).join());
+        bodies.add(Map<String, dynamic>.from(body as Map));
+        payCallCount += 1;
+        request.response.headers.contentType = ContentType.json;
+        if (payCallCount == 1) {
+          request.response.write('{not-json');
+        } else {
+          request.response.write(
+            jsonEncode({
+              'success': true,
+              'idempotent': true,
+              'txId': 'wtx_qr_123',
+              'amount': 300,
+              'driverAmount': 300,
+              'commissionAmount': 0,
+              'currency': 'NGN',
+              'walletBalance': 1200,
+            }),
+          );
+        }
+        await request.response.close();
+      });
+      addTearDown(() => server.close(force: true));
+
+      StudentQrPaymentService buildService() {
+        return StudentQrPaymentService(
+          apiBaseUri: Uri.parse('http://127.0.0.1:${server.port}'),
+          storage: storage,
+          currentUidProvider: () => 'student_1',
+          idTokenProvider: () async => 'token_1',
+          nowMsProvider: () => 1000,
+        );
+      }
+
+      await expectLater(
+        buildService().payDriverWithRecovery(
+          driverId: 'driver_1',
+          amountNaira: 300,
+          pin: '1234',
+        ),
+        throwsA(isA<QrPaymentStatusUnknownException>()),
+      );
+
+      expect(await buildService().readPendingQrPaymentAttempt(), isNotNull);
+
+      final result = await buildService().payDriverWithRecovery(
+        driverId: 'driver_1',
+        amountNaira: 300,
+        pin: '1234',
+      );
+
+      expect(result.txId, 'wtx_qr_123');
+      expect(bodies, hasLength(2));
+      expect(bodies[1]['clientRequestId'], bodies[0]['clientRequestId']);
+      expect(await buildService().readPendingQrPaymentAttempt(), isNull);
+    },
+  );
+
+  test('recoverPendingQrPayment clears a confirmed pending payment', () async {
+    SharedPreferences.setMockInitialValues({});
+    final storage = await LocalStorage.create();
+    await storage.setJsonMap('student_qr_payment_pending_v1.student_1', {
+      'clientRequestId': 'qrpay_student_123',
+      'driverId': 'driver_1',
+      'amountNaira': 300,
+      'createdAtMs': 1000,
+      'updatedAtMs': 1000,
+      'requestSentAtMs': 1000,
+    });
+
+    final server = await _startJsonServer((request) async {
+      expect(request.method, 'GET');
+      expect(request.uri.path, '/wallet/pay-driver/status/qrpay_student_123');
+      expect(request.uri.queryParameters['driverId'], 'driver_1');
+      expect(request.uri.queryParameters['amount'], '300');
+      return {
+        'status': 'successful',
+        'clientRequestId': 'qrpay_student_123',
+        'txId': 'wtx_qr_123',
+        'amount': 300,
+        'driverAmount': 300,
+        'commissionAmount': 0,
+        'currency': 'NGN',
+        'walletBalance': 1200,
+      };
+    });
+    addTearDown(() => server.close(force: true));
+
+    final service = StudentQrPaymentService(
+      apiBaseUri: Uri.parse('http://127.0.0.1:${server.port}'),
+      storage: storage,
+      currentUidProvider: () => 'student_1',
+      idTokenProvider: () async => 'token_1',
+    );
+
+    final recovery = await service.recoverPendingQrPayment(
+      driverId: 'driver_1',
+    );
+
+    expect(recovery?.isSuccessful, isTrue);
+    expect(recovery?.payment?.txId, 'wtx_qr_123');
+    expect(await service.readPendingQrPaymentAttempt(), isNull);
+  });
+
+  test(
+    'recoverPendingQrPayment clears not_found only after sent-at grace window',
+    () async {
+      SharedPreferences.setMockInitialValues({});
+      final storage = await LocalStorage.create();
+      var nowMs = 120999;
+      await storage.setJsonMap('student_qr_payment_pending_v1.student_1', {
+        'clientRequestId': 'qrpay_student_123',
+        'driverId': 'driver_1',
+        'amountNaira': 300,
+        'createdAtMs': 1000,
+        'updatedAtMs': 1000,
+        'requestSentAtMs': 1000,
+      });
+
+      final server = await _startJsonServer((request) async {
+        expect(request.method, 'GET');
+        expect(request.uri.path, '/wallet/pay-driver/status/qrpay_student_123');
+        return {'status': 'not_found', 'clientRequestId': 'qrpay_student_123'};
+      });
+      addTearDown(() => server.close(force: true));
+
+      final service = StudentQrPaymentService(
+        apiBaseUri: Uri.parse('http://127.0.0.1:${server.port}'),
+        storage: storage,
+        currentUidProvider: () => 'student_1',
+        idTokenProvider: () async => 'token_1',
+        nowMsProvider: () => nowMs,
+      );
+
+      final freshRecovery = await service.recoverPendingQrPayment(
+        driverId: 'driver_1',
+      );
+      expect(freshRecovery?.isNotFound, isTrue);
+      expect(await service.readPendingQrPaymentAttempt(), isNotNull);
+
+      nowMs = 121000;
+      final staleRecovery = await service.recoverPendingQrPayment(
+        driverId: 'driver_1',
+      );
+      expect(staleRecovery?.isNotFound, isTrue);
+      expect(await service.readPendingQrPaymentAttempt(), isNull);
+    },
+  );
 }
 
 Future<HttpServer> _startJsonServer(

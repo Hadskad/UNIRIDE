@@ -4,6 +4,7 @@ const logger = require("./logger");
 const { isWorkerFcmEnabled, readHybridFlags } = require("./hybridFlags");
 const { createCombinedReconciler } = require("./services/combinedReconciler");
 const { createRealtimePublisher } = require("./services/realtimePublisher");
+const { createScheduledDispatchReconciler } = require("./services/scheduledDispatchReconciler");
 const { createSearchReconciler } = require("./services/searchReconciler");
 const { createWalletDepositReconciler } = require("./services/walletDepositReconciler");
 const { createWalletWithdrawalReconciler } = require("./services/walletWithdrawalReconciler");
@@ -316,6 +317,7 @@ async function main() {
     walletReconcileConcurrency: config.walletReconcileConcurrency,
     walletWithdrawalReviewAfterMs: config.walletWithdrawalReviewAfterMs,
     workerFcmEnabled: hybridFlags.workerFcmEnabled,
+    scheduledDispatchEnabled: hybridFlags.scheduledDispatchEnabled,
     workerRideRequestsEnabled: hybridFlags.workerRideRequestsEnabled,
     workerRideStateEffectsEnabled: hybridFlags.workerRideStateEffectsEnabled,
     broadcastPublishEnabled: hybridFlags.broadcastPublishEnabled,
@@ -348,6 +350,7 @@ async function main() {
     logger,
     enabled: hybridFlags.broadcastPublishEnabled,
   });
+  const scheduledDispatchReconcile = createScheduledDispatchReconciler();
   const searchReconcile = createSearchReconciler();
   const walletStore = createWalletStore({ firestore: firebase.firestore() });
   const flutterwave =
@@ -384,6 +387,7 @@ async function main() {
     withdrawals: await walletWithdrawalReconcile(context),
   });
   const reconcile = createCombinedReconciler({
+    scheduledDispatchReconcile,
     searchReconcile,
     walletReconcile: walletCombinedReconcile,
   });

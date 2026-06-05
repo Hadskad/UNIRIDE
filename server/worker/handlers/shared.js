@@ -42,6 +42,12 @@ function buildOfferDraft({ ride, driverId, distanceMeters, searchStep }) {
     seatCount: ride.seatCount ?? 1,
     passengerCount: ride.passengerCount ?? 1,
     seatCapacity: ride.seatCapacity ?? 1,
+    scheduleType: ride.scheduleType ?? "on_demand",
+    scheduledDate: ride.scheduledDate ?? null,
+    scheduledDepartureAt: ride.scheduledDepartureAt ?? null,
+    latestArrivalAt: ride.latestArrivalAt ?? null,
+    dispatchAt: ride.dispatchAt ?? null,
+    scheduleGroupKey: ride.scheduleGroupKey ?? null,
     farePreviewNaira: null,
     farePreviewMessage: null,
   };
@@ -67,6 +73,12 @@ function buildOfferCreatedPayload(offer) {
     seatCount: offer.seatCount ?? 1,
     passengerCount: offer.passengerCount ?? 1,
     seatCapacity: offer.seatCapacity ?? 1,
+    scheduleType: offer.scheduleType ?? "on_demand",
+    scheduledDate: offer.scheduledDate ?? null,
+    scheduledDepartureAt: offer.scheduledDepartureAt ?? null,
+    latestArrivalAt: offer.latestArrivalAt ?? null,
+    dispatchAt: offer.dispatchAt ?? null,
+    scheduleGroupKey: offer.scheduleGroupKey ?? null,
     distanceMeters: offer.distanceMeters,
     farePreviewNaira: offer.farePreviewNaira ?? null,
     farePreviewMessage: offer.farePreviewMessage ?? null,
@@ -252,13 +264,18 @@ async function dispatchSearchOffers({
   };
 }
 
-function deriveRideSearchWindow(ride, nowMs) {
+function deriveRideSearchWindow(ride, nowMs, searchState = null) {
   const matching = readMatchingConfigFromEnv();
+  const searchStartedAt = asNumber(searchState?.createdAt);
+  const rideCreatedAt = asNumber(ride?.createdAt);
+  const createdAt = searchStartedAt ?? rideCreatedAt ?? nowMs;
   const summary = summarizeRideNotificationStep({
-    ride,
+    ride: {
+      ...ride,
+      createdAt,
+    },
     nowMs,
   });
-  const createdAt = asNumber(ride?.createdAt) ?? nowMs;
   const maxStep = Math.max(1, Math.ceil(matching.maxMeters / matching.stepMeters));
   const nextExpansionAt =
     summary.step < maxStep
@@ -273,9 +290,9 @@ function deriveRideSearchWindow(ride, nowMs) {
   };
 }
 
-function deriveRideSearchWindowForStep(ride, step, maxStepOverride = null) {
+function deriveRideSearchWindowForStep(ride, step, maxStepOverride = null, searchState = null) {
   const matching = readMatchingConfigFromEnv();
-  const createdAt = asNumber(ride?.createdAt) ?? Date.now();
+  const createdAt = asNumber(searchState?.createdAt) ?? asNumber(ride?.createdAt) ?? Date.now();
   const configuredMaxStep = Math.max(1, Math.ceil(matching.maxMeters / matching.stepMeters));
   const maxStep =
     Number.isFinite(Number(maxStepOverride)) && Number(maxStepOverride) > 0

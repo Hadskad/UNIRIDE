@@ -17,6 +17,8 @@ const {
 
 const ALLOWED_STATUSES = new Set([
   "waiting_for_match",
+  "scheduled_confirmed",
+  "scheduled_dispatching",
   "waiting",
   "accepted",
   "picked_up",
@@ -26,6 +28,8 @@ const ALLOWED_STATUSES = new Set([
 ]);
 const ACTIVE_RIDE_STATUSES = [
   "waiting_for_match",
+  "scheduled_confirmed",
+  "scheduled_dispatching",
   "waiting",
   "accepted",
   "picked_up",
@@ -33,6 +37,7 @@ const ACTIVE_RIDE_STATUSES = [
 ];
 const MANUAL_PRICING_MESSAGE = "Please call driver for pricing";
 const SHARED_RIDE_SEAT_CAPACITY_DEFAULT = 5;
+const SHARED_SCHEDULED_MAX_DRIVERS_PER_BATCH_DEFAULT = 10;
 const SHARED_ROUTE_BUSY_RETRY_DELAYS_MS = [
   [100, 250],
   [250, 600],
@@ -184,14 +189,58 @@ function readSharedRideSeatCapacity(env = process.env) {
   return asPositiveInt(env.SHARED_RIDE_SEAT_CAPACITY) ?? SHARED_RIDE_SEAT_CAPACITY_DEFAULT;
 }
 
+// For shared scheduled rides this is the maximum number of tricycle-sized
+// groups allowed for one pickup/destination/departure batch.
+function readSharedScheduledMaxDriversPerBatch(env = process.env) {
+  return (
+    asPositiveInt(env.SHARED_SCHEDULED_MAX_DRIVERS_PER_BATCH) ??
+    SHARED_SCHEDULED_MAX_DRIVERS_PER_BATCH_DEFAULT
+  );
+}
+
 function getRideConfig({ env = process.env } = {}) {
   return (_req, res) => {
+    const seatCapacity = readSharedRideSeatCapacity(env);
+    const maxDriversPerBatch = readSharedScheduledMaxDriversPerBatch(env);
     return res.status(200).json({
       sharedRide: {
-        seatCapacity: readSharedRideSeatCapacity(env),
+        seatCapacity,
+      },
+      sharedScheduledRide: {
+        maxDriversPerBatch,
+        batchCapacity: seatCapacity * maxDriversPerBatch,
       },
     });
   };
+}
+
+function normalizeScheduledBatchAlternatives(value) {
+  if (!Array.isArray(value)) return [];
+  return value
+    .map((item) => {
+      if (!item || typeof item !== "object") return null;
+      const scheduledDate = asNonEmptyString(item.scheduledDate);
+      const scheduledTimeLabel = asScheduledTimeLabel(item.scheduledTimeLabel);
+      const scheduledDepartureAt = asPositiveInt(item.scheduledDepartureAt);
+      const latestArrivalAt = asPositiveInt(item.latestArrivalAt);
+      const dispatchAt = asPositiveInt(item.dispatchAt);
+      const batchCapacity = asPositiveInt(item.batchCapacity);
+      const availableSeats = asPositiveInt(item.availableSeats) ?? 0;
+      if (!scheduledDate || !scheduledTimeLabel || !scheduledDepartureAt || availableSeats < 1) {
+        return null;
+      }
+      return {
+        scheduledDate,
+        scheduledTimeLabel,
+        scheduledDepartureAt,
+        latestArrivalAt,
+        dispatchAt,
+        batchCapacity,
+        bookedSeats: Math.max(0, Math.trunc(Number(item.bookedSeats) || 0)),
+        availableSeats,
+      };
+    })
+    .filter(Boolean);
 }
 
 function asNonEmptyString(value) {
@@ -235,14 +284,23 @@ function createRideRequest({
     const studentName = asNonEmptyString(body.studentName);
     const studentPhone = asNonEmptyString(body.studentPhone);
     const rideType = body.rideType === "shared" ? "shared" : "private";
+    const scheduleType = body.scheduleType === "scheduled" ? "scheduled" : "on_demand";
     const seatCapacity = readSharedRideSeatCapacity();
+    const sharedScheduledMaxDriversPerBatch = readSharedScheduledMaxDriversPerBatch();
+    const scheduledBatchCapacity = seatCapacity * sharedScheduledMaxDriversPerBatch;
     const seatCount = rideType === "shared" ? asPositiveInt(body.seatCount) : 1;
     const scheduleRawProvided = Object.prototype.hasOwnProperty.call(body, "scheduledTimeLabel");
     const scheduleValue = body.scheduledTimeLabel;
     const scheduleMeaningfullyProvided =
       typeof scheduleValue === "string" ? scheduleValue.trim().length > 0 : scheduleValue != null;
     const scheduledTimeLabel = asScheduledTimeLabel(scheduleValue);
+    const scheduledDate = asNonEmptyString(body.scheduledDate);
+    const scheduledDepartureAt = asPositiveInt(body.scheduledDepartureAt);
+    const latestArrivalAt = asPositiveInt(body.latestArrivalAt);
+    const dispatchAt = asPositiveInt(body.dispatchAt);
+    const scheduleGroupKey = asNonEmptyString(body.scheduleGroupKey);
     const studentId = req.user?.uid ?? null;
+    const now = Date.now();
     res.locals = res.locals ?? {};
     res.locals.trace = {
       rideId: id,
@@ -261,6 +319,31 @@ function createRideRequest({
         error: "Invalid scheduledTimeLabel. Expected values like 8:30 AM.",
       });
     }
+    if (scheduleType === "scheduled" && rideType !== "shared") {
+      return res.status(400).json({
+        error: "Scheduled rides are currently supported only for shared rides.",
+        code: "INVALID_SCHEDULED_PRIVATE_RIDE",
+      });
+    }
+    if (
+      scheduleType === "scheduled" &&
+      (scheduledDate == null ||
+        scheduledDepartureAt == null ||
+        latestArrivalAt == null ||
+        dispatchAt == null)
+    ) {
+      return res.status(400).json({
+        error:
+          "Scheduled rides require scheduledDate, scheduledDepartureAt, latestArrivalAt, and dispatchAt.",
+        code: "INVALID_SCHEDULED_RIDE",
+      });
+    }
+    if (scheduleType === "scheduled" && dispatchAt <= now) {
+      return res.status(400).json({
+        error: "Scheduled rides require enough notice before driver matching begins.",
+        code: "INVALID_SCHEDULED_RIDE",
+      });
+    }
     if (rideType === "shared") {
       if (pickupId == null || destinationId == null) {
         return res.status(400).json({
@@ -275,12 +358,19 @@ function createRideRequest({
         });
       }
     }
-    const now = Date.now();
     const flags = resolveHybridFlags(hybridFlags);
+    const useHybridCreateWorkflow =
+      shouldUseHybridWorkflow(flags) && typeof workflow?.rides?.createRideRequest === "function";
+    if (scheduleType === "scheduled" && !useHybridCreateWorkflow) {
+      return res.status(503).json({
+        error: "Scheduled ride creation is temporarily unavailable.",
+        code: "SCHEDULED_RIDE_WORKFLOW_UNAVAILABLE",
+      });
+    }
     const matching = readMatchingConfigFromEnv();
     let createdRideId = id;
     try {
-      if (shouldUseHybridWorkflow(flags) && workflow?.rides?.createRideRequest) {
+      if (useHybridCreateWorkflow) {
         const workflowCreatePayload = {
           rideId: id,
           pickupId,
@@ -298,6 +388,13 @@ function createRideRequest({
           rideType,
           seatCount: seatCount ?? 1,
           seatCapacity,
+          scheduleType,
+          scheduledDate,
+          scheduledDepartureAt,
+          latestArrivalAt,
+          dispatchAt,
+          scheduleGroupKey,
+          scheduledBatchCapacity,
           createdAt: now,
           updatedAt: now,
           stepMeters: matching.stepMeters,
@@ -344,6 +441,32 @@ function createRideRequest({
             });
           }
 
+          if (result?.reason === "invalid_scheduled_private_ride") {
+            return res.status(400).json({
+              error: "Scheduled rides are currently supported only for shared rides.",
+              code: "INVALID_SCHEDULED_PRIVATE_RIDE",
+            });
+          }
+
+          if (result?.reason === "scheduled_dispatch_window_closed") {
+            return res.status(400).json({
+              error: "Scheduled rides require enough notice before driver matching begins.",
+              code: "INVALID_SCHEDULED_RIDE",
+            });
+          }
+
+          if (result?.reason === "scheduled_batch_full") {
+            const alternatives = normalizeScheduledBatchAlternatives(result.alternatives);
+            return res.status(409).json({
+              error: "This scheduled shared ride batch is full.",
+              code: "SCHEDULED_BATCH_FULL",
+              batchCapacity: result.batchCapacity ?? scheduledBatchCapacity,
+              bookedSeats: result.bookedSeats ?? null,
+              requestedSeats: result.requestedSeats ?? seatCount ?? 1,
+              alternatives,
+            });
+          }
+
           throw new Error(`workflow_create_failed:${result?.reason ?? "unknown"}`);
         }
         createdRideId = result.rideId ?? id;
@@ -363,6 +486,12 @@ function createRideRequest({
           seatCount: 1,
           seatCapacity: 1,
           passengerCount: 1,
+          scheduleType,
+          scheduledDate,
+          scheduledDepartureAt,
+          latestArrivalAt,
+          dispatchAt,
+          scheduleGroupKey,
           studentId,
           studentName: studentName ?? null,
           studentPhone: studentPhone ?? null,
@@ -878,6 +1007,12 @@ function acceptRide({
       driverPhone: accepted.driverPhone,
       vehicleInfo: accepted.vehicleInfo ?? null,
       scheduledTimeLabel: accepted.scheduledTimeLabel ?? null,
+      scheduleType: accepted.scheduleType ?? "on_demand",
+      scheduledDate: accepted.scheduledDate ?? null,
+      scheduledDepartureAt: accepted.scheduledDepartureAt ?? null,
+      latestArrivalAt: accepted.latestArrivalAt ?? null,
+      dispatchAt: accepted.dispatchAt ?? null,
+      scheduleGroupKey: accepted.scheduleGroupKey ?? null,
       driverToPickupMeters: accepted.driverToPickupMeters ?? null,
       routeBaseFareNaira: accepted.routeBaseFareNaira ?? null,
       driverPickupSurchargeNaira: accepted.driverPickupSurchargeNaira ?? null,

@@ -8,6 +8,12 @@ class RideOffer {
     required this.destLng,
     required this.destinationName,
     this.scheduledTimeLabel,
+    this.scheduleType = 'on_demand',
+    this.scheduledDate,
+    this.scheduledDepartureAt,
+    this.latestArrivalAt,
+    this.dispatchAt,
+    this.scheduleGroupKey,
     this.rideType = 'private',
     this.seatCount = 1,
     this.passengerCount = 1,
@@ -29,6 +35,12 @@ class RideOffer {
   final double destLng;
   final String destinationName;
   final String? scheduledTimeLabel;
+  final String scheduleType;
+  final String? scheduledDate;
+  final int? scheduledDepartureAt;
+  final int? latestArrivalAt;
+  final int? dispatchAt;
+  final String? scheduleGroupKey;
   final String rideType;
   final int seatCount;
   final int passengerCount;
@@ -50,6 +62,14 @@ class RideOffer {
       destLng: _asDouble(json['destLng']),
       destinationName: (json['destinationName'] ?? '').toString(),
       scheduledTimeLabel: _asTrimmedString(json['scheduledTimeLabel']),
+      scheduleType: _asTrimmedString(json['scheduleType']) == 'scheduled'
+          ? 'scheduled'
+          : 'on_demand',
+      scheduledDate: _asTrimmedString(json['scheduledDate']),
+      scheduledDepartureAt: _asInt(json['scheduledDepartureAt']),
+      latestArrivalAt: _asInt(json['latestArrivalAt']),
+      dispatchAt: _asInt(json['dispatchAt']),
+      scheduleGroupKey: _asTrimmedString(json['scheduleGroupKey']),
       rideType: _asTrimmedString(json['rideType']) == 'shared'
           ? 'shared'
           : 'private',

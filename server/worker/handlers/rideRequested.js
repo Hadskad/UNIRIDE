@@ -30,7 +30,7 @@ async function rideRequestedHandler(event, context) {
 
   const nowMs = context.now();
   const sweepConfig = buildNotificationSweepConfig();
-  const searchWindow = deriveRideSearchWindow(ride, nowMs);
+  const searchWindow = deriveRideSearchWindow(ride, nowMs, searchState);
   const candidates = await listAvailableDriversWithinRadius({
     driverLocations: context.stores.driverLocations,
     pickupLat: ride.pickupLat,

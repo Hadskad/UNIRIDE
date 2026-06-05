@@ -786,6 +786,20 @@ class RideRealtimeService extends ChangeNotifier {
       scheduledTimeLabel:
           _normalize(snapshot.scheduledTimeLabel) ??
           existing?.offer.scheduledTimeLabel,
+      scheduleType:
+          _normalize(snapshot.scheduleType) ??
+          existing?.offer.scheduleType ??
+          RideRequest.scheduleTypeOnDemand,
+      scheduledDate:
+          _normalize(snapshot.scheduledDate) ?? existing?.offer.scheduledDate,
+      scheduledDepartureAt:
+          snapshot.scheduledDepartureAt ?? existing?.offer.scheduledDepartureAt,
+      latestArrivalAt:
+          snapshot.latestArrivalAt ?? existing?.offer.latestArrivalAt,
+      dispatchAt: snapshot.dispatchAt ?? existing?.offer.dispatchAt,
+      scheduleGroupKey:
+          _normalize(snapshot.scheduleGroupKey) ??
+          existing?.offer.scheduleGroupKey,
       rideType:
           _normalize(snapshot.rideType) ??
           existing?.offer.rideType ??

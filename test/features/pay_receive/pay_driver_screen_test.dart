@@ -36,6 +36,20 @@ class _FakeStudentQrPaymentService extends StudentQrPaymentService {
       idempotent: false,
     );
   }
+
+  @override
+  Future<QrPaymentResult> payDriverWithRecovery({
+    required String driverId,
+    required int amountNaira,
+    required String pin,
+  }) async {
+    return payDriver(
+      driverId: driverId,
+      amountNaira: amountNaira,
+      clientRequestId: createClientRequestId(),
+      pin: pin,
+    );
+  }
 }
 
 class _FakeWalletReadModelService extends WalletReadModelService {

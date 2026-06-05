@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:firebase_auth/firebase_auth.dart';
 
+import '../models/ride_offer.dart';
 import '../models/ride_passenger.dart';
 
 class RideActionService {
@@ -68,47 +69,7 @@ class RideActionService {
           utf8.decode(bodyBytes, allowMalformed: true),
         );
         if (decoded is Map) {
-          final status = (decoded['status'] ?? '')
-              .toString()
-              .trim()
-              .toLowerCase();
-          final accepted = status == 'accepted';
-          final studentName = (decoded['studentName'] as String?)?.trim();
-          final studentPhone = (decoded['studentPhone'] as String?)?.trim();
-
-          double? asDouble(Object? value) {
-            if (value is num) return value.toDouble();
-            return double.tryParse((value ?? '').toString());
-          }
-
-          int? asInt(Object? value) {
-            if (value is int) return value;
-            if (value is num) return value.toInt();
-            return int.tryParse((value ?? '').toString());
-          }
-
-          return AcceptRideResult(
-            accepted: accepted,
-            passengers: _parsePassengers(decoded['passengers']),
-            studentName: studentName == null || studentName.isEmpty
-                ? null
-                : studentName,
-            studentPhone: studentPhone == null || studentPhone.isEmpty
-                ? null
-                : studentPhone,
-            driverToPickupMeters: asDouble(decoded['driverToPickupMeters']),
-            routeBaseFareNaira: asInt(decoded['routeBaseFareNaira']),
-            driverPickupSurchargeNaira: asInt(
-              decoded['driverPickupSurchargeNaira'],
-            ),
-            fareNaira: asInt(decoded['fareNaira']),
-            fareMessage: (decoded['fareMessage'] as String?)?.trim(),
-            fareCalculatedAt: asInt(decoded['fareCalculatedAt']),
-            stateVersion: asInt(
-              decoded['stateVersion'] ?? decoded['rideStateVersion'],
-            ),
-            updatedAt: asInt(decoded['updatedAt']),
-          );
+          return AcceptRideResult.fromJson(decoded.cast<Object?, Object?>());
         }
       } catch (_) {
         // ignore decode
@@ -119,14 +80,6 @@ class RideActionService {
     } finally {
       client.close(force: true);
     }
-  }
-
-  List<RidePassenger> _parsePassengers(Object? raw) {
-    if (raw is! List) return const [];
-    return raw
-        .whereType<Map>()
-        .map((item) => RidePassenger.fromJson(item.cast<Object?, Object?>()))
-        .toList();
   }
 
   Future<bool> updateRideStatus({
@@ -199,6 +152,17 @@ class AcceptRideResult {
     this.passengers = const [],
     this.studentName,
     this.studentPhone,
+    this.scheduledTimeLabel,
+    this.scheduleType,
+    this.scheduledDate,
+    this.scheduledDepartureAt,
+    this.latestArrivalAt,
+    this.dispatchAt,
+    this.scheduleGroupKey,
+    this.rideType,
+    this.seatCount,
+    this.passengerCount,
+    this.seatCapacity,
     this.driverToPickupMeters,
     this.routeBaseFareNaira,
     this.driverPickupSurchargeNaira,
@@ -213,6 +177,17 @@ class AcceptRideResult {
   final List<RidePassenger> passengers;
   final String? studentName;
   final String? studentPhone;
+  final String? scheduledTimeLabel;
+  final String? scheduleType;
+  final String? scheduledDate;
+  final int? scheduledDepartureAt;
+  final int? latestArrivalAt;
+  final int? dispatchAt;
+  final String? scheduleGroupKey;
+  final String? rideType;
+  final int? seatCount;
+  final int? passengerCount;
+  final int? seatCapacity;
   final double? driverToPickupMeters;
   final int? routeBaseFareNaira;
   final int? driverPickupSurchargeNaira;
@@ -221,4 +196,97 @@ class AcceptRideResult {
   final int? fareCalculatedAt;
   final int? stateVersion;
   final int? updatedAt;
+
+  factory AcceptRideResult.fromJson(Map<Object?, Object?> json) {
+    final status = (json['status'] ?? '').toString().trim().toLowerCase();
+    final studentName = _asTrimmedString(json['studentName']);
+    final studentPhone = _asTrimmedString(json['studentPhone']);
+    final fareMessage = _asTrimmedString(json['fareMessage']);
+    final normalizedScheduleType =
+        _asTrimmedString(json['scheduleType']) == 'scheduled'
+        ? 'scheduled'
+        : 'on_demand';
+    final normalizedRideType = _asTrimmedString(json['rideType']) == 'shared'
+        ? 'shared'
+        : 'private';
+
+    return AcceptRideResult(
+      accepted: status == 'accepted',
+      passengers: _parsePassengers(json['passengers']),
+      studentName: studentName,
+      studentPhone: studentPhone,
+      scheduledTimeLabel: _asTrimmedString(json['scheduledTimeLabel']),
+      scheduleType: normalizedScheduleType,
+      scheduledDate: _asTrimmedString(json['scheduledDate']),
+      scheduledDepartureAt: _asInt(json['scheduledDepartureAt']),
+      latestArrivalAt: _asInt(json['latestArrivalAt']),
+      dispatchAt: _asInt(json['dispatchAt']),
+      scheduleGroupKey: _asTrimmedString(json['scheduleGroupKey']),
+      rideType: normalizedRideType,
+      seatCount: _asInt(json['seatCount']),
+      passengerCount: _asInt(json['passengerCount']),
+      seatCapacity: _asInt(json['seatCapacity']),
+      driverToPickupMeters: _asDouble(json['driverToPickupMeters']),
+      routeBaseFareNaira: _asInt(json['routeBaseFareNaira']),
+      driverPickupSurchargeNaira: _asInt(json['driverPickupSurchargeNaira']),
+      fareNaira: _asInt(json['fareNaira']),
+      fareMessage: fareMessage,
+      fareCalculatedAt: _asInt(json['fareCalculatedAt']),
+      stateVersion: _asInt(json['stateVersion'] ?? json['rideStateVersion']),
+      updatedAt: _asInt(json['updatedAt']),
+    );
+  }
+
+  RideOffer applyToOffer(RideOffer offer) {
+    return RideOffer(
+      id: offer.id,
+      pickupName: offer.pickupName,
+      pickupLat: offer.pickupLat,
+      pickupLng: offer.pickupLng,
+      destLat: offer.destLat,
+      destLng: offer.destLng,
+      destinationName: offer.destinationName,
+      scheduledTimeLabel: scheduledTimeLabel ?? offer.scheduledTimeLabel,
+      scheduleType: scheduleType ?? offer.scheduleType,
+      scheduledDate: scheduledDate ?? offer.scheduledDate,
+      scheduledDepartureAt: scheduledDepartureAt ?? offer.scheduledDepartureAt,
+      latestArrivalAt: latestArrivalAt ?? offer.latestArrivalAt,
+      dispatchAt: dispatchAt ?? offer.dispatchAt,
+      scheduleGroupKey: scheduleGroupKey ?? offer.scheduleGroupKey,
+      rideType: rideType ?? offer.rideType,
+      seatCount: seatCount ?? offer.seatCount,
+      passengerCount: passengerCount ?? offer.passengerCount,
+      seatCapacity: seatCapacity ?? offer.seatCapacity,
+      offerId: offer.offerId,
+      driverId: offer.driverId,
+      eventId: offer.eventId,
+      notificationIdentity: offer.notificationIdentity,
+      createdAt: offer.createdAt,
+      offerIdentitySource: offer.offerIdentitySource,
+    );
+  }
+
+  static List<RidePassenger> _parsePassengers(Object? raw) {
+    if (raw is! List) return const [];
+    return raw
+        .whereType<Map>()
+        .map((item) => RidePassenger.fromJson(item.cast<Object?, Object?>()))
+        .toList();
+  }
+
+  static double? _asDouble(Object? value) {
+    if (value is num) return value.toDouble();
+    return double.tryParse((value ?? '').toString());
+  }
+
+  static int? _asInt(Object? value) {
+    if (value is int) return value;
+    if (value is num) return value.toInt();
+    return int.tryParse((value ?? '').toString());
+  }
+
+  static String? _asTrimmedString(Object? value) {
+    final trimmed = (value ?? '').toString().trim();
+    return trimmed.isEmpty ? null : trimmed;
+  }
 }

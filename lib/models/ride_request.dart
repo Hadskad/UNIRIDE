@@ -24,6 +24,13 @@ class RideRequest {
     this.driverPhone,
     this.vehicleInfo,
     this.scheduledTimeLabel,
+    this.matchingStatus,
+    this.scheduleType = scheduleTypeOnDemand,
+    this.scheduledDate,
+    this.scheduledDepartureAt,
+    this.latestArrivalAt,
+    this.dispatchAt,
+    this.scheduleGroupKey,
     this.rideType = rideTypePrivate,
     this.seatCount = 1,
     this.seatCapacity = 1,
@@ -48,6 +55,8 @@ class RideRequest {
   });
 
   static const String statusWaitingForMatch = 'waiting_for_match';
+  static const String statusScheduledConfirmed = 'scheduled_confirmed';
+  static const String statusScheduledDispatching = 'scheduled_dispatching';
   static const String statusWaiting = 'waiting';
   static const String statusAccepted = 'accepted';
   static const String statusArriving = 'arriving';
@@ -57,6 +66,8 @@ class RideRequest {
   static const String statusCancelled = 'cancelled';
   static const String rideTypePrivate = 'private';
   static const String rideTypeShared = 'shared';
+  static const String scheduleTypeOnDemand = 'on_demand';
+  static const String scheduleTypeScheduled = 'scheduled';
 
   final String id;
   final String? pickupId;
@@ -80,6 +91,13 @@ class RideRequest {
   final String? driverPhone;
   final String? vehicleInfo;
   final String? scheduledTimeLabel;
+  final String? matchingStatus;
+  final String scheduleType;
+  final String? scheduledDate;
+  final int? scheduledDepartureAt;
+  final int? latestArrivalAt;
+  final int? dispatchAt;
+  final String? scheduleGroupKey;
   final String rideType;
   final int seatCount;
   final int seatCapacity;
@@ -103,6 +121,9 @@ class RideRequest {
   final int? searchLastNotifiedAtMs;
   final int? searchLastNotifiedStep;
 
+  bool get isScheduled => scheduleType == scheduleTypeScheduled;
+  bool get isShared => rideType == rideTypeShared;
+
   RideRequest copyWith({
     String? id,
     Object? pickupId = _unset,
@@ -124,6 +145,13 @@ class RideRequest {
     Object? driverPhone = _unset,
     Object? vehicleInfo = _unset,
     Object? scheduledTimeLabel = _unset,
+    Object? matchingStatus = _unset,
+    String? scheduleType,
+    Object? scheduledDate = _unset,
+    Object? scheduledDepartureAt = _unset,
+    Object? latestArrivalAt = _unset,
+    Object? dispatchAt = _unset,
+    Object? scheduleGroupKey = _unset,
     String? rideType,
     int? seatCount,
     int? seatCapacity,
@@ -185,6 +213,25 @@ class RideRequest {
       scheduledTimeLabel: identical(scheduledTimeLabel, _unset)
           ? this.scheduledTimeLabel
           : scheduledTimeLabel as String?,
+      matchingStatus: identical(matchingStatus, _unset)
+          ? this.matchingStatus
+          : matchingStatus as String?,
+      scheduleType: scheduleType ?? this.scheduleType,
+      scheduledDate: identical(scheduledDate, _unset)
+          ? this.scheduledDate
+          : scheduledDate as String?,
+      scheduledDepartureAt: identical(scheduledDepartureAt, _unset)
+          ? this.scheduledDepartureAt
+          : scheduledDepartureAt as int?,
+      latestArrivalAt: identical(latestArrivalAt, _unset)
+          ? this.latestArrivalAt
+          : latestArrivalAt as int?,
+      dispatchAt: identical(dispatchAt, _unset)
+          ? this.dispatchAt
+          : dispatchAt as int?,
+      scheduleGroupKey: identical(scheduleGroupKey, _unset)
+          ? this.scheduleGroupKey
+          : scheduleGroupKey as String?,
       rideType: rideType ?? this.rideType,
       seatCount: seatCount ?? this.seatCount,
       seatCapacity: seatCapacity ?? this.seatCapacity,
@@ -264,6 +311,13 @@ class RideRequest {
     'driverPhone': driverPhone,
     'vehicleInfo': vehicleInfo,
     'scheduledTimeLabel': scheduledTimeLabel,
+    'matchingStatus': matchingStatus,
+    'scheduleType': scheduleType,
+    'scheduledDate': scheduledDate,
+    'scheduledDepartureAt': scheduledDepartureAt,
+    'latestArrivalAt': latestArrivalAt,
+    'dispatchAt': dispatchAt,
+    'scheduleGroupKey': scheduleGroupKey,
     'rideType': rideType,
     'seatCount': seatCount,
     'seatCapacity': seatCapacity,
@@ -321,6 +375,8 @@ class RideRequest {
     final statusRaw = (json['status'] ?? '').toString().trim().toLowerCase();
     const activeStatuses = {
       statusWaitingForMatch,
+      statusScheduledConfirmed,
+      statusScheduledDispatching,
       statusWaiting,
       statusAccepted,
       statusArriving,
@@ -351,6 +407,17 @@ class RideRequest {
     final driverPhone = (json['driverPhone'] as String?)?.trim();
     final vehicleInfo = (json['vehicleInfo'] as String?)?.trim();
     final scheduledTimeLabel = (json['scheduledTimeLabel'] as String?)?.trim();
+    final matchingStatus = (json['matchingStatus'] as String?)?.trim();
+    final scheduleTypeRaw = (json['scheduleType'] ?? '').toString().trim();
+    final scheduleType = scheduleTypeRaw == scheduleTypeScheduled
+        ? scheduleTypeScheduled
+        : scheduleTypeOnDemand;
+    final scheduledDate = (json['scheduledDate'] as String?)?.trim();
+    final scheduledDepartureAt = (json['scheduledDepartureAt'] as num?)
+        ?.toInt();
+    final latestArrivalAt = (json['latestArrivalAt'] as num?)?.toInt();
+    final dispatchAt = (json['dispatchAt'] as num?)?.toInt();
+    final scheduleGroupKey = (json['scheduleGroupKey'] as String?)?.trim();
     final rideTypeRaw = (json['rideType'] ?? '').toString().trim();
     final rideType = rideTypeRaw == rideTypeShared
         ? rideTypeShared
@@ -420,6 +487,19 @@ class RideRequest {
           scheduledTimeLabel == null || scheduledTimeLabel.isEmpty
           ? null
           : scheduledTimeLabel,
+      matchingStatus: matchingStatus == null || matchingStatus.isEmpty
+          ? null
+          : matchingStatus,
+      scheduleType: scheduleType,
+      scheduledDate: scheduledDate == null || scheduledDate.isEmpty
+          ? null
+          : scheduledDate,
+      scheduledDepartureAt: scheduledDepartureAt,
+      latestArrivalAt: latestArrivalAt,
+      dispatchAt: dispatchAt,
+      scheduleGroupKey: scheduleGroupKey == null || scheduleGroupKey.isEmpty
+          ? null
+          : scheduleGroupKey,
       rideType: rideType,
       seatCount: seatCount,
       seatCapacity: seatCapacity,

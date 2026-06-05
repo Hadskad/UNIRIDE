@@ -25,6 +25,10 @@ function readHybridFlags(env = process.env) {
       env.HYBRID_WORKER_RIDE_REQUESTS_ENABLED,
       true
     ),
+    scheduledDispatchEnabled: parseBooleanFlagWithDefault(
+      env.HYBRID_SCHEDULED_DISPATCH_ENABLED,
+      true
+    ),
     workerRideStateEffectsEnabled: parseBooleanFlagWithDefault(
       env.HYBRID_WORKER_RIDE_STATE_EFFECTS_ENABLED,
       true
@@ -60,6 +64,13 @@ function isWorkerFcmEnabled(flags) {
   return flags?.workerFcmEnabled === true;
 }
 
+function isScheduledDispatchEnabled(flags) {
+  return (
+    flags?.scheduledDispatchEnabled === true &&
+    flags?.workerRideRequestsEnabled === true
+  );
+}
+
 function isWorkerEventTypeEnabled(flags, eventType) {
   const normalized = (eventType ?? "").toString().trim().toLowerCase();
   if (!normalized) return false;
@@ -93,5 +104,6 @@ module.exports = {
   shouldUseHybridWorkflow,
   shouldRunLegacySideEffects,
   isWorkerFcmEnabled,
+  isScheduledDispatchEnabled,
   isWorkerEventTypeEnabled,
 };

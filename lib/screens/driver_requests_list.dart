@@ -13,6 +13,7 @@ import '../services/ride_action_service.dart';
 import '../services/ride_session_service.dart';
 import '../state/app_controller.dart';
 import '../ui/manual_retry_throttle.dart';
+import '../ui/schedule_options.dart';
 import '../ui/user_facing_messages.dart';
 import '../widgets/driver_tracking_panel.dart';
 import '../widgets/state_panel.dart';
@@ -336,11 +337,15 @@ class _DriverRequestsListState extends State<DriverRequestsList> {
       return;
     }
 
+    final acceptedOffer = result.applyToOffer(offer);
+    final acceptedScheduledTimeLabel =
+        result.scheduledTimeLabel ?? acceptedOffer.scheduledTimeLabel;
+
     await sessions.saveRiderActive(
-      offer: offer,
+      offer: acceptedOffer,
       studentName: result.studentName,
       studentPhone: result.studentPhone,
-      scheduledTimeLabel: offer.scheduledTimeLabel,
+      scheduledTimeLabel: acceptedScheduledTimeLabel,
       fareNaira: result.fareNaira,
       driverToPickupMeters: result.driverToPickupMeters,
       routeBaseFareNaira: result.routeBaseFareNaira,
@@ -354,10 +359,10 @@ class _DriverRequestsListState extends State<DriverRequestsList> {
     await navigator.push(
       MaterialPageRoute(
         builder: (_) => ActiveRideScreen(
-          offer: offer,
+          offer: acceptedOffer,
           studentName: result.studentName,
           studentPhone: result.studentPhone,
-          scheduledTimeLabel: offer.scheduledTimeLabel,
+          scheduledTimeLabel: acceptedScheduledTimeLabel,
           fareNaira: result.fareNaira,
           driverToPickupMeters: result.driverToPickupMeters,
           routeBaseFareNaira: result.routeBaseFareNaira,
@@ -399,7 +404,10 @@ class _RideOfferCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final toPickupText = _kmText(driverToPickupMeters);
     final tripText = _kmText(tripMeters);
-    final scheduledTimeLabel = offer.scheduledTimeLabel?.trim();
+    final scheduledTimeLabel = scheduleDateTimeLabel(
+      scheduledDate: offer.scheduledDate,
+      scheduledTimeLabel: offer.scheduledTimeLabel,
+    );
 
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
@@ -422,21 +430,22 @@ class _RideOfferCard extends StatelessWidget {
                       overflow: TextOverflow.ellipsis,
                     ),
                   ),
-                  if (scheduledTimeLabel != null &&
-                      scheduledTimeLabel.isNotEmpty) ...[
-                    const SizedBox(width: 8),
-                    Text(
-                      scheduledTimeLabel,
-                      style: Theme.of(context).textTheme.labelLarge?.copyWith(
-                        fontWeight: FontWeight.w900,
-                        color: const Color(0xFF0B3F80),
-                      ),
-                    ),
-                  ],
                 ],
               ),
               const SizedBox(height: 6),
-              Text('To pickup: $toPickupText  •  Trip: $tripText'),
+              Wrap(
+                spacing: 8,
+                runSpacing: 6,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  Text('To pickup: $toPickupText | Trip: $tripText'),
+                  if (scheduledTimeLabel.isNotEmpty)
+                    _OfferMetaChip(
+                      icon: Icons.event_available,
+                      label: scheduledTimeLabel,
+                    ),
+                ],
+              ),
               if (offer.rideType == 'shared') ...[
                 const SizedBox(height: 4),
                 Text(
@@ -475,6 +484,43 @@ class _RideOfferCard extends StatelessWidget {
     if (meters == null || !meters.isFinite || meters < 0) return 'N/A';
     final km = meters / 1000.0;
     return '${km.toStringAsFixed(1)} km';
+  }
+}
+
+class _OfferMetaChip extends StatelessWidget {
+  const _OfferMetaChip({required this.icon, required this.label});
+
+  final IconData icon;
+  final String label;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      constraints: const BoxConstraints(maxWidth: 220),
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
+      decoration: BoxDecoration(
+        color: const Color(0xFFEFF4FF),
+        borderRadius: BorderRadius.circular(999),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(icon, size: 14, color: const Color(0xFF0B3F80)),
+          const SizedBox(width: 5),
+          Flexible(
+            child: Text(
+              label,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: Theme.of(context).textTheme.labelMedium?.copyWith(
+                fontWeight: FontWeight.w900,
+                color: const Color(0xFF0B3F80),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
   }
 }
 

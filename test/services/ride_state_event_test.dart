@@ -76,6 +76,51 @@ void main() {
       expect(event!.driverLocation?.driverId, 'driver_1');
     });
 
+    test('parses scheduled matching state fields from ride snapshots', () {
+      final confirmed = RideStateEvent.fromBroadcast(
+        eventName: 'ride.scheduled_confirmed',
+        payload: const {
+          'rideId': 'ride_1',
+          'status': 'scheduled_confirmed',
+          'matchingStatus': 'scheduled_confirmed',
+          'scheduleType': 'scheduled',
+          'scheduledDate': '2026-06-04',
+          'scheduledTimeLabel': '6:20 AM',
+          'scheduledDepartureAt': 1780548000000,
+          'dispatchAt': 1780547100000,
+          'passengerCount': 3,
+          'seatCapacity': 5,
+        },
+      );
+      final event = RideStateEvent.fromBroadcast(
+        eventName: 'ride.search_progress',
+        payload: const {
+          'rideId': 'ride_1',
+          'status': 'waiting',
+          'matchingStatus': 'waiting',
+          'scheduleType': 'scheduled',
+          'scheduledDate': '2026-06-04',
+          'scheduledTimeLabel': '6:20 AM',
+          'scheduledDepartureAt': 1780548000000,
+          'dispatchAt': 1780547100000,
+          'passengerCount': 3,
+          'seatCapacity': 5,
+        },
+      );
+
+      expect(confirmed, isNotNull);
+      expect(confirmed!.snapshot?.status, 'scheduled_confirmed');
+      expect(confirmed.snapshot?.matchingStatus, 'scheduled_confirmed');
+      expect(confirmed.snapshot?.scheduleType, 'scheduled');
+      expect(event, isNotNull);
+      expect(event!.snapshot?.matchingStatus, 'waiting');
+      expect(event.snapshot?.scheduleType, 'scheduled');
+      expect(event.snapshot?.scheduledDepartureAt, 1780548000000);
+      expect(event.snapshot?.dispatchAt, 1780547100000);
+      expect(event.snapshot?.passengerCount, 3);
+      expect(event.snapshot?.seatCapacity, 5);
+    });
+
     test('rejects broadcast payloads without an event name', () {
       final decoded = RideStateEvent.decodeBroadcastPayload(const {
         'payload': {'rideId': 'ride_1', 'driverId': 'driver_1'},

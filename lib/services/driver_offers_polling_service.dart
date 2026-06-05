@@ -461,7 +461,13 @@ class DriverOffersPollingService extends ChangeNotifier
           left.destLat != right.destLat ||
           left.destLng != right.destLng ||
           left.destinationName != right.destinationName ||
-          left.scheduledTimeLabel != right.scheduledTimeLabel) {
+          left.scheduledTimeLabel != right.scheduledTimeLabel ||
+          left.scheduleType != right.scheduleType ||
+          left.scheduledDate != right.scheduledDate ||
+          left.scheduledDepartureAt != right.scheduledDepartureAt ||
+          left.latestArrivalAt != right.latestArrivalAt ||
+          left.dispatchAt != right.dispatchAt ||
+          left.scheduleGroupKey != right.scheduleGroupKey) {
         return false;
       }
     }

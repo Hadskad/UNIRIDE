@@ -40,6 +40,8 @@ You just need to validate the phone number to +234, but it doesn't need to be di
 
 18. Map out expected app usage, In Sha Allah, then carry out script tests for exactly that, to see if any instance upgrade is needed on render, supabase, or firebase.
 
+19. For now, probably make withdrawal requests manual, by sending requests to admin dash, and letting someone manually send funds to drivers. Until we are able to upgrade Render plan to the 25$ one.
+
 
 flutter run --release --dart-define=APP_ENV=staging --dart-define=UNIRIDE_API_BASE_URL=https://uniride-api-staging.onrender.com
 
@@ -534,4 +536,118 @@ Low-Medium: Auth token attachment silently degrades to unauthenticated requests.
 Services like ride_service.dart (line 135) and account_service.dart (line 49) swallow token-fetch failures and continue. The backend rejects these, but the app loses the ability to distinguish “auth expired” from network/API failure cleanly.
 ------------------------------------------------------------------------------.
 
+                           WALLET DEPOSIT HARDENING
 
+2. Wallet Balance As Main Source
+The app stores each user’s wallet balance in one document: wallets/{userId}. Every deposit, payment, or withdrawal updates that same balance document.
+
+This is simple and currently transaction-safe, meaning the code tries to update balances correctly. But if many students pay one popular driver at the same time, all those payments try to update the same driver wallet document.
+
+Risk: that document can become overloaded, causing slow payments, retries, failed transactions, or contention. Also, if the balance document is ever wrong, the system treats the wrong value as truth. A stronger money system usually treats the ledger, the list of every money event, as the truth, then calculates or reconciles balances from it.
+
+
+4. Observability Is Thin
+The system logs deposit and withdrawal problems, but logs are passive. Someone has to go look for them.
+
+Production money systems need active alerts. For example:
+
+“Webhook has failed 20 times.”
+“Deposit has been pending for 2 hours.”
+“Withdrawal is stuck in review.”
+“Wallet balance and ledger do not match.”
+“Reconciliation job failed.”
+Risk: money can get stuck or silently drift without anyone noticing quickly. Users may complain before the team knows there is a problem. For real funds, you want alerting, dashboards, and escalation rules so issues are caught early.
+
+5. Whole Naira Instead Of Minor Units
+The system stores money as whole NGN values, like 1000 for ₦1,000. Most production payment systems store money in the smallest unit, like kobo, so ₦1,000 is stored as 100000.
+
+Right now this works because the app only allows whole-naira deposits, payments, and withdrawals.
+
+-------------------------------------------------------------------------------.
+                               WALLET PAYMENT HARDENING
+
+Missing Production Withdrawal Settings
+
+Missing pieces include:
+
+Flutterwave transfer login credentials
+The callback URL Flutterwave uses to report payout status
+The encryption key used to store driver bank account numbers safely
+Risk: drivers may be able to deposit or receive wallet money, but withdrawals could fail in production. In the worst case, funds may get stuck in “processing” or “review required” until support fixes them manually.
+
+4. Popular Driver Payment Bursts Can Overload One Wallet Document
+
+Every QR payment to a driver updates that driver’s wallet balance document.
+
+If one driver receives many payments at the same time, many transactions will compete to update the same Firestore document.
+
+Think of it like many people trying to edit the same spreadsheet cell at once. Firestore will retry some operations, but at high enough traffic it can reject them with contention errors.
+
+Risk: payments to a very busy driver may become slow, fail temporarily, or need retries. The architecture is correct for normal usage, but may struggle during high fan-in moments such as many students paying the same driver at once.
+
+5. Wallet History Is Not Complete Enough for Real Users
+
+The system records ledger/payment data, but the app does not yet present one complete transaction history to users.
+
+A production wallet should show every money movement clearly:
+
+deposits
+QR payments sent
+QR payments received
+withdrawals
+failed/reversed withdrawals
+fees
+penalties
+admin corrections
+Right now, parts of this are split across different read models, and the student wallet still has an empty transaction path.
+
+Risk: users may not understand why their balance changed. This creates support burden, dispute risk, and trust problems.
+
+6. Webhook Verification Still Allows an Older, Weaker Method
+
+Flutterwave webhooks are messages from Flutterwave to your backend saying things like “this payment succeeded” or “this transfer failed.”
+
+The modern HMAC method is strong because it proves the message body was not changed.
+
+The old verif-hash method only checks a static shared secret. It is weaker because it does not prove the exact body content was untouched.
+
+Your backend does re-check Flutterwave before crediting money, which greatly reduces the danger.
+
+Risk: not immediately dangerous, but weaker than best practice. In production, it is better to use only the stronger HMAC verification unless Flutterwave requires the legacy method for your account.
+
+7. Compliance and Money Operations Are Not Fully Proven
+
+The code handles payment mechanics, but running a real wallet also requires business and legal controls.
+
+Examples:
+
+knowing who users/drivers are
+handling suspicious activity
+freezing accounts
+refunds
+chargebacks
+disputes
+payout limits
+manual review workflows
+audit trails for support/admin actions
+Risk: the app may work technically but still be unready for real-life money operations. If fraud, mistaken payments, or disputes happen, the business may not have enough tooling or process to respond safely.
+
+8. Production Hosting Plan May Be Too Weak for Wallet Reliability
+
+The production Render config uses starter plans for the API and worker.
+
+For a normal app, starter hosting may be okay. For wallets, uptime and background processing matter more.
+
+Your worker reconciles deposits and withdrawals. That means it fixes stuck or delayed payment states by checking Flutterwave again. If the worker sleeps, crashes, or is underpowered, wallet states may stay unresolved longer.
+
+Risk: deposits or withdrawals may remain stuck in pending/review states, users may contact support more often, and money movement may feel unreliable.
+
+Plain Verdict
+
+The wallet architecture has a solid foundation, especially on backend atomicity and provider verification. The main production risks are not basic code correctness. They are operational readiness: withdrawal config, account lockout strictness, duplicate-payment UX, high-concurrency behavior, complete transaction history, compliance process, and production worker reliability.
+
+------------------------------------------------------------------------------
+
+If the user tries to schedule a private ride, the app shows:
+
+Scheduled rides are currently available for shared rides.
