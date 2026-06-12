@@ -93,6 +93,11 @@ create index if not exists rides_shared_scheduled_open_pool_idx
   where ride_type = 'shared'
     and schedule_type = 'scheduled';
 
+create index if not exists rides_shared_scheduled_departure_pool_idx
+  on public.rides(schedule_type, scheduled_departure_at, status, created_at)
+  where ride_type = 'shared'
+    and schedule_type = 'scheduled';
+
 create index if not exists rides_scheduled_dispatch_due_idx
   on public.rides(status, dispatch_at)
   where schedule_type = 'scheduled'
@@ -139,15 +144,15 @@ immutable
 set search_path = ''
 as $$
   select pg_catalog.hashtextextended(
-    'uniride:shared_route:' ||
-    coalesce(p_pickup_id, '') ||
-    '->' ||
-    coalesce(p_destination_id, '') ||
-    ':' ||
     case
       when p_schedule_type = 'scheduled'
-      then coalesce(p_scheduled_departure_at::text, '')
-      else 'on_demand'
+      then 'uniride:scheduled_departure:' || coalesce(p_scheduled_departure_at::text, '')
+      else
+        'uniride:shared_route:' ||
+        coalesce(p_pickup_id, '') ||
+        '->' ||
+        coalesce(p_destination_id, '') ||
+        ':on_demand'
     end,
     0
   );
@@ -159,7 +164,7 @@ grant execute on function internal.shared_schedule_lock_key(text, text, text, bi
   to service_role;
 
 drop function if exists internal.shared_scheduled_batch_alternatives(
-  text, text, text, bigint, integer, integer, integer
+  text, text, text, bigint, integer, integer, integer, integer, integer
 );
 
 create or replace function internal.shared_scheduled_batch_alternatives(
@@ -171,6 +176,7 @@ create or replace function internal.shared_scheduled_batch_alternatives(
   p_batch_capacity integer,
   p_seat_capacity integer,
   p_max_groups_per_batch integer,
+  p_dispatch_lead_minutes integer,
   p_limit integer default 3
 ) returns jsonb
 language sql
@@ -230,8 +236,6 @@ as $$
     from public.rides
     where rides.ride_type = 'shared'
       and rides.schedule_type = 'scheduled'
-      and rides.pickup_id = p_pickup_id
-      and rides.destination_id = p_destination_id
       and rides.scheduled_date = p_scheduled_date
       and rides.status <> 'cancelled'
     group by rides.scheduled_departure_at
@@ -270,7 +274,7 @@ as $$
     left join joinable
       on joinable.scheduled_departure_at = candidate_slots.scheduled_departure_at
     where candidate_slots.scheduled_departure_at > (extract(epoch from now()) * 1000)::bigint
-      and candidate_slots.scheduled_departure_at - (15 * 60 * 1000) > (extract(epoch from now()) * 1000)::bigint
+      and candidate_slots.scheduled_departure_at - (greatest(1, coalesce(p_dispatch_lead_minutes, 60)) * 60 * 1000) > (extract(epoch from now()) * 1000)::bigint
       and to_char(candidate_slots.lagos_time::date, 'YYYY-MM-DD') = p_scheduled_date
       and (
         extract(hour from candidate_slots.lagos_time)::integer * 60
@@ -291,7 +295,7 @@ as $$
         'scheduledTimeLabel', to_char(lagos_time, 'FMHH12:MI AM'),
         'scheduledDepartureAt', scheduled_departure_at,
         'latestArrivalAt', scheduled_departure_at + (40 * 60 * 1000),
-        'dispatchAt', scheduled_departure_at - (15 * 60 * 1000),
+        'dispatchAt', scheduled_departure_at - (greatest(1, coalesce(p_dispatch_lead_minutes, 60)) * 60 * 1000),
         'batchCapacity', coalesce(p_batch_capacity, 0),
         'bookedSeats', booked_seats,
         'availableSeats', available_seats
@@ -303,9 +307,9 @@ as $$
   from limited;
 $$;
 
-revoke all on function internal.shared_scheduled_batch_alternatives(text, text, text, bigint, integer, integer, integer, integer, integer)
+revoke all on function internal.shared_scheduled_batch_alternatives(text, text, text, bigint, integer, integer, integer, integer, integer, integer)
   from public, anon, authenticated;
-grant execute on function internal.shared_scheduled_batch_alternatives(text, text, text, bigint, integer, integer, integer, integer, integer)
+grant execute on function internal.shared_scheduled_batch_alternatives(text, text, text, bigint, integer, integer, integer, integer, integer, integer)
   to service_role;
 
 create or replace function internal.normalize_ride_schedule_fields()
@@ -379,6 +383,13 @@ on internal.driver_offers
 for each row
 execute function internal.fill_driver_offer_schedule_fields();
 
+drop function if exists api.create_ride_request(
+  text, text, text, double precision, double precision, text,
+  double precision, double precision, text, text, text, text, text,
+  text, integer, integer, bigint, bigint, integer, integer, integer,
+  text, text, bigint, bigint, bigint, text, integer
+);
+
 create or replace function api.create_ride_request(
   p_ride_id text,
   p_pickup_id text,
@@ -407,7 +418,8 @@ create or replace function api.create_ride_request(
   p_latest_arrival_at bigint,
   p_dispatch_at bigint,
   p_schedule_group_key text,
-  p_scheduled_batch_capacity integer
+  p_scheduled_batch_capacity integer,
+  p_scheduled_dispatch_lead_minutes integer
 ) returns jsonb
 language plpgsql
 security invoker
@@ -418,8 +430,8 @@ declare
   v_group public.rides%rowtype;
   v_search record;
   v_batch_seats integer;
-  v_active_groups integer;
-  v_max_groups_per_batch integer;
+  v_active_departure_groups integer;
+  v_max_groups_per_departure integer;
   v_total_seats integer;
   v_passenger_count integer;
   v_ride_type text := case when p_ride_type = 'shared' then 'shared' else 'private' end;
@@ -427,12 +439,19 @@ declare
   v_schedule_group_key text := p_schedule_group_key;
   v_seat_count integer := greatest(1, coalesce(p_seat_count, 1));
   v_seat_capacity integer := greatest(1, coalesce(p_seat_capacity, 1));
+  v_scheduled_dispatch_lead_minutes integer := greatest(1, coalesce(p_scheduled_dispatch_lead_minutes, 60));
   v_scheduled_batch_capacity integer := greatest(
     greatest(1, coalesce(p_seat_capacity, 1)),
     coalesce(p_scheduled_batch_capacity, greatest(1, coalesce(p_seat_capacity, 1)) * 10)
   );
+  v_effective_dispatch_at bigint := p_dispatch_at;
 begin
-  v_max_groups_per_batch := greatest(1, floor(v_scheduled_batch_capacity::numeric / v_seat_capacity)::integer);
+  -- Keep the external batchCapacity contract, but enforce shared scheduled
+  -- capacity as a departure-wide fleet cap across all route batches.
+  v_max_groups_per_departure := greatest(
+    1,
+    floor(v_scheduled_batch_capacity::numeric / v_seat_capacity)::integer
+  );
 
   if v_schedule_type = 'scheduled' and v_ride_type <> 'shared' then
     return pg_catalog.jsonb_build_object(
@@ -443,6 +462,7 @@ begin
   end if;
 
   if v_schedule_type = 'scheduled' then
+    v_effective_dispatch_at := p_scheduled_departure_at - (v_scheduled_dispatch_lead_minutes * 60 * 1000);
     v_schedule_group_key := coalesce(
       v_schedule_group_key,
       internal.build_schedule_group_key(
@@ -456,7 +476,7 @@ begin
     if p_scheduled_date is null
       or p_scheduled_departure_at is null
       or p_latest_arrival_at is null
-      or p_dispatch_at is null
+      or v_effective_dispatch_at is null
       or v_schedule_group_key is null
     then
       return pg_catalog.jsonb_build_object(
@@ -466,7 +486,7 @@ begin
       );
     end if;
 
-    if p_dispatch_at <= (extract(epoch from now()) * 1000)::bigint then
+    if v_effective_dispatch_at <= (extract(epoch from now()) * 1000)::bigint then
       return pg_catalog.jsonb_build_object(
         'ok', false,
         'reason', 'scheduled_dispatch_window_closed',
@@ -605,16 +625,15 @@ begin
 
     if v_schedule_type = 'scheduled' then
       select count(*)::integer
-        into v_active_groups
+        into v_active_departure_groups
         from public.rides as rides
        where rides.ride_type = 'shared'
          and rides.schedule_type = 'scheduled'
-         and rides.pickup_id = p_pickup_id
-         and rides.destination_id = p_destination_id
          and rides.scheduled_departure_at = p_scheduled_departure_at
          and rides.status <> 'cancelled';
 
-      if v_group.id is null and coalesce(v_active_groups, 0) >= v_max_groups_per_batch then
+      if v_group.id is null
+         and coalesce(v_active_departure_groups, 0) >= v_max_groups_per_departure then
         select coalesce(sum(passengers.seat_count), 0)::integer
           into v_batch_seats
           from public.rides as rides
@@ -643,7 +662,8 @@ begin
             v_seat_count,
             v_scheduled_batch_capacity,
             v_seat_capacity,
-            v_max_groups_per_batch,
+            v_max_groups_per_departure,
+            v_scheduled_dispatch_lead_minutes,
             3
           )
         );
@@ -665,7 +685,7 @@ begin
         p_destination_id, p_dest_lat, p_dest_lng, p_destination_name, 'waiting_for_match',
         'shared', 0, v_seat_capacity, 0,
         v_schedule_type, p_scheduled_date, p_scheduled_departure_at,
-        p_latest_arrival_at, p_dispatch_at, v_schedule_group_key,
+        p_latest_arrival_at, v_effective_dispatch_at, v_schedule_group_key,
         null, null, null, p_scheduled_time_label,
         p_created_at, p_updated_at
       )
@@ -762,7 +782,7 @@ begin
     p_destination_id, p_dest_lat, p_dest_lng, p_destination_name, 'waiting',
     'private', 1, 1, 1,
     v_schedule_type, p_scheduled_date, p_scheduled_departure_at,
-    p_latest_arrival_at, p_dispatch_at, v_schedule_group_key,
+    p_latest_arrival_at, v_effective_dispatch_at, v_schedule_group_key,
     p_student_id, p_student_name, p_student_phone, p_scheduled_time_label,
     p_created_at, p_updated_at
   );
@@ -799,6 +819,87 @@ exception
     end if;
     raise;
 end;
+$$;
+
+revoke all on function api.create_ride_request(
+  text, text, text, double precision, double precision, text,
+  double precision, double precision, text, text, text, text, text,
+  text, integer, integer, bigint, bigint, integer, integer, integer,
+  text, text, bigint, bigint, bigint, text, integer, integer
+) from public, anon, authenticated;
+
+grant execute on function api.create_ride_request(
+  text, text, text, double precision, double precision, text,
+  double precision, double precision, text, text, text, text, text,
+  text, integer, integer, bigint, bigint, integer, integer, integer,
+  text, text, bigint, bigint, bigint, text, integer, integer
+) to service_role;
+
+create or replace function api.create_ride_request(
+  p_ride_id text,
+  p_pickup_id text,
+  p_pickup_name text,
+  p_pickup_lat double precision,
+  p_pickup_lng double precision,
+  p_destination_id text,
+  p_dest_lat double precision,
+  p_dest_lng double precision,
+  p_destination_name text,
+  p_student_id text,
+  p_student_name text,
+  p_student_phone text,
+  p_scheduled_time_label text,
+  p_ride_type text,
+  p_seat_count integer,
+  p_seat_capacity integer,
+  p_created_at bigint,
+  p_updated_at bigint,
+  p_step_meters integer,
+  p_max_meters integer,
+  p_step_interval_ms integer,
+  p_schedule_type text,
+  p_scheduled_date text,
+  p_scheduled_departure_at bigint,
+  p_latest_arrival_at bigint,
+  p_dispatch_at bigint,
+  p_schedule_group_key text,
+  p_scheduled_batch_capacity integer
+) returns jsonb
+language sql
+security invoker
+set search_path = ''
+as $$
+  select api.create_ride_request(
+    p_ride_id,
+    p_pickup_id,
+    p_pickup_name,
+    p_pickup_lat,
+    p_pickup_lng,
+    p_destination_id,
+    p_dest_lat,
+    p_dest_lng,
+    p_destination_name,
+    p_student_id,
+    p_student_name,
+    p_student_phone,
+    p_scheduled_time_label,
+    p_ride_type,
+    p_seat_count,
+    p_seat_capacity,
+    p_created_at,
+    p_updated_at,
+    p_step_meters,
+    p_max_meters,
+    p_step_interval_ms,
+    p_schedule_type,
+    p_scheduled_date,
+    p_scheduled_departure_at,
+    p_latest_arrival_at,
+    p_dispatch_at,
+    p_schedule_group_key,
+    p_scheduled_batch_capacity,
+    60
+  );
 $$;
 
 revoke all on function api.create_ride_request(
@@ -876,7 +977,8 @@ as $$
     p_latest_arrival_at,
     p_dispatch_at,
     p_schedule_group_key,
-    greatest(1, coalesce(p_seat_capacity, 1)) * 10
+    greatest(1, coalesce(p_seat_capacity, 1)) * 10,
+    60
   );
 $$;
 
@@ -949,7 +1051,8 @@ as $$
     null::bigint,
     null::bigint,
     null::text,
-    greatest(1, coalesce(p_seat_capacity, 1)) * 10
+    greatest(1, coalesce(p_seat_capacity, 1)) * 10,
+    60
   );
 $$;
 

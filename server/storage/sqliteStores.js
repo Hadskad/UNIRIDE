@@ -3,13 +3,22 @@ const fs = require("fs");
 const path = require("path");
 const Database = require("better-sqlite3");
 const { normalizeMatchingConfig } = require("../matchingService");
+const {
+  SCHEDULED_RIDE_NOTIFICATION_EVENTS,
+  scheduledRideNotificationDedupeKey,
+} = require("../services/scheduledRideNotificationContract");
 
 // Shared scheduled policy. Keep aligned with lib/ui/schedule_options.dart and
 // the Supabase shared scheduled migration until this is served from config.
 const SHARED_SCHEDULED_BATCH_INTERVAL_MS = 20 * 60 * 1000;
 const SHARED_SCHEDULED_ALTERNATIVE_LIMIT = 3;
-const SHARED_SCHEDULED_DISPATCH_LEAD_MS = 15 * 60 * 1000;
+const SHARED_SCHEDULED_DISPATCH_LEAD_MINUTES_DEFAULT = 60;
 const SHARED_SCHEDULED_LATEST_ARRIVAL_WINDOW_MS = 40 * 60 * 1000;
+const SCHEDULED_MATCHING_FAILURE_OFFSET_MS = 30 * 60 * 1000;
+const SCHEDULED_DRIVER_ASSIGNMENT_FAILURE_OFFSET_MS = 30 * 60 * 1000;
+const SCHEDULED_KEEP_WAITING_END_OFFSET_MS = 20 * 60 * 1000;
+const SCHEDULED_PICKUP_APPROACHING_20M_OFFSET_MS = 20 * 60 * 1000;
+const SCHEDULED_PICKUP_APPROACHING_10M_OFFSET_MS = 10 * 60 * 1000;
 const LAGOS_TIME_FORMATTER = new Intl.DateTimeFormat("en-US", {
   timeZone: "Africa/Lagos",
   hour: "numeric",
@@ -45,6 +54,14 @@ function scheduledMinutesInLagos(timestampMs) {
   return hour24 * 60 + minute;
 }
 
+function readSharedScheduledDispatchLeadMinutes(env = process.env) {
+  const parsed = Number(env.SHARED_SCHEDULED_DISPATCH_LEAD_MINUTES);
+  const normalized = Number.isFinite(parsed) ? Math.trunc(parsed) : null;
+  return normalized != null && normalized > 0
+    ? normalized
+    : SHARED_SCHEDULED_DISPATCH_LEAD_MINUTES_DEFAULT;
+}
+
 function buildSharedScheduledAlternatives({
   pickupId,
   destinationId,
@@ -53,10 +70,11 @@ function buildSharedScheduledAlternatives({
   requestedSeats,
   batchCapacity,
   seatCapacity,
-  maxGroupsPerBatch,
+  maxGroupsPerDeparture,
   seatCountForDeparture,
-  groupCountForDeparture,
-  joinableGroupForDeparture,
+  departureGroupCountForDeparture,
+  joinableGroupForBatch,
+  dispatchLeadMs = readSharedScheduledDispatchLeadMinutes() * 60 * 1000,
   nowMs = Date.now(),
 }) {
   if (!pickupId || !destinationId || !scheduledDate || scheduledDepartureAt == null) {
@@ -68,7 +86,7 @@ function buildSharedScheduledAlternatives({
   for (const offset of offsets) {
     const candidateDepartureAt =
       Number(scheduledDepartureAt) + offset * SHARED_SCHEDULED_BATCH_INTERVAL_MS;
-    const candidateDispatchAt = candidateDepartureAt - SHARED_SCHEDULED_DISPATCH_LEAD_MS;
+    const candidateDispatchAt = candidateDepartureAt - dispatchLeadMs;
     if (
       !Number.isFinite(candidateDepartureAt) ||
       candidateDepartureAt <= nowMs ||
@@ -84,7 +102,7 @@ function buildSharedScheduledAlternatives({
       continue;
     }
 
-    const joinableGroup = joinableGroupForDeparture.get(
+    const joinableGroup = joinableGroupForBatch.get(
       pickupId,
       destinationId,
       candidateDepartureAt,
@@ -92,14 +110,14 @@ function buildSharedScheduledAlternatives({
     );
     const activeGroups =
       Number(
-        groupCountForDeparture.get(pickupId, destinationId, candidateDepartureAt)?.totalGroups
+        departureGroupCountForDeparture.get(candidateDepartureAt)?.totalGroups
       ) || 0;
     const bookedSeats =
       Number(seatCountForDeparture.get(pickupId, destinationId, candidateDepartureAt)?.totalSeats) ||
       0;
     const availableSeats = joinableGroup
       ? Math.max(0, Number(joinableGroup.remainingSeats) || 0)
-      : activeGroups < maxGroupsPerBatch
+      : activeGroups < maxGroupsPerDeparture
         ? seatCapacity
         : 0;
     if (availableSeats < requestedSeats) {
@@ -151,6 +169,25 @@ function outboxEventFromDb(row) {
     createdAt: row.createdAt,
     processedAt: row.processedAt ?? null,
   };
+}
+
+function pickMoreRecentRide(left, right) {
+  if (!left) return right ?? null;
+  if (!right) return left;
+
+  const leftUpdatedAt = Number(left.updatedAt ?? left.createdAt ?? 0);
+  const rightUpdatedAt = Number(right.updatedAt ?? right.createdAt ?? 0);
+  if (rightUpdatedAt > leftUpdatedAt) return right;
+  if (leftUpdatedAt > rightUpdatedAt) return left;
+
+  const leftCreatedAt = Number(left.createdAt ?? 0);
+  const rightCreatedAt = Number(right.createdAt ?? 0);
+  return rightCreatedAt > leftCreatedAt ? right : left;
+}
+
+function serializeSuggestedAlternatives(alternatives) {
+  if (!Array.isArray(alternatives) || alternatives.length === 0) return null;
+  return JSON.stringify(alternatives);
 }
 
 function driverOfferFromDb(row) {
@@ -362,6 +399,12 @@ function createDb() {
       latestArrivalAt INTEGER,
       dispatchAt INTEGER,
       scheduleGroupKey TEXT,
+      studentStatusDetail TEXT,
+      graceWindowEndsAt INTEGER,
+      keepWaitingUntil INTEGER,
+      driverAssignmentFailureStartedAt INTEGER,
+      keepWaitingClosedAt INTEGER,
+      suggestedAlternatives TEXT,
       studentId TEXT,
       studentName TEXT,
       studentPhone TEXT,
@@ -407,6 +450,10 @@ function createDb() {
         AND status = 'waiting_for_match';
     CREATE INDEX IF NOT EXISTS rides_shared_scheduled_open_pool_idx
       ON rides(scheduleType, pickupId, destinationId, scheduledDepartureAt, status, createdAt)
+      WHERE rideType = 'shared'
+        AND scheduleType = 'scheduled';
+    CREATE INDEX IF NOT EXISTS rides_shared_scheduled_departure_pool_idx
+      ON rides(scheduleType, scheduledDepartureAt, status, createdAt)
       WHERE rideType = 'shared'
         AND scheduleType = 'scheduled';
     CREATE INDEX IF NOT EXISTS rides_scheduled_dispatch_due_idx
@@ -714,6 +761,14 @@ function createDb() {
   alterIfMissing("ALTER TABLE rides ADD COLUMN latestArrivalAt INTEGER;");
   alterIfMissing("ALTER TABLE rides ADD COLUMN dispatchAt INTEGER;");
   alterIfMissing("ALTER TABLE rides ADD COLUMN scheduleGroupKey TEXT;");
+  alterIfMissing("ALTER TABLE rides ADD COLUMN studentStatusDetail TEXT;");
+  alterIfMissing("ALTER TABLE rides ADD COLUMN graceWindowEndsAt INTEGER;");
+  alterIfMissing("ALTER TABLE rides ADD COLUMN keepWaitingUntil INTEGER;");
+  alterIfMissing(
+    "ALTER TABLE rides ADD COLUMN driverAssignmentFailureStartedAt INTEGER;"
+  );
+  alterIfMissing("ALTER TABLE rides ADD COLUMN keepWaitingClosedAt INTEGER;");
+  alterIfMissing("ALTER TABLE rides ADD COLUMN suggestedAlternatives TEXT;");
   alterIfMissing("ALTER TABLE driver_offers ADD COLUMN rideType TEXT NOT NULL DEFAULT 'private';");
   alterIfMissing("ALTER TABLE driver_offers ADD COLUMN seatCount INTEGER NOT NULL DEFAULT 1;");
   alterIfMissing("ALTER TABLE driver_offers ADD COLUMN passengerCount INTEGER NOT NULL DEFAULT 1;");
@@ -792,6 +847,11 @@ function createSqliteStores({ logger } = {}) {
       latestArrivalAt,
       dispatchAt,
       scheduleGroupKey,
+      studentStatusDetail,
+      graceWindowEndsAt,
+      keepWaitingUntil,
+      driverAssignmentFailureStartedAt,
+      suggestedAlternatives,
       studentId,
       studentName,
       studentPhone,
@@ -800,7 +860,7 @@ function createSqliteStores({ logger } = {}) {
       cancelledAt,
       createdAt,
       updatedAt
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `);
   const ridesById = db.prepare("SELECT * FROM rides WHERE id = ?");
   const ridesWaiting = db.prepare(`
@@ -833,6 +893,31 @@ function createSqliteStores({ logger } = {}) {
     ORDER BY createdAt ASC, updatedAt ASC
     LIMIT 1
   `);
+  const sharedScheduledReplacementGroupBySchedule = db.prepare(`
+    SELECT *
+    FROM rides
+    WHERE rideType = 'shared'
+      AND scheduleType = 'scheduled'
+      AND pickupId = ?
+      AND destinationId = ?
+      AND scheduledDepartureAt = ?
+      AND seatCapacity - seatCount >= ?
+      AND (
+        status IN ('accepted', 'waiting', 'scheduled_dispatching', 'waiting_for_match')
+      )
+      AND COALESCE(studentStatusDetail, '') <> 'grace_window'
+    ORDER BY
+      CASE status
+        WHEN 'accepted' THEN 0
+        WHEN 'waiting' THEN 1
+        WHEN 'scheduled_dispatching' THEN 2
+        WHEN 'waiting_for_match' THEN 3
+        ELSE 4
+      END,
+      createdAt ASC,
+      updatedAt ASC
+    LIMIT 1
+  `);
   const sharedScheduledBatchSeatCount = db.prepare(`
     SELECT COALESCE(SUM(passengers.seatCount), 0) AS totalSeats
     FROM rides
@@ -845,22 +930,21 @@ function createSqliteStores({ logger } = {}) {
       AND rides.status <> 'cancelled'
       AND passengers.status = 'active'
   `);
-  const sharedScheduledBatchGroupCount = db.prepare(`
+  const sharedScheduledDepartureGroupCount = db.prepare(`
     SELECT COUNT(*) AS totalGroups
     FROM rides
     WHERE rideType = 'shared'
       AND scheduleType = 'scheduled'
-      AND pickupId = ?
-      AND destinationId = ?
       AND scheduledDepartureAt = ?
       AND status <> 'cancelled'
   `);
-  const sharedScheduledJoinableGroupByDeparture = db.prepare(`
+  const sharedScheduledJoinableGroupByBatch = db.prepare(`
     SELECT id, seatCapacity - seatCount AS remainingSeats
     FROM rides
     WHERE rideType = 'shared'
       AND scheduleType = 'scheduled'
-      AND status = 'waiting_for_match'
+      AND status IN ('accepted', 'waiting', 'scheduled_dispatching', 'waiting_for_match')
+      AND COALESCE(studentStatusDetail, '') <> 'grace_window'
       AND pickupId = ?
       AND destinationId = ?
       AND scheduledDepartureAt = ?
@@ -883,6 +967,30 @@ function createSqliteStores({ logger } = {}) {
         'picked_up',
         'in_progress'
       )
+    ORDER BY rides.updatedAt DESC, rides.createdAt DESC
+    LIMIT 1
+  `);
+  const scheduledRideByStudent = db.prepare(`
+    SELECT *
+    FROM rides
+    WHERE studentId = ?
+      AND scheduleType = 'scheduled'
+    ORDER BY updatedAt DESC, createdAt DESC
+    LIMIT 1
+  `);
+  const scheduledPassengerRideByStudent = db.prepare(`
+    SELECT rides.*,
+           passengers.id AS passengerId,
+           passengers.status AS passengerStatus,
+           passengers.seatCount AS passengerSeatCount,
+           passengers.studentName AS passengerStudentName,
+           passengers.studentPhone AS passengerStudentPhone,
+           passengers.createdAt AS passengerCreatedAt,
+           passengers.updatedAt AS passengerUpdatedAt
+    FROM ride_passengers AS passengers
+    JOIN rides ON rides.id = passengers.rideId
+    WHERE passengers.studentId = ?
+      AND rides.scheduleType = 'scheduled'
     ORDER BY rides.updatedAt DESC, rides.createdAt DESC
     LIMIT 1
   `);
@@ -944,6 +1052,9 @@ function createSqliteStores({ logger } = {}) {
   const rideSharedScheduledReopenAfterSeatCancel = db.prepare(`
     UPDATE rides
     SET status = 'waiting_for_match',
+        studentStatusDetail = NULL,
+        keepWaitingUntil = NULL,
+        driverAssignmentFailureStartedAt = NULL,
         seatCount = ?,
         passengerCount = ?,
         rideStateVersion = rideStateVersion + 1,
@@ -952,6 +1063,22 @@ function createSqliteStores({ logger } = {}) {
       AND status = 'scheduled_confirmed'
       AND rideType = 'shared'
       AND scheduleType = 'scheduled'
+  `);
+  const rideSharedSeatCancelKeepStatus = db.prepare(`
+    UPDATE rides
+    SET seatCount = ?,
+        passengerCount = ?,
+        rideStateVersion = rideStateVersion + 1,
+        updatedAt = ?
+    WHERE id = ?
+      AND rideType = 'shared'
+      AND (
+        status = 'waiting_for_match'
+        OR (
+          scheduleType = 'scheduled'
+          AND status IN ('scheduled_dispatching', 'waiting', 'accepted')
+        )
+      )
   `);
   const rideSharedDispatch = db.prepare(`
     UPDATE rides
@@ -965,6 +1092,8 @@ function createSqliteStores({ logger } = {}) {
   const rideSharedScheduledConfirm = db.prepare(`
     UPDATE rides
     SET status = 'scheduled_confirmed',
+        studentStatusDetail = 'driver_assignment_pending',
+        suggestedAlternatives = NULL,
         rideStateVersion = rideStateVersion + 1,
         updatedAt = ?
     WHERE id = ?
@@ -994,6 +1123,11 @@ function createSqliteStores({ logger } = {}) {
   const scheduledDispatchMarkWaiting = db.prepare(`
     UPDATE rides
     SET status = 'waiting',
+        studentStatusDetail = 'assigning_driver',
+        keepWaitingUntil = NULL,
+        driverAssignmentFailureStartedAt = NULL,
+        keepWaitingClosedAt = NULL,
+        suggestedAlternatives = NULL,
         rideStateVersion = rideStateVersion + 1,
         updatedAt = ?
     WHERE id = ?
@@ -1004,11 +1138,25 @@ function createSqliteStores({ logger } = {}) {
   const rideSharedCancelIfEmpty = db.prepare(`
     UPDATE rides
     SET status = 'cancelled',
+        seatCount = 0,
+        passengerCount = 0,
+        studentStatusDetail = NULL,
+        graceWindowEndsAt = NULL,
+        keepWaitingUntil = NULL,
+        driverAssignmentFailureStartedAt = NULL,
+        keepWaitingClosedAt = NULL,
+        suggestedAlternatives = NULL,
         cancelledAt = ?,
         rideStateVersion = rideStateVersion + 1,
         updatedAt = ?
     WHERE id = ?
-      AND status IN ('waiting_for_match', 'scheduled_confirmed')
+      AND (
+        status = 'waiting_for_match'
+        OR (
+          scheduleType = 'scheduled'
+          AND status IN ('scheduled_confirmed', 'scheduled_dispatching', 'waiting', 'accepted')
+        )
+      )
       AND rideType = 'shared'
       AND NOT EXISTS (
         SELECT 1
@@ -1019,6 +1167,15 @@ function createSqliteStores({ logger } = {}) {
   const ridesAccept = db.prepare(`
     UPDATE rides
     SET status = 'accepted',
+        studentStatusDetail = CASE
+          WHEN scheduleType = 'scheduled' THEN 'driver_assigned'
+          ELSE NULL
+        END,
+        graceWindowEndsAt = NULL,
+        keepWaitingUntil = NULL,
+        driverAssignmentFailureStartedAt = NULL,
+        keepWaitingClosedAt = NULL,
+        suggestedAlternatives = NULL,
         driverId = ?,
         driverName = ?,
         driverPhone = ?,
@@ -1030,11 +1187,169 @@ function createSqliteStores({ logger } = {}) {
   const ridesUpdateStatus = db.prepare(`
     UPDATE rides
     SET status = ?,
+        studentStatusDetail = CASE
+          WHEN ? = 'missed' THEN 'missed_ride'
+          ELSE NULL
+        END,
+        graceWindowEndsAt = CASE
+          WHEN ? = 'missed' THEN NULL
+          ELSE graceWindowEndsAt
+        END,
+        keepWaitingUntil = NULL,
+        driverAssignmentFailureStartedAt = NULL,
+        keepWaitingClosedAt = NULL,
+        suggestedAlternatives = NULL,
         completedAt = COALESCE(?, completedAt),
         cancelledAt = COALESCE(?, cancelledAt),
         rideStateVersion = rideStateVersion + 1,
         updatedAt = ?
     WHERE id = ?
+  `);
+  const ridesOpenGraceWindow = db.prepare(`
+    UPDATE rides
+    SET studentStatusDetail = 'grace_window',
+        graceWindowEndsAt = ?,
+        keepWaitingUntil = NULL,
+        driverAssignmentFailureStartedAt = NULL,
+        keepWaitingClosedAt = NULL,
+        suggestedAlternatives = NULL,
+        rideStateVersion = rideStateVersion + 1,
+        updatedAt = ?
+    WHERE id = ?
+      AND status = 'accepted'
+      AND scheduleType = 'scheduled'
+      AND driverId = ?
+      AND scheduledDepartureAt IS NOT NULL
+      AND scheduledDepartureAt <= ?
+  `);
+  const scheduledGraceWindowDueRides = db.prepare(`
+    SELECT *
+    FROM rides
+    WHERE scheduleType = 'scheduled'
+      AND status = 'accepted'
+      AND studentStatusDetail = 'grace_window'
+      AND graceWindowEndsAt IS NOT NULL
+      AND graceWindowEndsAt <= ?
+    ORDER BY graceWindowEndsAt ASC, updatedAt ASC, createdAt ASC
+    LIMIT ?
+  `);
+  const scheduledGraceWindowMarkMissed = db.prepare(`
+    UPDATE rides
+    SET status = 'missed',
+        studentStatusDetail = 'missed_ride',
+        graceWindowEndsAt = NULL,
+        keepWaitingUntil = NULL,
+        driverAssignmentFailureStartedAt = NULL,
+        keepWaitingClosedAt = NULL,
+        suggestedAlternatives = NULL,
+        rideStateVersion = rideStateVersion + 1,
+        updatedAt = ?
+    WHERE id = ?
+      AND scheduleType = 'scheduled'
+      AND status = 'accepted'
+      AND studentStatusDetail = 'grace_window'
+      AND graceWindowEndsAt IS NOT NULL
+      AND graceWindowEndsAt <= ?
+  `);
+  const scheduledLifecyclePickupApproaching10mDue = db.prepare(`
+    SELECT *
+    FROM rides
+    WHERE scheduleType = 'scheduled'
+      AND status = 'accepted'
+      AND scheduledDepartureAt IS NOT NULL
+      AND scheduledDepartureAt - ? <= ?
+      AND scheduledDepartureAt > ?
+      AND COALESCE(studentStatusDetail, '') NOT IN (
+        'pickup_approaching_10m',
+        'grace_window',
+        'missed_ride',
+        'ride_completed',
+        'cancelled'
+      )
+    ORDER BY scheduledDepartureAt ASC, updatedAt ASC, createdAt ASC
+    LIMIT ?
+  `);
+  const scheduledLifecyclePickupApproaching20mDue = db.prepare(`
+    SELECT *
+    FROM rides
+    WHERE scheduleType = 'scheduled'
+      AND status = 'accepted'
+      AND scheduledDepartureAt IS NOT NULL
+      AND scheduledDepartureAt - ? <= ?
+      AND scheduledDepartureAt - ? > ?
+      AND COALESCE(studentStatusDetail, '') NOT IN (
+        'pickup_approaching_20m',
+        'pickup_approaching_10m',
+        'grace_window',
+        'missed_ride',
+        'ride_completed',
+        'cancelled'
+      )
+    ORDER BY scheduledDepartureAt ASC, updatedAt ASC, createdAt ASC
+    LIMIT ?
+  `);
+  const scheduledLifecycleMatchingFailedDue = db.prepare(`
+    SELECT *
+    FROM rides
+    WHERE rideType = 'shared'
+      AND scheduleType = 'scheduled'
+      AND status = 'waiting_for_match'
+      AND scheduledDepartureAt IS NOT NULL
+      AND scheduledDepartureAt - ? <= ?
+      AND COALESCE(studentStatusDetail, '') <> 'matching_failed'
+    ORDER BY scheduledDepartureAt ASC, updatedAt ASC, createdAt ASC
+    LIMIT ?
+  `);
+  const scheduledLifecycleDriverAssignmentFailedDue = db.prepare(`
+    SELECT *
+    FROM rides
+    WHERE rideType = 'shared'
+      AND scheduleType = 'scheduled'
+      AND status IN ('scheduled_dispatching', 'waiting')
+      AND scheduledDepartureAt IS NOT NULL
+      AND scheduledDepartureAt - ? <= ?
+      AND COALESCE(studentStatusDetail, '') <> 'driver_assignment_failed'
+    ORDER BY scheduledDepartureAt ASC, updatedAt ASC, createdAt ASC
+    LIMIT ?
+  `);
+  const scheduledLifecycleKeepWaitingCloseDue = db.prepare(`
+    SELECT *
+    FROM rides
+    WHERE rideType = 'shared'
+      AND scheduleType = 'scheduled'
+      AND status IN ('scheduled_dispatching', 'waiting')
+      AND studentStatusDetail = 'driver_assignment_failed'
+      AND keepWaitingUntil IS NOT NULL
+      AND keepWaitingUntil <= ?
+      AND keepWaitingClosedAt IS NULL
+    ORDER BY keepWaitingUntil ASC, updatedAt ASC, createdAt ASC
+    LIMIT ?
+  `);
+  const scheduledLifecycleSetDetail = db.prepare(`
+    UPDATE rides
+    SET studentStatusDetail = ?,
+        keepWaitingUntil = ?,
+        driverAssignmentFailureStartedAt = ?,
+        keepWaitingClosedAt = NULL,
+        suggestedAlternatives = ?,
+        rideStateVersion = rideStateVersion + 1,
+        updatedAt = ?
+    WHERE id = ?
+      AND scheduleType = 'scheduled'
+      AND status = ?
+      AND COALESCE(studentStatusDetail, '') <> ?
+  `);
+  const scheduledLifecycleCloseKeepWaiting = db.prepare(`
+    UPDATE rides
+    SET keepWaitingClosedAt = ?,
+        rideStateVersion = rideStateVersion + 1,
+        updatedAt = ?
+    WHERE id = ?
+      AND rideType = 'shared'
+      AND scheduleType = 'scheduled'
+      AND status = ?
+      AND studentStatusDetail = 'driver_assignment_failed'
+      AND keepWaitingClosedAt IS NULL
   `);
   const ridesSetFareDetails = db.prepare(`
     UPDATE rides
@@ -1053,6 +1368,10 @@ function createSqliteStores({ logger } = {}) {
   const ridesRevertToWaiting = db.prepare(`
     UPDATE rides
     SET status = 'waiting',
+        studentStatusDetail = NULL,
+        graceWindowEndsAt = NULL,
+        keepWaitingUntil = NULL,
+        driverAssignmentFailureStartedAt = NULL,
         driverId = NULL,
         driverName = NULL,
         driverPhone = NULL,
@@ -1303,6 +1622,13 @@ function createSqliteStores({ logger } = {}) {
     WHERE rideId = ?
     ORDER BY createdAt ASC, id ASC
   `);
+  const driverOffersPendingByRideId = db.prepare(`
+    SELECT *
+    FROM driver_offers
+    WHERE rideId = ?
+      AND status = 'pending'
+    ORDER BY createdAt ASC, id ASC
+  `);
   const pendingDriverOffersByDriverId = db.prepare(`
     SELECT offers.*
     FROM driver_offers AS offers
@@ -1399,6 +1725,29 @@ function createSqliteStores({ logger } = {}) {
     SET status = 'withdrawn',
         updatedAt = ?,
         withdrawnAt = ?
+    WHERE rideId = ?
+      AND status = 'pending'
+  `);
+  const driverOfferRefreshPendingSnapshotsByRide = db.prepare(`
+    UPDATE driver_offers
+    SET pickupName = ?,
+        pickupLat = ?,
+        pickupLng = ?,
+        destinationName = ?,
+        destLat = ?,
+        destLng = ?,
+        scheduledTimeLabel = ?,
+        rideType = ?,
+        seatCount = ?,
+        passengerCount = ?,
+        seatCapacity = ?,
+        scheduleType = ?,
+        scheduledDate = ?,
+        scheduledDepartureAt = ?,
+        latestArrivalAt = ?,
+        dispatchAt = ?,
+        scheduleGroupKey = ?,
+        updatedAt = ?
     WHERE rideId = ?
       AND status = 'pending'
   `);
@@ -1564,6 +1913,7 @@ function createSqliteStores({ logger } = {}) {
       return {
         ok: true,
         eventId,
+        duplicate: false,
       };
     } catch (error) {
       if (
@@ -1575,6 +1925,7 @@ function createSqliteStores({ logger } = {}) {
         return {
           ok: true,
           eventId: existing?.id ?? null,
+          duplicate: true,
         };
       }
       throw error;
@@ -1600,6 +1951,61 @@ function createSqliteStores({ logger } = {}) {
       availableAt: createdAt,
       createdAt,
     });
+  };
+  const refreshPendingDriverOfferSnapshotsForRide = ({ rideId, updatedAt, mutationKey }) => {
+    const ride = ridesById.get(rideId);
+    if (!ride) return 0;
+    const refreshKey =
+      typeof mutationKey === "string" && mutationKey.trim()
+        ? mutationKey.trim()
+        : `${updatedAt}`;
+
+    driverOfferRefreshPendingSnapshotsByRide.run(
+      ride.pickupName,
+      ride.pickupLat,
+      ride.pickupLng,
+      ride.destinationName,
+      ride.destLat,
+      ride.destLng,
+      ride.scheduledTimeLabel ?? null,
+      ride.rideType ?? "private",
+      ride.seatCount ?? 1,
+      ride.passengerCount ?? 1,
+      ride.seatCapacity ?? 1,
+      ride.scheduleType ?? "on_demand",
+      ride.scheduledDate ?? null,
+      ride.scheduledDepartureAt ?? null,
+      ride.latestArrivalAt ?? null,
+      ride.dispatchAt ?? null,
+      ride.scheduleGroupKey ?? null,
+      updatedAt,
+      rideId
+    );
+
+    let enqueuedCount = 0;
+    const refreshedOffers = driverOffersPendingByRideId
+      .all(rideId)
+      .map(driverOfferFromDb)
+      .filter(Boolean);
+    for (const offer of refreshedOffers) {
+      const result = enqueueOutboxEvent({
+        aggregateType: "driver_offer",
+        aggregateId: offer.id,
+        eventType: "driver_offer.created",
+        payloadJson: {
+          rideId: offer.rideId,
+          offerId: offer.id,
+          driverId: offer.driverId,
+          refreshedAt: updatedAt,
+          refreshKey,
+        },
+        dedupeKey: `driver_offer.created:${offer.id}:refresh:${refreshKey}`,
+        availableAt: updatedAt,
+        createdAt: updatedAt,
+      });
+      if (result?.ok) enqueuedCount += 1;
+    }
+    return enqueuedCount;
   };
   const enqueueMissingDriverOfferCreatedEvents = ({ now, limit }) => {
     const safeNow = typeof now === "number" && Number.isFinite(now) ? Math.trunc(now) : Date.now();
@@ -1734,6 +2140,255 @@ function createSqliteStores({ logger } = {}) {
         dispatchedCount,
         enqueuedCount,
         rideIds,
+      };
+    } catch (error) {
+      try {
+        db.exec("ROLLBACK");
+      } catch (_) {}
+      throw error;
+    }
+  };
+  const advanceDueScheduledRideLifecycle = ({
+    now,
+    limit,
+    scheduledBatchCapacity = null,
+    scheduledDispatchLeadMinutes = null,
+  } = {}) => {
+    const safeNow =
+      typeof now === "number" && Number.isFinite(now) ? Math.trunc(now) : Date.now();
+    const safeLimit =
+      typeof limit === "number" && Number.isFinite(limit)
+        ? Math.min(500, Math.max(1, Math.trunc(limit)))
+        : 100;
+    const dispatchLeadMs =
+      Math.max(
+        1,
+        Math.trunc(
+          Number(scheduledDispatchLeadMinutes) ||
+            readSharedScheduledDispatchLeadMinutes()
+        )
+      ) *
+      60 *
+      1000;
+
+    const buildLifecycleAlternatives = (ride) => {
+      const seatCapacity = Math.max(1, Math.trunc(Number(ride.seatCapacity) || 1));
+      const requestedSeats = Math.max(1, Math.trunc(Number(ride.seatCount) || 1));
+      const batchCapacity = Math.max(
+        seatCapacity,
+        Math.trunc(Number(scheduledBatchCapacity) || seatCapacity * 10)
+      );
+      return buildSharedScheduledAlternatives({
+        pickupId: ride.pickupId,
+        destinationId: ride.destinationId,
+        scheduledDate: ride.scheduledDate,
+        scheduledDepartureAt: ride.scheduledDepartureAt,
+        requestedSeats,
+        batchCapacity,
+        seatCapacity,
+        maxGroupsPerDeparture: Math.max(1, Math.floor(batchCapacity / seatCapacity)),
+        seatCountForDeparture: sharedScheduledBatchSeatCount,
+        departureGroupCountForDeparture: sharedScheduledDepartureGroupCount,
+        joinableGroupForBatch: sharedScheduledJoinableGroupByBatch,
+        dispatchLeadMs,
+        nowMs: safeNow,
+      });
+    };
+
+    const phases = [
+      {
+        detail: "pickup_approaching_10m",
+        eventType: "ride.pickup_approaching_10m",
+        scheduledEvent: SCHEDULED_RIDE_NOTIFICATION_EVENTS.PICKUP_APPROACHING_10M,
+        rows: () =>
+          scheduledLifecyclePickupApproaching10mDue.all(
+            SCHEDULED_PICKUP_APPROACHING_10M_OFFSET_MS,
+            safeNow,
+            safeNow,
+            safeLimit
+          ),
+        keepWaitingUntil: null,
+        driverAssignmentFailureStartedAt: null,
+        alternatives: null,
+      },
+      {
+        detail: "pickup_approaching_20m",
+        eventType: "ride.pickup_approaching_20m",
+        scheduledEvent: SCHEDULED_RIDE_NOTIFICATION_EVENTS.PICKUP_APPROACHING_20M,
+        rows: () =>
+          scheduledLifecyclePickupApproaching20mDue.all(
+            SCHEDULED_PICKUP_APPROACHING_20M_OFFSET_MS,
+            safeNow,
+            SCHEDULED_PICKUP_APPROACHING_10M_OFFSET_MS,
+            safeNow,
+            safeLimit
+          ),
+        keepWaitingUntil: null,
+        driverAssignmentFailureStartedAt: null,
+        alternatives: null,
+      },
+      {
+        detail: "matching_failed",
+        eventType: "ride.matching_failed",
+        scheduledEvent: SCHEDULED_RIDE_NOTIFICATION_EVENTS.MATCHING_FAILED,
+        rows: () =>
+          scheduledLifecycleMatchingFailedDue.all(
+            SCHEDULED_MATCHING_FAILURE_OFFSET_MS,
+            safeNow,
+            safeLimit
+          ),
+        keepWaitingUntil: null,
+        driverAssignmentFailureStartedAt: null,
+        alternatives: buildLifecycleAlternatives,
+      },
+      {
+        detail: "driver_assignment_failed",
+        eventType: "ride.driver_assignment_failed",
+        scheduledEvent: SCHEDULED_RIDE_NOTIFICATION_EVENTS.DRIVER_ASSIGNMENT_FAILED,
+        rows: () =>
+          scheduledLifecycleDriverAssignmentFailedDue.all(
+            SCHEDULED_DRIVER_ASSIGNMENT_FAILURE_OFFSET_MS,
+            safeNow,
+            safeLimit
+          ),
+        keepWaitingUntil: (ride) =>
+          Number(ride.scheduledDepartureAt) - SCHEDULED_KEEP_WAITING_END_OFFSET_MS,
+        driverAssignmentFailureStartedAt: (ride) =>
+          Number(ride.scheduledDepartureAt) -
+          SCHEDULED_DRIVER_ASSIGNMENT_FAILURE_OFFSET_MS,
+        alternatives: buildLifecycleAlternatives,
+      },
+    ];
+
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      const rideIds = [];
+      const counts = {
+        pickupApproaching20mCount: 0,
+        pickupApproaching10mCount: 0,
+        matchingFailedCount: 0,
+        driverAssignmentFailedCount: 0,
+        keepWaitingClosedCount: 0,
+      };
+      let claimedCount = 0;
+      let enqueuedCount = 0;
+      let duplicateCount = 0;
+
+      for (const phase of phases) {
+        const rows = phase.rows();
+        for (const ride of rows) {
+          const keepWaitingUntil =
+            typeof phase.keepWaitingUntil === "function"
+              ? phase.keepWaitingUntil(ride)
+              : phase.keepWaitingUntil;
+          const driverAssignmentFailureStartedAt =
+            typeof phase.driverAssignmentFailureStartedAt === "function"
+              ? phase.driverAssignmentFailureStartedAt(ride)
+              : phase.driverAssignmentFailureStartedAt;
+          const alternatives =
+            typeof phase.alternatives === "function"
+              ? phase.alternatives(ride)
+              : phase.alternatives;
+          const result = scheduledLifecycleSetDetail.run(
+            phase.detail,
+            keepWaitingUntil,
+            driverAssignmentFailureStartedAt,
+            serializeSuggestedAlternatives(alternatives),
+            safeNow,
+            ride.id,
+            ride.status,
+            phase.detail
+          );
+          if (result.changes < 1) continue;
+
+          claimedCount += 1;
+          rideIds.push(ride.id);
+          if (phase.detail === "pickup_approaching_20m") {
+            counts.pickupApproaching20mCount += 1;
+          } else if (phase.detail === "pickup_approaching_10m") {
+            counts.pickupApproaching10mCount += 1;
+          } else if (phase.detail === "matching_failed") {
+            counts.matchingFailedCount += 1;
+          } else if (phase.detail === "driver_assignment_failed") {
+            counts.driverAssignmentFailedCount += 1;
+          }
+
+          const dedupeKey = scheduledRideNotificationDedupeKey({
+            rideId: ride.id,
+            eventType: phase.scheduledEvent,
+          });
+          const eventResult = enqueueOutboxEvent({
+            aggregateType: "ride",
+            aggregateId: ride.id,
+            eventType: phase.eventType,
+            payloadJson: {
+              rideId: ride.id,
+              scheduledEvent: phase.scheduledEvent,
+              studentStatusDetail: phase.detail,
+              scheduledDepartureAt: ride.scheduledDepartureAt ?? null,
+              suggestedAlternatives: alternatives ?? [],
+              updatedAt: safeNow,
+            },
+            dedupeKey,
+            availableAt: safeNow,
+            createdAt: safeNow,
+          });
+          if (eventResult?.duplicate) {
+            duplicateCount += 1;
+          } else if (eventResult?.ok) {
+            enqueuedCount += 1;
+          }
+        }
+      }
+
+      const closeRows = scheduledLifecycleKeepWaitingCloseDue.all(
+        safeNow,
+        safeLimit
+      );
+      for (const ride of closeRows) {
+        const result = scheduledLifecycleCloseKeepWaiting.run(
+          safeNow,
+          safeNow,
+          ride.id,
+          ride.status
+        );
+        if (result.changes < 1) continue;
+
+        claimedCount += 1;
+        counts.keepWaitingClosedCount += 1;
+        rideIds.push(ride.id);
+
+        const dedupeKey = `ride.scheduled.keep_waiting_closed:${ride.id}`;
+        const eventResult = enqueueOutboxEvent({
+          aggregateType: "ride",
+          aggregateId: ride.id,
+          eventType: "ride.keep_waiting_window_closed",
+          payloadJson: {
+            rideId: ride.id,
+            studentStatusDetail: "driver_assignment_failed",
+            keepWaitingClosedAt: safeNow,
+            scheduledDepartureAt: ride.scheduledDepartureAt ?? null,
+            updatedAt: safeNow,
+          },
+          dedupeKey,
+          availableAt: safeNow,
+          createdAt: safeNow,
+        });
+        if (eventResult?.duplicate) {
+          duplicateCount += 1;
+        } else if (eventResult?.ok) {
+          enqueuedCount += 1;
+        }
+      }
+
+      db.exec("COMMIT");
+      return {
+        ok: true,
+        claimedCount,
+        enqueuedCount,
+        duplicateCount,
+        rideIds,
+        ...counts,
       };
     } catch (error) {
       try {
@@ -2056,6 +2711,11 @@ function createSqliteStores({ logger } = {}) {
         ride.latestArrivalAt ?? null,
         ride.dispatchAt ?? null,
         ride.scheduleGroupKey ?? null,
+        ride.studentStatusDetail ?? null,
+        ride.graceWindowEndsAt ?? null,
+        ride.keepWaitingUntil ?? null,
+        ride.driverAssignmentFailureStartedAt ?? null,
+        serializeSuggestedAlternatives(ride.suggestedAlternatives),
         ride.studentId,
         ride.studentName,
         ride.studentPhone,
@@ -2079,11 +2739,34 @@ function createSqliteStores({ logger } = {}) {
       return ridesById.get(rideId) ?? null;
     },
     async updateRideStatus({ rideId, status, updatedAt, completedAt, cancelledAt }) {
-      ridesUpdateStatus.run(status, completedAt ?? null, cancelledAt ?? null, updatedAt, rideId);
-      if (status === "completed" || status === "cancelled") {
+      ridesUpdateStatus.run(
+        status,
+        status,
+        status,
+        completedAt ?? null,
+        cancelledAt ?? null,
+        updatedAt,
+        rideId
+      );
+      if (status === "completed" || status === "cancelled" || status === "missed") {
         ridePassengersMarkActiveByRideStatus.run(status, updatedAt, rideId);
       }
       return true;
+    },
+    async markStudentNoShow({
+      rideId,
+      driverId,
+      updatedAt,
+      graceWindowEndsAt,
+    }) {
+      const result = ridesOpenGraceWindow.run(
+        graceWindowEndsAt,
+        updatedAt,
+        rideId,
+        driverId,
+        updatedAt
+      );
+      return result.changes > 0;
     },
     async countCompletedRidesByStudent(studentId) {
       if (!studentId) return 0;
@@ -2098,6 +2781,17 @@ function createSqliteStores({ logger } = {}) {
       const direct = ridesLatestActiveByStudent.get(...params) ?? null;
       if (direct) return direct;
       return activePassengerByStudent.get(studentId) ?? null;
+    },
+    async getCurrentOrLatestScheduledRideByStudent(studentId, activeStatuses) {
+      if (!studentId) return null;
+
+      const activeRide = await this.getLatestActiveRideByStudent(studentId, activeStatuses);
+      if (activeRide) return activeRide;
+
+      return pickMoreRecentRide(
+        scheduledRideByStudent.get(studentId) ?? null,
+        scheduledPassengerRideByStudent.get(studentId) ?? null
+      );
     },
     async getLatestActiveRideByDriver(driverId, statuses) {
       if (!driverId || !Array.isArray(statuses) || statuses.length === 0 || statuses.length > 7) {
@@ -2471,6 +3165,7 @@ function createSqliteStores({ logger } = {}) {
         dispatchAt = null,
         scheduleGroupKey = null,
         scheduledBatchCapacity = null,
+        scheduledDispatchLeadMinutes = SHARED_SCHEDULED_DISPATCH_LEAD_MINUTES_DEFAULT,
         createdAt,
         updatedAt,
         stepMeters,
@@ -2486,9 +3181,16 @@ function createSqliteStores({ logger } = {}) {
           Math.trunc(Number(scheduledBatchCapacity) || capacity * 10)
         );
         // The external batchCapacity field remains seat-derived for API
-        // compatibility; scheduled fullness is enforced by group count.
-        const maxGroupsPerBatch = Math.max(1, Math.floor(batchCapacity / capacity));
+        // compatibility; scheduled fullness is enforced by departure-wide
+        // group count across all batches sharing a departure slot.
+        const maxGroupsPerDeparture = Math.max(1, Math.floor(batchCapacity / capacity));
         const requestNow = Math.trunc(Number(createdAt) || Date.now());
+        const dispatchLeadMs =
+          Math.max(1, Math.trunc(Number(scheduledDispatchLeadMinutes) || 0)) * 60 * 1000;
+        const effectiveDispatchAt =
+          normalizedScheduleType === "scheduled" && scheduledDepartureAt != null
+            ? Number(scheduledDepartureAt) - dispatchLeadMs
+            : dispatchAt;
         const resolvedScheduleGroupKey =
           scheduleGroupKey ??
           (normalizedScheduleType === "scheduled" &&
@@ -2512,7 +3214,7 @@ function createSqliteStores({ logger } = {}) {
           (!scheduledDate ||
             scheduledDepartureAt == null ||
             latestArrivalAt == null ||
-            dispatchAt == null ||
+            effectiveDispatchAt == null ||
             !resolvedScheduleGroupKey)
         ) {
           return {
@@ -2521,7 +3223,7 @@ function createSqliteStores({ logger } = {}) {
             rideId,
           };
         }
-        if (normalizedScheduleType === "scheduled" && Number(dispatchAt) <= requestNow) {
+        if (normalizedScheduleType === "scheduled" && Number(effectiveDispatchAt) <= requestNow) {
           return {
             ok: false,
             reason: "scheduled_dispatch_window_closed",
@@ -2578,7 +3280,7 @@ function createSqliteStores({ logger } = {}) {
           try {
             let group =
               normalizedScheduleType === "scheduled"
-                ? sharedOpenGroupBySchedule.get(
+                ? sharedScheduledReplacementGroupBySchedule.get(
                     pickupId,
                     destinationId,
                     scheduledDepartureAt,
@@ -2588,13 +3290,9 @@ function createSqliteStores({ logger } = {}) {
             if (normalizedScheduleType === "scheduled") {
               const activeGroups =
                 Number(
-                  sharedScheduledBatchGroupCount.get(
-                    pickupId,
-                    destinationId,
-                    scheduledDepartureAt
-                  )?.totalGroups
+                  sharedScheduledDepartureGroupCount.get(scheduledDepartureAt)?.totalGroups
                 ) || 0;
-              if (!group && activeGroups >= maxGroupsPerBatch) {
+              if (!group && activeGroups >= maxGroupsPerDeparture) {
                 const bookedSeats =
                   Number(
                     sharedScheduledBatchSeatCount.get(
@@ -2611,10 +3309,11 @@ function createSqliteStores({ logger } = {}) {
                   requestedSeats,
                   batchCapacity,
                   seatCapacity: capacity,
-                  maxGroupsPerBatch,
+                  maxGroupsPerDeparture,
                   seatCountForDeparture: sharedScheduledBatchSeatCount,
-                  groupCountForDeparture: sharedScheduledBatchGroupCount,
-                  joinableGroupForDeparture: sharedScheduledJoinableGroupByDeparture,
+                  departureGroupCountForDeparture: sharedScheduledDepartureGroupCount,
+                  joinableGroupForBatch: sharedScheduledJoinableGroupByBatch,
+                  dispatchLeadMs,
                 });
                 db.exec("ROLLBACK");
                 return {
@@ -2650,8 +3349,13 @@ function createSqliteStores({ logger } = {}) {
                 scheduledDate ?? null,
                 scheduledDepartureAt ?? null,
                 latestArrivalAt ?? null,
-                dispatchAt ?? null,
+                effectiveDispatchAt ?? null,
                 resolvedScheduleGroupKey,
+                normalizedScheduleType === "scheduled" ? "seat_reserved" : null,
+                null,
+                null,
+                null,
+                null,
                 null,
                 null,
                 null,
@@ -2685,9 +3389,12 @@ function createSqliteStores({ logger } = {}) {
             const passengerCount = activePassengers.length;
             rideSharedTotalsUpdate.run(totalSeats, passengerCount, updatedAt, group.id);
 
-            let nextStatus = "waiting_for_match";
+            let nextStatus = group.status ?? "waiting_for_match";
             if (totalSeats >= capacity) {
-              if (normalizedScheduleType === "scheduled") {
+              if (
+                normalizedScheduleType === "scheduled" &&
+                (group.status ?? "waiting_for_match") === "waiting_for_match"
+              ) {
                 rideSharedScheduledConfirm.run(updatedAt, group.id);
                 enqueueOutboxEvent({
                   aggregateType: "ride",
@@ -2707,6 +3414,33 @@ function createSqliteStores({ logger } = {}) {
                   ok: true,
                   rideId: group.id,
                   status: "scheduled_confirmed",
+                };
+              }
+
+              if (normalizedScheduleType === "scheduled") {
+                refreshPendingDriverOfferSnapshotsForRide({
+                  rideId: group.id,
+                  updatedAt,
+                  mutationKey: `shared_join:${studentId ?? "anonymous"}:${updatedAt}`,
+                });
+                enqueueOutboxEvent({
+                  aggregateType: "ride",
+                  aggregateId: group.id,
+                  eventType: "ride.status_changed",
+                  payloadJson: {
+                    rideId: group.id,
+                    status: nextStatus,
+                    updatedAt,
+                  },
+                  dedupeKey: `ride.shared_join:${group.id}:${studentId ?? "anonymous"}:${updatedAt}`,
+                  availableAt: updatedAt,
+                  createdAt: updatedAt,
+                });
+                db.exec("COMMIT");
+                return {
+                  ok: true,
+                  rideId: group.id,
+                  status: nextStatus,
                 };
               }
 
@@ -2759,6 +3493,28 @@ function createSqliteStores({ logger } = {}) {
                 createdAt: updatedAt,
               });
               nextStatus = "waiting";
+            } else if (
+              normalizedScheduleType === "scheduled" &&
+              nextStatus !== "waiting_for_match"
+            ) {
+              refreshPendingDriverOfferSnapshotsForRide({
+                rideId: group.id,
+                updatedAt,
+                mutationKey: `shared_join:${studentId ?? "anonymous"}:${updatedAt}`,
+              });
+              enqueueOutboxEvent({
+                aggregateType: "ride",
+                aggregateId: group.id,
+                eventType: "ride.status_changed",
+                payloadJson: {
+                  rideId: group.id,
+                  status: nextStatus,
+                  updatedAt,
+                },
+                dedupeKey: `ride.shared_join:${group.id}:${studentId ?? "anonymous"}:${updatedAt}`,
+                availableAt: updatedAt,
+                createdAt: updatedAt,
+              });
             } else if (!groupCreated) {
               enqueueOutboxEvent({
                 aggregateType: "ride",
@@ -2810,6 +3566,11 @@ function createSqliteStores({ logger } = {}) {
           latestArrivalAt ?? null,
           dispatchAt ?? null,
           resolvedScheduleGroupKey,
+          null,
+          null,
+          null,
+          null,
+          null,
           studentId ?? null,
           studentName ?? null,
           studentPhone ?? null,
@@ -2883,13 +3644,26 @@ function createSqliteStores({ logger } = {}) {
         db.exec("BEGIN IMMEDIATE");
         try {
           const ride = ridesById.get(rideId);
+          const currentStatus = ride?.status ?? null;
+          const isScheduledShared =
+            ride?.rideType === "shared" && ride?.scheduleType === "scheduled";
+          const cancellableStatuses = isScheduledShared
+            ? new Set([
+                "waiting_for_match",
+                "scheduled_confirmed",
+                "scheduled_dispatching",
+                "waiting",
+                "accepted",
+              ])
+            : new Set(["waiting_for_match"]);
           if (
             !ride ||
             ride.rideType !== "shared" ||
-            (ride.status !== "waiting_for_match" && ride.status !== "scheduled_confirmed")
+            !cancellableStatuses.has(currentStatus) ||
+            (ride.studentStatusDetail ?? "") === "grace_window"
           ) {
             db.exec("ROLLBACK");
-            return { ok: false, reason: "not_waiting_for_match", rideId };
+            return { ok: false, reason: "not_cancellable", rideId };
           }
           const passenger = ridePassengerActiveByRideStudent.get(rideId, studentId);
           if (!passenger) {
@@ -2905,16 +3679,69 @@ function createSqliteStores({ logger } = {}) {
           const passengerCount = activePassengers.length;
           if (passengerCount === 0) {
             rideSharedCancelIfEmpty.run(cancelledAt, updatedAt, rideId);
+            if (
+              currentStatus === "scheduled_dispatching" ||
+              currentStatus === "waiting" ||
+              currentStatus === "accepted"
+            ) {
+              const existingState = rideSearchStateByRideId.get(rideId);
+              if (existingState) {
+                rideSearchStateUpsert.run(
+                  rideId,
+                  "cancelled",
+                  existingState.currentStep,
+                  existingState.maxStep,
+                  existingState.currentRadiusMeters,
+                  existingState.maxRadiusMeters,
+                  existingState.notifiedDriversCount,
+                  existingState.lastNotifiedAt ?? null,
+                  existingState.lastNotifiedStep ?? null,
+                  existingState.lastExpandedAt ?? null,
+                  null,
+                  existingState.createdAt,
+                  updatedAt
+                );
+              }
+
+              driverOfferWithdrawPendingByRide.run(updatedAt, cancelledAt, rideId);
+              enqueueOutboxEvent({
+                aggregateType: "ride",
+                aggregateId: rideId,
+                eventType: "ride.cancelled",
+                payloadJson: {
+                  rideId,
+                  cancelledBy: studentId,
+                  cancelledAt,
+                },
+                dedupeKey: `ride.cancelled:${rideId}:${cancelledAt}`,
+                availableAt: updatedAt,
+                createdAt: updatedAt,
+              });
+            }
           } else {
-            if (ride.status === "scheduled_confirmed") {
+            let nextStatus = currentStatus;
+            if (currentStatus === "scheduled_confirmed") {
               rideSharedScheduledReopenAfterSeatCancel.run(
                 totalSeats,
                 passengerCount,
                 updatedAt,
                 rideId
               );
+              nextStatus = "waiting_for_match";
             } else {
-              rideSharedTotalsUpdate.run(totalSeats, passengerCount, updatedAt, rideId);
+              rideSharedSeatCancelKeepStatus.run(
+                totalSeats,
+                passengerCount,
+                updatedAt,
+                rideId
+              );
+              if (currentStatus === "scheduled_dispatching" || currentStatus === "waiting") {
+                refreshPendingDriverOfferSnapshotsForRide({
+                  rideId,
+                  updatedAt,
+                  mutationKey: `shared_cancel_seat:${studentId}:${updatedAt}`,
+                });
+              }
             }
             enqueueOutboxEvent({
               aggregateType: "ride",
@@ -2922,7 +3749,7 @@ function createSqliteStores({ logger } = {}) {
               eventType: "ride.status_changed",
               payloadJson: {
                 rideId,
-                status: "waiting_for_match",
+                status: nextStatus,
                 updatedAt,
               },
               dedupeKey: `ride.shared_cancel_seat:${rideId}:${studentId}:${updatedAt}`,
@@ -2934,7 +3761,15 @@ function createSqliteStores({ logger } = {}) {
           return {
             ok: true,
             rideId,
-            status: passengerCount === 0 ? "cancelled" : "waiting_for_match",
+            seatCount: passenger.seatCount ?? 1,
+            studentName: passenger.studentName ?? null,
+            studentPhone: passenger.studentPhone ?? null,
+            status:
+              passengerCount === 0
+                ? "cancelled"
+                : currentStatus === "scheduled_confirmed"
+                  ? "waiting_for_match"
+                  : currentStatus,
           };
         } catch (error) {
           try {
@@ -2959,9 +3794,19 @@ function createSqliteStores({ logger } = {}) {
         db.exec("BEGIN IMMEDIATE");
         try {
           const ride = ridesById.get(rideId);
-          if (!ride || ride.rideType !== "shared" || ride.status !== "waiting_for_match") {
+          const rideStatus = ride?.status ?? "";
+          const studentStatusDetail = ride?.studentStatusDetail ?? "";
+          const canSwitchSharedSeat =
+            ride?.rideType === "shared" &&
+            (rideStatus === "waiting_for_match" ||
+              (ride?.scheduleType === "scheduled" &&
+                ["scheduled_dispatching", "waiting"].includes(rideStatus) &&
+                ["matching_failed", "driver_assignment_failed"].includes(
+                  studentStatusDetail
+                )));
+          if (!ride || !canSwitchSharedSeat) {
             db.exec("ROLLBACK");
-            return { ok: false, reason: "not_waiting_for_match", rideId };
+            return { ok: false, reason: "not_switchable", rideId };
           }
           if (ridesById.get(privateRideId)) {
             db.exec("ROLLBACK");
@@ -2989,7 +3834,7 @@ function createSqliteStores({ logger } = {}) {
               eventType: "ride.status_changed",
               payloadJson: {
                 rideId,
-                status: "waiting_for_match",
+                status: ride.status,
                 updatedAt,
               },
               dedupeKey: `ride.shared_switch_private:${rideId}:${studentId}:${updatedAt}`,
@@ -3013,12 +3858,17 @@ function createSqliteStores({ logger } = {}) {
             passenger.seatCount ?? 1,
             passenger.seatCount ?? 1,
             1,
-            ride.scheduleType ?? "on_demand",
-            ride.scheduledDate ?? null,
-            ride.scheduledDepartureAt ?? null,
-            ride.latestArrivalAt ?? null,
-            ride.dispatchAt ?? null,
-            ride.scheduleGroupKey ?? null,
+            "on_demand",
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
             studentId,
             passenger.studentName ?? ride.studentName ?? null,
             passenger.studentPhone ?? ride.studentPhone ?? null,
@@ -3390,6 +4240,116 @@ function createSqliteStores({ logger } = {}) {
           status,
         };
       },
+      async markStudentNoShow({
+        rideId,
+        driverId,
+        updatedAt,
+        graceWindowEndsAt,
+      }) {
+        const result = ridesOpenGraceWindow.run(
+          graceWindowEndsAt,
+          updatedAt,
+          rideId,
+          driverId,
+          updatedAt
+        );
+        if (result.changes < 1) {
+          return {
+            ok: false,
+            reason: "not_no_show_eligible",
+            rideId,
+          };
+        }
+
+        enqueueOutboxEvent({
+          aggregateType: "ride",
+          aggregateId: rideId,
+          eventType: "ride.grace_window_started",
+          payloadJson: {
+            rideId,
+            driverId,
+            graceWindowEndsAt,
+            updatedAt,
+          },
+          dedupeKey: `ride.grace_window_started:${rideId}:${graceWindowEndsAt}`,
+          availableAt: updatedAt,
+          createdAt: updatedAt,
+        });
+
+        return {
+          ok: true,
+          rideId,
+          status: "accepted",
+          studentStatusDetail: "grace_window",
+          graceWindowEndsAt,
+        };
+      },
+    },
+    scheduledGraceWindows: {
+      async claimExpired({ now, limit }) {
+        const safeNow = typeof now === "number" && Number.isFinite(now) ? Math.trunc(now) : Date.now();
+        const safeLimit = typeof limit === "number" && Number.isFinite(limit) ? Math.max(1, Math.trunc(limit)) : 100;
+        const dueRides = scheduledGraceWindowDueRides.all(safeNow, safeLimit);
+        if (dueRides.length === 0) {
+          return {
+            ok: true,
+            claimedCount: 0,
+            missedCount: 0,
+            rideIds: [],
+          };
+        }
+
+        const rideIds = [];
+        let missedCount = 0;
+        for (const ride of dueRides) {
+          const result = scheduledGraceWindowMarkMissed.run(safeNow, ride.id, safeNow);
+          if (result.changes < 1) continue;
+
+          const existingState = rideSearchStateByRideId.get(ride.id);
+          if (existingState) {
+            rideSearchStateUpsert.run(
+              ride.id,
+              "missed",
+              existingState.currentStep,
+              existingState.maxStep,
+              existingState.currentRadiusMeters,
+              existingState.maxRadiusMeters,
+              existingState.notifiedDriversCount,
+              existingState.lastNotifiedAt ?? null,
+              existingState.lastNotifiedStep ?? null,
+              existingState.lastExpandedAt ?? null,
+              null,
+              existingState.createdAt,
+              safeNow
+            );
+          }
+
+          ridePassengersMarkActiveByRideStatus.run("missed", safeNow, ride.id);
+          enqueueOutboxEvent({
+            aggregateType: "ride",
+            aggregateId: ride.id,
+            eventType: "ride.missed",
+            payloadJson: {
+              rideId: ride.id,
+              actorId: ride.driverId ?? null,
+              missedAt: safeNow,
+            },
+            dedupeKey: `ride.missed:${ride.id}:${safeNow}`,
+            availableAt: safeNow,
+            createdAt: safeNow,
+          });
+
+          rideIds.push(ride.id);
+          missedCount += 1;
+        }
+
+        return {
+          ok: true,
+          claimedCount: dueRides.length,
+          missedCount,
+          rideIds,
+        };
+      },
     },
     outbox: {
       async enqueueEvent({
@@ -3485,6 +4445,11 @@ function createSqliteStores({ logger } = {}) {
     scheduledDispatch: {
       async claimDue(args) {
         return dispatchDueScheduledRides(args ?? {});
+      },
+    },
+    scheduledRideLifecycle: {
+      async advanceDue(args) {
+        return advanceDueScheduledRideLifecycle(args ?? {});
       },
     },
   };

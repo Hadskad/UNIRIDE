@@ -10,10 +10,16 @@ import '../../../services/student_qr_payment_service.dart';
 import '../../../services/wallet_read_model_service.dart';
 
 class PayDriverScreen extends StatefulWidget {
-  const PayDriverScreen({super.key, required this.driverProfile, this.onTopUp});
+  const PayDriverScreen({
+    super.key,
+    required this.driverProfile,
+    this.onTopUp,
+    this.initialAmountNaira,
+  });
 
   final DriverPaymentProfile driverProfile;
   final VoidCallback? onTopUp;
+  final int? initialAmountNaira;
 
   @override
   State<PayDriverScreen> createState() => _PayDriverScreenState();
@@ -35,6 +41,10 @@ class _PayDriverScreenState extends State<PayDriverScreen> {
   @override
   void initState() {
     super.initState();
+    final initialAmount = widget.initialAmountNaira;
+    if (initialAmount != null && initialAmount > 0) {
+      _amountController.text = initialAmount.toString();
+    }
     _amountController.addListener(_handleAmountChanged);
   }
 

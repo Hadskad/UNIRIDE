@@ -17,6 +17,7 @@ void main() {
     SharedPreferences.setMockInitialValues({
       'ride_config_v1': jsonEncode({
         'sharedRide': {'seatCapacity': 6},
+        'sharedScheduledRide': {'dispatchLeadMinutes': 75},
       }),
     });
 
@@ -31,6 +32,7 @@ void main() {
     await service.init();
 
     expect(service.sharedRideSeatCapacity, 6);
+    expect(service.sharedScheduledDispatchLeadMinutes, 75);
   });
 
   test('fetches and caches backend shared ride capacity', () async {
@@ -43,7 +45,10 @@ void main() {
       apiBaseUri: Uri.parse('https://api.example.test/base'),
       fetcher: (endpoint) async {
         requestedEndpoint = endpoint;
-        return 7;
+        return {
+          'sharedRide': {'seatCapacity': 7},
+          'sharedScheduledRide': {'dispatchLeadMinutes': 90},
+        };
       },
     );
     addTearDown(service.dispose);
@@ -51,10 +56,16 @@ void main() {
     await service.refresh();
 
     expect(service.sharedRideSeatCapacity, 7);
+    expect(service.sharedScheduledDispatchLeadMinutes, 90);
     expect(requestedEndpoint?.path, '/base/ride-config');
     expect(
       storage.getJsonMap('ride_config_v1')?['sharedRide']?['seatCapacity'],
       7,
+    );
+    expect(
+      storage
+          .getJsonMap('ride_config_v1')?['sharedScheduledRide']?['dispatchLeadMinutes'],
+      90,
     );
   });
 }

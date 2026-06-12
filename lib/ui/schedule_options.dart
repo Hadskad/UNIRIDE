@@ -34,7 +34,7 @@ class ScheduledRideSchedule {
 // Shared scheduled policy. Keep aligned with server/storage/sqliteStores.js and
 // the Supabase shared scheduled migration until this is served from config.
 const Duration kAfricaLagosUtcOffset = Duration(hours: 1);
-const Duration kSharedScheduledDispatchLead = Duration(minutes: 15);
+const Duration kSharedScheduledDispatchLead = Duration(minutes: 60);
 const Duration kSharedScheduledLatestArrivalWindow = Duration(minutes: 40);
 
 List<String> buildScheduleTimeOptions() {
@@ -57,6 +57,7 @@ List<String> buildScheduleTimeOptions() {
 List<String> buildFutureScheduleTimeOptions({
   required String scheduledDate,
   DateTime? nowUtc,
+  Duration dispatchLead = kSharedScheduledDispatchLead,
 }) {
   final options = buildScheduleTimeOptions();
   final date = _parseDate(scheduledDate);
@@ -71,13 +72,17 @@ List<String> buildFutureScheduleTimeOptions({
         final schedule = buildScheduledRideSchedule(
           scheduledDate: scheduledDate,
           scheduledTimeLabel: timeLabel,
+          dispatchLead: dispatchLead,
         );
         return schedule != null && schedule.hasOpenDispatchWindow(nowUtc: now);
       })
       .toList(growable: false);
 }
 
-List<ScheduleDateOption> buildScheduleDateOptions({DateTime? nowUtc}) {
+List<ScheduleDateOption> buildScheduleDateOptions({
+  DateTime? nowUtc,
+  Duration dispatchLead = kSharedScheduledDispatchLead,
+}) {
   final today = _lagosDateOnly(nowUtc);
   final tomorrow = today.add(const Duration(days: 1));
   final options = <ScheduleDateOption>[];
@@ -85,6 +90,7 @@ List<ScheduleDateOption> buildScheduleDateOptions({DateTime? nowUtc}) {
   if (buildFutureScheduleTimeOptions(
     scheduledDate: todayValue,
     nowUtc: nowUtc,
+    dispatchLead: dispatchLead,
   ).isNotEmpty) {
     options.add(ScheduleDateOption(label: 'Today', value: todayValue));
   }
@@ -94,17 +100,25 @@ List<ScheduleDateOption> buildScheduleDateOptions({DateTime? nowUtc}) {
   return options;
 }
 
-ScheduledRideSchedule? defaultScheduledRideSchedule({DateTime? nowUtc}) {
-  final dateOptions = buildScheduleDateOptions(nowUtc: nowUtc);
+ScheduledRideSchedule? defaultScheduledRideSchedule({
+  DateTime? nowUtc,
+  Duration dispatchLead = kSharedScheduledDispatchLead,
+}) {
+  final dateOptions = buildScheduleDateOptions(
+    nowUtc: nowUtc,
+    dispatchLead: dispatchLead,
+  );
   for (final dateOption in dateOptions) {
     final timeOptions = buildFutureScheduleTimeOptions(
       scheduledDate: dateOption.value,
       nowUtc: nowUtc,
+      dispatchLead: dispatchLead,
     );
     if (timeOptions.isEmpty) continue;
     return buildScheduledRideSchedule(
       scheduledDate: dateOption.value,
       scheduledTimeLabel: timeOptions.first,
+      dispatchLead: dispatchLead,
     );
   }
   return null;
@@ -113,6 +127,7 @@ ScheduledRideSchedule? defaultScheduledRideSchedule({DateTime? nowUtc}) {
 ScheduledRideSchedule? buildScheduledRideSchedule({
   required String scheduledDate,
   required String scheduledTimeLabel,
+  Duration dispatchLead = kSharedScheduledDispatchLead,
 }) {
   final date = _parseDate(scheduledDate);
   final minutes = _parseTimeLabel(scheduledTimeLabel);
@@ -135,9 +150,7 @@ ScheduledRideSchedule? buildScheduledRideSchedule({
     latestArrivalAt: departureUtc
         .add(kSharedScheduledLatestArrivalWindow)
         .millisecondsSinceEpoch,
-    dispatchAt: departureUtc
-        .subtract(kSharedScheduledDispatchLead)
-        .millisecondsSinceEpoch,
+    dispatchAt: departureUtc.subtract(dispatchLead).millisecondsSinceEpoch,
   );
 }
 

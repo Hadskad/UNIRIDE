@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 import 'dart:math' as math;
 
@@ -8,6 +9,7 @@ import 'package:sqflite/sqflite.dart';
 
 import '../models/map_location.dart';
 import '../models/ride_request.dart';
+import '../models/scheduled_batch_alternative.dart';
 import '../ui/user_facing_messages.dart';
 import 'connectivity_service.dart';
 import 'ride_state_ordering.dart';
@@ -159,6 +161,14 @@ class SyncService extends ChangeNotifier {
     final createdAt = createdAtMs == null
         ? existing?.createdAt ?? DateTime.now()
         : DateTime.fromMillisecondsSinceEpoch(createdAtMs);
+    final nextStudentStatusDetail = _resolveScheduledStudentStatusDetail(
+      snapshot: snapshot,
+      existing: existing,
+    );
+    final nextSuggestedAlternatives =
+        snapshot.suggestedAlternatives ??
+        existing?.suggestedAlternatives ??
+        const [];
 
     final next = RideRequest(
       id: rideId,
@@ -186,6 +196,7 @@ class SyncService extends ChangeNotifier {
       scheduledTimeLabel:
           snapshot.scheduledTimeLabel ?? existing?.scheduledTimeLabel,
       matchingStatus: snapshot.matchingStatus ?? existing?.matchingStatus,
+      studentStatusDetail: nextStudentStatusDetail,
       scheduleType:
           snapshot.scheduleType ??
           existing?.scheduleType ??
@@ -229,6 +240,22 @@ class SyncService extends ChangeNotifier {
       fareCalculatedAtMs: pendingAcceptedFare
           ? null
           : (snapshot.fareCalculatedAt ?? existing?.fareCalculatedAtMs),
+      graceWindowEndsAtMs:
+          snapshot.graceWindowEndsAt ?? existing?.graceWindowEndsAtMs,
+      canCancel: snapshot.canCancel ?? existing?.canCancel,
+      canChangeTime: snapshot.canChangeTime ?? existing?.canChangeTime,
+      canKeepWaiting: snapshot.canKeepWaiting ?? existing?.canKeepWaiting,
+      keepWaitingUntilMs:
+          snapshot.keepWaitingUntil ?? existing?.keepWaitingUntilMs,
+      driverAssignmentFailureStartedAtMs:
+          snapshot.driverAssignmentFailureStartedAt ??
+          existing?.driverAssignmentFailureStartedAtMs,
+      canRequestPrivateRide:
+          snapshot.canRequestPrivateRide ?? existing?.canRequestPrivateRide,
+      suggestedAlternatives: nextSuggestedAlternatives,
+      paymentStatus: snapshot.paymentStatus ?? existing?.paymentStatus,
+      payableAmountNaira:
+          snapshot.payableAmountNaira ?? existing?.payableAmountNaira,
       stateVersion: snapshot.stateVersion ?? existing?.stateVersion,
       remoteUpdatedAtMs: snapshot.updatedAt ?? existing?.remoteUpdatedAtMs,
       searchNotifiedDriversCount:
@@ -306,6 +333,9 @@ class SyncService extends ChangeNotifier {
       scheduledTimeLabel: scheduledTimeLabel?.trim().isEmpty ?? true
           ? null
           : scheduledTimeLabel?.trim(),
+      studentStatusDetail: scheduleType == RideRequest.scheduleTypeScheduled
+          ? RideRequest.studentStatusSeatReserved
+          : null,
       scheduleType: scheduleType,
       scheduledDate: scheduledDate?.trim().isEmpty ?? true
           ? null
@@ -313,6 +343,9 @@ class SyncService extends ChangeNotifier {
       scheduledDepartureAt: scheduledDepartureAt,
       latestArrivalAt: latestArrivalAt,
       dispatchAt: dispatchAt,
+      canCancel: scheduleType == RideRequest.scheduleTypeScheduled
+          ? true
+          : null,
       scheduleGroupKey: scheduleGroupKey?.trim().isEmpty ?? true
           ? null
           : scheduleGroupKey?.trim(),
@@ -500,6 +533,14 @@ class SyncService extends ChangeNotifier {
     final pendingStatus = await _db.pendingStatusUpdates();
     for (final r in pendingStatus) {
       if (!r.synced) continue;
+      if (_shouldSkipGenericSharedCancelStatusSync(r)) {
+        final updated = r.copyWith(statusSynced: true);
+        await _db.upsert(updated);
+        _cache[r.id] = updated;
+        _rememberRideState(updated, previous: r);
+        changed = true;
+        continue;
+      }
       try {
         await _rideService.updateRideStatus(rideId: r.id, status: r.status);
       } catch (e) {
@@ -519,6 +560,12 @@ class SyncService extends ChangeNotifier {
     }
     await _refreshPendingCounts();
     if (changed) notifyListeners();
+  }
+
+  bool _shouldSkipGenericSharedCancelStatusSync(RideRequest request) {
+    return request.status == RideRequest.statusCancelled &&
+        request.rideType == RideRequest.rideTypeShared &&
+        request.scheduleType == RideRequest.scheduleTypeScheduled;
   }
 
   Future<RideStatusSnapshot> _sendCreateRideRequest(RideRequest request) async {
@@ -612,6 +659,10 @@ class SyncService extends ChangeNotifier {
     final vehicleInfo = snapshot.vehicleInfo?.trim();
     final scheduledTimeLabel = snapshot.scheduledTimeLabel?.trim();
     final matchingStatus = snapshot.matchingStatus?.trim();
+    final studentStatusDetail = _resolveScheduledStudentStatusDetail(
+      snapshot: snapshot,
+      existing: current,
+    );
     final scheduleType = snapshot.scheduleType?.trim();
     final scheduledDate = snapshot.scheduledDate?.trim();
     final scheduleGroupKey = snapshot.scheduleGroupKey?.trim();
@@ -665,6 +716,8 @@ class SyncService extends ChangeNotifier {
         (matchingStatus == null || matchingStatus.isEmpty)
         ? current.matchingStatus
         : matchingStatus;
+    final nextStudentStatusDetail =
+        studentStatusDetail ?? current.studentStatusDetail;
     final nextScheduleType = scheduleType == RideRequest.scheduleTypeScheduled
         ? RideRequest.scheduleTypeScheduled
         : current.scheduleType;
@@ -713,6 +766,24 @@ class SyncService extends ChangeNotifier {
     final nextFareCalculatedAtMs = clearFareFields
         ? null
         : (snapshot.fareCalculatedAt ?? current.fareCalculatedAtMs);
+    final nextGraceWindowEndsAtMs =
+        snapshot.graceWindowEndsAt ?? current.graceWindowEndsAtMs;
+    final nextCanCancel = snapshot.canCancel ?? current.canCancel;
+    final nextCanChangeTime = snapshot.canChangeTime ?? current.canChangeTime;
+    final nextCanKeepWaiting =
+        snapshot.canKeepWaiting ?? current.canKeepWaiting;
+    final nextKeepWaitingUntilMs =
+        snapshot.keepWaitingUntil ?? current.keepWaitingUntilMs;
+    final nextDriverAssignmentFailureStartedAtMs =
+        snapshot.driverAssignmentFailureStartedAt ??
+        current.driverAssignmentFailureStartedAtMs;
+    final nextCanRequestPrivateRide =
+        snapshot.canRequestPrivateRide ?? current.canRequestPrivateRide;
+    final nextSuggestedAlternatives =
+        snapshot.suggestedAlternatives ?? current.suggestedAlternatives;
+    final nextPaymentStatus = snapshot.paymentStatus ?? current.paymentStatus;
+    final nextPayableAmountNaira =
+        snapshot.payableAmountNaira ?? current.payableAmountNaira;
     final nextSearchNotifiedDriversCount =
         snapshot.searchNotifiedDriversCount ??
         current.searchNotifiedDriversCount;
@@ -738,6 +809,7 @@ class SyncService extends ChangeNotifier {
         current.studentPhone == nextStudentPhone &&
         current.scheduledTimeLabel == nextScheduledTimeLabel &&
         current.matchingStatus == nextMatchingStatus &&
+        current.studentStatusDetail == nextStudentStatusDetail &&
         current.scheduleType == nextScheduleType &&
         current.scheduledDate == nextScheduledDate &&
         current.scheduledDepartureAt == nextScheduledDepartureAt &&
@@ -760,6 +832,20 @@ class SyncService extends ChangeNotifier {
         current.fareNaira == nextFareNaira &&
         current.fareMessage == nextFareMessage &&
         current.fareCalculatedAtMs == nextFareCalculatedAtMs &&
+        current.graceWindowEndsAtMs == nextGraceWindowEndsAtMs &&
+        current.canCancel == nextCanCancel &&
+        current.canChangeTime == nextCanChangeTime &&
+        current.canKeepWaiting == nextCanKeepWaiting &&
+        current.keepWaitingUntilMs == nextKeepWaitingUntilMs &&
+        current.driverAssignmentFailureStartedAtMs ==
+            nextDriverAssignmentFailureStartedAtMs &&
+        current.canRequestPrivateRide == nextCanRequestPrivateRide &&
+        _suggestedAlternativesEqual(
+          current.suggestedAlternatives,
+          nextSuggestedAlternatives,
+        ) &&
+        current.paymentStatus == nextPaymentStatus &&
+        current.payableAmountNaira == nextPayableAmountNaira &&
         current.searchNotifiedDriversCount == nextSearchNotifiedDriversCount &&
         current.searchCurrentStep == nextSearchCurrentStep &&
         current.searchMaxStep == nextSearchMaxStep &&
@@ -779,6 +865,7 @@ class SyncService extends ChangeNotifier {
       studentPhone: nextStudentPhone,
       scheduledTimeLabel: nextScheduledTimeLabel,
       matchingStatus: nextMatchingStatus,
+      studentStatusDetail: nextStudentStatusDetail,
       scheduleType: nextScheduleType,
       scheduledDate: nextScheduledDate,
       scheduledDepartureAt: nextScheduledDepartureAt,
@@ -801,6 +888,17 @@ class SyncService extends ChangeNotifier {
       fareNaira: nextFareNaira,
       fareMessage: nextFareMessage,
       fareCalculatedAtMs: nextFareCalculatedAtMs,
+      graceWindowEndsAtMs: nextGraceWindowEndsAtMs,
+      canCancel: nextCanCancel,
+      canChangeTime: nextCanChangeTime,
+      canKeepWaiting: nextCanKeepWaiting,
+      keepWaitingUntilMs: nextKeepWaitingUntilMs,
+      driverAssignmentFailureStartedAtMs:
+          nextDriverAssignmentFailureStartedAtMs,
+      canRequestPrivateRide: nextCanRequestPrivateRide,
+      suggestedAlternatives: nextSuggestedAlternatives,
+      paymentStatus: nextPaymentStatus,
+      payableAmountNaira: nextPayableAmountNaira,
       stateVersion: nextStateVersion,
       remoteUpdatedAtMs: nextRemoteUpdatedAtMs,
       searchNotifiedDriversCount: nextSearchNotifiedDriversCount,
@@ -811,6 +909,63 @@ class SyncService extends ChangeNotifier {
       searchLastNotifiedAtMs: nextSearchLastNotifiedAtMs,
       searchLastNotifiedStep: nextSearchLastNotifiedStep,
     );
+  }
+
+  String? _resolveScheduledStudentStatusDetail({
+    required RideStatusSnapshot snapshot,
+    RideRequest? existing,
+  }) {
+    final explicit = snapshot.studentStatusDetail?.trim().toLowerCase();
+    if (explicit != null && explicit.isNotEmpty) {
+      return explicit;
+    }
+
+    final scheduleType = snapshot.scheduleType ?? existing?.scheduleType;
+    final isScheduled = scheduleType == RideRequest.scheduleTypeScheduled;
+    if (!isScheduled) {
+      return existing?.studentStatusDetail;
+    }
+
+    final matchingStatus = snapshot.matchingStatus?.trim().toLowerCase();
+    final derivedFromMatching = switch (matchingStatus) {
+      RideRequest.statusWaitingForMatch =>
+        RideRequest.studentStatusSeatReserved,
+      RideRequest.statusScheduledConfirmed =>
+        RideRequest.studentStatusDriverAssignmentPending,
+      RideRequest.statusScheduledDispatching ||
+      RideRequest.statusWaiting => RideRequest.studentStatusAssigningDriver,
+      _ => null,
+    };
+    if (derivedFromMatching != null) {
+      return derivedFromMatching;
+    }
+
+    return switch (snapshot.status.trim().toLowerCase()) {
+      RideRequest.statusWaitingForMatch =>
+        RideRequest.studentStatusSeatReserved,
+      RideRequest.statusScheduledConfirmed =>
+        RideRequest.studentStatusDriverAssignmentPending,
+      RideRequest.statusScheduledDispatching ||
+      RideRequest.statusWaiting => RideRequest.studentStatusAssigningDriver,
+      RideRequest.statusAccepted ||
+      RideRequest.statusArriving => RideRequest.studentStatusDriverAssigned,
+      RideRequest.statusPickedUp ||
+      RideRequest.statusInProgress => RideRequest.studentStatusRideActive,
+      RideRequest.statusCompleted => RideRequest.studentStatusRideCompleted,
+      RideRequest.statusCancelled => RideRequest.studentStatusCancelled,
+      RideRequest.statusMissed => RideRequest.studentStatusMissedRide,
+      _ => existing?.studentStatusDetail,
+    };
+  }
+
+  bool _suggestedAlternativesEqual(
+    List<ScheduledBatchAlternative> left,
+    List<ScheduledBatchAlternative> right,
+  ) {
+    if (identical(left, right)) return true;
+    if (left.length != right.length) return false;
+    return jsonEncode(left.map((item) => item.toJson()).toList()) ==
+        jsonEncode(right.map((item) => item.toJson()).toList());
   }
 
   void _onConnectivityChanged() {
@@ -904,7 +1059,7 @@ class _RideRequestsDb {
     final dbPath = p.join(dbRoot, 'uniride.db');
     _db = await openDatabase(
       dbPath,
-      version: 11,
+      version: 13,
       onCreate: (db, _) async {
         await db.execute('''
           CREATE TABLE ride_requests (
@@ -929,6 +1084,7 @@ class _RideRequestsDb {
             vehicleInfo TEXT,
             scheduledTimeLabel TEXT,
             matchingStatus TEXT,
+            studentStatusDetail TEXT,
             scheduleType TEXT NOT NULL DEFAULT 'on_demand',
             scheduledDate TEXT,
             scheduledDepartureAt INTEGER,
@@ -947,6 +1103,16 @@ class _RideRequestsDb {
             fareNaira INTEGER,
             fareMessage TEXT,
             fareCalculatedAtMs INTEGER,
+            graceWindowEndsAtMs INTEGER,
+            canCancel INTEGER,
+            canChangeTime INTEGER,
+            canKeepWaiting INTEGER,
+            keepWaitingUntilMs INTEGER,
+            driverAssignmentFailureStartedAtMs INTEGER,
+            canRequestPrivateRide INTEGER,
+            suggestedAlternativesJson TEXT,
+            paymentStatus TEXT,
+            payableAmountNaira INTEGER,
             searchNotifiedDriversCount INTEGER,
             searchCurrentStep INTEGER,
             searchMaxStep INTEGER,
@@ -1094,6 +1260,43 @@ class _RideRequestsDb {
             'ALTER TABLE ride_requests ADD COLUMN matchingStatus TEXT',
           );
         }
+        if (oldVersion < 12) {
+          await db.execute(
+            'ALTER TABLE ride_requests ADD COLUMN studentStatusDetail TEXT',
+          );
+          await db.execute(
+            'ALTER TABLE ride_requests ADD COLUMN graceWindowEndsAtMs INTEGER',
+          );
+          await db.execute(
+            'ALTER TABLE ride_requests ADD COLUMN canCancel INTEGER',
+          );
+          await db.execute(
+            'ALTER TABLE ride_requests ADD COLUMN canChangeTime INTEGER',
+          );
+          await db.execute(
+            'ALTER TABLE ride_requests ADD COLUMN canRequestPrivateRide INTEGER',
+          );
+          await db.execute(
+            'ALTER TABLE ride_requests ADD COLUMN suggestedAlternativesJson TEXT',
+          );
+          await db.execute(
+            'ALTER TABLE ride_requests ADD COLUMN paymentStatus TEXT',
+          );
+          await db.execute(
+            'ALTER TABLE ride_requests ADD COLUMN payableAmountNaira INTEGER',
+          );
+        }
+        if (oldVersion < 13) {
+          await db.execute(
+            'ALTER TABLE ride_requests ADD COLUMN canKeepWaiting INTEGER',
+          );
+          await db.execute(
+            'ALTER TABLE ride_requests ADD COLUMN keepWaitingUntilMs INTEGER',
+          );
+          await db.execute(
+            'ALTER TABLE ride_requests ADD COLUMN driverAssignmentFailureStartedAtMs INTEGER',
+          );
+        }
       },
     );
   }
@@ -1200,6 +1403,7 @@ class _RideRequestsDb {
     'vehicleInfo': r.vehicleInfo,
     'scheduledTimeLabel': r.scheduledTimeLabel,
     'matchingStatus': r.matchingStatus,
+    'studentStatusDetail': r.studentStatusDetail,
     'scheduleType': r.scheduleType,
     'scheduledDate': r.scheduledDate,
     'scheduledDepartureAt': r.scheduledDepartureAt,
@@ -1218,6 +1422,18 @@ class _RideRequestsDb {
     'fareNaira': r.fareNaira,
     'fareMessage': r.fareMessage,
     'fareCalculatedAtMs': r.fareCalculatedAtMs,
+    'graceWindowEndsAtMs': r.graceWindowEndsAtMs,
+    'canCancel': _boolToSql(r.canCancel),
+    'canChangeTime': _boolToSql(r.canChangeTime),
+    'canKeepWaiting': _boolToSql(r.canKeepWaiting),
+    'keepWaitingUntilMs': r.keepWaitingUntilMs,
+    'driverAssignmentFailureStartedAtMs': r.driverAssignmentFailureStartedAtMs,
+    'canRequestPrivateRide': _boolToSql(r.canRequestPrivateRide),
+    'suggestedAlternativesJson': _encodeSuggestedAlternatives(
+      r.suggestedAlternatives,
+    ),
+    'paymentStatus': r.paymentStatus,
+    'payableAmountNaira': r.payableAmountNaira,
     'stateVersion': r.stateVersion,
     'remoteUpdatedAtMs': r.remoteUpdatedAtMs,
     'searchNotifiedDriversCount': r.searchNotifiedDriversCount,
@@ -1254,6 +1470,7 @@ class _RideRequestsDb {
       vehicleInfo: (row['vehicleInfo'] as String?)?.trim(),
       scheduledTimeLabel: (row['scheduledTimeLabel'] as String?)?.trim(),
       matchingStatus: (row['matchingStatus'] as String?)?.trim(),
+      studentStatusDetail: (row['studentStatusDetail'] as String?)?.trim(),
       scheduleType:
           (row['scheduleType'] as String?)?.trim() ??
           RideRequest.scheduleTypeOnDemand,
@@ -1276,6 +1493,19 @@ class _RideRequestsDb {
       fareNaira: (row['fareNaira'] as num?)?.toInt(),
       fareMessage: (row['fareMessage'] as String?)?.trim(),
       fareCalculatedAtMs: (row['fareCalculatedAtMs'] as num?)?.toInt(),
+      graceWindowEndsAtMs: (row['graceWindowEndsAtMs'] as num?)?.toInt(),
+      canCancel: _sqlToBool(row['canCancel']),
+      canChangeTime: _sqlToBool(row['canChangeTime']),
+      canKeepWaiting: _sqlToBool(row['canKeepWaiting']),
+      keepWaitingUntilMs: (row['keepWaitingUntilMs'] as num?)?.toInt(),
+      driverAssignmentFailureStartedAtMs:
+          (row['driverAssignmentFailureStartedAtMs'] as num?)?.toInt(),
+      canRequestPrivateRide: _sqlToBool(row['canRequestPrivateRide']),
+      suggestedAlternatives: _decodeSuggestedAlternatives(
+        row['suggestedAlternativesJson'],
+      ),
+      paymentStatus: (row['paymentStatus'] as String?)?.trim(),
+      payableAmountNaira: (row['payableAmountNaira'] as num?)?.toInt(),
       stateVersion: (row['stateVersion'] as num?)?.toInt(),
       remoteUpdatedAtMs: (row['remoteUpdatedAtMs'] as num?)?.toInt(),
       searchNotifiedDriversCount: (row['searchNotifiedDriversCount'] as num?)
@@ -1287,5 +1517,44 @@ class _RideRequestsDb {
       searchLastNotifiedAtMs: (row['searchLastNotifiedAtMs'] as num?)?.toInt(),
       searchLastNotifiedStep: (row['searchLastNotifiedStep'] as num?)?.toInt(),
     );
+  }
+
+  static int? _boolToSql(bool? value) {
+    if (value == null) return null;
+    return value ? 1 : 0;
+  }
+
+  static bool? _sqlToBool(Object? value) {
+    if (value is bool) return value;
+    if (value is num) return value.toInt() != 0;
+    return null;
+  }
+
+  static String? _encodeSuggestedAlternatives(
+    List<ScheduledBatchAlternative> alternatives,
+  ) {
+    if (alternatives.isEmpty) return null;
+    return jsonEncode(
+      alternatives.map((alternative) => alternative.toJson()).toList(),
+    );
+  }
+
+  static List<ScheduledBatchAlternative> _decodeSuggestedAlternatives(
+    Object? raw,
+  ) {
+    final encoded = (raw ?? '').toString().trim();
+    if (encoded.isEmpty) return const <ScheduledBatchAlternative>[];
+    try {
+      final decoded = jsonDecode(encoded);
+      if (decoded is! List) {
+        return const <ScheduledBatchAlternative>[];
+      }
+      return decoded
+          .map(ScheduledBatchAlternative.fromJson)
+          .whereType<ScheduledBatchAlternative>()
+          .toList(growable: false);
+    } catch (_) {
+      return const <ScheduledBatchAlternative>[];
+    }
   }
 }

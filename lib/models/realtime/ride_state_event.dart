@@ -1,5 +1,6 @@
 import '../driver_location.dart';
 import '../ride_request.dart';
+import '../scheduled_batch_alternative.dart';
 import '../../services/ride_service.dart';
 
 class RideStateBroadcastPayload {
@@ -80,6 +81,15 @@ class RideStateEvent {
       return int.tryParse((value ?? '').toString());
     }
 
+    bool? asBool(Object? value) {
+      if (value is bool) return value;
+      if (value is num) return value != 0;
+      final normalized = (value ?? '').toString().trim().toLowerCase();
+      if (normalized == 'true') return true;
+      if (normalized == 'false') return false;
+      return null;
+    }
+
     String? asTrimmed(Object? value) {
       final trimmed = (value ?? '').toString().trim();
       return trimmed.isEmpty ? null : trimmed;
@@ -112,6 +122,22 @@ class RideStateEvent {
     final searchProgress = searchProgressRaw is Map
         ? searchProgressRaw.cast<Object?, Object?>()
         : null;
+    final suggestedAlternativesRaw = payload['suggestedAlternatives'];
+    final suggestedAlternatives = suggestedAlternativesRaw is List
+        ? suggestedAlternativesRaw
+              .map(ScheduledBatchAlternative.fromJson)
+              .whereType<ScheduledBatchAlternative>()
+              .toList()
+        : null;
+    final scheduleType = asTrimmed(payload['scheduleType']);
+    final matchingStatus = asTrimmed(payload['matchingStatus']);
+    final studentStatusDetail =
+        asTrimmed(payload['studentStatusDetail']) ??
+        _deriveScheduledStudentStatusDetail(
+          status: status,
+          scheduleType: scheduleType,
+          matchingStatus: matchingStatus,
+        );
 
     return RideStateEvent._(
       eventName: eventName,
@@ -146,8 +172,9 @@ class RideStateEvent {
         driverPhone: asTrimmed(payload['driverPhone']),
         vehicleInfo: asTrimmed(payload['vehicleInfo']),
         scheduledTimeLabel: asTrimmed(payload['scheduledTimeLabel']),
-        matchingStatus: asTrimmed(payload['matchingStatus']),
-        scheduleType: asTrimmed(payload['scheduleType']),
+        matchingStatus: matchingStatus,
+        studentStatusDetail: studentStatusDetail,
+        scheduleType: scheduleType,
         scheduledDate: asTrimmed(payload['scheduledDate']),
         scheduledDepartureAt: asInt(payload['scheduledDepartureAt']),
         latestArrivalAt: asInt(payload['latestArrivalAt']),
@@ -169,6 +196,18 @@ class RideStateEvent {
         fareNaira: asInt(payload['fareNaira']),
         fareMessage: asTrimmed(payload['fareMessage']),
         fareCalculatedAt: asInt(payload['fareCalculatedAt']),
+        graceWindowEndsAt: asInt(payload['graceWindowEndsAt']),
+        canCancel: asBool(payload['canCancel']),
+        canChangeTime: asBool(payload['canChangeTime']),
+        canKeepWaiting: asBool(payload['canKeepWaiting']),
+        keepWaitingUntil: asInt(payload['keepWaitingUntil']),
+        driverAssignmentFailureStartedAt: asInt(
+          payload['driverAssignmentFailureStartedAt'],
+        ),
+        canRequestPrivateRide: asBool(payload['canRequestPrivateRide']),
+        suggestedAlternatives: suggestedAlternatives,
+        paymentStatus: asTrimmed(payload['paymentStatus']),
+        payableAmountNaira: asInt(payload['payableAmountNaira']),
         createdAt: asInt(payload['createdAt']),
         updatedAt: asInt(payload['updatedAt']),
         eventId: asTrimmed(payload['eventId']),
@@ -188,5 +227,41 @@ class RideStateEvent {
         searchLastNotifiedStep: asInt(searchProgress?['lastNotifiedStep']),
       ),
     );
+  }
+
+  static String? _deriveScheduledStudentStatusDetail({
+    required String status,
+    required String? scheduleType,
+    required String? matchingStatus,
+  }) {
+    if (scheduleType != RideRequest.scheduleTypeScheduled) return null;
+    final matching = matchingStatus?.trim().toLowerCase();
+    final fromMatching = switch (matching) {
+      RideRequest.statusWaitingForMatch =>
+        RideRequest.studentStatusSeatReserved,
+      RideRequest.statusScheduledConfirmed =>
+        RideRequest.studentStatusDriverAssignmentPending,
+      RideRequest.statusScheduledDispatching ||
+      RideRequest.statusWaiting => RideRequest.studentStatusAssigningDriver,
+      _ => null,
+    };
+    if (fromMatching != null) return fromMatching;
+
+    return switch (status.trim().toLowerCase()) {
+      RideRequest.statusWaitingForMatch =>
+        RideRequest.studentStatusSeatReserved,
+      RideRequest.statusScheduledConfirmed =>
+        RideRequest.studentStatusDriverAssignmentPending,
+      RideRequest.statusScheduledDispatching ||
+      RideRequest.statusWaiting => RideRequest.studentStatusAssigningDriver,
+      RideRequest.statusAccepted ||
+      RideRequest.statusArriving => RideRequest.studentStatusDriverAssigned,
+      RideRequest.statusPickedUp ||
+      RideRequest.statusInProgress => RideRequest.studentStatusRideActive,
+      RideRequest.statusCompleted => RideRequest.studentStatusRideCompleted,
+      RideRequest.statusCancelled => RideRequest.studentStatusCancelled,
+      RideRequest.statusMissed => RideRequest.studentStatusMissedRide,
+      _ => null,
+    };
   }
 }

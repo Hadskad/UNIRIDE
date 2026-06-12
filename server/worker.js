@@ -5,6 +5,10 @@ const { isWorkerFcmEnabled, readHybridFlags } = require("./hybridFlags");
 const { createCombinedReconciler } = require("./services/combinedReconciler");
 const { createRealtimePublisher } = require("./services/realtimePublisher");
 const { createScheduledDispatchReconciler } = require("./services/scheduledDispatchReconciler");
+const { createScheduledGraceWindowReconciler } = require("./services/scheduledGraceWindowReconciler");
+const {
+  createScheduledRideLifecycleReconciler,
+} = require("./services/scheduledRideLifecycleReconciler");
 const { createSearchReconciler } = require("./services/searchReconciler");
 const { createWalletDepositReconciler } = require("./services/walletDepositReconciler");
 const { createWalletWithdrawalReconciler } = require("./services/walletWithdrawalReconciler");
@@ -44,7 +48,13 @@ function createFlaggedFcmService(baseService, enabled) {
     async notifyStudentRideAccepted() {
       return { ok: true, skipped: true, sent: 0 };
     },
+    async notifyStudentGraceWindowStarted() {
+      return { ok: true, skipped: true, sent: 0 };
+    },
     async notifyStudentRideStatus() {
+      return { ok: true, skipped: true, sent: 0 };
+    },
+    async notifyStudentScheduledRideEvent() {
       return { ok: true, skipped: true, sent: 0 };
     },
   };
@@ -351,6 +361,8 @@ async function main() {
     enabled: hybridFlags.broadcastPublishEnabled,
   });
   const scheduledDispatchReconcile = createScheduledDispatchReconciler();
+  const scheduledLifecycleReconcile = createScheduledRideLifecycleReconciler();
+  const scheduledGraceReconcile = createScheduledGraceWindowReconciler();
   const searchReconcile = createSearchReconciler();
   const walletStore = createWalletStore({ firestore: firebase.firestore() });
   const flutterwave =
@@ -388,6 +400,8 @@ async function main() {
   });
   const reconcile = createCombinedReconciler({
     scheduledDispatchReconcile,
+    scheduledLifecycleReconcile,
+    scheduledGraceReconcile,
     searchReconcile,
     walletReconcile: walletCombinedReconcile,
   });

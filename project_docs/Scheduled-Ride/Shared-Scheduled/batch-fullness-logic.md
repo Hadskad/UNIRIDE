@@ -1,56 +1,60 @@
-## Group-Based Shared Scheduled Batch Fullness
+## Current Batch Fullness Logic
 
 ### Summary
-Replace the current seat-sum batch fullness rule with a fleet-shaped group rule for shared scheduled rides.
+This file describes what the code does today.
 
-Chosen decisions:
-- The `10 tricycles` limit applies **per scheduled batch**: `pickupId + destinationId + scheduledDepartureAt`.
-- Keep existing envs:
-  - `SHARED_RIDE_SEAT_CAPACITY` = tricycle capacity
-  - `SHARED_SCHEDULED_MAX_DRIVERS_PER_BATCH` = max tricycles per batch
-- Batch fullness uses **all non-cancelled groups**, not only full groups.
-- A single request must fit into **one group**; do not split one request across multiple groups.
+In plain terms:
+- The app first looks for a partially filled shared scheduled group for the **same pickup, same destination, and same departure time**.
+- If it finds one with enough empty seats, the student joins that group.
+- If it does not find one, the system tries to create a new group.
+- Before creating that new group, the system checks how many non-cancelled scheduled shared groups already exist for that **departure time**.
+- If that time slot has already reached the configured group limit, the request is rejected as full and nearby times are suggested.
 
-New acceptance rule:
-- Try to join the oldest compatible open group first.
-- If no open group can fit the request, create a new group only if the batch still has fewer than `maxDriversPerBatch` groups.
-- Return `SCHEDULED_BATCH_FULL` only when:
-  - no existing open group can fit the request, and
-  - active group count for the batch is already `>= maxDriversPerBatch`.
+Important: the hard limit is currently checked **by departure time only**, not by `pickup + destination + departure time`.
 
-This prioritizes:
-1. Robustness: never over-promise more tricycles than the batch can serve.
-2. Simplicity: one group equals one tricycle.
-3. Production readiness: backward-compatible envs, deterministic behavior, and clear tests.
+Current config meaning:
+- `SHARED_RIDE_SEAT_CAPACITY` = seats inside one tricycle-sized group
+- `SHARED_SCHEDULED_MAX_DRIVERS_PER_BATCH` = maximum number of groups allowed for one departure time
+
+Current acceptance rule:
+1. Find the route-time bucket: `pickupId + destinationId + scheduledDepartureAt`.
+2. Try to join the oldest `waiting_for_match` group in that bucket that has enough free seats.
+3. If one exists, add the student there.
+4. If none exists, check the total number of non-cancelled scheduled shared groups already using that departure time.
+5. If that total is still below the configured limit, create a new group.
+6. If that total is already at the limit, return `SCHEDULED_BATCH_FULL` and suggest nearby valid times.
 
 ### Implementation Changes
 - **Backend create logic**
-  - Replace seat-sum fullness checks in SQLite workflow and Supabase RPC with:
-    - `activeGroupCount(batch)` over non-cancelled scheduled shared groups
-    - `findJoinableOpenGroup(batch, requestedSeats)` over `waiting_for_match` groups with enough remaining seats
-  - Preserve current oldest-group-first join behavior.
-  - Keep group capacity enforcement at `seatCapacity` per group.
-  - Keep `scheduled_confirmed` transition when a group reaches exact capacity.
-  - Keep `scheduled_dispatching` / later dispatch flow unchanged.
+  - For new scheduled bookings, joinability is checked by:
+    - same `pickupId`
+    - same `destinationId`
+    - same `scheduledDepartureAt`
+    - `waiting_for_match`
+    - enough remaining seats for the whole request
+  - If no such group exists, the code checks whether a new group can be created by counting all non-cancelled scheduled shared groups with the same `scheduledDepartureAt`.
+  - The oldest matching open group is chosen first.
+  - One request must fit into one group. The request is not split across groups.
+  - A group becomes `scheduled_confirmed` when it reaches exact seat capacity.
+  - Later dispatch logic stays the same.
 
 - **Fullness semantics**
-  - Count every non-cancelled scheduled shared group in the batch toward tricycle usage, including partial groups.
+  - Count every non-cancelled scheduled shared group for the same departure time toward the limit, including partial groups.
   - Do not count cancelled groups.
-  - Do not create an 11th group, even if total booked seats are below `seatCapacity * maxDriversPerBatch`.
-  - If 10 groups exist and one still has room, accept into that group.
-  - If 10 groups exist and none has room for the request, reject with `SCHEDULED_BATCH_FULL`.
+  - Do not create an 11th group for that departure time, even if total booked seats are below `seatCapacity * maxDriversPerBatch`.
+  - If the departure time already has the maximum number of groups, but the same route-time still has an older `waiting_for_match` group with room, the request is accepted into that group.
+  - If the departure time already has the maximum number of groups, and the same route-time has no joinable `waiting_for_match` group, reject with `SCHEDULED_BATCH_FULL`.
 
 - **Alternatives**
   - Keep alternative-time suggestions.
   - A suggested alternative is eligible only if:
     - its dispatch window is still open,
-    - the batch has a joinable group, or
-    - the batch has fewer than `maxDriversPerBatch` groups and can open a new one.
-  - Stop using seat-sum available capacity as the deciding factor for eligibility.
+    - the same route-time has a joinable group, or
+    - that alternative departure time still has room to open another group under the departure-wide cap.
   - Keep the current payload shape for alternatives so mobile does not need a contract redesign.
   - Compute `availableSeats` as best-effort UI data:
-    - if there is a joinable open group, return its remaining seats;
-    - if a new group can still be opened, return `seatCapacity`;
+    - if there is a joinable group for that same route-time, return its remaining seats;
+    - if no joinable group exists but a new group can still be opened for that departure time, return `seatCapacity`;
     - if neither is true, do not suggest the alternative.
 
 - **Config and compatibility**
@@ -65,7 +69,7 @@ This prioritizes:
   - No UX redesign required.
   - Existing full-batch dialog continues to work.
   - Update explanatory copy only where needed so internal meaning is accurate:
-    - a batch is full when all tricycle slots for that time are already occupied and no open group can fit the rider.
+    - a time is full when that departure slot has already used all allowed groups and the rider cannot fit into an existing open group for the same route and time.
   - Preserve explicit user selection before switching to an alternative time.
 
 - **Database test coverage**
@@ -79,9 +83,9 @@ This prioritizes:
 - **SQLite / backend unit-integration**
   - Request joins existing open scheduled group when enough seats remain.
   - Request creates a second, third, ... tenth scheduled group when no open group fits.
-  - Request is rejected on the 11th required group with `SCHEDULED_BATCH_FULL`.
-  - Request is still accepted when 10 groups exist but one open group has enough remaining seats.
-  - Multi-seat request is rejected when 10 groups exist and no single open group can fit that seat count.
+  - Request is rejected on the 11th required group for the same departure time with `SCHEDULED_BATCH_FULL`.
+  - Request is still accepted when the departure time already has 10 groups but the same route-time has one open `waiting_for_match` group with enough remaining seats.
+  - Multi-seat request is rejected when the departure time already has 10 groups and no single open `waiting_for_match` group for the same route-time can fit that seat count.
   - Cancelled scheduled groups no longer count toward group limit.
   - Existing scheduled cancel flow still reopens confirmed groups correctly and reduces effective group usage if a group becomes cancelled.
 
@@ -103,7 +107,7 @@ This prioritizes:
 ### Assumptions
 - `SHARED_RIDE_SEAT_CAPACITY` will be set to `6` for tricycles.
 - `SHARED_SCHEDULED_MAX_DRIVERS_PER_BATCH` will be set to `10`.
-- The tricycle limit is **per route-time batch**, not a globally shared fleet pool across concurrent batches.
+- The current hard cap is **per departure time**, not per `pickup + destination + departure time`.
 - One student request must stay together inside one group; no cross-group splitting.
 - Existing status model remains:
   - partial scheduled group: `waiting_for_match`

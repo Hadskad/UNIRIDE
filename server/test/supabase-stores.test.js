@@ -215,6 +215,114 @@ test("getLatestActiveRideByStudent skips passenger lookup when direct active rid
   });
 });
 
+test("getCurrentOrLatestScheduledRideByStudent uses the scheduled recovery RPC after active lookup", async () => {
+  const calls = [];
+  let rpcCall = null;
+  const fakeSupabase = {
+    from(table) {
+      calls.push(table);
+      if (table === "rides") {
+        return {
+          _mode: "active-direct",
+          select() {
+            return this;
+          },
+          eq() {
+            return this;
+          },
+          in(column) {
+            this._mode = column === "id" ? "active-passenger-rides" : "active-direct";
+            return this;
+          },
+          order() {
+            return this;
+          },
+          limit() {
+            return this;
+          },
+          async maybeSingle() {
+            return { data: null, error: null };
+          },
+          then(resolve) {
+            return Promise.resolve({
+              data: [],
+              error: null,
+            }).then(resolve);
+          },
+        };
+      }
+      assert.equal(table, "ride_passengers");
+      return {
+        select() {
+          return this;
+        },
+        eq() {
+          return this;
+        },
+        order() {
+          return this;
+        },
+        limit() {
+          return this;
+        },
+        then(resolve) {
+          return Promise.resolve({ data: [], error: null }).then(resolve);
+        },
+      };
+    },
+    schema(name) {
+      assert.equal(name, "api");
+      return {
+        async rpc(functionName, args) {
+          rpcCall = { functionName, args };
+          return {
+            data: {
+              id: "ride-new",
+              pickup_name: "Gate",
+              pickup_lat: 11.85,
+              pickup_lng: 13.16,
+              dest_lat: 11.86,
+              dest_lng: 13.17,
+              destination_name: "Library",
+              status: "cancelled",
+              ride_type: "shared",
+              schedule_type: "scheduled",
+              passenger_id: "passenger-new",
+              passenger_status: "cancelled",
+              passenger_seat_count: 2,
+              created_at: 4000,
+              updated_at: 5000,
+            },
+            error: null,
+          };
+        },
+      };
+    },
+  };
+
+  await withMockedSupabaseClient(fakeSupabase, async () => {
+    const stores = await createSupabaseStores({
+      supabaseUrl: "https://example.supabase.co",
+      serviceKey: "service-role-key",
+    });
+
+    const ride = await stores.rides.getCurrentOrLatestScheduledRideByStudent("student-1", [
+      "waiting",
+      "accepted",
+    ]);
+
+    assert.equal(ride?.id, "ride-new");
+    assert.equal(ride?.passengerId, "passenger-new");
+    assert.equal(ride?.passengerStatus, "cancelled");
+    assert.equal(ride?.passengerSeatCount, 2);
+    assert.deepEqual(calls, ["rides", "ride_passengers"]);
+    assert.deepEqual(rpcCall, {
+      functionName: "get_current_or_latest_scheduled_ride",
+      args: { p_student_id: "student-1" },
+    });
+  });
+});
+
 test("workflow createRideRequest passes shared scheduled batch capacity to Supabase RPC", async () => {
   let rpcCall = null;
   const fakeSupabase = {
@@ -265,6 +373,7 @@ test("workflow createRideRequest passes shared scheduled batch capacity to Supab
       dispatchAt: 1_780_547_100_000,
       scheduleGroupKey: "female_hostel:library:2026-06-04:1780548000000",
       scheduledBatchCapacity: 50,
+      scheduledDispatchLeadMinutes: 60,
       createdAt: 123,
       updatedAt: 456,
       stepMeters: 500,
@@ -276,6 +385,7 @@ test("workflow createRideRequest passes shared scheduled batch capacity to Supab
     assert.equal(rpcCall?.functionName, "create_ride_request");
     assert.equal(rpcCall?.args?.p_schedule_type, "scheduled");
     assert.equal(rpcCall?.args?.p_scheduled_batch_capacity, 50);
+    assert.equal(rpcCall?.args?.p_scheduled_dispatch_lead_minutes, 60);
   });
 });
 
@@ -337,6 +447,109 @@ test("workflow scheduledDispatch.claimDue calls Supabase dispatch RPC with match
   });
 });
 
+test("workflow scheduledRideLifecycle.advanceDue passes scheduled config to Supabase RPC", async () => {
+  let rpcCall = null;
+  const fakeSupabase = {
+    from() {
+      throw new Error("table API should not be used in this test.");
+    },
+    schema(name) {
+      assert.equal(name, "api");
+      return {
+        async rpc(functionName, args) {
+          rpcCall = { functionName, args };
+          return {
+            data: {
+              ok: true,
+              claimedCount: 1,
+              enqueuedCount: 1,
+              duplicateCount: 0,
+              pickupApproaching20mCount: 0,
+              pickupApproaching10mCount: 0,
+              matchingFailedCount: 0,
+              driverAssignmentFailedCount: 0,
+              keepWaitingClosedCount: 1,
+              rideIds: ["ride-1"],
+            },
+            error: null,
+          };
+        },
+      };
+    },
+  };
+
+  await withMockedSupabaseClient(fakeSupabase, async () => {
+    const stores = await createSupabaseStores({
+      supabaseUrl: "https://example.supabase.co",
+      serviceKey: "service-role-key",
+    });
+
+    const result = await stores.workflow.scheduledRideLifecycle.advanceDue({
+      now: 1_780_547_100_000,
+      limit: 25,
+      scheduledBatchCapacity: 50,
+      scheduledDispatchLeadMinutes: 60,
+    });
+
+    assert.equal(result.keepWaitingClosedCount, 1);
+    assert.equal(rpcCall?.functionName, "advance_scheduled_ride_lifecycle");
+    assert.equal(rpcCall?.args?.p_now, 1_780_547_100_000);
+    assert.equal(rpcCall?.args?.p_limit, 25);
+    assert.equal(rpcCall?.args?.p_scheduled_batch_capacity, 50);
+    assert.equal(rpcCall?.args?.p_scheduled_dispatch_lead_minutes, 60);
+  });
+});
+
+test("workflow scheduledGraceWindows.claimExpired calls Supabase grace-expiry RPC", async () => {
+  let rpcCall = null;
+  const fakeSupabase = {
+    from() {
+      throw new Error("table API should not be used in this test.");
+    },
+    schema(name) {
+      assert.equal(name, "api");
+      return {
+        async rpc(functionName, args) {
+          rpcCall = { functionName, args };
+          return {
+            data: {
+              ok: true,
+              claimedCount: 1,
+              missedCount: 1,
+              rideIds: ["scheduled_rpc_ride"],
+            },
+            error: null,
+          };
+        },
+      };
+    },
+  };
+
+  await withMockedSupabaseClient(fakeSupabase, async () => {
+    const stores = await createSupabaseStores({
+      supabaseUrl: "https://example.supabase.co",
+      serviceKey: "service-role-key",
+    });
+
+    const result = await stores.workflow.scheduledGraceWindows.claimExpired({
+      now: 1_780_547_700_000,
+      limit: 12,
+    });
+
+    assert.deepEqual(result, {
+      ok: true,
+      claimedCount: 1,
+      missedCount: 1,
+      rideIds: ["scheduled_rpc_ride"],
+    });
+    assert.equal(rpcCall?.functionName, "expire_scheduled_grace_windows");
+    assert.deepEqual(rpcCall?.args, {
+      p_now: 1_780_547_700_000,
+      p_limit: 12,
+    });
+  });
+});
+
 test("rideToDb writes a PostGIS pickup geography point from lng/lat", () => {
   const payload = rideToDb({
     id: "ride-1",
@@ -359,6 +572,10 @@ test("rideToDb writes a PostGIS pickup geography point from lng/lat", () => {
     latestArrivalAt: 1_780_550_400_000,
     dispatchAt: 1_780_547_100_000,
     scheduleGroupKey: "female_hostel:library:2026-06-04:1780548000000",
+    studentStatusDetail: "grace_window",
+    graceWindowEndsAt: 1_780_547_700_000,
+    keepWaitingUntil: 1_780_546_800_000,
+    driverAssignmentFailureStartedAt: 1_780_546_200_000,
     driverId: null,
     driverName: null,
     driverPhone: null,
@@ -378,6 +595,13 @@ test("rideToDb writes a PostGIS pickup geography point from lng/lat", () => {
   assert.equal(
     payload.schedule_group_key,
     "female_hostel:library:2026-06-04:1780548000000"
+  );
+  assert.equal(payload.student_status_detail, "grace_window");
+  assert.equal(payload.grace_window_ends_at, 1_780_547_700_000);
+  assert.equal(payload.keep_waiting_until, 1_780_546_800_000);
+  assert.equal(
+    payload.driver_assignment_failure_started_at,
+    1_780_546_200_000
   );
   assert.equal(
     ridePickupGeographyEwkt({ pickupLat: 11.855, pickupLng: 13.152 }),

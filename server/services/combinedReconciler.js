@@ -2,6 +2,8 @@ const { toErrorLogFields } = require("../errorUtils");
 
 function createCombinedReconciler({
   scheduledDispatchReconcile,
+  scheduledLifecycleReconcile,
+  scheduledGraceReconcile,
   searchReconcile,
   walletReconcile,
 } = {}) {
@@ -19,6 +21,40 @@ function createCombinedReconciler({
           dueCount: 0,
           dispatchedCount: 0,
           enqueuedCount: 0,
+          errored: 1,
+        };
+      }
+    }
+
+    let scheduledLifecycle = null;
+    if (typeof scheduledLifecycleReconcile === "function") {
+      try {
+        scheduledLifecycle = await scheduledLifecycleReconcile(context);
+      } catch (error) {
+        context.logger?.error?.({
+          event: "scheduled_ride_lifecycle_reconcile_failed",
+          ...toErrorLogFields(error),
+        });
+        scheduledLifecycle = {
+          claimedCount: 0,
+          enqueuedCount: 0,
+          errored: 1,
+        };
+      }
+    }
+
+    let scheduledGrace = null;
+    if (typeof scheduledGraceReconcile === "function") {
+      try {
+        scheduledGrace = await scheduledGraceReconcile(context);
+      } catch (error) {
+        context.logger?.error?.({
+          event: "scheduled_grace_window_reconcile_failed",
+          ...toErrorLogFields(error),
+        });
+        scheduledGrace = {
+          claimedCount: 0,
+          missedCount: 0,
           errored: 1,
         };
       }
@@ -66,6 +102,8 @@ function createCombinedReconciler({
     return {
       ...search,
       ...(scheduledDispatch === null ? {} : { scheduledDispatch }),
+      ...(scheduledLifecycle === null ? {} : { scheduledLifecycle }),
+      ...(scheduledGrace === null ? {} : { scheduledGrace }),
       wallet,
     };
   };

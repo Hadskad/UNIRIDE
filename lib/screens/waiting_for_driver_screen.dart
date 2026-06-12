@@ -8,8 +8,9 @@ import '../models/ride_request.dart';
 import '../models/realtime/recovery_reason.dart';
 import '../models/realtime/realtime_health_state.dart';
 import '../services/ride_service.dart';
-import '../services/ride_session_service.dart';
 import '../services/ride_realtime_service.dart';
+import '../services/ride_session_service.dart';
+import '../services/student_ride_flow.dart';
 import '../services/sync_service.dart';
 import '../state/app_controller.dart';
 import '../ui/manual_retry_throttle.dart';
@@ -17,6 +18,7 @@ import '../ui/schedule_options.dart';
 import '../ui/user_facing_messages.dart';
 import '../widgets/ride_realtime_diagnostics_banner.dart';
 import 'ride_matched_screen.dart';
+import 'scheduled_ride_status_screen.dart';
 
 class WaitingForDriverScreen extends StatefulWidget {
   const WaitingForDriverScreen({super.key, required this.requestId});
@@ -34,6 +36,7 @@ class _WaitingForDriverScreenState extends State<WaitingForDriverScreen> {
   bool _clearedCancelledSession = false;
   bool _resolvingMissingRequest = false;
   bool _refreshInFlight = false;
+  bool _redirectingScheduledRoute = false;
   DateTime? _lastCheckedAt;
   DateTime? _lastMissingResolveAt;
   late final ManualRetryController _manualRefreshRetry =
@@ -104,6 +107,11 @@ class _WaitingForDriverScreenState extends State<WaitingForDriverScreen> {
       request,
       displayStatus,
     );
+
+    if (shouldUseScheduledRideStatusScreen(request)) {
+      _scheduleScheduledRouteRedirect(request.id);
+      return const Scaffold(body: Center(child: CircularProgressIndicator()));
+    }
 
     if (!_handledCompletion && request.status == RideRequest.statusCompleted) {
       _handledCompletion = true;
@@ -396,7 +404,9 @@ class _WaitingForDriverScreenState extends State<WaitingForDriverScreen> {
         if (recovered == null || !mounted) return;
         final sessions = context.read<RideSessionService>();
         final navigator = Navigator.of(context);
-        if (_isStudentWaitingStatus(recovered.status)) {
+        if (shouldUseScheduledRideStatusScreen(recovered)) {
+          await sessions.saveStudentScheduledStatus(recovered.id);
+        } else if (_isStudentWaitingStatus(recovered.status)) {
           await sessions.saveStudentWaiting(recovered.id);
         } else {
           await sessions.saveStudentMatched(recovered.id);
@@ -404,7 +414,9 @@ class _WaitingForDriverScreenState extends State<WaitingForDriverScreen> {
         if (!mounted) return;
         await navigator.pushReplacement(
           MaterialPageRoute(
-            builder: (_) => _isStudentWaitingStatus(recovered.status)
+            builder: (_) => shouldUseScheduledRideStatusScreen(recovered)
+                ? ScheduledRideStatusScreen(requestId: recovered.id)
+                : _isStudentWaitingStatus(recovered.status)
                 ? WaitingForDriverScreen(requestId: recovered.id)
                 : RideMatchedScreen(requestId: recovered.id),
           ),
@@ -451,15 +463,25 @@ class _WaitingForDriverScreenState extends State<WaitingForDriverScreen> {
     final sessions = context.read<RideSessionService>();
     final rideService = context.read<RideService>();
     final current = sync.cached(requestId) ?? await sync.load(requestId);
-    if (current != null && _shouldCancelSharedSeat(current)) {
+    if (current != null && current.shouldCancelViaSharedSeatEndpoint) {
       try {
-        await rideService.cancelSharedSeat(rideId: requestId);
+        final snapshot = await rideService.cancelSharedSeat(rideId: requestId);
+        if (current.isScheduled && snapshot != null) {
+          await sync.upsertRemoteRide(snapshot);
+        }
       } catch (e) {
         if (!mounted) return;
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(content: Text(UserFacingMessages.forNetworkException(e))),
         );
         return;
+      }
+      if (current.isScheduled &&
+          sync.cached(requestId)?.status != RideRequest.statusCancelled) {
+        await sync.setStatus(
+          requestId: requestId,
+          status: RideRequest.statusCancelled,
+        );
       }
       await sessions.clear();
       if (!mounted) return;
@@ -620,11 +642,7 @@ class _WaitingForDriverScreenState extends State<WaitingForDriverScreen> {
   }
 
   static bool _isStudentWaitingStatus(String status) {
-    final normalized = status.trim().toLowerCase();
-    return normalized == RideRequest.statusWaiting ||
-        normalized == RideRequest.statusWaitingForMatch ||
-        normalized == RideRequest.statusScheduledConfirmed ||
-        normalized == RideRequest.statusScheduledDispatching;
+    return isLegacyStudentWaitingStatus(status);
   }
 
   static bool _usesScheduledConfirmationLayout(
@@ -637,12 +655,24 @@ class _WaitingForDriverScreenState extends State<WaitingForDriverScreen> {
         displayStatus == RideRequest.statusScheduledDispatching;
   }
 
-  static bool _shouldCancelSharedSeat(RideRequest request) {
-    if (!request.isShared) return false;
-    final status = request.status.trim().toLowerCase();
-    return status == RideRequest.statusWaitingForMatch ||
-        status == RideRequest.statusScheduledConfirmed ||
-        status == RideRequest.statusScheduledDispatching;
+  void _scheduleScheduledRouteRedirect(String requestId) {
+    if (_redirectingScheduledRoute) return;
+    _redirectingScheduledRoute = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      unawaited(_redirectToScheduledStatus(requestId));
+    });
+  }
+
+  Future<void> _redirectToScheduledStatus(String requestId) async {
+    final sessions = context.read<RideSessionService>();
+    await sessions.saveStudentScheduledStatus(requestId);
+    if (!mounted) return;
+    await Navigator.of(context).pushReplacement(
+      MaterialPageRoute(
+        builder: (_) => ScheduledRideStatusScreen(requestId: requestId),
+      ),
+    );
   }
 
   Future<void> _switchSharedToPrivate(String requestId) async {
@@ -658,11 +688,17 @@ class _WaitingForDriverScreenState extends State<WaitingForDriverScreen> {
       if (snapshot == null || !mounted) return;
       final request = await sync.upsertRemoteRide(snapshot);
       if (request == null || !mounted) return;
-      await sessions.saveStudentWaiting(request.id);
+      if (shouldUseScheduledRideStatusScreen(request)) {
+        await sessions.saveStudentScheduledStatus(request.id);
+      } else {
+        await sessions.saveStudentWaiting(request.id);
+      }
       if (!mounted) return;
       await Navigator.of(context).pushReplacement(
         MaterialPageRoute(
-          builder: (_) => WaitingForDriverScreen(requestId: request.id),
+          builder: (_) => shouldUseScheduledRideStatusScreen(request)
+              ? ScheduledRideStatusScreen(requestId: request.id)
+              : WaitingForDriverScreen(requestId: request.id),
         ),
       );
     } catch (e) {

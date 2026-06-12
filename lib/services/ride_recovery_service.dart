@@ -1,3 +1,6 @@
+import 'dart:async';
+import 'dart:io';
+
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
@@ -7,10 +10,12 @@ import '../models/ride_request.dart';
 import '../models/ride_session.dart';
 import '../screens/active_ride_screen.dart';
 import '../screens/ride_matched_screen.dart';
+import '../screens/scheduled_ride_status_screen.dart';
 import '../screens/waiting_for_driver_screen.dart';
 import '../state/app_controller.dart';
 import 'ride_service.dart';
 import 'ride_session_service.dart';
+import 'student_ride_flow.dart';
 import 'sync_service.dart';
 
 class RideRecoveryService {
@@ -115,15 +120,7 @@ class RideRecoveryService {
           );
           if (recovered == null) return false;
           if (!context.mounted) return false;
-          final route = _isStudentWaitingStatus(recovered.status)
-              ? MaterialPageRoute(
-                  builder: (_) =>
-                      WaitingForDriverScreen(requestId: recovered.id),
-                )
-              : MaterialPageRoute(
-                  builder: (_) => RideMatchedScreen(requestId: recovered.id),
-                );
-          await navigator.push(route);
+          await _pushRecoveredStudentRide(navigator, recovered, replace: true);
           return true;
         case UserType.rider:
           final recovered = await _resolveRiderRide(
@@ -165,56 +162,48 @@ class RideRecoveryService {
     _pendingRecovery = request;
   }
 
+  Future<void> _pushRecoveredStudentRide(
+    NavigatorState navigator,
+    RideRequest request, {
+    required bool replace,
+  }) async {
+    final route = _buildStudentRideRoute(request);
+    if (replace) {
+      await navigator.pushReplacement(route);
+      return;
+    }
+    await navigator.push(route);
+  }
+
+  MaterialPageRoute<void> _buildStudentRideRoute(RideRequest request) {
+    final surface = resolveStudentRideSurface(request);
+    return MaterialPageRoute<void>(
+      settings: RouteSettings(
+        name: 'student-ride-surface:${surface.name}:${request.id}',
+      ),
+      builder: (_) => switch (surface) {
+        StudentRideSurface.scheduledStatus => ScheduledRideStatusScreen(
+          requestId: request.id,
+        ),
+        StudentRideSurface.waiting => WaitingForDriverScreen(
+          requestId: request.id,
+        ),
+        StudentRideSurface.matched => RideMatchedScreen(requestId: request.id),
+      },
+    );
+  }
+
   Future<RideRequest?> _resolveStudentRide(
     BuildContext context, {
     String? preferredRideId,
   }) async {
-    final sessions = context.read<RideSessionService>();
-    final sync = context.read<SyncService>();
-    final rideService = context.read<RideService>();
-    final online = context.read<AppController>().isOnline;
-    final session = sessions.current;
-    final requestedRideId = _normalize(preferredRideId);
-    final sessionRideId =
-        session != null && session.role == RideSessionRole.student
-        ? session.rideId.trim()
-        : null;
-    final rideId = requestedRideId ?? sessionRideId;
-
-    if (rideId != null && rideId.isNotEmpty) {
-      await sync.load(rideId);
-    }
-    await sync.syncPending();
-
-    RideRequest? request = rideId == null || rideId.isEmpty
-        ? null
-        : (sync.cached(rideId) ?? await sync.load(rideId));
-    if (online) {
-      final snapshot = await _tryFetchCurrentStudentRide(rideService);
-      if (snapshot != null) {
-        request = await sync.upsertRemoteRide(snapshot);
-      } else if (request == null || request.synced) {
-        await sessions.clear();
-        return null;
-      }
-    }
-
-    if (request == null) {
-      await sessions.clear();
-      return null;
-    }
-
-    if (_isTerminalStatus(request.status)) {
-      await sessions.clear();
-      return null;
-    }
-
-    if (_isStudentWaitingStatus(request.status)) {
-      await sessions.saveStudentWaiting(request.id);
-    } else {
-      await sessions.saveStudentMatched(request.id);
-    }
-    return request;
+    final resolver = StudentRideRecoveryResolver(
+      sessions: context.read<RideSessionService>(),
+      sync: context.read<SyncService>(),
+      rideService: context.read<RideService>(),
+      online: context.read<AppController>().isOnline,
+    );
+    return resolver.resolve(preferredRideId: preferredRideId);
   }
 
   Future<RiderActiveSessionData?> _resolveRiderRide(
@@ -270,16 +259,6 @@ class RideRecoveryService {
       return null;
     }
     return existing;
-  }
-
-  Future<RideStatusSnapshot?> _tryFetchCurrentStudentRide(
-    RideService rideService,
-  ) async {
-    try {
-      return await rideService.fetchCurrentRide();
-    } catch (_) {
-      return null;
-    }
   }
 
   Future<RideStatusSnapshot?> _tryFetchCurrentDriverRide(
@@ -385,12 +364,6 @@ class RideRecoveryService {
     );
   }
 
-  bool _isTerminalStatus(String status) {
-    final normalized = status.trim().toLowerCase();
-    return normalized == RideRequest.statusCompleted ||
-        normalized == RideRequest.statusCancelled;
-  }
-
   bool _isRiderActiveStatus(String status) {
     final normalized = status.trim().toLowerCase();
     return normalized == RideRequest.statusAccepted ||
@@ -398,15 +371,153 @@ class RideRecoveryService {
         normalized == RideRequest.statusInProgress;
   }
 
-  bool _isStudentWaitingStatus(String status) {
-    final normalized = status.trim().toLowerCase();
-    return normalized == RideRequest.statusWaiting ||
-        normalized == RideRequest.statusWaitingForMatch ||
-        normalized == RideRequest.statusScheduledConfirmed ||
-        normalized == RideRequest.statusScheduledDispatching;
+  String? _normalize(String? value) {
+    final trimmed = value?.trim();
+    if (trimmed == null || trimmed.isEmpty) return null;
+    return trimmed;
+  }
+}
+
+@visibleForTesting
+class StudentRideRecoveryResolver {
+  StudentRideRecoveryResolver({
+    required RideSessionService sessions,
+    required SyncService sync,
+    required RideService rideService,
+    required bool online,
+  }) : _sessions = sessions,
+       _sync = sync,
+       _rideService = rideService,
+       _online = online;
+
+  final RideSessionService _sessions;
+  final SyncService _sync;
+  final RideService _rideService;
+  final bool _online;
+
+  Future<RideRequest?> resolve({String? preferredRideId}) async {
+    final session = _sessions.current;
+    final requestedRideId = _normalize(preferredRideId);
+    final sessionRideId =
+        session != null && session.role == RideSessionRole.student
+        ? _normalize(session.rideId)
+        : null;
+    final lookupRideId = requestedRideId ?? sessionRideId;
+    final preserveExistingSession =
+        requestedRideId != null &&
+        sessionRideId != null &&
+        requestedRideId != sessionRideId;
+    var preserveSessionOnNullResult =
+        lookupRideId != null || preserveExistingSession;
+
+    RideRequest? request = await _loadCachedRide(lookupRideId);
+    await _sync.syncPending();
+
+    if (_online) {
+      if (lookupRideId != null) {
+        final knownRideResult = await _fetchKnownRide(lookupRideId);
+        switch (knownRideResult.kind) {
+          case _KnownRideFetchKind.success:
+            request = await _sync.upsertRemoteRide(knownRideResult.snapshot!);
+            break;
+          case _KnownRideFetchKind.definitiveMiss:
+            final shouldClearCurrentSession =
+                sessionRideId != null && sessionRideId == lookupRideId;
+            if (shouldClearCurrentSession) {
+              await _sessions.clear();
+              preserveSessionOnNullResult = false;
+            }
+            if (requestedRideId != null) {
+              return null;
+            }
+            final fallbackSnapshot = await _tryFetchCurrentStudentRide();
+            request = fallbackSnapshot == null
+                ? null
+                : await _sync.upsertRemoteRide(fallbackSnapshot);
+            if (request == null) {
+              preserveSessionOnNullResult = false;
+            }
+            break;
+          case _KnownRideFetchKind.transientFailure:
+            break;
+        }
+      } else {
+        final fallbackSnapshot = await _tryFetchCurrentStudentRide();
+        request = fallbackSnapshot == null
+            ? null
+            : await _sync.upsertRemoteRide(fallbackSnapshot);
+      }
+    }
+
+    if (request == null) {
+      if (!preserveSessionOnNullResult) {
+        await _sessions.clear();
+      }
+      return null;
+    }
+
+    if (!request.isScheduled && isStudentTerminalStatus(request.status)) {
+      await _sessions.clear();
+      return null;
+    }
+
+    await _persistStudentSession(request);
+    return request;
   }
 
-  String? _normalize(String? value) {
+  Future<RideRequest?> _loadCachedRide(String? rideId) async {
+    if (rideId == null) return null;
+    await _sync.load(rideId);
+    return _sync.cached(rideId) ?? await _sync.load(rideId);
+  }
+
+  Future<RideStatusSnapshot?> _tryFetchCurrentStudentRide() async {
+    try {
+      return await _rideService.fetchCurrentOrLatestScheduledRide();
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<_KnownRideFetchResult> _fetchKnownRide(String rideId) async {
+    try {
+      final snapshot = await _rideService.fetchRideStatus(rideId: rideId);
+      return _KnownRideFetchResult.success(snapshot);
+    } on RideServiceException catch (error) {
+      if (_isDefinitiveKnownRideMiss(error.statusCode)) {
+        return const _KnownRideFetchResult.definitiveMiss();
+      }
+      return const _KnownRideFetchResult.transientFailure();
+    } on TimeoutException {
+      return const _KnownRideFetchResult.transientFailure();
+    } on SocketException {
+      return const _KnownRideFetchResult.transientFailure();
+    } on HttpException {
+      return const _KnownRideFetchResult.transientFailure();
+    } on FormatException {
+      return const _KnownRideFetchResult.transientFailure();
+    } catch (_) {
+      return const _KnownRideFetchResult.transientFailure();
+    }
+  }
+
+  Future<void> _persistStudentSession(RideRequest request) async {
+    if (shouldUseScheduledRideStatusScreen(request)) {
+      await _sessions.saveStudentScheduledStatus(request.id);
+      return;
+    }
+    if (isLegacyStudentWaitingStatus(request.status)) {
+      await _sessions.saveStudentWaiting(request.id);
+      return;
+    }
+    await _sessions.saveStudentMatched(request.id);
+  }
+
+  static bool _isDefinitiveKnownRideMiss(int? statusCode) {
+    return statusCode == 401 || statusCode == 403 || statusCode == 404;
+  }
+
+  static String? _normalize(String? value) {
     final trimmed = value?.trim();
     if (trimmed == null || trimmed.isEmpty) return null;
     return trimmed;
@@ -421,4 +532,22 @@ class _RideRecoveryRequest {
 
   final String? preferredRideId;
   final bool force;
+}
+
+enum _KnownRideFetchKind { success, definitiveMiss, transientFailure }
+
+class _KnownRideFetchResult {
+  const _KnownRideFetchResult._(this.kind, this.snapshot);
+
+  const _KnownRideFetchResult.success(RideStatusSnapshot snapshot)
+    : this._(_KnownRideFetchKind.success, snapshot);
+
+  const _KnownRideFetchResult.definitiveMiss()
+    : this._(_KnownRideFetchKind.definitiveMiss, null);
+
+  const _KnownRideFetchResult.transientFailure()
+    : this._(_KnownRideFetchKind.transientFailure, null);
+
+  final _KnownRideFetchKind kind;
+  final RideStatusSnapshot? snapshot;
 }

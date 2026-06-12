@@ -1,4 +1,7 @@
 const DEFAULT_STUDENT_NOTIFICATION_CONCURRENCY = 5;
+const {
+  SCHEDULED_RIDE_NOTIFICATION_EVENTS,
+} = require("./scheduledRideNotificationContract");
 
 function asNonEmptyString(value) {
   if (typeof value !== "string") return null;
@@ -82,7 +85,12 @@ async function loadSharedStudentIds({ ride, ridePassengers, event }) {
     return uniqueStudentIds(passengers.map((passenger) => passenger?.studentId));
   }
 
-  const terminalStatus = event === "completed" ? "completed" : "cancelled";
+  const terminalStatus =
+    event === "completed"
+      ? "completed"
+      : event === "missed"
+        ? "missed"
+        : "cancelled";
   const passengers =
     typeof ridePassengers?.listByRideId === "function"
       ? await ridePassengers.listByRideId(ride.id)
@@ -146,7 +154,11 @@ async function notifyRideStatusStudents({
   concurrency,
 }) {
   const normalizedStatus = asNonEmptyString(status)?.toLowerCase();
-  if (normalizedStatus !== "completed" && normalizedStatus !== "cancelled") {
+  if (
+    normalizedStatus !== "completed" &&
+    normalizedStatus !== "cancelled" &&
+    normalizedStatus !== "missed"
+  ) {
     return { studentIds: [], count: 0 };
   }
 
@@ -155,15 +167,35 @@ async function notifyRideStatusStudents({
     ridePassengers,
     event: normalizedStatus,
   });
+  const scheduledEvent =
+    (ride?.scheduleType ?? "on_demand") === "scheduled"
+      ? {
+          completed: SCHEDULED_RIDE_NOTIFICATION_EVENTS.COMPLETED,
+          cancelled: SCHEDULED_RIDE_NOTIFICATION_EVENTS.CANCELLED,
+          missed: SCHEDULED_RIDE_NOTIFICATION_EVENTS.MISSED,
+        }[normalizedStatus]
+      : null;
   await mapWithConcurrency(studentIds, concurrency, async (studentId) => {
     try {
-      await notifier?.notifyStudentRideStatus?.({
-        logger,
-        fcmTokens,
-        studentId,
-        rideId: ride.id,
-        status: normalizedStatus,
-      });
+      if (scheduledEvent) {
+        await notifier?.notifyStudentScheduledRideEvent?.({
+          logger,
+          fcmTokens,
+          studentId,
+          rideId: ride.id,
+          eventType: scheduledEvent,
+          graceWindowEndsAt: ride.graceWindowEndsAt ?? null,
+          scheduledDepartureAt: ride.scheduledDepartureAt ?? null,
+        });
+      } else {
+        await notifier?.notifyStudentRideStatus?.({
+          logger,
+          fcmTokens,
+          studentId,
+          rideId: ride.id,
+          status: normalizedStatus,
+        });
+      }
     } catch (error) {
       logger?.warn?.({
         event: "student_ride_notification_fanout_failed",
@@ -177,8 +209,50 @@ async function notifyRideStatusStudents({
   return { studentIds, count: studentIds.length };
 }
 
+async function notifyScheduledRideEventStudents({
+  notifier,
+  logger,
+  fcmTokens,
+  ride,
+  ridePassengers,
+  eventType,
+  concurrency,
+}) {
+  const normalizedEventType = asNonEmptyString(eventType);
+  if (!normalizedEventType) return { studentIds: [], count: 0 };
+
+  const studentIds = await resolveRideNotificationStudentIds({
+    ride,
+    ridePassengers,
+    event: "accepted",
+  });
+  await mapWithConcurrency(studentIds, concurrency, async (studentId) => {
+    try {
+      await notifier?.notifyStudentScheduledRideEvent?.({
+        logger,
+        fcmTokens,
+        studentId,
+        rideId: ride.id,
+        eventType: normalizedEventType,
+        graceWindowEndsAt: ride.graceWindowEndsAt ?? null,
+        scheduledDepartureAt: ride.scheduledDepartureAt ?? null,
+      });
+    } catch (error) {
+      logger?.warn?.({
+        event: "scheduled_student_ride_notification_fanout_failed",
+        rideId: ride.id,
+        studentId,
+        scheduledEvent: normalizedEventType,
+        err: String(error),
+      });
+    }
+  });
+  return { studentIds, count: studentIds.length };
+}
+
 module.exports = {
   notifyRideAcceptedStudents,
   notifyRideStatusStudents,
+  notifyScheduledRideEventStudents,
   resolveRideNotificationStudentIds,
 };

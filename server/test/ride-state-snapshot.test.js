@@ -79,6 +79,7 @@ test("buildRideStateSnapshot includes shared scheduled contract fields", () => {
   );
 
   assert.equal(snapshot.matchingStatus, "scheduled_confirmed");
+  assert.equal(snapshot.studentStatusDetail, "driver_assignment_pending");
   assert.equal(snapshot.scheduleType, "scheduled");
   assert.equal(snapshot.scheduledDate, "2026-06-04");
   assert.equal(snapshot.scheduledDepartureAt, 1_780_548_000_000);
@@ -103,6 +104,140 @@ test("buildRideStateSnapshot keeps matchingStatus visible for scheduled waiting 
   );
 
   assert.equal(snapshot.matchingStatus, "waiting");
+  assert.equal(snapshot.studentStatusDetail, "assigning_driver");
   assert.equal(snapshot.studentName, null);
   assert.equal(snapshot.studentPhone, null);
+});
+
+test("buildRideStateSnapshot derives scheduled student detail fields for assigned and terminal states", () => {
+  const assigned = buildRideStateSnapshot(
+    buildRide({
+      status: "accepted",
+      rideType: "shared",
+      scheduleType: "scheduled",
+      canChangeTime: false,
+      canRequestPrivateRide: true,
+      paymentStatus: "pending",
+      payableAmountNaira: 2400,
+      graceWindowEndsAt: 1_780_547_700_000,
+      suggestedAlternatives: [
+        {
+          scheduledDate: "2026-06-04",
+          scheduledTimeLabel: "6:40 AM",
+          scheduledDepartureAt: 1_780_549_200_000,
+          availableSeats: 2,
+        },
+      ],
+    })
+  );
+  const completed = buildRideStateSnapshot(
+    buildRide({
+      status: "completed",
+      rideType: "shared",
+      scheduleType: "scheduled",
+    })
+  );
+  const missed = buildRideStateSnapshot(
+    buildRide({
+      status: "missed",
+      rideType: "shared",
+      scheduleType: "scheduled",
+    })
+  );
+  const graceWindow = buildRideStateSnapshot(
+    buildRide({
+      status: "accepted",
+      rideType: "shared",
+      scheduleType: "scheduled",
+      studentStatusDetail: "grace_window",
+    })
+  );
+
+  assert.equal(assigned.studentStatusDetail, "driver_assigned");
+  assert.equal(assigned.canCancel, true);
+  assert.equal(assigned.canChangeTime, false);
+  assert.equal(assigned.canRequestPrivateRide, false);
+  assert.equal(assigned.paymentStatus, "pending");
+  assert.equal(assigned.payableAmountNaira, 2400);
+  assert.equal(assigned.graceWindowEndsAt, 1_780_547_700_000);
+  assert.equal(assigned.suggestedAlternatives?.length, 1);
+  assert.equal(graceWindow.studentStatusDetail, "grace_window");
+  assert.equal(graceWindow.canCancel, false);
+  assert.equal(completed.studentStatusDetail, "ride_completed");
+  assert.equal(completed.canCancel, false);
+  assert.equal(missed.studentStatusDetail, "missed_ride");
+  assert.equal(missed.canCancel, false);
+});
+
+test("buildRideStateSnapshot derives scheduled failure action flags from durable timing fields", () => {
+  const failure = buildRideStateSnapshot(
+    buildRide({
+      status: "waiting",
+      rideType: "shared",
+      scheduleType: "scheduled",
+      studentStatusDetail: "driver_assignment_failed",
+      dispatchAt: 1_780_544_400_000,
+      scheduledDepartureAt: 1_780_548_000_000,
+      driverAssignmentFailureStartedAt: 1_780_546_200_000,
+      keepWaitingUntil: 1_780_546_800_000,
+    }),
+    {
+      nowMs: 1_780_546_500_000,
+    }
+  );
+  const preDispatchHealthy = buildRideStateSnapshot(
+    buildRide({
+      status: "scheduled_confirmed",
+      rideType: "shared",
+      scheduleType: "scheduled",
+      dispatchAt: 1_780_547_100_000,
+    }),
+    {
+      nowMs: 1_780_546_000_000,
+    }
+  );
+  const postDispatchHealthy = buildRideStateSnapshot(
+    buildRide({
+      status: "scheduled_confirmed",
+      rideType: "shared",
+      scheduleType: "scheduled",
+      dispatchAt: 1_780_547_100_000,
+    }),
+    {
+      nowMs: 1_780_547_100_000,
+    }
+  );
+
+  assert.equal(failure.canChangeTime, true);
+  assert.equal(failure.canKeepWaiting, true);
+  assert.equal(failure.keepWaitingUntil, 1_780_546_800_000);
+  assert.equal(
+    failure.driverAssignmentFailureStartedAt,
+    1_780_546_200_000
+  );
+  assert.equal(failure.canRequestPrivateRide, true);
+  assert.equal(preDispatchHealthy.canChangeTime, true);
+  assert.equal(preDispatchHealthy.canRequestPrivateRide, false);
+  assert.equal(preDispatchHealthy.canKeepWaiting, false);
+  assert.equal(postDispatchHealthy.canChangeTime, false);
+});
+
+test("buildRideStateSnapshot suppresses keep waiting after close marker", () => {
+  const failure = buildRideStateSnapshot(
+    buildRide({
+      status: "waiting",
+      rideType: "shared",
+      scheduleType: "scheduled",
+      studentStatusDetail: "driver_assignment_failed",
+      scheduledDepartureAt: 1_780_548_000_000,
+      driverAssignmentFailureStartedAt: 1_780_546_200_000,
+      keepWaitingUntil: 1_780_546_800_000,
+      keepWaitingClosedAt: 1_780_546_500_000,
+    }),
+    {
+      nowMs: 1_780_546_500_000,
+    }
+  );
+
+  assert.equal(failure.canKeepWaiting, false);
 });

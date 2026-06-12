@@ -7,6 +7,7 @@ import 'package:firebase_auth/firebase_auth.dart';
 import '../models/driver_location.dart';
 import '../models/ride_passenger.dart';
 import '../models/ride_request.dart';
+import '../models/scheduled_batch_alternative.dart';
 
 class RideServiceException implements Exception {
   const RideServiceException({
@@ -32,53 +33,6 @@ class RideServiceException implements Exception {
   String toString() => message;
 }
 
-class ScheduledBatchAlternative {
-  const ScheduledBatchAlternative({
-    required this.scheduledDate,
-    required this.scheduledTimeLabel,
-    required this.scheduledDepartureAt,
-    this.latestArrivalAt,
-    this.dispatchAt,
-    this.batchCapacity,
-    this.bookedSeats,
-    this.availableSeats,
-  });
-
-  final String scheduledDate;
-  final String scheduledTimeLabel;
-  final int scheduledDepartureAt;
-  final int? latestArrivalAt;
-  final int? dispatchAt;
-  final int? batchCapacity;
-  final int? bookedSeats;
-  final int? availableSeats;
-
-  static ScheduledBatchAlternative? fromJson(Object? json) {
-    if (json is! Map) return null;
-    final scheduledDate = (json['scheduledDate'] as String?)?.trim();
-    final scheduledTimeLabel = (json['scheduledTimeLabel'] as String?)?.trim();
-    final scheduledDepartureAt = (json['scheduledDepartureAt'] as num?)
-        ?.toInt();
-    if (scheduledDate == null ||
-        scheduledDate.isEmpty ||
-        scheduledTimeLabel == null ||
-        scheduledTimeLabel.isEmpty ||
-        scheduledDepartureAt == null) {
-      return null;
-    }
-    return ScheduledBatchAlternative(
-      scheduledDate: scheduledDate,
-      scheduledTimeLabel: scheduledTimeLabel,
-      scheduledDepartureAt: scheduledDepartureAt,
-      latestArrivalAt: (json['latestArrivalAt'] as num?)?.toInt(),
-      dispatchAt: (json['dispatchAt'] as num?)?.toInt(),
-      batchCapacity: (json['batchCapacity'] as num?)?.toInt(),
-      bookedSeats: (json['bookedSeats'] as num?)?.toInt(),
-      availableSeats: (json['availableSeats'] as num?)?.toInt(),
-    );
-  }
-}
-
 class RideStatusSnapshot {
   const RideStatusSnapshot({
     required this.rideId,
@@ -99,6 +53,7 @@ class RideStatusSnapshot {
     this.vehicleInfo,
     this.scheduledTimeLabel,
     this.matchingStatus,
+    this.studentStatusDetail,
     this.scheduleType,
     this.scheduledDate,
     this.scheduledDepartureAt,
@@ -118,6 +73,16 @@ class RideStatusSnapshot {
     this.fareNaira,
     this.fareMessage,
     this.fareCalculatedAt,
+    this.graceWindowEndsAt,
+    this.canCancel,
+    this.canChangeTime,
+    this.canKeepWaiting,
+    this.keepWaitingUntil,
+    this.driverAssignmentFailureStartedAt,
+    this.canRequestPrivateRide,
+    this.suggestedAlternatives,
+    this.paymentStatus,
+    this.payableAmountNaira,
     this.createdAt,
     this.updatedAt,
     this.eventId,
@@ -152,6 +117,7 @@ class RideStatusSnapshot {
   final String? vehicleInfo;
   final String? scheduledTimeLabel;
   final String? matchingStatus;
+  final String? studentStatusDetail;
   final String? scheduleType;
   final String? scheduledDate;
   final int? scheduledDepartureAt;
@@ -172,6 +138,16 @@ class RideStatusSnapshot {
   final int? fareNaira;
   final String? fareMessage;
   final int? fareCalculatedAt;
+  final int? graceWindowEndsAt;
+  final bool? canCancel;
+  final bool? canChangeTime;
+  final bool? canKeepWaiting;
+  final int? keepWaitingUntil;
+  final int? driverAssignmentFailureStartedAt;
+  final bool? canRequestPrivateRide;
+  final List<ScheduledBatchAlternative>? suggestedAlternatives;
+  final String? paymentStatus;
+  final int? payableAmountNaira;
   final int? createdAt;
   final int? updatedAt;
   final String? eventId;
@@ -307,7 +283,7 @@ class RideService {
       final body = utf8.decode(bodyBytes, allowMalformed: true).trim();
 
       if (response.statusCode < 200 || response.statusCode >= 300) {
-        throw HttpException('Backend returned ${response.statusCode}.');
+        throw _parseBackendException(response.statusCode, bodyBytes);
       }
       if (body.isEmpty) {
         throw const FormatException('Empty response body.');
@@ -350,6 +326,16 @@ class RideService {
     }
 
     final endpoint = _currentRideEndpoint(base);
+    return _fetchCurrentRideEndpoint(endpoint);
+  }
+
+  Future<RideStatusSnapshot?> fetchCurrentOrLatestScheduledRide() async {
+    final base = _apiBaseUri;
+    if (base == null) {
+      throw StateError('RideService is not configured.');
+    }
+
+    final endpoint = _currentOrLatestScheduledRideEndpoint(base);
     return _fetchCurrentRideEndpoint(endpoint);
   }
 
@@ -473,6 +459,13 @@ class RideService {
     return base.replace(path: path);
   }
 
+  Uri _currentOrLatestScheduledRideEndpoint(Uri base) {
+    final path = base.path.endsWith('/')
+        ? '${base.path}rides/current-or-latest-scheduled'
+        : '${base.path}/rides/current-or-latest-scheduled';
+    return base.replace(path: path);
+  }
+
   Uri _currentDriverRideEndpoint(Uri base) {
     final path = base.path.endsWith('/')
         ? '${base.path}rides/current-driver'
@@ -573,6 +566,15 @@ class RideService {
       return int.tryParse((value ?? '').toString());
     }
 
+    bool? asBool(Object? value) {
+      if (value is bool) return value;
+      if (value is num) return value != 0;
+      final normalized = (value ?? '').toString().trim().toLowerCase();
+      if (normalized == 'true') return true;
+      if (normalized == 'false') return false;
+      return null;
+    }
+
     String? asTrimmedString(Object? value) {
       final trimmed = (value ?? '').toString().trim();
       return trimmed.isEmpty ? null : trimmed;
@@ -600,6 +602,22 @@ class RideService {
               )
               .toList()
         : const <RidePassenger>[];
+    final suggestedAlternativesRaw = decoded['suggestedAlternatives'];
+    final suggestedAlternatives = suggestedAlternativesRaw is List
+        ? suggestedAlternativesRaw
+              .map(ScheduledBatchAlternative.fromJson)
+              .whereType<ScheduledBatchAlternative>()
+              .toList()
+        : null;
+    final scheduleType = asTrimmedString(decoded['scheduleType']);
+    final matchingStatus = asTrimmedString(decoded['matchingStatus']);
+    final studentStatusDetail =
+        asTrimmedString(decoded['studentStatusDetail']) ??
+        _deriveScheduledStudentStatusDetail(
+          status: status,
+          scheduleType: scheduleType,
+          matchingStatus: matchingStatus,
+        );
 
     return RideStatusSnapshot(
       rideId: rideId,
@@ -619,8 +637,9 @@ class RideService {
       driverPhone: asTrimmedString(decoded['driverPhone']),
       vehicleInfo: asTrimmedString(decoded['vehicleInfo']),
       scheduledTimeLabel: asTrimmedString(decoded['scheduledTimeLabel']),
-      matchingStatus: asTrimmedString(decoded['matchingStatus']),
-      scheduleType: asTrimmedString(decoded['scheduleType']),
+      matchingStatus: matchingStatus,
+      studentStatusDetail: studentStatusDetail,
+      scheduleType: scheduleType,
       scheduledDate: asTrimmedString(decoded['scheduledDate']),
       scheduledDepartureAt: asInt(decoded['scheduledDepartureAt']),
       latestArrivalAt: asInt(decoded['latestArrivalAt']),
@@ -639,6 +658,18 @@ class RideService {
       fareNaira: asInt(decoded['fareNaira']),
       fareMessage: asTrimmedString(decoded['fareMessage']),
       fareCalculatedAt: asInt(decoded['fareCalculatedAt']),
+      graceWindowEndsAt: asInt(decoded['graceWindowEndsAt']),
+      canCancel: asBool(decoded['canCancel']),
+      canChangeTime: asBool(decoded['canChangeTime']),
+      canKeepWaiting: asBool(decoded['canKeepWaiting']),
+      keepWaitingUntil: asInt(decoded['keepWaitingUntil']),
+      driverAssignmentFailureStartedAt: asInt(
+        decoded['driverAssignmentFailureStartedAt'],
+      ),
+      canRequestPrivateRide: asBool(decoded['canRequestPrivateRide']),
+      suggestedAlternatives: suggestedAlternatives,
+      paymentStatus: asTrimmedString(decoded['paymentStatus']),
+      payableAmountNaira: asInt(decoded['payableAmountNaira']),
       createdAt: asInt(decoded['createdAt']),
       updatedAt: asInt(decoded['updatedAt']),
       eventId: asTrimmedString(decoded['eventId']),
@@ -658,6 +689,42 @@ class RideService {
       searchLastNotifiedAt: asInt(searchProgress?['lastNotifiedAt']),
       searchLastNotifiedStep: asInt(searchProgress?['lastNotifiedStep']),
     );
+  }
+
+  static String? _deriveScheduledStudentStatusDetail({
+    required String status,
+    required String? scheduleType,
+    required String? matchingStatus,
+  }) {
+    if (scheduleType != RideRequest.scheduleTypeScheduled) return null;
+    final normalizedMatching = matchingStatus?.trim().toLowerCase();
+    final fromMatching = switch (normalizedMatching) {
+      RideRequest.statusWaitingForMatch =>
+        RideRequest.studentStatusSeatReserved,
+      RideRequest.statusScheduledConfirmed =>
+        RideRequest.studentStatusDriverAssignmentPending,
+      RideRequest.statusScheduledDispatching ||
+      RideRequest.statusWaiting => RideRequest.studentStatusAssigningDriver,
+      _ => null,
+    };
+    if (fromMatching != null) return fromMatching;
+
+    return switch (status.trim().toLowerCase()) {
+      RideRequest.statusWaitingForMatch =>
+        RideRequest.studentStatusSeatReserved,
+      RideRequest.statusScheduledConfirmed =>
+        RideRequest.studentStatusDriverAssignmentPending,
+      RideRequest.statusScheduledDispatching ||
+      RideRequest.statusWaiting => RideRequest.studentStatusAssigningDriver,
+      RideRequest.statusAccepted ||
+      RideRequest.statusArriving => RideRequest.studentStatusDriverAssigned,
+      RideRequest.statusPickedUp ||
+      RideRequest.statusInProgress => RideRequest.studentStatusRideActive,
+      RideRequest.statusCompleted => RideRequest.studentStatusRideCompleted,
+      RideRequest.statusCancelled => RideRequest.studentStatusCancelled,
+      RideRequest.statusMissed => RideRequest.studentStatusMissedRide,
+      _ => null,
+    };
   }
 
   RideServiceException _parseBackendException(

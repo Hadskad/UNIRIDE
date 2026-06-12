@@ -8,7 +8,9 @@ const {
 } = require("./services/matchingPlanner");
 const {
   notifyStudentRideAccepted,
+  notifyStudentGraceWindowStarted,
   notifyStudentRideStatus,
+  notifyStudentScheduledRideEvent,
   sendRideRequestNotificationToDriver,
   sendToTokens,
   sendToUser,
@@ -359,5 +361,7 @@ module.exports = {
   startRideRequestNotificationSweep,
   notifyDriverAvailabilityCatchUp,
   notifyStudentRideAccepted,
+  notifyStudentGraceWindowStarted,
   notifyStudentRideStatus,
+  notifyStudentScheduledRideEvent,
 };

@@ -35,11 +35,202 @@ function buildPassengers(passengers) {
   }));
 }
 
+function buildSuggestedAlternatives(alternatives) {
+  if (typeof alternatives === "string" && alternatives.trim()) {
+    try {
+      return buildSuggestedAlternatives(JSON.parse(alternatives));
+    } catch (_) {
+      return [];
+    }
+  }
+  if (!Array.isArray(alternatives)) return [];
+  return alternatives
+    .map((alternative) => {
+      if (!alternative || typeof alternative !== "object") return null;
+      return {
+        scheduledDate: alternative.scheduledDate ?? null,
+        scheduledTimeLabel: alternative.scheduledTimeLabel ?? null,
+        scheduledDepartureAt: alternative.scheduledDepartureAt ?? null,
+        latestArrivalAt: alternative.latestArrivalAt ?? null,
+        dispatchAt: alternative.dispatchAt ?? null,
+        batchCapacity: alternative.batchCapacity ?? null,
+        bookedSeats: alternative.bookedSeats ?? null,
+        availableSeats: alternative.availableSeats ?? null,
+      };
+    })
+    .filter(Boolean);
+}
+
 const DRIVER_LOCATION_VISIBLE_STATUSES = new Set([
   "accepted",
   "picked_up",
   "in_progress",
 ]);
+const SCHEDULED_DRIVER_ASSIGNMENT_FAILURE_START_OFFSET_MS = 30 * 60 * 1000;
+const SCHEDULED_KEEP_WAITING_END_OFFSET_MS = 20 * 60 * 1000;
+const SCHEDULED_PRE_DISPATCH_STATUSES = new Set([
+  "waiting_for_match",
+  "scheduled_confirmed",
+]);
+const SCHEDULED_FAILURE_STUDENT_STATUSES = new Set([
+  "matching_failed",
+  "driver_assignment_failed",
+]);
+
+function asFiniteNumber(value) {
+  if (typeof value === "number" && Number.isFinite(value)) return value;
+  const parsed = Number(value);
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
+function normalizedStatus(value) {
+  return (value ?? "").toString().trim().toLowerCase();
+}
+
+function isScheduledRide(ride) {
+  return (ride?.scheduleType ?? "on_demand") === "scheduled";
+}
+
+function deriveStudentStatusDetail(ride) {
+  if (!isScheduledRide(ride)) {
+    return null;
+  }
+  const explicit = (ride?.studentStatusDetail ?? "").toString().trim();
+  if (explicit) return explicit;
+
+  switch (ride?.status) {
+    case "waiting_for_match":
+      return "seat_reserved";
+    case "scheduled_confirmed":
+      return "driver_assignment_pending";
+    case "scheduled_dispatching":
+    case "waiting":
+      return "assigning_driver";
+    case "accepted":
+    case "arriving":
+      return "driver_assigned";
+    case "picked_up":
+    case "in_progress":
+      return "ride_active";
+    case "completed":
+      return "ride_completed";
+    case "cancelled":
+      return "cancelled";
+    case "missed":
+      return "missed_ride";
+    default:
+      return null;
+  }
+}
+
+function deriveCanCancel(ride) {
+  if (!isScheduledRide(ride)) {
+    return null;
+  }
+  const status = normalizedStatus(ride?.status);
+  const studentStatusDetail = deriveStudentStatusDetail(ride);
+  if (
+    status === "picked_up" ||
+    status === "in_progress" ||
+    status === "completed" ||
+    status === "cancelled" ||
+    status === "missed"
+  ) {
+    return false;
+  }
+  if ((ride?.rideType ?? "private") === "shared") {
+    if (studentStatusDetail === "grace_window") return false;
+    return (
+      status === "waiting_for_match" ||
+      status === "scheduled_confirmed" ||
+      status === "scheduled_dispatching" ||
+      status === "waiting" ||
+      status === "accepted"
+    );
+  }
+  return (
+    status === "waiting" ||
+    status === "accepted" ||
+    status === "scheduled_confirmed" ||
+    status === "scheduled_dispatching"
+  );
+}
+
+function deriveDriverAssignmentFailureStartedAt(ride, studentStatusDetail) {
+  if (!isScheduledRide(ride) || studentStatusDetail !== "driver_assignment_failed") {
+    return null;
+  }
+  const explicit = asFiniteNumber(ride?.driverAssignmentFailureStartedAt);
+  if (explicit != null) return explicit;
+  const scheduledDepartureAt = asFiniteNumber(ride?.scheduledDepartureAt);
+  if (scheduledDepartureAt == null) return null;
+  return scheduledDepartureAt - SCHEDULED_DRIVER_ASSIGNMENT_FAILURE_START_OFFSET_MS;
+}
+
+function deriveKeepWaitingUntil(ride, studentStatusDetail) {
+  if (!isScheduledRide(ride) || studentStatusDetail !== "driver_assignment_failed") {
+    return null;
+  }
+  const explicit = asFiniteNumber(ride?.keepWaitingUntil);
+  if (explicit != null) return explicit;
+  const scheduledDepartureAt = asFiniteNumber(ride?.scheduledDepartureAt);
+  if (scheduledDepartureAt == null) return null;
+  return scheduledDepartureAt - SCHEDULED_KEEP_WAITING_END_OFFSET_MS;
+}
+
+function deriveCanKeepWaiting(
+  ride,
+  studentStatusDetail,
+  { nowMs = Date.now() } = {}
+) {
+  if (!isScheduledRide(ride)) {
+    return null;
+  }
+  if (studentStatusDetail !== "driver_assignment_failed") {
+    return false;
+  }
+
+  const failureStartedAt = deriveDriverAssignmentFailureStartedAt(
+    ride,
+    studentStatusDetail
+  );
+  const keepWaitingUntil = deriveKeepWaitingUntil(ride, studentStatusDetail);
+  if (failureStartedAt == null || keepWaitingUntil == null) {
+    return false;
+  }
+  if (asFiniteNumber(ride?.keepWaitingClosedAt) != null) {
+    return false;
+  }
+
+  return nowMs >= failureStartedAt && nowMs < keepWaitingUntil;
+}
+
+function deriveCanRequestPrivateRide(ride, studentStatusDetail) {
+  if (!isScheduledRide(ride)) {
+    return null;
+  }
+  return SCHEDULED_FAILURE_STUDENT_STATUSES.has(studentStatusDetail);
+}
+
+function deriveCanChangeTime(
+  ride,
+  studentStatusDetail,
+  { nowMs = Date.now() } = {}
+) {
+  if (!isScheduledRide(ride)) {
+    return null;
+  }
+  if (SCHEDULED_FAILURE_STUDENT_STATUSES.has(studentStatusDetail)) {
+    return true;
+  }
+
+  const status = normalizedStatus(ride?.status);
+  const dispatchAt = asFiniteNumber(ride?.dispatchAt);
+  if (!SCHEDULED_PRE_DISPATCH_STATUSES.has(status)) {
+    return false;
+  }
+  return dispatchAt != null && nowMs < dispatchAt;
+}
 
 function buildRideStateSnapshot(
   ride,
@@ -51,6 +242,7 @@ function buildRideStateSnapshot(
     driverLocation = null,
     passengers = null,
     includePassengers = false,
+    nowMs = Date.now(),
   } = {}
 ) {
   const revealStudent =
@@ -64,6 +256,10 @@ function buildRideStateSnapshot(
     "scheduled_confirmed",
     "scheduled_dispatching",
   ].includes(ride?.status);
+  const studentStatusDetail = deriveStudentStatusDetail(ride);
+  const driverAssignmentFailureStartedAt =
+    deriveDriverAssignmentFailureStartedAt(ride, studentStatusDetail);
+  const keepWaitingUntil = deriveKeepWaitingUntil(ride, studentStatusDetail);
   const revealDriverLocation =
     DRIVER_LOCATION_VISIBLE_STATUSES.has(ride?.status) &&
     driverLocation &&
@@ -87,6 +283,7 @@ function buildRideStateSnapshot(
     seatCapacity: ride.seatCapacity ?? 1,
     passengerCount: ride.passengerCount ?? 1,
     matchingStatus: isMatchingStatus || isScheduledWaiting ? ride.status : null,
+    studentStatusDetail,
     studentName: revealStudent ? (ride.studentName ?? null) : null,
     studentPhone: revealStudent ? (ride.studentPhone ?? null) : null,
     driverId: ride.driverId ?? null,
@@ -112,6 +309,21 @@ function buildRideStateSnapshot(
     fareNaira: revealFare ? (ride.fareNaira ?? null) : null,
     fareMessage: revealFare ? (ride.fareMessage ?? null) : null,
     fareCalculatedAt: revealFare ? (ride.fareCalculatedAt ?? null) : null,
+    graceWindowEndsAt: ride.graceWindowEndsAt ?? null,
+    canCancel: deriveCanCancel(ride),
+    canChangeTime: deriveCanChangeTime(ride, studentStatusDetail, { nowMs }),
+    canKeepWaiting: deriveCanKeepWaiting(ride, studentStatusDetail, { nowMs }),
+    keepWaitingUntil,
+    driverAssignmentFailureStartedAt,
+    canRequestPrivateRide: deriveCanRequestPrivateRide(
+      ride,
+      studentStatusDetail
+    ),
+    suggestedAlternatives: buildSuggestedAlternatives(
+      ride.suggestedAlternatives
+    ),
+    paymentStatus: ride.paymentStatus ?? null,
+    payableAmountNaira: ride.payableAmountNaira ?? null,
     completedAt: ride.completedAt ?? null,
     cancelledAt: ride.cancelledAt ?? null,
     createdAt: ride.createdAt ?? null,

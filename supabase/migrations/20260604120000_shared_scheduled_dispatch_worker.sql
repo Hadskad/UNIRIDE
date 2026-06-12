@@ -1,3 +1,10 @@
+alter table public.rides
+  add column if not exists student_status_detail text,
+  add column if not exists keep_waiting_until bigint,
+  add column if not exists driver_assignment_failure_started_at bigint,
+  add column if not exists keep_waiting_closed_at bigint,
+  add column if not exists suggested_alternatives jsonb not null default '[]'::jsonb;
+
 create or replace function api.dispatch_due_scheduled_rides(
   p_now bigint,
   p_limit integer,
@@ -90,6 +97,11 @@ begin
 
     update public.rides
        set status = 'waiting',
+           student_status_detail = 'assigning_driver',
+           keep_waiting_until = null,
+           driver_assignment_failure_started_at = null,
+           keep_waiting_closed_at = null,
+           suggested_alternatives = '[]'::jsonb,
            updated_at = p_now,
            ride_state_version = ride_state_version + 1
      where id = v_ride.id

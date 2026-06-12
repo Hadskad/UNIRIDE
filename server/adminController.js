@@ -16,7 +16,7 @@ const ADMIN_MUTABLE_RIDE_STATUSES = new Set(["cancelled", "completed"]);
 const RIDE_BUCKETS = {
   waiting: ["waiting_for_match", "scheduled_confirmed", "scheduled_dispatching", "waiting"],
   active: ["accepted", "picked_up", "in_progress"],
-  completed: ["completed"],
+  completed: ["completed", "missed", "cancelled"],
 };
 
 function asNonEmptyString(value) {
@@ -262,7 +262,7 @@ function updateAdminRideStatus({
     }
 
     const currentStatus = asNonEmptyString(ride.status)?.toLowerCase() ?? "";
-    if (currentStatus === "completed" || currentStatus === "cancelled") {
+    if (currentStatus === "completed" || currentStatus === "cancelled" || currentStatus === "missed") {
       return res.status(409).json({
         error: "Ride is already terminal.",
         status: currentStatus,

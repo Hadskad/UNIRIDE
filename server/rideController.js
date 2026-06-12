@@ -25,6 +25,7 @@ const ALLOWED_STATUSES = new Set([
   "in_progress",
   "completed",
   "cancelled",
+  "missed",
 ]);
 const ACTIVE_RIDE_STATUSES = [
   "waiting_for_match",
@@ -36,8 +37,10 @@ const ACTIVE_RIDE_STATUSES = [
   "in_progress",
 ];
 const MANUAL_PRICING_MESSAGE = "Please call driver for pricing";
+const SCHEDULED_PICKUP_GRACE_WINDOW_MS = 5 * 60 * 1000;
 const SHARED_RIDE_SEAT_CAPACITY_DEFAULT = 5;
 const SHARED_SCHEDULED_MAX_DRIVERS_PER_BATCH_DEFAULT = 10;
+const SHARED_SCHEDULED_DISPATCH_LEAD_MINUTES_DEFAULT = 60;
 const SHARED_ROUTE_BUSY_RETRY_DELAYS_MS = [
   [100, 250],
   [250, 600],
@@ -189,10 +192,18 @@ function readSharedRideSeatCapacity(env = process.env) {
   return asPositiveInt(env.SHARED_RIDE_SEAT_CAPACITY) ?? SHARED_RIDE_SEAT_CAPACITY_DEFAULT;
 }
 
+function readSharedScheduledDispatchLeadMinutes(env = process.env) {
+  return (
+    asPositiveInt(env.SHARED_SCHEDULED_DISPATCH_LEAD_MINUTES) ??
+    SHARED_SCHEDULED_DISPATCH_LEAD_MINUTES_DEFAULT
+  );
+}
+
 // For shared scheduled rides this is the maximum number of tricycle-sized
-// groups allowed for one pickup/destination/departure batch.
+// groups allowed across all batches sharing one scheduled departure time.
 function readSharedScheduledMaxDriversPerBatch(env = process.env) {
   return (
+    asPositiveInt(env.SHARED_SCHEDULED_MAX_DRIVERS_PER_DEPARTURE) ??
     asPositiveInt(env.SHARED_SCHEDULED_MAX_DRIVERS_PER_BATCH) ??
     SHARED_SCHEDULED_MAX_DRIVERS_PER_BATCH_DEFAULT
   );
@@ -201,14 +212,17 @@ function readSharedScheduledMaxDriversPerBatch(env = process.env) {
 function getRideConfig({ env = process.env } = {}) {
   return (_req, res) => {
     const seatCapacity = readSharedRideSeatCapacity(env);
-    const maxDriversPerBatch = readSharedScheduledMaxDriversPerBatch(env);
+    const departureFleetLimit = readSharedScheduledMaxDriversPerBatch(env);
+    const dispatchLeadMinutes = readSharedScheduledDispatchLeadMinutes(env);
     return res.status(200).json({
       sharedRide: {
         seatCapacity,
       },
       sharedScheduledRide: {
-        maxDriversPerBatch,
-        batchCapacity: seatCapacity * maxDriversPerBatch,
+        // Keep the existing config contract for mobile compatibility.
+        maxDriversPerBatch: departureFleetLimit,
+        batchCapacity: seatCapacity * departureFleetLimit,
+        dispatchLeadMinutes,
       },
     });
   };
@@ -286,8 +300,10 @@ function createRideRequest({
     const rideType = body.rideType === "shared" ? "shared" : "private";
     const scheduleType = body.scheduleType === "scheduled" ? "scheduled" : "on_demand";
     const seatCapacity = readSharedRideSeatCapacity();
-    const sharedScheduledMaxDriversPerBatch = readSharedScheduledMaxDriversPerBatch();
-    const scheduledBatchCapacity = seatCapacity * sharedScheduledMaxDriversPerBatch;
+    const sharedScheduledDepartureFleetLimit = readSharedScheduledMaxDriversPerBatch();
+    const sharedScheduledDispatchLeadMinutes = readSharedScheduledDispatchLeadMinutes();
+    const sharedScheduledDispatchLeadMs = sharedScheduledDispatchLeadMinutes * 60_000;
+    const scheduledBatchCapacity = seatCapacity * sharedScheduledDepartureFleetLimit;
     const seatCount = rideType === "shared" ? asPositiveInt(body.seatCount) : 1;
     const scheduleRawProvided = Object.prototype.hasOwnProperty.call(body, "scheduledTimeLabel");
     const scheduleValue = body.scheduledTimeLabel;
@@ -298,6 +314,10 @@ function createRideRequest({
     const scheduledDepartureAt = asPositiveInt(body.scheduledDepartureAt);
     const latestArrivalAt = asPositiveInt(body.latestArrivalAt);
     const dispatchAt = asPositiveInt(body.dispatchAt);
+    const effectiveDispatchAt =
+      scheduleType === "scheduled" && scheduledDepartureAt != null
+        ? scheduledDepartureAt - sharedScheduledDispatchLeadMs
+        : dispatchAt;
     const scheduleGroupKey = asNonEmptyString(body.scheduleGroupKey);
     const studentId = req.user?.uid ?? null;
     const now = Date.now();
@@ -330,7 +350,7 @@ function createRideRequest({
       (scheduledDate == null ||
         scheduledDepartureAt == null ||
         latestArrivalAt == null ||
-        dispatchAt == null)
+        effectiveDispatchAt == null)
     ) {
       return res.status(400).json({
         error:
@@ -338,7 +358,7 @@ function createRideRequest({
         code: "INVALID_SCHEDULED_RIDE",
       });
     }
-    if (scheduleType === "scheduled" && dispatchAt <= now) {
+    if (scheduleType === "scheduled" && effectiveDispatchAt <= now) {
       return res.status(400).json({
         error: "Scheduled rides require enough notice before driver matching begins.",
         code: "INVALID_SCHEDULED_RIDE",
@@ -392,9 +412,10 @@ function createRideRequest({
           scheduledDate,
           scheduledDepartureAt,
           latestArrivalAt,
-          dispatchAt,
+          dispatchAt: effectiveDispatchAt,
           scheduleGroupKey,
           scheduledBatchCapacity,
+          scheduledDispatchLeadMinutes: sharedScheduledDispatchLeadMinutes,
           createdAt: now,
           updatedAt: now,
           stepMeters: matching.stepMeters,
@@ -586,18 +607,98 @@ async function loadActiveRidePassengers({ ride, ridePassengers }) {
   }
 }
 
-async function resolveRideReadAccess({ ride, userId, ridePassengers }) {
-  if (!ride || !userId) return { allowed: false, passengers: null };
-  if (ride.studentId === userId || ride.driverId === userId) {
-    return { allowed: true, passengers: null };
+async function loadRidePassengers({ ride, ridePassengers }) {
+  if (!ride || ride.rideType !== "shared") return [];
+  if (typeof ridePassengers?.listByRideId !== "function") return [];
+  try {
+    return await ridePassengers.listByRideId(ride.id);
+  } catch (_) {
+    return [];
   }
-  if (ride.rideType !== "shared" || typeof ridePassengers?.listActiveByRideId !== "function") {
-    return { allowed: false, passengers: null };
+}
+
+function passengerScopedScheduledRide(ride, passenger) {
+  if (
+    !ride ||
+    (ride.rideType ?? "private") !== "shared" ||
+    (ride.scheduleType ?? "on_demand") !== "scheduled" ||
+    !passenger ||
+    passenger.status === "active"
+  ) {
+    return ride;
+  }
+
+  const passengerStatus = (passenger.status ?? "").toString().trim().toLowerCase();
+  if (passengerStatus !== "cancelled" && passengerStatus !== "missed") {
+    return ride;
+  }
+
+  const terminalStatus = passengerStatus === "missed" ? "missed" : "cancelled";
+  return {
+    ...ride,
+    status: terminalStatus,
+    studentStatusDetail: passengerStatus === "missed" ? "missed_ride" : "cancelled",
+    seatCount: passenger.seatCount ?? 1,
+    passengerCount: 1,
+    studentId: passenger.studentId ?? null,
+    studentName: passenger.studentName ?? ride.studentName ?? null,
+    studentPhone: passenger.studentPhone ?? ride.studentPhone ?? null,
+    driverId: passengerStatus === "cancelled" ? null : (ride.driverId ?? null),
+    driverName: passengerStatus === "cancelled" ? null : (ride.driverName ?? null),
+    driverPhone: passengerStatus === "cancelled" ? null : (ride.driverPhone ?? null),
+    vehicleInfo: passengerStatus === "cancelled" ? null : (ride.vehicleInfo ?? null),
+    cancelledAt:
+      passengerStatus === "cancelled"
+        ? (passenger.updatedAt ?? ride.cancelledAt ?? ride.updatedAt ?? null)
+        : (ride.cancelledAt ?? null),
+    updatedAt: passenger.updatedAt ?? ride.updatedAt ?? null,
+  };
+}
+
+function passengerFromRideMetadata(ride, studentId) {
+  const passengerStatus = (ride?.passengerStatus ?? "").toString().trim();
+  if (!passengerStatus || !studentId) return null;
+  return {
+    id: ride.passengerId ?? null,
+    rideId: ride.id,
+    studentId,
+    studentName: ride.passengerStudentName ?? ride.studentName ?? null,
+    studentPhone: ride.passengerStudentPhone ?? ride.studentPhone ?? null,
+    seatCount: ride.passengerSeatCount ?? 1,
+    status: passengerStatus,
+    createdAt: ride.passengerCreatedAt ?? null,
+    updatedAt: ride.passengerUpdatedAt ?? null,
+  };
+}
+
+async function resolveRideReadAccess({ ride, userId, ridePassengers }) {
+  if (!ride || !userId) return { allowed: false, passengers: null, passenger: null };
+  if (ride.studentId === userId || ride.driverId === userId) {
+    return { allowed: true, passengers: null, passenger: null };
+  }
+  if (ride.rideType !== "shared") {
+    return { allowed: false, passengers: null, passenger: null };
   }
   const passengers = await loadActiveRidePassengers({ ride, ridePassengers });
+  const activePassenger = passengers.find((passenger) => passenger.studentId === userId);
+  if (activePassenger) {
+    return {
+      allowed: true,
+      passengers,
+      passenger: activePassenger,
+    };
+  }
+
+  if ((ride.scheduleType ?? "on_demand") !== "scheduled") {
+    return { allowed: false, passengers, passenger: null };
+  }
+
+  const allPassengers = await loadRidePassengers({ ride, ridePassengers });
+  const passenger = allPassengers.find((item) => item.studentId === userId) ?? null;
   return {
-    allowed: passengers.some((passenger) => passenger.studentId === userId),
+    allowed: passenger != null,
     passengers,
+    passenger,
   };
 }
 
@@ -640,14 +741,15 @@ function getRideStatus({ rides, ridePassengers, rideNotifications, workflow, hyb
       driverLocations,
     });
     const includePassengers = ride.driverId === userId;
+    const scopedRide = passengerScopedScheduledRide(ride, access.passenger);
     const passengers = includePassengers
       ? access.passengers ?? await loadActiveRidePassengers({ ride, ridePassengers })
       : null;
 
     return res.status(200).json(
-      toRideStatusResponse(ride, {
+      toRideStatusResponse(scopedRide, {
         searchProgress,
-        driverLocation,
+        driverLocation: scopedRide === ride ? driverLocation : null,
         passengers,
         includePassengers,
       })
@@ -673,9 +775,53 @@ function getCurrentRide({ rides, driverLocations }) {
       ride,
       driverLocations,
     });
+    const scopedRide = passengerScopedScheduledRide(
+      ride,
+      passengerFromRideMetadata(ride, studentId)
+    );
 
     return res.status(200).json({
-      ride: ride ? toRideStatusResponse(ride, { driverLocation }) : null,
+      ride: scopedRide
+        ? toRideStatusResponse(scopedRide, {
+            driverLocation: scopedRide === ride ? driverLocation : null,
+          })
+        : null,
+    });
+  };
+}
+
+function getCurrentOrLatestScheduledRide({ rides, driverLocations }) {
+  return async (req, res) => {
+    const studentId = req.user?.uid ?? null;
+    if (!studentId) {
+      return res.status(401).json({ error: "Authentication required." });
+    }
+
+    let ride;
+    try {
+      ride = await rides.getCurrentOrLatestScheduledRideByStudent(
+        studentId,
+        ACTIVE_RIDE_STATUSES
+      );
+    } catch (_) {
+      return res.status(500).json({ error: "Failed to load scheduled ride recovery state." });
+    }
+
+    const driverLocation = await loadAssignedDriverLocation({
+      ride,
+      driverLocations,
+    });
+    const scopedRide = passengerScopedScheduledRide(
+      ride,
+      passengerFromRideMetadata(ride, studentId)
+    );
+
+    return res.status(200).json({
+      ride: scopedRide
+        ? toRideStatusResponse(scopedRide, {
+            driverLocation: scopedRide === ride ? driverLocation : null,
+          })
+        : null,
     });
   };
 }
@@ -721,6 +867,7 @@ function cancelSharedSeat({ rides, workflow, logger }) {
 
     const now = Date.now();
     try {
+      const originalRide = await rides.getRideById(rideId);
       const result = await workflow?.rides?.cancelSharedSeat?.({
         rideId,
         studentId,
@@ -729,15 +876,32 @@ function cancelSharedSeat({ rides, workflow, logger }) {
       });
       if (result?.ok !== true) {
         return res.status(409).json({
-          error: "Shared ride can no longer be cancelled from matching.",
+          error: "Shared ride can no longer be cancelled.",
           reason: result?.reason ?? "unknown",
         });
       }
-      const ride = await rides.getRideById(rideId);
+      const groupRide = await rides.getRideById(rideId);
+      const cancelledPassenger = {
+        rideId,
+        studentId,
+        studentName: result.studentName ?? null,
+        studentPhone: result.studentPhone ?? null,
+        seatCount: result.seatCount ?? 1,
+        status: "cancelled",
+        updatedAt: now,
+      };
+      const responseSourceRide = groupRide ?? originalRide;
+      const isScheduledShared =
+        (responseSourceRide?.rideType ?? "private") === "shared" &&
+        (responseSourceRide?.scheduleType ?? "on_demand") === "scheduled";
+      const responseRide = isScheduledShared
+        ? passengerScopedScheduledRide(originalRide ?? groupRide, cancelledPassenger)
+        : responseSourceRide;
       logger?.info?.({ event: "shared_ride_seat_cancelled", rideId, studentId });
       return res.status(200).json({
         ok: true,
-        ride: ride ? toRideStatusResponse(ride) : null,
+        ride: responseRide ? toRideStatusResponse(responseRide) : null,
+        groupRide: isScheduledShared && groupRide ? toRideStatusResponse(groupRide) : null,
       });
     } catch (e) {
       logger?.error?.({ event: "shared_ride_cancel_failed", rideId, studentId, err: String(e) });
@@ -788,6 +952,120 @@ function switchSharedSeatToPrivate({ rides, workflow, logger }) {
       logger?.error?.({ event: "shared_ride_switch_private_failed", rideId, studentId, err: String(e) });
       return res.status(500).json({ error: "Failed to switch shared ride to private." });
     }
+  };
+}
+
+function markStudentNoShow({
+  rides,
+  workflow,
+  logger,
+  notificationService,
+  fcmTokens,
+  hybridFlags,
+}) {
+  return async (req, res) => {
+    const rideId = asNonEmptyString(req.params.rideId);
+    const driverId = req.user?.uid ?? null;
+    if (!rideId) return res.status(400).json({ error: "rideId is required." });
+    if (!driverId) return res.status(401).json({ error: "Authentication required." });
+
+    let ride;
+    try {
+      ride = await rides.getRideById(rideId);
+    } catch (_) {
+      return res.status(500).json({ error: "Failed to load ride." });
+    }
+    if (!ride) return res.status(404).json({ error: "Ride not found." });
+
+    if ((ride.scheduleType ?? "on_demand") !== "scheduled") {
+      return res.status(409).json({ error: "Only scheduled rides support a pickup grace window." });
+    }
+    if ((ride.status ?? "").toString() !== "accepted") {
+      return res.status(409).json({
+        error: "Ride is not eligible for no-show handling.",
+        status: ride.status ?? null,
+      });
+    }
+    if (!ride.driverId || ride.driverId !== driverId) {
+      return res.status(403).json({ error: "Only the assigned driver can mark a no-show." });
+    }
+
+    const scheduledDepartureAt = asPositiveInt(ride.scheduledDepartureAt);
+    const now = Date.now();
+    if (scheduledDepartureAt == null || now < scheduledDepartureAt) {
+      return res.status(409).json({
+        error: "The scheduled pickup time has not started yet.",
+        scheduledDepartureAt,
+      });
+    }
+
+    const graceWindowEndsAt = now + SCHEDULED_PICKUP_GRACE_WINDOW_MS;
+    const flags = resolveHybridFlags(hybridFlags);
+
+    let ok = false;
+    try {
+      if (shouldUseHybridWorkflow(flags) && workflow?.rides?.markStudentNoShow) {
+        const result = await workflow.rides.markStudentNoShow({
+          rideId,
+          driverId,
+          updatedAt: now,
+          graceWindowEndsAt,
+        });
+        ok = result?.ok === true;
+      } else if (typeof rides?.markStudentNoShow === "function") {
+        ok = await rides.markStudentNoShow({
+          rideId,
+          driverId,
+          updatedAt: now,
+          graceWindowEndsAt,
+        });
+      }
+    } catch (_) {
+      return res.status(500).json({ error: "Failed to open the pickup grace window." });
+    }
+
+    if (!ok) {
+      return res.status(409).json({
+        error: "Ride is not eligible for no-show handling.",
+        status: ride.status ?? null,
+      });
+    }
+
+    let updatedRide = null;
+    try {
+      updatedRide = await rides.getRideById(rideId);
+    } catch (_) {}
+
+    logger?.info?.({
+      event: "ride_grace_window_started",
+      rideId,
+      driverId,
+      graceWindowEndsAt,
+    });
+
+    if (shouldRunLegacySideEffects(flags)) {
+      try {
+        await notificationService?.notifyStudentGraceWindowStarted?.({
+          logger,
+          studentId: updatedRide?.studentId ?? ride.studentId ?? null,
+          rideId,
+          graceWindowEndsAt,
+          fcmTokens,
+        });
+      } catch (_) {}
+    }
+
+    return res.status(200).json({
+      ok: true,
+      ride: toRideStatusResponse(
+        updatedRide ?? {
+          ...ride,
+          studentStatusDetail: "grace_window",
+          graceWindowEndsAt,
+          updatedAt: now,
+        }
+      ),
+    });
   };
 }
 
@@ -1329,6 +1607,18 @@ function updateRideStatus({
       }
     }
 
+    if (status === "missed") {
+      if ((ride.scheduleType ?? "on_demand") !== "scheduled" || currentStatus !== "accepted") {
+        return res.status(409).json({
+          error: "Ride cannot be marked missed from this status.",
+          status: currentStatus,
+        });
+      }
+      if (!ride.driverId || !tokenUid || tokenUid !== ride.driverId) {
+        return res.status(403).json({ error: "Only the assigned driver can mark this ride missed." });
+      }
+    }
+
     if ((status === "picked_up" || status === "in_progress")) {
       if (!ride.driverId || !tokenUid || tokenUid !== ride.driverId) {
         return res.status(403).json({ error: "Only the assigned driver can update this ride." });
@@ -1345,6 +1635,13 @@ function updateRideStatus({
             updatedAt: now,
             completedAt: now,
           });
+        } else if (status === "missed") {
+          await rides.updateRideStatus({
+            rideId,
+            status,
+            updatedAt: now,
+          });
+          result = { ok: true, rideId, status };
         } else {
           result = await workflow.rides.updateActiveRideProgress({
             rideId,
@@ -1410,9 +1707,11 @@ module.exports = {
   createRideRequest,
   getRideStatus,
   getCurrentRide,
+  getCurrentOrLatestScheduledRide,
   getCurrentDriverRide,
   cancelSharedSeat,
   switchSharedSeatToPrivate,
+  markStudentNoShow,
   acceptRide,
   updateRideStatus,
 };

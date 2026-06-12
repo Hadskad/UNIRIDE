@@ -1,4 +1,10 @@
 const firebase = require("../firebase");
+const {
+  buildScheduledRideNotificationPayload,
+  getScheduledRideNotificationSpec,
+  normalizeScheduledRideNotificationEvent,
+  scheduledRideNotificationAndroidTag,
+} = require("./scheduledRideNotificationContract");
 
 function buildAndroidNotificationConfig({
   channelId,
@@ -216,18 +222,62 @@ async function notifyStudentRideAccepted({ logger, studentId, rideId, fcmTokens 
   });
 }
 
+async function notifyStudentGraceWindowStarted({
+  logger,
+  studentId,
+  rideId,
+  graceWindowEndsAt,
+  fcmTokens,
+}) {
+  if (!studentId) return { ok: false, sent: 0 };
+
+  return sendToUser({
+    uid: studentId,
+    notification: {
+      title: "Pickup grace window started",
+      body: "Your driver is waiting. Board within 5 minutes to avoid missing the ride.",
+    },
+    data: {
+      rideId: rideId.toString(),
+      type: "ride_status",
+      status: "grace_window",
+      graceWindowEndsAt: graceWindowEndsAt == null ? "" : graceWindowEndsAt.toString(),
+    },
+    logger,
+    fcmTokens,
+    android: buildAndroidNotificationConfig({
+      channelId: "ride_updates_v2",
+      notificationPriority: "high",
+      sound: "ride_request_alert",
+      useDefaultSound: false,
+      tag: `ride_update_${rideId}_grace_window`,
+    }),
+  });
+}
+
 async function notifyStudentRideStatus({ logger, studentId, rideId, status, fcmTokens }) {
   if (!studentId) return { ok: false, sent: 0 };
   const normalizedStatus = (status ?? "").toString().trim().toLowerCase();
-  if (normalizedStatus !== "completed" && normalizedStatus !== "cancelled") {
+  if (
+    normalizedStatus !== "completed" &&
+    normalizedStatus !== "cancelled" &&
+    normalizedStatus !== "missed"
+  ) {
     return { ok: false, sent: 0 };
   }
 
-  const title = normalizedStatus === "completed" ? "Ride completed" : "Ride cancelled";
+  const title =
+    normalizedStatus === "completed"
+      ? "Ride completed"
+      : normalizedStatus === "missed"
+        ? "Ride missed"
+        : "Ride cancelled";
   const body =
     normalizedStatus === "completed"
       ? "Your trip has been marked completed"
-      : "Your trip has been cancelled";
+      : normalizedStatus === "missed"
+        ? "Your pickup grace window expired before boarding"
+        : "Your trip has been cancelled";
 
   return sendToUser({
     uid: studentId,
@@ -249,12 +299,56 @@ async function notifyStudentRideStatus({ logger, studentId, rideId, status, fcmT
   });
 }
 
+async function notifyStudentScheduledRideEvent({
+  logger,
+  studentId,
+  rideId,
+  eventType,
+  graceWindowEndsAt,
+  scheduledDepartureAt,
+  fcmTokens,
+}) {
+  if (!studentId) return { ok: false, sent: 0 };
+
+  const normalizedEvent = normalizeScheduledRideNotificationEvent(eventType);
+  const spec = getScheduledRideNotificationSpec(normalizedEvent);
+  const data = buildScheduledRideNotificationPayload({
+    rideId,
+    eventType: normalizedEvent,
+    graceWindowEndsAt,
+    scheduledDepartureAt,
+  });
+
+  if (!spec || !data) return { ok: false, sent: 0 };
+
+  return sendToUser({
+    uid: studentId,
+    notification: {
+      title: spec.title,
+      body: spec.body,
+    },
+    data,
+    logger,
+    fcmTokens,
+    android: buildAndroidNotificationConfig({
+      channelId: "ride_updates_v2",
+      collapseKey: scheduledRideNotificationAndroidTag({ rideId, eventType: normalizedEvent }),
+      notificationPriority: spec.notificationPriority,
+      sound: "ride_request_alert",
+      useDefaultSound: false,
+      tag: scheduledRideNotificationAndroidTag({ rideId, eventType: normalizedEvent }),
+    }),
+  });
+}
+
 module.exports = {
   buildAndroidNotificationConfig,
   buildRideRequestData,
   buildRideRequestNotification,
   offerNotificationIdentity,
+  notifyStudentScheduledRideEvent,
   notifyStudentRideAccepted,
+  notifyStudentGraceWindowStarted,
   notifyStudentRideStatus,
   sendRideRequestNotificationToDriver,
   sendToTokens,

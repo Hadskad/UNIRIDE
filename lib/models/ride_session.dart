@@ -3,7 +3,7 @@ import 'ride_passenger.dart';
 
 enum RideSessionRole { student, rider }
 
-enum RideSessionPhase { waiting, matched, active }
+enum RideSessionPhase { waiting, matched, scheduledStatus, active }
 
 class RiderActiveSessionData {
   const RiderActiveSessionData({
@@ -156,6 +156,7 @@ class RideSession {
     RideSessionPhase parsePhase(Object? value) {
       return switch ((value ?? '').toString().trim()) {
         'matched' => RideSessionPhase.matched,
+        'scheduledStatus' => RideSessionPhase.scheduledStatus,
         'active' => RideSessionPhase.active,
         _ => RideSessionPhase.waiting,
       };

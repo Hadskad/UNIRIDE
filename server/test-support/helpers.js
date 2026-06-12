@@ -65,7 +65,9 @@ function createTestNotificationService() {
     },
     async notifyDriverAvailabilityCatchUp() {},
     async notifyStudentRideAccepted() {},
+    async notifyStudentGraceWindowStarted() {},
     async notifyStudentRideStatus() {},
+    async notifyStudentScheduledRideEvent() {},
   };
 }
 

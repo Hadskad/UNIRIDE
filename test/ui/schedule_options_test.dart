@@ -57,7 +57,7 @@ void main() {
     );
     expect(
       schedule.dispatchAt,
-      DateTime.utc(2026, 6, 4, 5, 5).millisecondsSinceEpoch,
+      DateTime.utc(2026, 6, 4, 4, 20).millisecondsSinceEpoch,
     );
   });
 
@@ -70,8 +70,8 @@ void main() {
       );
 
       expect(options, isNot(contains('6:00 AM')));
-      expect(options, isNot(contains('9:20 AM')));
-      expect(options.first, '9:40 AM');
+      expect(options, isNot(contains('10:00 AM')));
+      expect(options.first, '10:20 AM');
     },
   );
 
@@ -83,8 +83,8 @@ void main() {
         nowUtc: DateTime.utc(2026, 6, 4, 6, 0),
       );
 
-      expect(options.first, '7:20 AM');
-      expect(options, isNot(contains('7:00 AM')));
+      expect(options.first, '8:20 AM');
+      expect(options, isNot(contains('8:00 AM')));
     },
   );
 
@@ -95,7 +95,7 @@ void main() {
 
     expect(schedule, isNotNull);
     expect(schedule!.scheduledDate, '2026-06-04');
-    expect(schedule.scheduledTimeLabel, '9:40 AM');
+    expect(schedule.scheduledTimeLabel, '10:20 AM');
   });
 
   test(

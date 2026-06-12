@@ -8,8 +8,10 @@ import 'connectivity_service.dart';
 import 'local_storage.dart';
 
 const int kDefaultSharedRideSeatCapacity = 5;
+const int kDefaultSharedScheduledDispatchLeadMinutes = 60;
 
-typedef RideConfigFetcher = Future<int?> Function(Uri endpoint);
+typedef RideConfigFetcher =
+    Future<Map<String, dynamic>?> Function(Uri endpoint);
 
 class RideConfigService extends ChangeNotifier {
   RideConfigService({
@@ -33,8 +35,12 @@ class RideConfigService extends ChangeNotifier {
 
   bool _initialized = false;
   int _sharedRideSeatCapacity = kDefaultSharedRideSeatCapacity;
+  int _sharedScheduledDispatchLeadMinutes =
+      kDefaultSharedScheduledDispatchLeadMinutes;
 
   int get sharedRideSeatCapacity => _sharedRideSeatCapacity;
+  int get sharedScheduledDispatchLeadMinutes =>
+      _sharedScheduledDispatchLeadMinutes;
 
   Future<void> init() async {
     if (_initialized) return;
@@ -55,16 +61,24 @@ class RideConfigService extends ChangeNotifier {
           : await _fetcher(endpoint);
       if (next == null) return;
       await _storage.setJsonMap(_cacheKey, {
-        'sharedRide': {'seatCapacity': next},
+        'sharedRide': {
+          'seatCapacity':
+              _parseSharedRideSeatCapacity(next) ?? kDefaultSharedRideSeatCapacity,
+        },
+        'sharedScheduledRide': {
+          'dispatchLeadMinutes':
+              _parseSharedScheduledDispatchLeadMinutes(next) ??
+              kDefaultSharedScheduledDispatchLeadMinutes,
+        },
         'updatedAt': DateTime.now().millisecondsSinceEpoch,
       });
-      _setSharedRideSeatCapacity(next);
+      _applyConfig(next);
     } catch (_) {
       // Keep the last cached/default config. Ride creation remains server-validated.
     }
   }
 
-  Future<int?> _fetchConfig(Uri endpoint) async {
+  Future<Map<String, dynamic>?> _fetchConfig(Uri endpoint) async {
     final client = HttpClient();
     try {
       final request = await client
@@ -82,7 +96,7 @@ class RideConfigService extends ChangeNotifier {
       }
       final decoded = jsonDecode(utf8.decode(bodyBytes, allowMalformed: true));
       if (decoded is! Map) return null;
-      return _parseSharedRideSeatCapacity(decoded);
+      return Map<String, dynamic>.from(decoded.cast<String, dynamic>());
     } finally {
       client.close(force: true);
     }
@@ -92,12 +106,11 @@ class RideConfigService extends ChangeNotifier {
     try {
       final cached = _storage.getJsonMap(_cacheKey);
       if (cached == null) return;
-      final capacity = _parseSharedRideSeatCapacity(cached);
-      if (capacity != null) {
-        _sharedRideSeatCapacity = capacity;
-      }
+      _applyConfig(cached, notify: false);
     } catch (_) {
       _sharedRideSeatCapacity = kDefaultSharedRideSeatCapacity;
+      _sharedScheduledDispatchLeadMinutes =
+          kDefaultSharedScheduledDispatchLeadMinutes;
     }
   }
 
@@ -112,6 +125,17 @@ class RideConfigService extends ChangeNotifier {
     return value;
   }
 
+  int? _parseSharedScheduledDispatchLeadMinutes(Map<dynamic, dynamic> decoded) {
+    final sharedRaw = decoded['sharedScheduledRide'];
+    if (sharedRaw is! Map) return null;
+    final raw = sharedRaw['dispatchLeadMinutes'];
+    final value = raw is num
+        ? raw.toInt()
+        : int.tryParse(raw?.toString() ?? '');
+    if (value == null || value < 1) return null;
+    return value;
+  }
+
   Uri _rideConfigEndpoint(Uri base) {
     final path = base.path.endsWith('/')
         ? '${base.path}ride-config'
@@ -119,10 +143,20 @@ class RideConfigService extends ChangeNotifier {
     return base.replace(path: path);
   }
 
-  void _setSharedRideSeatCapacity(int next) {
-    if (next < 1 || next == _sharedRideSeatCapacity) return;
-    _sharedRideSeatCapacity = next;
-    notifyListeners();
+  void _applyConfig(Map<dynamic, dynamic> decoded, {bool notify = true}) {
+    final nextSeatCapacity =
+        _parseSharedRideSeatCapacity(decoded) ?? kDefaultSharedRideSeatCapacity;
+    final nextDispatchLeadMinutes =
+        _parseSharedScheduledDispatchLeadMinutes(decoded) ??
+        kDefaultSharedScheduledDispatchLeadMinutes;
+    final seatChanged = nextSeatCapacity != _sharedRideSeatCapacity;
+    final dispatchLeadChanged =
+        nextDispatchLeadMinutes != _sharedScheduledDispatchLeadMinutes;
+    _sharedRideSeatCapacity = nextSeatCapacity;
+    _sharedScheduledDispatchLeadMinutes = nextDispatchLeadMinutes;
+    if (notify && (seatChanged || dispatchLeadChanged)) {
+      notifyListeners();
+    }
   }
 
   void _onConnectivityChanged() {

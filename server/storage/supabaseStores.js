@@ -90,6 +90,15 @@ function rideToDb(ride) {
     latest_arrival_at: ride.latestArrivalAt ?? null,
     dispatch_at: ride.dispatchAt ?? null,
     schedule_group_key: ride.scheduleGroupKey ?? null,
+    student_status_detail: ride.studentStatusDetail ?? null,
+    grace_window_ends_at: ride.graceWindowEndsAt ?? null,
+    keep_waiting_until: ride.keepWaitingUntil ?? null,
+    driver_assignment_failure_started_at:
+      ride.driverAssignmentFailureStartedAt ?? null,
+    keep_waiting_closed_at: ride.keepWaitingClosedAt ?? null,
+    suggested_alternatives: Array.isArray(ride.suggestedAlternatives)
+      ? ride.suggestedAlternatives
+      : [],
     student_id: ride.studentId ?? null,
     student_name: ride.studentName ?? null,
     student_phone: ride.studentPhone ?? null,
@@ -140,6 +149,15 @@ function rideFromDb(row) {
     latestArrivalAt: row.latest_arrival_at ?? null,
     dispatchAt: row.dispatch_at ?? null,
     scheduleGroupKey: row.schedule_group_key ?? null,
+    studentStatusDetail: row.student_status_detail ?? null,
+    graceWindowEndsAt: row.grace_window_ends_at ?? null,
+    keepWaitingUntil: row.keep_waiting_until ?? null,
+    driverAssignmentFailureStartedAt:
+      row.driver_assignment_failure_started_at ?? null,
+    keepWaitingClosedAt: row.keep_waiting_closed_at ?? null,
+    suggestedAlternatives: Array.isArray(row.suggested_alternatives)
+      ? row.suggested_alternatives
+      : [],
     studentId: row.student_id ?? null,
     studentName: row.student_name ?? null,
     studentPhone: row.student_phone ?? null,
@@ -161,6 +179,13 @@ function rideFromDb(row) {
     createdAt: row.created_at,
     updatedAt: row.updated_at,
     stateVersion: row.ride_state_version ?? row.state_version ?? 0,
+    passengerId: row.passenger_id ?? null,
+    passengerStatus: row.passenger_status ?? null,
+    passengerSeatCount: row.passenger_seat_count ?? null,
+    passengerStudentName: row.passenger_student_name ?? null,
+    passengerStudentPhone: row.passenger_student_phone ?? null,
+    passengerCreatedAt: row.passenger_created_at ?? null,
+    passengerUpdatedAt: row.passenger_updated_at ?? null,
   };
 }
 
@@ -547,6 +572,20 @@ async function createSupabaseStores({ supabaseUrl, serviceKey, logger } = {}) {
       });
       return result?.ok === true;
     },
+    async markStudentNoShow({
+      rideId,
+      driverId,
+      updatedAt,
+      graceWindowEndsAt,
+    }) {
+      const result = await callApiRpc("mark_student_no_show", {
+        p_ride_id: rideId,
+        p_driver_id: driverId,
+        p_updated_at: updatedAt,
+        p_grace_window_ends_at: graceWindowEndsAt,
+      });
+      return result?.ok === true;
+    },
     async countCompletedRidesByStudent(studentId) {
       const id = asNonEmptyString(studentId);
       if (!id) return 0;
@@ -599,6 +638,18 @@ async function createSupabaseStores({ supabaseUrl, serviceKey, logger } = {}) {
         .limit(1);
       if (ridesError) throw ridesError;
       return rideFromDb((passengerRides ?? [])[0] ?? null);
+    },
+    async getCurrentOrLatestScheduledRideByStudent(studentId, activeStatuses) {
+      const id = asNonEmptyString(studentId);
+      if (!id) return null;
+
+      const activeRide = await this.getLatestActiveRideByStudent(id, activeStatuses);
+      if (activeRide) return activeRide;
+
+      const scheduledRide = await callApiRpc("get_current_or_latest_scheduled_ride", {
+        p_student_id: id,
+      });
+      return rideFromDb(scheduledRide);
     },
     async getLatestActiveRideByDriver(driverId, statuses) {
       const id = asNonEmptyString(driverId);
@@ -1157,6 +1208,7 @@ async function createSupabaseStores({ supabaseUrl, serviceKey, logger } = {}) {
         dispatchAt = null,
         scheduleGroupKey = null,
         scheduledBatchCapacity = null,
+        scheduledDispatchLeadMinutes = null,
         createdAt,
         updatedAt,
         stepMeters,
@@ -1192,6 +1244,7 @@ async function createSupabaseStores({ supabaseUrl, serviceKey, logger } = {}) {
           p_dispatch_at: dispatchAt ?? null,
           p_schedule_group_key: scheduleGroupKey ?? null,
           p_scheduled_batch_capacity: scheduledBatchCapacity ?? null,
+          p_scheduled_dispatch_lead_minutes: scheduledDispatchLeadMinutes ?? null,
         });
       },
       async claimRideAcceptance({
@@ -1255,6 +1308,19 @@ async function createSupabaseStores({ supabaseUrl, serviceKey, logger } = {}) {
           p_driver_id: driverId,
           p_status: status,
           p_updated_at: updatedAt,
+        });
+      },
+      async markStudentNoShow({
+        rideId,
+        driverId,
+        updatedAt,
+        graceWindowEndsAt,
+      }) {
+        return callApiRpc("mark_student_no_show", {
+          p_ride_id: rideId,
+          p_driver_id: driverId,
+          p_updated_at: updatedAt,
+          p_grace_window_ends_at: graceWindowEndsAt,
         });
       },
       async cancelSharedSeat({ rideId, studentId, updatedAt, cancelledAt }) {
@@ -1465,6 +1531,48 @@ async function createSupabaseStores({ supabaseUrl, serviceKey, logger } = {}) {
           claimedCount: Number(result?.claimedCount ?? 0),
           dispatchedCount: Number(result?.dispatchedCount ?? 0),
           enqueuedCount: Number(result?.enqueuedCount ?? 0),
+          rideIds: Array.isArray(result?.rideIds) ? result.rideIds : [],
+        };
+      },
+    },
+    scheduledGraceWindows: {
+      async claimExpired({ now, limit } = {}) {
+        const result = await callApiRpc("expire_scheduled_grace_windows", {
+          p_now: now,
+          p_limit: limit ?? 100,
+        });
+        return {
+          ok: result?.ok === true,
+          claimedCount: Number(result?.claimedCount ?? 0),
+          missedCount: Number(result?.missedCount ?? 0),
+          rideIds: Array.isArray(result?.rideIds) ? result.rideIds : [],
+        };
+      },
+    },
+    scheduledRideLifecycle: {
+      async advanceDue({
+        now,
+        limit,
+        scheduledBatchCapacity = null,
+        scheduledDispatchLeadMinutes = null,
+      } = {}) {
+        const result = await callApiRpc("advance_scheduled_ride_lifecycle", {
+          p_now: now,
+          p_limit: limit ?? 100,
+          p_scheduled_batch_capacity: scheduledBatchCapacity ?? null,
+          p_scheduled_dispatch_lead_minutes:
+            scheduledDispatchLeadMinutes ?? null,
+        });
+        return {
+          ok: result?.ok === true,
+          claimedCount: Number(result?.claimedCount ?? 0),
+          enqueuedCount: Number(result?.enqueuedCount ?? 0),
+          duplicateCount: Number(result?.duplicateCount ?? 0),
+          pickupApproaching20mCount: Number(result?.pickupApproaching20mCount ?? 0),
+          pickupApproaching10mCount: Number(result?.pickupApproaching10mCount ?? 0),
+          matchingFailedCount: Number(result?.matchingFailedCount ?? 0),
+          driverAssignmentFailedCount: Number(result?.driverAssignmentFailedCount ?? 0),
+          keepWaitingClosedCount: Number(result?.keepWaitingClosedCount ?? 0),
           rideIds: Array.isArray(result?.rideIds) ? result.rideIds : [],
         };
       },

@@ -111,15 +111,67 @@ void main() {
       expect(confirmed, isNotNull);
       expect(confirmed!.snapshot?.status, 'scheduled_confirmed');
       expect(confirmed.snapshot?.matchingStatus, 'scheduled_confirmed');
+      expect(
+        confirmed.snapshot?.studentStatusDetail,
+        'driver_assignment_pending',
+      );
       expect(confirmed.snapshot?.scheduleType, 'scheduled');
       expect(event, isNotNull);
       expect(event!.snapshot?.matchingStatus, 'waiting');
+      expect(event.snapshot?.studentStatusDetail, 'assigning_driver');
       expect(event.snapshot?.scheduleType, 'scheduled');
       expect(event.snapshot?.scheduledDepartureAt, 1780548000000);
       expect(event.snapshot?.dispatchAt, 1780547100000);
       expect(event.snapshot?.passengerCount, 3);
       expect(event.snapshot?.seatCapacity, 5);
     });
+
+    test(
+      'parses scheduled student detail contract fields from ride snapshots',
+      () {
+        final event = RideStateEvent.fromBroadcast(
+          eventName: 'ride.driver_assigned',
+          payload: const {
+            'rideId': 'ride_1',
+            'status': 'waiting',
+            'studentStatusDetail': 'driver_assignment_failed',
+            'canCancel': true,
+            'canChangeTime': true,
+            'canKeepWaiting': true,
+            'keepWaitingUntil': 1780546800000,
+            'driverAssignmentFailureStartedAt': 1780546200000,
+            'canRequestPrivateRide': true,
+            'paymentStatus': 'pending',
+            'payableAmountNaira': 2500,
+            'graceWindowEndsAt': 1780547700000,
+            'suggestedAlternatives': [
+              {
+                'scheduledDate': '2026-06-04',
+                'scheduledTimeLabel': '6:40 AM',
+                'scheduledDepartureAt': 1780549200000,
+                'availableSeats': 2,
+              },
+            ],
+          },
+        );
+
+        expect(event, isNotNull);
+        expect(
+          event!.snapshot?.studentStatusDetail,
+          'driver_assignment_failed',
+        );
+        expect(event.snapshot?.canCancel, isTrue);
+        expect(event.snapshot?.canChangeTime, isTrue);
+        expect(event.snapshot?.canKeepWaiting, isTrue);
+        expect(event.snapshot?.keepWaitingUntil, 1780546800000);
+        expect(event.snapshot?.driverAssignmentFailureStartedAt, 1780546200000);
+        expect(event.snapshot?.canRequestPrivateRide, isTrue);
+        expect(event.snapshot?.paymentStatus, 'pending');
+        expect(event.snapshot?.payableAmountNaira, 2500);
+        expect(event.snapshot?.graceWindowEndsAt, 1780547700000);
+        expect(event.snapshot?.suggestedAlternatives?.length, 1);
+      },
+    );
 
     test('rejects broadcast payloads without an event name', () {
       final decoded = RideStateEvent.decodeBroadcastPayload(const {

@@ -44,6 +44,17 @@ class RideSessionService extends ChangeNotifier {
     );
   }
 
+  Future<void> saveStudentScheduledStatus(String rideId) {
+    return _save(
+      RideSession(
+        rideId: rideId,
+        role: RideSessionRole.student,
+        phase: RideSessionPhase.scheduledStatus,
+        updatedAtMs: DateTime.now().millisecondsSinceEpoch,
+      ),
+    );
+  }
+
   Future<void> saveRiderActive({
     required RideOffer offer,
     String? studentName,

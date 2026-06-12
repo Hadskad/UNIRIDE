@@ -87,9 +87,15 @@ function isWorkerEventTypeEnabled(flags, eventType) {
   if (
     normalized === "ride.accepted" ||
     normalized === "ride.requeued" ||
+    normalized === "ride.grace_window_started" ||
     normalized === "ride.cancelled" ||
     normalized === "ride.completed" ||
-    normalized === "ride.status_changed"
+    normalized === "ride.missed" ||
+    normalized === "ride.status_changed" ||
+    normalized === "ride.pickup_approaching_20m" ||
+    normalized === "ride.pickup_approaching_10m" ||
+    normalized === "ride.matching_failed" ||
+    normalized === "ride.driver_assignment_failed"
   ) {
     return flags?.workerRideStateEffectsEnabled === true;
   }

@@ -143,6 +143,20 @@ async function publishCriticalRideState(target, message) {
     return result;
   }
 
+  if (message?.payload && typeof realtimePublisher?.publishRideStateOrThrow === "function") {
+    return realtimePublisher.publishRideStateOrThrow(message);
+  }
+
+  if (message?.payload && typeof realtimePublisher?.publishRideState === "function") {
+    const result = await realtimePublisher.publishRideState(message);
+    if (!result?.ok) {
+      throw new Error(
+        `Failed to publish ride state ${message.event} for ride ${message.rideId}: ${result?.error ?? "unknown"}`
+      );
+    }
+    return result;
+  }
+
   if (typeof realtimePublisher?.publishRideStateOrThrow === "function") {
     return realtimePublisher.publishRideStateOrThrow(message);
   }

@@ -8,11 +8,13 @@ const { createTempSqliteStores, createTestLogger } = require("../test-support/he
 const rideAcceptedHandler = require("../worker/handlers/rideAccepted");
 const rideCancelledHandler = require("../worker/handlers/rideCancelled");
 const rideCompletedHandler = require("../worker/handlers/rideCompleted");
+const rideGraceWindowStartedHandler = require("../worker/handlers/rideGraceWindowStarted");
 const driverAvailabilityRefreshedHandler = require("../worker/handlers/driverAvailabilityRefreshed");
 const driverOfferCreatedHandler = require("../worker/handlers/driverOfferCreated");
 const rideRequestedHandler = require("../worker/handlers/rideRequested");
 const rideRequeuedHandler = require("../worker/handlers/rideRequeued");
 const rideStatusChangedHandler = require("../worker/handlers/rideStatusChanged");
+const scheduledRideLifecycleHandler = require("../worker/handlers/scheduledRideLifecycle");
 const searchExpansionDueHandler = require("../worker/handlers/searchExpansionDue");
 
 const ORIGINAL_ENV = {
@@ -167,15 +169,22 @@ function createRealtimeRecorder({
   };
 }
 
-function createFcmRecorder({ failAccepted = false, failRideRequest = false, failStatus = false } = {}) {
+function createFcmRecorder({
+  failAccepted = false,
+  failRideRequest = false,
+  failStatus = false,
+  failScheduled = false,
+} = {}) {
   const rideRequestNotifications = [];
   const acceptedNotifications = [];
   const statusNotifications = [];
+  const scheduledNotifications = [];
 
   return {
     rideRequestNotifications,
     acceptedNotifications,
     statusNotifications,
+    scheduledNotifications,
     service: {
       async sendRideRequestNotificationToDriver(payload) {
         if (failRideRequest) {
@@ -196,6 +205,13 @@ function createFcmRecorder({ failAccepted = false, failRideRequest = false, fail
           throw new Error("forced status FCM failure");
         }
         statusNotifications.push(payload);
+        return { ok: true, sent: 1 };
+      },
+      async notifyStudentScheduledRideEvent(payload) {
+        if (failScheduled) {
+          throw new Error("forced scheduled FCM failure");
+        }
+        scheduledNotifications.push(payload);
         return { ok: true, sent: 1 };
       },
     },
@@ -248,8 +264,213 @@ function listOutboxEvents(dbPath, eventType) {
   }
 }
 
+function insertRidePassenger(dbPath, passenger) {
+  const db = new Database(dbPath);
+  try {
+    db.prepare(
+      `INSERT INTO ride_passengers (
+        id,
+        rideId,
+        studentId,
+        studentName,
+        studentPhone,
+        seatCount,
+        status,
+        createdAt,
+        updatedAt
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    ).run(
+      passenger.id,
+      passenger.rideId,
+      passenger.studentId,
+      passenger.studentName ?? passenger.studentId,
+      passenger.studentPhone ?? "+2348000000000",
+      passenger.seatCount ?? 1,
+      passenger.status ?? "active",
+      passenger.createdAt,
+      passenger.updatedAt ?? passenger.createdAt
+    );
+  } finally {
+    db.close();
+  }
+}
+
 test.after(() => {
   restoreMatchingEnv();
+});
+
+test("scheduled lifecycle event publishes state and sends scheduled FCM to active passengers", async () => {
+  const ctx = createTempSqliteStores();
+  const nowMs = 1_780_548_000_000;
+  const fcmRecorder = createFcmRecorder();
+  const realtimeRecorder = createRealtimeRecorder();
+
+  try {
+    await ctx.stores.rides.insertRide({
+      id: "scheduled_lifecycle_worker",
+      pickupId: "female_hostel",
+      pickupName: "Female Hostel",
+      pickupLat: 11.85,
+      pickupLng: 13.16,
+      destinationId: "library",
+      destLat: 11.86,
+      destLng: 13.17,
+      destinationName: "Library",
+      status: "accepted",
+      rideType: "shared",
+      seatCount: 2,
+      seatCapacity: 5,
+      passengerCount: 2,
+      scheduleType: "scheduled",
+      scheduledDate: "2026-06-04",
+      scheduledDepartureAt: nowMs + 9 * 60_000,
+      latestArrivalAt: nowMs + 49 * 60_000,
+      dispatchAt: nowMs - 51 * 60_000,
+      scheduleGroupKey: "female_hostel:library:2026-06-04:1780548540000",
+      studentStatusDetail: "pickup_approaching_10m",
+      studentId: "student_a",
+      studentName: "Ada",
+      studentPhone: "+2348000000001",
+      driverId: "driver_1",
+      driverName: "Driver One",
+      driverPhone: "+2348011111111",
+      scheduledTimeLabel: "6:20 AM",
+      createdAt: nowMs - 120_000,
+      updatedAt: nowMs,
+    });
+    insertRidePassenger(ctx.dbPath, {
+      id: "passenger_a",
+      rideId: "scheduled_lifecycle_worker",
+      studentId: "student_a",
+      createdAt: nowMs - 120_000,
+    });
+    insertRidePassenger(ctx.dbPath, {
+      id: "passenger_b",
+      rideId: "scheduled_lifecycle_worker",
+      studentId: "student_b",
+      createdAt: nowMs - 60_000,
+    });
+
+    await scheduledRideLifecycleHandler(
+      {
+        id: "event_scheduled_pickup_10m",
+        aggregateId: "scheduled_lifecycle_worker",
+        eventType: "ride.pickup_approaching_10m",
+        payloadJson: {
+          rideId: "scheduled_lifecycle_worker",
+          scheduledEvent: "scheduled.pickup_approaching_10m",
+          studentStatusDetail: "pickup_approaching_10m",
+          updatedAt: nowMs,
+        },
+      },
+      createHandlerContext(ctx.stores, { nowMs, fcmRecorder, realtimeRecorder })
+    );
+
+    assert.equal(realtimeRecorder.rideStates.length, 1);
+    assert.equal(
+      realtimeRecorder.rideStates[0].payload.studentStatusDetail,
+      "pickup_approaching_10m"
+    );
+    assert.deepEqual(
+      fcmRecorder.scheduledNotifications.map((item) => item.studentId).sort(),
+      ["student_a", "student_b"]
+    );
+    assert.equal(
+      fcmRecorder.scheduledNotifications[0].eventType,
+      "scheduled.pickup_approaching_10m"
+    );
+  } finally {
+    ctx.cleanup();
+  }
+});
+
+test("scheduled lifecycle event skips FCM when the ride state has moved on", async () => {
+  const ctx = createTempSqliteStores();
+  const nowMs = 1_780_548_000_000;
+  const fcmRecorder = createFcmRecorder();
+  const realtimeRecorder = createRealtimeRecorder();
+  const logs = [];
+
+  try {
+    await ctx.stores.rides.insertRide({
+      id: "scheduled_lifecycle_stale_worker",
+      pickupId: "female_hostel",
+      pickupName: "Female Hostel",
+      pickupLat: 11.85,
+      pickupLng: 13.16,
+      destinationId: "library",
+      destLat: 11.86,
+      destLng: 13.17,
+      destinationName: "Library",
+      status: "accepted",
+      rideType: "shared",
+      seatCount: 1,
+      seatCapacity: 5,
+      passengerCount: 1,
+      scheduleType: "scheduled",
+      scheduledDate: "2026-06-04",
+      scheduledDepartureAt: nowMs - 60_000,
+      latestArrivalAt: nowMs + 39 * 60_000,
+      dispatchAt: nowMs - 61 * 60_000,
+      scheduleGroupKey: "female_hostel:library:2026-06-04:1780547940000",
+      studentStatusDetail: "grace_window",
+      graceWindowEndsAt: nowMs + 4 * 60_000,
+      studentId: "student_stale",
+      studentName: "Ada",
+      studentPhone: "+2348000000001",
+      driverId: "driver_1",
+      driverName: "Driver One",
+      driverPhone: "+2348011111111",
+      scheduledTimeLabel: "6:20 AM",
+      createdAt: nowMs - 120_000,
+      updatedAt: nowMs,
+    });
+    insertRidePassenger(ctx.dbPath, {
+      id: "passenger_stale",
+      rideId: "scheduled_lifecycle_stale_worker",
+      studentId: "student_stale",
+      createdAt: nowMs - 120_000,
+    });
+
+    const context = createHandlerContext(ctx.stores, {
+      nowMs,
+      fcmRecorder,
+      realtimeRecorder,
+    });
+    context.logger = {
+      info(payload) {
+        logs.push(payload);
+      },
+      debug() {},
+      warn() {},
+      error() {},
+    };
+
+    await scheduledRideLifecycleHandler(
+      {
+        id: "event_stale_pickup_10m",
+        aggregateId: "scheduled_lifecycle_stale_worker",
+        eventType: "ride.pickup_approaching_10m",
+        payloadJson: {
+          rideId: "scheduled_lifecycle_stale_worker",
+          scheduledEvent: "scheduled.pickup_approaching_10m",
+          studentStatusDetail: "pickup_approaching_10m",
+          updatedAt: nowMs - 60_000,
+        },
+      },
+      context
+    );
+
+    assert.equal(realtimeRecorder.rideStates.length, 1);
+    assert.equal(
+      realtimeRecorder.rideStates[0].payload.studentStatusDetail,
+      "grace_window"
+    );
+    assert.deepEqual(fcmRecorder.scheduledNotifications, []);
+    assert.equal(logs[0]?.event, "scheduled_ride_lifecycle_event_stale_skipped");
+  } finally {
+    ctx.cleanup();
+  }
 });
 
 test("ride.requested creates first-step offers, compatibility marks, and remains replay-safe", async () => {
@@ -996,6 +1217,178 @@ test("ride.accepted fans out shared ride pushes to active passengers", async () 
         (notification) => notification.rideId === "shared_accept_stage5"
       )
     );
+  } finally {
+    ctx.cleanup();
+  }
+});
+
+test("ride.accepted skips stale scheduled FCM after the student phase has advanced", async () => {
+  const ctx = createTempSqliteStores();
+  const nowMs = 1_780_548_000_000;
+  const fcmRecorder = createFcmRecorder();
+  const realtimeRecorder = createRealtimeRecorder();
+  const logs = [];
+
+  try {
+    await ctx.stores.rides.insertRide({
+      id: "scheduled_accept_stale_worker",
+      pickupId: "female_hostel",
+      pickupName: "Female Hostel",
+      pickupLat: 11.85,
+      pickupLng: 13.16,
+      destinationId: "library",
+      destLat: 11.86,
+      destLng: 13.17,
+      destinationName: "Library",
+      status: "accepted",
+      rideType: "shared",
+      seatCount: 1,
+      seatCapacity: 5,
+      passengerCount: 1,
+      scheduleType: "scheduled",
+      scheduledDate: "2026-06-04",
+      scheduledDepartureAt: nowMs + 19 * 60_000,
+      latestArrivalAt: nowMs + 59 * 60_000,
+      dispatchAt: nowMs - 41 * 60_000,
+      scheduleGroupKey: "female_hostel:library:2026-06-04:1780549140000",
+      studentStatusDetail: "pickup_approaching_20m",
+      studentId: "student_accept_stale",
+      studentName: "Ada",
+      studentPhone: "+2348000000001",
+      driverId: "driver_1",
+      driverName: "Driver One",
+      driverPhone: "+2348011111111",
+      scheduledTimeLabel: "6:20 AM",
+      createdAt: nowMs - 120_000,
+      updatedAt: nowMs,
+    });
+    insertRidePassenger(ctx.dbPath, {
+      id: "passenger_accept_stale",
+      rideId: "scheduled_accept_stale_worker",
+      studentId: "student_accept_stale",
+      createdAt: nowMs - 120_000,
+    });
+
+    const context = createHandlerContext(ctx.stores, {
+      nowMs,
+      fcmRecorder,
+      realtimeRecorder,
+    });
+    context.logger = {
+      info(payload) {
+        logs.push(payload);
+      },
+      debug() {},
+      warn() {},
+      error() {},
+    };
+
+    await rideAcceptedHandler(
+      {
+        id: "event_stale_driver_assigned",
+        aggregateId: "scheduled_accept_stale_worker",
+        payloadJson: {
+          rideId: "scheduled_accept_stale_worker",
+          driverId: "driver_1",
+        },
+      },
+      context
+    );
+
+    assert.equal(realtimeRecorder.rideStates.length, 1);
+    assert.equal(
+      realtimeRecorder.rideStates[0].payload.studentStatusDetail,
+      "pickup_approaching_20m"
+    );
+    assert.deepEqual(fcmRecorder.scheduledNotifications, []);
+    assert.equal(logs[0]?.event, "scheduled_ride_lifecycle_event_stale_skipped");
+  } finally {
+    ctx.cleanup();
+  }
+});
+
+test("ride.grace_window_started skips stale scheduled FCM after terminal completion", async () => {
+  const ctx = createTempSqliteStores();
+  const nowMs = 1_780_548_000_000;
+  const fcmRecorder = createFcmRecorder();
+  const realtimeRecorder = createRealtimeRecorder();
+  const logs = [];
+
+  try {
+    await ctx.stores.rides.insertRide({
+      id: "scheduled_grace_stale_worker",
+      pickupId: "female_hostel",
+      pickupName: "Female Hostel",
+      pickupLat: 11.85,
+      pickupLng: 13.16,
+      destinationId: "library",
+      destLat: 11.86,
+      destLng: 13.17,
+      destinationName: "Library",
+      status: "completed",
+      rideType: "shared",
+      seatCount: 1,
+      seatCapacity: 5,
+      passengerCount: 1,
+      scheduleType: "scheduled",
+      scheduledDate: "2026-06-04",
+      scheduledDepartureAt: nowMs - 6 * 60_000,
+      latestArrivalAt: nowMs + 34 * 60_000,
+      dispatchAt: nowMs - 66 * 60_000,
+      scheduleGroupKey: "female_hostel:library:2026-06-04:1780547640000",
+      studentStatusDetail: "ride_completed",
+      graceWindowEndsAt: nowMs - 60_000,
+      studentId: "student_grace_stale",
+      studentName: "Ada",
+      studentPhone: "+2348000000001",
+      driverId: "driver_1",
+      driverName: "Driver One",
+      driverPhone: "+2348011111111",
+      scheduledTimeLabel: "6:20 AM",
+      createdAt: nowMs - 120_000,
+      updatedAt: nowMs,
+    });
+    insertRidePassenger(ctx.dbPath, {
+      id: "passenger_grace_stale",
+      rideId: "scheduled_grace_stale_worker",
+      studentId: "student_grace_stale",
+      createdAt: nowMs - 120_000,
+    });
+
+    const context = createHandlerContext(ctx.stores, {
+      nowMs,
+      fcmRecorder,
+      realtimeRecorder,
+    });
+    context.logger = {
+      info(payload) {
+        logs.push(payload);
+      },
+      debug() {},
+      warn() {},
+      error() {},
+    };
+
+    await rideGraceWindowStartedHandler(
+      {
+        id: "event_stale_grace",
+        aggregateId: "scheduled_grace_stale_worker",
+        payloadJson: {
+          rideId: "scheduled_grace_stale_worker",
+          graceWindowEndsAt: nowMs - 60_000,
+        },
+      },
+      context
+    );
+
+    assert.equal(realtimeRecorder.rideStates.length, 1);
+    assert.equal(realtimeRecorder.rideStates[0].payload.status, "completed");
+    assert.equal(
+      realtimeRecorder.rideStates[0].payload.studentStatusDetail,
+      "ride_completed"
+    );
+    assert.deepEqual(fcmRecorder.scheduledNotifications, []);
+    assert.equal(logs[0]?.event, "scheduled_ride_lifecycle_event_stale_skipped");
   } finally {
     ctx.cleanup();
   }

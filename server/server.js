@@ -472,6 +472,15 @@ async function main() {
     })
   );
   app.get(
+    "/rides/current-or-latest-scheduled",
+    rideStatusLimiter,
+    requireStudent,
+    rideController.getCurrentOrLatestScheduledRide({
+      rides: stores.rides,
+      driverLocations: stores.driverLocations,
+    })
+  );
+  app.get(
     "/rides/current-driver",
     rideStatusLimiter,
     requireRider,
@@ -525,6 +534,19 @@ async function main() {
       rides: stores.rides,
       workflow: stores.workflow,
       logger,
+    })
+  );
+  app.post(
+    "/rides/:rideId/mark-student-no-show",
+    authWriteLimiter,
+    requireRider,
+    rideController.markStudentNoShow({
+      rides: stores.rides,
+      workflow: stores.workflow,
+      logger,
+      notificationService,
+      fcmTokens: stores.fcmTokens,
+      hybridFlags,
     })
   );
   app.post(

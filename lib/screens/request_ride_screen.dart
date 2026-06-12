@@ -6,6 +6,7 @@ import '../app/uniride_theme.dart';
 import '../map/offline_map_view.dart';
 import '../models/map_location.dart';
 import '../models/ride_request.dart';
+import '../models/scheduled_batch_alternative.dart';
 import '../services/pickup_service.dart';
 import '../services/ride_config_service.dart';
 import '../services/ride_service.dart';
@@ -17,6 +18,7 @@ import '../ui/schedule_options.dart';
 import '../ui/user_facing_messages.dart';
 import '../widgets/ride_request_panel.dart';
 import '../widgets/shared_scheduled_ride_onboarding_dialog.dart';
+import 'scheduled_ride_status_screen.dart';
 import 'waiting_for_driver_screen.dart';
 
 class RequestRideScreen extends StatefulWidget {
@@ -44,6 +46,9 @@ class _RequestRideScreenState extends State<RequestRideScreen> {
     final sync = context.watch<SyncService>();
     final rideConfig = context.watch<RideConfigService>();
     final sharedSeatCapacity = rideConfig.sharedRideSeatCapacity;
+    final sharedScheduledDispatchLead = Duration(
+      minutes: rideConfig.sharedScheduledDispatchLeadMinutes,
+    );
     final effectiveSeatCount = _seatCount.clamp(1, sharedSeatCapacity).toInt();
     if (_sharedRide && effectiveSeatCount != _seatCount) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -52,7 +57,9 @@ class _RequestRideScreenState extends State<RequestRideScreen> {
       });
     }
     final destinationLocations = pickupService.hubDestinationLocations;
-    final scheduleDateOptions = buildScheduleDateOptions();
+    final scheduleDateOptions = buildScheduleDateOptions(
+      dispatchLead: sharedScheduledDispatchLead,
+    );
     final availableScheduleDates = scheduleDateOptions
         .map((option) => option.value)
         .toSet();
@@ -63,7 +70,10 @@ class _RequestRideScreenState extends State<RequestRideScreen> {
         ? _selectedScheduleDate
         : null;
     final panelScheduleOptions = _scheduleEnabled && panelScheduleDate != null
-        ? buildFutureScheduleTimeOptions(scheduledDate: panelScheduleDate)
+        ? buildFutureScheduleTimeOptions(
+            scheduledDate: panelScheduleDate,
+            dispatchLead: sharedScheduledDispatchLead,
+          )
         : const <String>[];
     final hasValidSelectedScheduleTime =
         _selectedScheduleTime != null &&
@@ -204,7 +214,9 @@ class _RequestRideScreenState extends State<RequestRideScreen> {
                       _selectedScheduleDate = null;
                       _selectedScheduleTime = null;
                     } else {
-                      _selectNextAvailableSchedule();
+                      _selectNextAvailableSchedule(
+                        dispatchLead: sharedScheduledDispatchLead,
+                      );
                     }
                   });
                 },
@@ -212,7 +224,10 @@ class _RequestRideScreenState extends State<RequestRideScreen> {
                   _selectedScheduleDate = value;
                   final nextTimes = value == null
                       ? const <String>[]
-                      : buildFutureScheduleTimeOptions(scheduledDate: value);
+                      : buildFutureScheduleTimeOptions(
+                          scheduledDate: value,
+                          dispatchLead: sharedScheduledDispatchLead,
+                        );
                   if (!nextTimes.contains(_selectedScheduleTime)) {
                     _selectedScheduleTime = nextTimes.isEmpty
                         ? null
@@ -272,8 +287,8 @@ class _RequestRideScreenState extends State<RequestRideScreen> {
       (_selectedScheduleDate?.trim().isNotEmpty ?? false) &&
       (_selectedScheduleTime?.trim().isNotEmpty ?? false);
 
-  void _selectNextAvailableSchedule() {
-    final schedule = defaultScheduledRideSchedule();
+  void _selectNextAvailableSchedule({required Duration dispatchLead}) {
+    final schedule = defaultScheduledRideSchedule(dispatchLead: dispatchLead);
     _selectedScheduleDate = schedule?.scheduledDate;
     _selectedScheduleTime = schedule?.scheduledTimeLabel;
   }
@@ -328,6 +343,9 @@ class _RequestRideScreenState extends State<RequestRideScreen> {
         ? buildScheduledRideSchedule(
             scheduledDate: scheduledDate!,
             scheduledTimeLabel: scheduledTimeLabel!,
+            dispatchLead: Duration(
+              minutes: rideConfig.sharedScheduledDispatchLeadMinutes,
+            ),
           )
         : null;
     if (_scheduleEnabled && schedule == null) {
@@ -418,7 +436,11 @@ class _RequestRideScreenState extends State<RequestRideScreen> {
             : RideRequest.rideTypePrivate,
         seatCount: _seatCount,
       );
-      await rideSession.saveStudentWaiting(request.id);
+      if (request.isScheduled) {
+        await rideSession.saveStudentScheduledStatus(request.id);
+      } else {
+        await rideSession.saveStudentWaiting(request.id);
+      }
 
       if (!app.isOnline) {
         if (context.mounted) {
@@ -431,7 +453,9 @@ class _RequestRideScreenState extends State<RequestRideScreen> {
       if (!context.mounted) return;
       await navigator.push(
         MaterialPageRoute(
-          builder: (_) => WaitingForDriverScreen(requestId: request.id),
+          builder: (_) => request.isScheduled
+              ? ScheduledRideStatusScreen(requestId: request.id)
+              : WaitingForDriverScreen(requestId: request.id),
         ),
       );
     } on RideServiceException catch (e) {

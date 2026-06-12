@@ -73,8 +73,10 @@ test("worker event category flags gate request and ride-state handlers separatel
   assert.equal(isWorkerEventTypeEnabled(flags, "driver_offer.created"), false);
   assert.equal(isWorkerEventTypeEnabled(flags, "ride.accepted"), false);
   assert.equal(isWorkerEventTypeEnabled(flags, "ride.requeued"), false);
+  assert.equal(isWorkerEventTypeEnabled(flags, "ride.grace_window_started"), false);
   assert.equal(isWorkerEventTypeEnabled(flags, "ride.cancelled"), false);
   assert.equal(isWorkerEventTypeEnabled(flags, "ride.completed"), false);
+  assert.equal(isWorkerEventTypeEnabled(flags, "ride.missed"), false);
   assert.equal(isWorkerEventTypeEnabled(flags, "ride.status_changed"), false);
   assert.equal(isWorkerEventTypeEnabled(flags, "custom.event"), true);
 });

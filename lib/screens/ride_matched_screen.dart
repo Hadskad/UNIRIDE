@@ -14,11 +14,15 @@ import '../models/ride_request.dart';
 import '../models/ride_session.dart';
 import '../services/pickup_service.dart';
 import '../services/ride_realtime_service.dart';
+import '../services/ride_service.dart';
 import '../services/ride_session_service.dart';
+import '../services/student_ride_flow.dart';
 import '../services/sync_service.dart';
 import '../ui/formatters.dart';
 import '../ui/manual_retry_throttle.dart';
+import '../ui/user_facing_messages.dart';
 import '../widgets/ride_realtime_diagnostics_banner.dart';
+import 'scheduled_ride_status_screen.dart';
 import 'waiting_for_driver_screen.dart';
 
 class RideMatchedScreen extends StatefulWidget {
@@ -41,6 +45,7 @@ class _RideMatchedScreenState extends State<RideMatchedScreen> {
   bool _handledCompletion = false;
   bool _clearedCancelledSession = false;
   bool _refreshInFlight = false;
+  bool _redirectingScheduledRoute = false;
   late final ManualRetryController _manualRefreshRetry =
       ManualRetryController();
 
@@ -80,6 +85,11 @@ class _RideMatchedScreenState extends State<RideMatchedScreen> {
         backgroundColor: Colors.transparent,
         body: _RideMatchedLoading(),
       );
+    }
+
+    if (shouldUseScheduledRideStatusScreen(request)) {
+      _scheduleScheduledRouteRedirect(request.id);
+      return const Scaffold(body: Center(child: CircularProgressIndicator()));
     }
 
     final riderName = (request.driverName?.trim().isNotEmpty ?? false)
@@ -178,6 +188,11 @@ class _RideMatchedScreenState extends State<RideMatchedScreen> {
 
   Future<void> _ensureMatchedSession() async {
     final sessions = context.read<RideSessionService>();
+    final request = context.read<SyncService>().cached(widget.requestId);
+    if (request != null && shouldUseScheduledRideStatusScreen(request)) {
+      await sessions.saveStudentScheduledStatus(widget.requestId);
+      return;
+    }
     final current = sessions.current;
     if (current == null ||
         current.rideId != widget.requestId ||
@@ -242,11 +257,35 @@ class _RideMatchedScreenState extends State<RideMatchedScreen> {
     if (!mounted) return;
 
     final sessions = context.read<RideSessionService>();
+    final rideService = context.read<RideService>();
     final navigator = Navigator.of(context);
-    await sync.setStatus(
-      requestId: requestId,
-      status: RideRequest.statusCancelled,
-    );
+    final current = sync.cached(requestId) ?? await sync.load(requestId);
+    if (current != null && current.shouldCancelViaSharedSeatEndpoint) {
+      try {
+        final snapshot = await rideService.cancelSharedSeat(rideId: requestId);
+        if (current.isScheduled && snapshot != null) {
+          await sync.upsertRemoteRide(snapshot);
+        }
+      } catch (e) {
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(UserFacingMessages.forNetworkException(e))),
+        );
+        return;
+      }
+      if (current.isScheduled &&
+          sync.cached(requestId)?.status != RideRequest.statusCancelled) {
+        await sync.setStatus(
+          requestId: requestId,
+          status: RideRequest.statusCancelled,
+        );
+      }
+    } else {
+      await sync.setStatus(
+        requestId: requestId,
+        status: RideRequest.statusCancelled,
+      );
+    }
     await sessions.clear();
 
     if (!mounted) return;
@@ -270,6 +309,26 @@ class _RideMatchedScreenState extends State<RideMatchedScreen> {
     } finally {
       if (mounted) setState(() => _calling = false);
     }
+  }
+
+  void _scheduleScheduledRouteRedirect(String requestId) {
+    if (_redirectingScheduledRoute) return;
+    _redirectingScheduledRoute = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      unawaited(_redirectToScheduledStatus(requestId));
+    });
+  }
+
+  Future<void> _redirectToScheduledStatus(String requestId) async {
+    final sessions = context.read<RideSessionService>();
+    await sessions.saveStudentScheduledStatus(requestId);
+    if (!mounted) return;
+    await Navigator.of(context).pushReplacement(
+      MaterialPageRoute(
+        builder: (_) => ScheduledRideStatusScreen(requestId: requestId),
+      ),
+    );
   }
 
   static String _normalizePhone(String input) {

@@ -40,8 +40,8 @@ async function createConfirmedScheduledPool(stores, { createdAt, dispatchAt }) {
     scheduleType: "scheduled",
     scheduledDate: "2026-06-04",
     scheduledTimeLabel: "6:20 AM",
-    scheduledDepartureAt: dispatchAt + 15 * 60 * 1000,
-    latestArrivalAt: dispatchAt + 55 * 60 * 1000,
+    scheduledDepartureAt: dispatchAt + 60 * 60 * 1000,
+    latestArrivalAt: dispatchAt + 100 * 60 * 1000,
     dispatchAt,
   };
 
