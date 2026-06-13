@@ -717,7 +717,7 @@ class ScheduledRideViewState {
         screenTitle: 'Schedule Confirmed',
         lifecycle: ScheduledRideLifecycleSpec(
           statusLabel: 'Driver Assigned',
-          headline: 'Schedule Confirmed',
+          headline: 'Driver Assigned',
           message:
               'Please be at your pickup point on or before ${_scheduledTimeLabel(request)} to avoid missing the ride, which may incur penalty charges to cover for the empty seat.',
           icon: Icons.person_pin_circle_outlined,

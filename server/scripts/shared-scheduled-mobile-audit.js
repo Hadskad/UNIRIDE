@@ -7,6 +7,7 @@ const DEFAULT_WAIT_TIMEOUT_MS = 180_000;
 const DEFAULT_WAIT_INTERVAL_MS = 3_000;
 const DEFAULT_HELPER_STUDENT_COUNT = 6;
 const DEFAULT_DRIVER_COUNT = 2;
+const DEFAULT_POST_ACCEPTANCE_COMPLETE_DELAY_MS = 3_000;
 
 const SCENARIO_DEFINITIONS = {
   healthy_flow:
@@ -107,6 +108,8 @@ Helpful flags:
   AUTO_OBSERVER_ACTIONS=true       Script cancels the observer ride itself instead of waiting for phone input
   MOBILE_AUDIT_WAIT_TIMEOUT_MS     Poll timeout per state wait
   MOBILE_AUDIT_WAIT_INTERVAL_MS    Poll interval
+  MOBILE_AUDIT_POST_ACCEPTANCE_COMPLETE_DELAY_MS
+                                    Delay before the script completes an accepted ride
 `);
 }
 
@@ -138,6 +141,11 @@ function buildConfig() {
     waitIntervalMs: positiveInteger(
       process.env.MOBILE_AUDIT_WAIT_INTERVAL_MS,
       DEFAULT_WAIT_INTERVAL_MS,
+      500
+    ),
+    postAcceptanceCompleteDelayMs: positiveInteger(
+      process.env.MOBILE_AUDIT_POST_ACCEPTANCE_COMPLETE_DELAY_MS,
+      DEFAULT_POST_ACCEPTANCE_COMPLETE_DELAY_MS,
       500
     ),
     helperStudentCount: positiveInteger(
@@ -480,6 +488,17 @@ function formatSnapshotSummary(ride) {
   ].join(" ");
 }
 
+function findDriverForRide(drivers, ride) {
+  const rideDriverId = asNonEmptyString(ride?.driverId);
+  if (!rideDriverId) return null;
+  return drivers.find((driver) => driver.uid === rideDriverId) ?? null;
+}
+
+function isAcceptedOrLater(ride) {
+  const status = (ride?.status ?? "").toString().trim().toLowerCase();
+  return status === "accepted" || status === "picked_up" || status === "in_progress";
+}
+
 async function waitForObserverRide(config, observer) {
   logStep(
     "Book a shared scheduled ride on the phone. The script will attach once the live ride appears."
@@ -697,6 +716,60 @@ async function waitForRideSnapshot(config, observer, rideId, predicate, label) {
   });
 }
 
+async function completeRideAfterAcceptance(ctx, rideId) {
+  let ride = await fetchObserverRideStatus(ctx.config, ctx.observer, rideId);
+  const driver = findDriverForRide(ctx.drivers, ride);
+  if (!driver) {
+    abort(
+      `Ride ${rideId} is assigned to driver ${ride.driverId ?? "unknown"}, but that driver is not available in the loaded driver identities.`
+    );
+  }
+
+  if (ride.status === "accepted") {
+    logStep(
+      `Ride accepted. Waiting ${ctx.config.postAcceptanceCompleteDelayMs}ms before completing the trip states.`
+    );
+    await sleep(ctx.config.postAcceptanceCompleteDelayMs);
+    await updateRideStatusAsDriver(ctx.config, driver, rideId, "picked_up");
+    ride = await waitForRideSnapshot(
+      ctx.config,
+      ctx.observer,
+      rideId,
+      (item) => item.status === "picked_up",
+      "picked up state"
+    );
+    logStep(`Ride picked up. ${formatSnapshotSummary(ride)}`);
+  }
+
+  if (ride.status === "picked_up") {
+    await sleep(1_000);
+    await updateRideStatusAsDriver(ctx.config, driver, rideId, "in_progress");
+    ride = await waitForRideSnapshot(
+      ctx.config,
+      ctx.observer,
+      rideId,
+      (item) => item.status === "in_progress",
+      "in progress state"
+    );
+    logStep(`Ride in progress. ${formatSnapshotSummary(ride)}`);
+  }
+
+  if (ride.status === "in_progress") {
+    await sleep(1_000);
+    await updateRideStatusAsDriver(ctx.config, driver, rideId, "completed");
+    ride = await waitForRideSnapshot(
+      ctx.config,
+      ctx.observer,
+      rideId,
+      (item) => item.status === "completed",
+      "completed state"
+    );
+    logStep(`Healthy flow completed. ${formatSnapshotSummary(ride)}`);
+  }
+
+  return ride;
+}
+
 async function promptObserverAction(message) {
   logStep(message);
   return new Promise((resolve) => {
@@ -712,92 +785,89 @@ async function promptObserverAction(message) {
 async function runHealthyFlow(ctx) {
   const ride = await waitForObserverRide(ctx.config, ctx.observer);
   logStep(`Attached observer ride. ${formatSnapshotSummary(ride)}`);
-  const filled = await fillObserverPool(
-    ctx.config,
-    ctx.helpers,
-    ctx.observer,
-    ride.id
-  );
-  await applyScheduledPhase(ctx.config, filled.id, "dispatch_opened");
-  await waitForRideSnapshot(
-    ctx.config,
-    ctx.observer,
-    filled.id,
-    (item) => item.status === "scheduled_dispatching",
-    "dispatch opened state"
-  );
-  logStep("Dispatch opened on observer ride.");
+  if (isAcceptedOrLater(ride)) {
+    logStep("Ride is already accepted or in progress. Resuming from the current state.");
+    await completeRideAfterAcceptance(ctx, ride.id);
+    return;
+  }
 
-  await applyScheduledPhase(ctx.config, filled.id, "driver_search_opened");
-  const waiting = await waitForRideSnapshot(
-    ctx.config,
-    ctx.observer,
-    filled.id,
-    (item) => item.status === "waiting",
-    "driver search opened state"
-  );
-  logStep(`Driver search opened. ${formatSnapshotSummary(waiting)}`);
+  let workingRide = ride;
+  if (workingRide.status === "waiting_for_match") {
+    workingRide = await fillObserverPool(
+      ctx.config,
+      ctx.helpers,
+      ctx.observer,
+      workingRide.id
+    );
+  } else if (workingRide.status === "scheduled_confirmed") {
+    logStep("Ride is already pool-confirmed. Continuing from scheduled confirmation.");
+  }
 
-  await postDriverLocation(ctx.config, ctx.drivers[0], 0);
-  await acceptRideAsDriver(ctx.config, ctx.drivers[0], filled.id, 0);
-  const accepted = await waitForRideSnapshot(
-    ctx.config,
-    ctx.observer,
-    filled.id,
-    (item) => item.status === "accepted",
-    "driver acceptance"
-  );
-  logStep(`Driver accepted. ${formatSnapshotSummary(accepted)}`);
+  if (workingRide.status === "scheduled_confirmed") {
+    await applyScheduledPhase(ctx.config, workingRide.id, "dispatch_opened");
+    workingRide = await waitForRideSnapshot(
+      ctx.config,
+      ctx.observer,
+      workingRide.id,
+      (item) => item.status === "scheduled_dispatching",
+      "dispatch opened state"
+    );
+    logStep(`Dispatch opened. ${formatSnapshotSummary(workingRide)}`);
+  }
 
-  await applyScheduledPhase(ctx.config, filled.id, "pickup_approaching_20m");
-  const t20 = await waitForRideSnapshot(
-    ctx.config,
-    ctx.observer,
-    filled.id,
-    (item) => item.studentStatusDetail === "pickup_approaching_20m",
-    "pickup approaching 20m"
-  );
-  logStep(`T-20 phase applied. ${formatSnapshotSummary(t20)}`);
+  if (workingRide.status === "scheduled_dispatching") {
+    await applyScheduledPhase(ctx.config, workingRide.id, "driver_search_opened");
+    workingRide = await waitForRideSnapshot(
+      ctx.config,
+      ctx.observer,
+      workingRide.id,
+      (item) => item.status === "waiting",
+      "driver search opened state"
+    );
+    logStep(`Driver search opened. ${formatSnapshotSummary(workingRide)}`);
+  }
 
-  await applyScheduledPhase(ctx.config, filled.id, "pickup_approaching_10m");
-  const t10 = await waitForRideSnapshot(
-    ctx.config,
-    ctx.observer,
-    filled.id,
-    (item) => item.studentStatusDetail === "pickup_approaching_10m",
-    "pickup approaching 10m"
-  );
-  logStep(`T-10 phase applied. ${formatSnapshotSummary(t10)}`);
+  if (workingRide.status === "waiting") {
+    await postDriverLocation(ctx.config, ctx.drivers[0], 0);
+    await acceptRideAsDriver(ctx.config, ctx.drivers[0], workingRide.id, 0);
+    workingRide = await waitForRideSnapshot(
+      ctx.config,
+      ctx.observer,
+      workingRide.id,
+      (item) => item.status === "accepted",
+      "driver acceptance"
+    );
+    logStep(`Driver accepted. ${formatSnapshotSummary(workingRide)}`);
 
-  await updateRideStatusAsDriver(ctx.config, ctx.drivers[0], filled.id, "picked_up");
-  const pickedUp = await waitForRideSnapshot(
-    ctx.config,
-    ctx.observer,
-    filled.id,
-    (item) => item.status === "picked_up",
-    "picked up state"
-  );
-  logStep(`Ride picked up. ${formatSnapshotSummary(pickedUp)}`);
+    await applyScheduledPhase(ctx.config, workingRide.id, "pickup_approaching_20m");
+    const t20 = await waitForRideSnapshot(
+      ctx.config,
+      ctx.observer,
+      workingRide.id,
+      (item) => item.studentStatusDetail === "pickup_approaching_20m",
+      "pickup approaching 20m"
+    );
+    logStep(`T-20 phase applied. ${formatSnapshotSummary(t20)}`);
 
-  await updateRideStatusAsDriver(ctx.config, ctx.drivers[0], filled.id, "in_progress");
-  const inProgress = await waitForRideSnapshot(
-    ctx.config,
-    ctx.observer,
-    filled.id,
-    (item) => item.status === "in_progress",
-    "in progress state"
-  );
-  logStep(`Ride in progress. ${formatSnapshotSummary(inProgress)}`);
+    await applyScheduledPhase(ctx.config, workingRide.id, "pickup_approaching_10m");
+    workingRide = await waitForRideSnapshot(
+      ctx.config,
+      ctx.observer,
+      workingRide.id,
+      (item) => item.studentStatusDetail === "pickup_approaching_10m",
+      "pickup approaching 10m"
+    );
+    logStep(`T-10 phase applied. ${formatSnapshotSummary(workingRide)}`);
+  }
 
-  await updateRideStatusAsDriver(ctx.config, ctx.drivers[0], filled.id, "completed");
-  const completed = await waitForRideSnapshot(
-    ctx.config,
-    ctx.observer,
-    filled.id,
-    (item) => item.status === "completed",
-    "completed state"
+  if (isAcceptedOrLater(workingRide)) {
+    await completeRideAfterAcceptance(ctx, workingRide.id);
+    return;
+  }
+
+  abort(
+    `healthy_flow cannot continue from status=${workingRide.status ?? "unknown"} detail=${workingRide.studentStatusDetail ?? "null"}.`
   );
-  logStep(`Healthy flow completed. ${formatSnapshotSummary(completed)}`);
 }
 
 async function runMatchingFailed(ctx) {
