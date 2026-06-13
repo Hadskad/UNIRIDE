@@ -46,7 +46,8 @@ function isPublicRoutePath(path) {
     path === "/webhooks/flutterwave" ||
     path === "/admin/rides" ||
     path === "/admin/drivers" ||
-    path.startsWith("/admin/rides/")
+    path.startsWith("/admin/rides/") ||
+    path.startsWith("/admin/test/rides/")
   );
 }
 
@@ -317,6 +318,15 @@ async function main() {
       notificationService,
       fcmTokens: stores.fcmTokens,
       hybridFlags,
+    })
+  );
+  app.post(
+    "/admin/test/rides/:rideId/scheduled-phase",
+    publicWriteLimiter,
+    adminController.advanceAdminScheduledRidePhase({
+      rides: stores.rides,
+      workflow: stores.workflow,
+      logger,
     })
   );
 

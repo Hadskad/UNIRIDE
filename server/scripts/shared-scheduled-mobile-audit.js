@@ -1,0 +1,990 @@
+const fs = require("fs");
+const { randomUUID } = require("crypto");
+
+const DEFAULT_API_BASE_URL = "http://127.0.0.1:3000";
+const DEFAULT_REQUEST_TIMEOUT_MS = 20_000;
+const DEFAULT_WAIT_TIMEOUT_MS = 180_000;
+const DEFAULT_WAIT_INTERVAL_MS = 3_000;
+const DEFAULT_HELPER_STUDENT_COUNT = 6;
+const DEFAULT_DRIVER_COUNT = 2;
+
+const SCENARIO_DEFINITIONS = {
+  healthy_flow:
+    "Fill the pool, open dispatch, accept as driver, move through T-20, T-10, pickup, in-progress, and completion.",
+  matching_failed:
+    "Keep the ride unmatched and force the matching_failed recovery state.",
+  driver_assignment_failed:
+    "Fill the pool, open dispatch, and force the driver_assignment_failed recovery state.",
+  grace_missed:
+    "Fill the pool, accept as driver, open grace, then mark the ride missed.",
+  observer_cancel_before_dispatch:
+    "Cancel the observer ride before dispatch opens.",
+  observer_cancel_after_dispatch:
+    "Fill the pool, open dispatch, then cancel the observer ride.",
+};
+
+const SUPPORTED_SCENARIOS = new Set(Object.keys(SCENARIO_DEFINITIONS));
+
+const TERMINAL_STATUSES = new Set(["completed", "cancelled", "missed"]);
+
+function defaultRunId() {
+  return new Date().toISOString().replace(/[-:.TZ]/g, "").slice(0, 14);
+}
+
+function asNonEmptyString(value) {
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : null;
+}
+
+function positiveInteger(value, fallback, minimum = 1) {
+  if (value == null || `${value}`.trim() === "") return fallback;
+  const parsed = Number(value);
+  if (!Number.isFinite(parsed)) return fallback;
+  const normalized = Math.trunc(parsed);
+  return normalized >= minimum ? normalized : fallback;
+}
+
+function booleanEnv(value, fallback = false) {
+  if (value == null || `${value}`.trim() === "") return fallback;
+  return ["1", "true", "yes", "y"].includes(`${value}`.trim().toLowerCase());
+}
+
+function normalizeBaseUrl(value) {
+  return (value || DEFAULT_API_BASE_URL).toString().trim().replace(/\/+$/, "");
+}
+
+function pathIsProbablyLocalOrStaging(baseUrl) {
+  const normalized = baseUrl.toLowerCase();
+  return (
+    normalized.includes("127.0.0.1") ||
+    normalized.includes("localhost") ||
+    normalized.includes("staging")
+  );
+}
+
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function logStep(message) {
+  console.log(`[mobile-audit] ${message}`);
+}
+
+function abort(message) {
+  throw new Error(message);
+}
+
+function printUsage() {
+  console.log(`Shared scheduled mobile audit runner
+
+Usage:
+  node server/scripts/shared-scheduled-mobile-audit.js [scenario]
+
+Scenarios:
+${Object.entries(SCENARIO_DEFINITIONS)
+  .map(([name, description]) => `  - ${name}: ${description}`)
+  .join("\n")}
+
+Required environment:
+  API_BASE_URL                     API base URL, defaults to ${DEFAULT_API_BASE_URL}
+  MOBILE_AUDIT_ADMIN_SECRET        Non-production admin secret for scheduled phase controls
+  MOBILE_OBSERVER_UID              Student UID used on the phone, or
+  OBSERVER_ID_TOKENS_FILE          Token file containing the observer ID token
+
+Identity loading:
+  HELPER_STUDENT_ID_TOKENS_FILE    Optional helper student token file
+  DRIVER_ID_TOKENS_FILE            Optional driver token file
+  FIREBASE_WEB_API_KEY             Required only when minting tokens instead of using token files
+  GOOGLE_APPLICATION_CREDENTIALS   Required only when minting tokens instead of using token files
+
+Safety:
+  The script refuses non-local/non-staging targets unless:
+    SOAK_ALLOW_NON_STAGING=true
+    SOAK_CONFIRM=RUN_SHARED_SCHEDULED_MOBILE_AUDIT
+
+Helpful flags:
+  AUTO_OBSERVER_ACTIONS=true       Script cancels the observer ride itself instead of waiting for phone input
+  MOBILE_AUDIT_WAIT_TIMEOUT_MS     Poll timeout per state wait
+  MOBILE_AUDIT_WAIT_INTERVAL_MS    Poll interval
+`);
+}
+
+function buildConfig() {
+  const helpRequested =
+    process.argv.includes("--help") || process.argv.includes("-h");
+  if (helpRequested) {
+    printUsage();
+    process.exit(0);
+  }
+  const scenarioArg = process.argv[2]?.trim() || null;
+  const scenario =
+    asNonEmptyString(process.env.MOBILE_AUDIT_SCENARIO) ||
+    scenarioArg ||
+    "healthy_flow";
+  return {
+    runId: process.env.RUN_ID?.trim() || defaultRunId(),
+    apiBaseUrl: normalizeBaseUrl(process.env.API_BASE_URL),
+    requestTimeoutMs: positiveInteger(
+      process.env.REQUEST_TIMEOUT_MS,
+      DEFAULT_REQUEST_TIMEOUT_MS,
+      1_000
+    ),
+    waitTimeoutMs: positiveInteger(
+      process.env.MOBILE_AUDIT_WAIT_TIMEOUT_MS,
+      DEFAULT_WAIT_TIMEOUT_MS,
+      10_000
+    ),
+    waitIntervalMs: positiveInteger(
+      process.env.MOBILE_AUDIT_WAIT_INTERVAL_MS,
+      DEFAULT_WAIT_INTERVAL_MS,
+      500
+    ),
+    helperStudentCount: positiveInteger(
+      process.env.HELPER_STUDENT_COUNT,
+      DEFAULT_HELPER_STUDENT_COUNT,
+      1
+    ),
+    driverCount: positiveInteger(
+      process.env.DRIVER_COUNT,
+      DEFAULT_DRIVER_COUNT,
+      1
+    ),
+    observerUid: asNonEmptyString(process.env.MOBILE_OBSERVER_UID),
+    observerTokenFile: asNonEmptyString(process.env.OBSERVER_ID_TOKENS_FILE),
+    helperStudentTokenFile: asNonEmptyString(process.env.HELPER_STUDENT_ID_TOKENS_FILE),
+    driverTokenFile: asNonEmptyString(process.env.DRIVER_ID_TOKENS_FILE),
+    firebaseWebApiKey: asNonEmptyString(process.env.FIREBASE_WEB_API_KEY),
+    adminSecret:
+      asNonEmptyString(process.env.MOBILE_AUDIT_ADMIN_SECRET) ||
+      asNonEmptyString(process.env.UNIRIDE_ADMIN_API_SECRET),
+    allowNonStaging: booleanEnv(process.env.SOAK_ALLOW_NON_STAGING, false),
+    requireConfirm: asNonEmptyString(process.env.SOAK_CONFIRM) || "",
+    autoObserverActions: booleanEnv(process.env.AUTO_OBSERVER_ACTIONS, false),
+    scenario,
+  };
+}
+
+function assertSafeConfig(config) {
+  if (!SUPPORTED_SCENARIOS.has(config.scenario)) {
+    abort(
+      `Unsupported scenario "${config.scenario}". Supported: ${Array.from(
+        SUPPORTED_SCENARIOS
+      ).join(", ")}`
+    );
+  }
+  if (!config.adminSecret) {
+    abort("Set MOBILE_AUDIT_ADMIN_SECRET or UNIRIDE_ADMIN_API_SECRET.");
+  }
+  if (!config.observerTokenFile && !config.observerUid) {
+    abort("Set MOBILE_OBSERVER_UID or OBSERVER_ID_TOKENS_FILE.");
+  }
+  if (!config.allowNonStaging && !pathIsProbablyLocalOrStaging(config.apiBaseUrl)) {
+    abort(
+      "Refusing to run against a non-local/non-staging API. Set SOAK_ALLOW_NON_STAGING=true only for an explicitly approved environment."
+    );
+  }
+  if (
+    config.allowNonStaging &&
+    config.requireConfirm !== "RUN_SHARED_SCHEDULED_MOBILE_AUDIT"
+  ) {
+    abort(
+      "SOAK_ALLOW_NON_STAGING requires SOAK_CONFIRM=RUN_SHARED_SCHEDULED_MOBILE_AUDIT."
+    );
+  }
+}
+
+function base64UrlDecodeJson(value) {
+  if (typeof value !== "string" || value.trim().length === 0) return null;
+  try {
+    const normalized = value.replace(/-/g, "+").replace(/_/g, "/");
+    const padded = normalized.padEnd(
+      normalized.length + ((4 - (normalized.length % 4)) % 4),
+      "="
+    );
+    return JSON.parse(Buffer.from(padded, "base64").toString("utf8"));
+  } catch (_) {
+    return null;
+  }
+}
+
+function uidFromIdToken(idToken) {
+  const parts = typeof idToken === "string" ? idToken.split(".") : [];
+  if (parts.length < 2) return null;
+  const payload = base64UrlDecodeJson(parts[1]);
+  const uid =
+    typeof payload?.user_id === "string"
+      ? payload.user_id.trim()
+      : typeof payload?.sub === "string"
+        ? payload.sub.trim()
+        : "";
+  return uid.length > 0 ? uid : null;
+}
+
+function parseTokenItem(item, role, index) {
+  const idToken = typeof item === "string" ? item : item?.idToken || item?.token;
+  const providedUid = typeof item === "object" && item != null ? item.uid : null;
+  const uid = (providedUid && `${providedUid}`.trim()) || uidFromIdToken(idToken);
+  if (!idToken || !uid) {
+    abort(
+      `Token ${index + 1} for ${role} must include a decodable Firebase ID token or an explicit uid.`
+    );
+  }
+  return { uid, idToken };
+}
+
+function parseTokenFile(filePath, role) {
+  const raw = fs.readFileSync(filePath, "utf8").trim();
+  if (!raw) return [];
+
+  if (raw.startsWith("[") || raw.startsWith("{")) {
+    const decoded = JSON.parse(raw);
+    const items = Array.isArray(decoded)
+      ? decoded
+      : decoded.tokens || decoded[`${role}s`] || decoded[role];
+    if (!Array.isArray(items)) {
+      abort(`Token file for ${role} must be an array or object with tokens/${role}s.`);
+    }
+    return items.map((item, index) => parseTokenItem(item, role, index));
+  }
+
+  return raw
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean)
+    .map((idToken, index) => parseTokenItem(idToken, role, index));
+}
+
+function loadFirebaseAdmin() {
+  const { applicationDefault, cert, getApps, initializeApp } = require("firebase-admin/app");
+  const { getAuth } = require("firebase-admin/auth");
+
+  if (getApps().length === 0) {
+    const credentialsPath = process.env.GOOGLE_APPLICATION_CREDENTIALS?.trim();
+    if (credentialsPath) {
+      initializeApp({
+        credential: cert(JSON.parse(fs.readFileSync(credentialsPath, "utf8"))),
+      });
+    } else {
+      initializeApp({ credential: applicationDefault() });
+    }
+  }
+
+  return getAuth();
+}
+
+async function exchangeCustomToken({ customToken, firebaseWebApiKey, uid }) {
+  const response = await fetch(
+    `https://identitytoolkit.googleapis.com/v1/accounts:signInWithCustomToken?key=${encodeURIComponent(
+      firebaseWebApiKey
+    )}`,
+    {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ token: customToken, returnSecureToken: true }),
+    }
+  );
+  const body = await response.json().catch(() => ({}));
+  if (!response.ok || !body.idToken) {
+    abort(
+      `Failed to exchange custom token for ${uid}: HTTP ${response.status} ${JSON.stringify(body)}`
+    );
+  }
+  return body.idToken;
+}
+
+async function mintFirebaseTokenForUid({ uid, appRole, firebaseWebApiKey }) {
+  if (!firebaseWebApiKey) {
+    abort(
+      "Minting Firebase ID tokens requires FIREBASE_WEB_API_KEY and GOOGLE_APPLICATION_CREDENTIALS."
+    );
+  }
+
+  const auth = loadFirebaseAdmin();
+  try {
+    await auth.getUser(uid);
+  } catch (error) {
+    if (error?.code !== "auth/user-not-found") throw error;
+    await auth.createUser({ uid, displayName: uid });
+  }
+
+  await auth.setCustomUserClaims(uid, {
+    role: "authenticated",
+    app_role: appRole,
+  });
+  const customToken = await auth.createCustomToken(uid, {
+    role: "authenticated",
+    app_role: appRole,
+  });
+  const idToken = await exchangeCustomToken({
+    customToken,
+    firebaseWebApiKey,
+    uid,
+  });
+  return { uid, idToken };
+}
+
+async function loadObserverIdentity(config) {
+  if (config.observerTokenFile) {
+    const tokens = parseTokenFile(config.observerTokenFile, "observer");
+    if (tokens.length === 0) abort("Observer token file is empty.");
+    if (!config.observerUid) return tokens[0];
+    const match = tokens.find((item) => item.uid === config.observerUid);
+    return match ?? tokens[0];
+  }
+
+  return mintFirebaseTokenForUid({
+    uid: config.observerUid,
+    appRole: "student",
+    firebaseWebApiKey: config.firebaseWebApiKey,
+  });
+}
+
+async function loadIdentityPool({
+  role,
+  count,
+  tokenFile,
+  uidPrefix,
+  appRole,
+  firebaseWebApiKey,
+}) {
+  if (tokenFile) {
+    const tokens = parseTokenFile(tokenFile, role);
+    if (tokens.length < count) {
+      abort(`Need ${count} ${role} tokens, got ${tokens.length}.`);
+    }
+    return tokens.slice(0, count);
+  }
+
+  const tokens = [];
+  for (let index = 0; index < count; index += 1) {
+    const uid = `${uidPrefix}_${String(index + 1).padStart(3, "0")}`;
+    tokens.push(
+      await mintFirebaseTokenForUid({
+        uid,
+        appRole,
+        firebaseWebApiKey,
+      })
+    );
+  }
+  return tokens;
+}
+
+async function fetchJson({
+  baseUrl,
+  requestTimeoutMs,
+  method = "GET",
+  path,
+  token = null,
+  adminSecret = null,
+  body = null,
+}) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), requestTimeoutMs);
+  timer.unref?.();
+
+  try {
+    const response = await fetch(`${baseUrl}${path}`, {
+      method,
+      headers: {
+        ...(token ? { authorization: `Bearer ${token}` } : {}),
+        ...(adminSecret ? { "x-uniride-admin-secret": adminSecret } : {}),
+        ...(body ? { "content-type": "application/json" } : {}),
+      },
+      body: body ? JSON.stringify(body) : undefined,
+      signal: controller.signal,
+    });
+    const text = await response.text();
+    let parsed = null;
+    try {
+      parsed = text ? JSON.parse(text) : null;
+    } catch (_) {
+      parsed = text;
+    }
+    return {
+      ok: response.ok,
+      statusCode: response.status,
+      body: parsed,
+    };
+  } catch (error) {
+    return {
+      ok: false,
+      statusCode: "error",
+      body: { error: String(error) },
+    };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function extractRide(snapshotResponse) {
+  const body = snapshotResponse?.body;
+  if (!body || typeof body !== "object") return null;
+  return body.ride && typeof body.ride === "object" ? body.ride : body;
+}
+
+function isSharedScheduledRide(ride) {
+  return (
+    ride &&
+    ride.rideType === "shared" &&
+    ride.scheduleType === "scheduled"
+  );
+}
+
+async function waitFor(config, label, predicate) {
+  const deadline = Date.now() + config.waitTimeoutMs;
+  let lastDescription = "condition not met";
+  while (Date.now() < deadline) {
+    const result = await predicate();
+    if (result?.ok) {
+      return result.value;
+    }
+    lastDescription = result?.reason || lastDescription;
+    await sleep(config.waitIntervalMs);
+  }
+  abort(`Timed out waiting for ${label}: ${lastDescription}`);
+}
+
+async function fetchObserverCurrentOrLatestScheduled(config, observer) {
+  const response = await fetchJson({
+    baseUrl: config.apiBaseUrl,
+    requestTimeoutMs: config.requestTimeoutMs,
+    path: "/rides/current-or-latest-scheduled",
+    token: observer.idToken,
+  });
+  return extractRide(response);
+}
+
+async function fetchObserverRideStatus(config, observer, rideId) {
+  const response = await fetchJson({
+    baseUrl: config.apiBaseUrl,
+    requestTimeoutMs: config.requestTimeoutMs,
+    path: `/ride-status/${encodeURIComponent(rideId)}`,
+    token: observer.idToken,
+  });
+  if (!response.ok) {
+    abort(`Failed to fetch ride status for ${rideId}: ${JSON.stringify(response.body)}`);
+  }
+  return extractRide(response);
+}
+
+function formatSnapshotSummary(ride) {
+  if (!ride) return "ride unavailable";
+  return [
+    `rideId=${ride.id}`,
+    `status=${ride.status ?? "unknown"}`,
+    `detail=${ride.studentStatusDetail ?? "null"}`,
+    `departure=${ride.scheduledTimeLabel ?? ride.scheduledDepartureAt ?? "n/a"}`,
+    `seats=${ride.seatCount ?? "?"}/${ride.seatCapacity ?? "?"}`,
+    `driver=${ride.driverId ?? "none"}`,
+  ].join(" ");
+}
+
+async function waitForObserverRide(config, observer) {
+  logStep(
+    "Book a shared scheduled ride on the phone. The script will attach once the live ride appears."
+  );
+  return waitFor(config, "observer shared scheduled ride", async () => {
+    const ride = await fetchObserverCurrentOrLatestScheduled(config, observer);
+    if (!ride) {
+      return { ok: false, reason: "observer has no scheduled ride yet" };
+    }
+    if (!isSharedScheduledRide(ride)) {
+      return { ok: false, reason: "observer ride is not a shared scheduled ride" };
+    }
+    if (TERMINAL_STATUSES.has((ride.status ?? "").toLowerCase())) {
+      return { ok: false, reason: "latest scheduled ride is already terminal" };
+    }
+    return { ok: true, value: ride };
+  });
+}
+
+function buildHelperSharedRidePayload({ runId, helper, observerRide, index }) {
+  return {
+    id: `mobile_audit_${runId}_${index}_${randomUUID().slice(0, 8)}`,
+    pickupId: observerRide.pickupId,
+    pickupLat: observerRide.pickupLat,
+    pickupLng: observerRide.pickupLng,
+    pickupName: observerRide.pickupName,
+    destinationId: observerRide.destinationId,
+    destLat: observerRide.destLat,
+    destLng: observerRide.destLng,
+    destinationName: observerRide.destinationName,
+    studentName: `Mobile Audit ${helper.uid}`,
+    studentPhone: `+234809${String(index).padStart(7, "0")}`,
+    scheduledTimeLabel: observerRide.scheduledTimeLabel,
+    scheduleType: "scheduled",
+    scheduledDate: observerRide.scheduledDate,
+    scheduledDepartureAt: observerRide.scheduledDepartureAt,
+    latestArrivalAt: observerRide.latestArrivalAt,
+    dispatchAt: observerRide.dispatchAt,
+    scheduleGroupKey: observerRide.scheduleGroupKey,
+    rideType: "shared",
+    seatCount: 1,
+  };
+}
+
+async function createHelperSharedRide(config, helper, payload) {
+  return fetchJson({
+    baseUrl: config.apiBaseUrl,
+    requestTimeoutMs: config.requestTimeoutMs,
+    method: "POST",
+    path: "/ride-requests",
+    token: helper.idToken,
+    body: payload,
+  });
+}
+
+async function fillObserverPool(config, helpers, observer, rideId) {
+  let ride = await fetchObserverRideStatus(config, observer, rideId);
+  const seatCapacity = Number(ride?.seatCapacity ?? 0);
+  const currentSeats = Number(ride?.seatCount ?? 0);
+  const remainingSeats = Math.max(0, seatCapacity - currentSeats);
+
+  if (remainingSeats === 0) {
+    logStep(`Observer ride is already full. ${formatSnapshotSummary(ride)}`);
+    return ride;
+  }
+
+  if (helpers.length < remainingSeats) {
+    abort(
+      `Observer ride needs ${remainingSeats} helper seat(s), but only ${helpers.length} helper identity/identities were loaded.`
+    );
+  }
+
+  logStep(`Filling observer pool with ${remainingSeats} helper seat(s).`);
+  for (let index = 0; index < remainingSeats; index += 1) {
+    const helper = helpers[index];
+    const payload = buildHelperSharedRidePayload({
+      runId: config.runId,
+      helper,
+      observerRide: ride,
+      index,
+    });
+    const response = await createHelperSharedRide(config, helper, payload);
+    if (!response.ok) {
+      abort(`Failed to create helper shared ride: ${JSON.stringify(response.body)}`);
+    }
+  }
+
+  ride = await waitFor(config, "observer pool fill", async () => {
+    const latest = await fetchObserverRideStatus(config, observer, rideId);
+    if ((latest.status ?? "") !== "scheduled_confirmed") {
+      return {
+        ok: false,
+        reason: `observer ride not confirmed yet (${formatSnapshotSummary(latest)})`,
+      };
+    }
+    return { ok: true, value: latest };
+  });
+
+  logStep(`Observer pool filled. ${formatSnapshotSummary(ride)}`);
+  return ride;
+}
+
+function driverCoordinates(index) {
+  const baseLat = 11.811501437064111;
+  const baseLng = 13.204300494794253;
+  return {
+    lat: baseLat + (index * 0.0002),
+    lng: baseLng + (index * 0.0002),
+  };
+}
+
+async function postDriverLocation(config, driver, index) {
+  const coords = driverCoordinates(index);
+  const sampledAtMs = Date.now();
+  const response = await fetchJson({
+    baseUrl: config.apiBaseUrl,
+    requestTimeoutMs: config.requestTimeoutMs,
+    method: "POST",
+    path: "/driver-location",
+    token: driver.idToken,
+    body: {
+      driverId: driver.uid,
+      lat: coords.lat,
+      lng: coords.lng,
+      sampledAtMs,
+      heartbeatAtMs: sampledAtMs,
+      accuracyMeters: 8,
+      available: true,
+      isKeepalive: false,
+    },
+  });
+  if (!response.ok) {
+    abort(`Failed to post driver location for ${driver.uid}: ${JSON.stringify(response.body)}`);
+  }
+}
+
+async function acceptRideAsDriver(config, driver, rideId, index) {
+  const coords = driverCoordinates(index);
+  const response = await fetchJson({
+    baseUrl: config.apiBaseUrl,
+    requestTimeoutMs: config.requestTimeoutMs,
+    method: "POST",
+    path: "/accept-ride",
+    token: driver.idToken,
+    body: {
+      rideId,
+      driverId: driver.uid,
+      driverName: `Audit Driver ${index + 1}`,
+      driverPhone: `+234807${String(index + 1).padStart(7, "0")}`,
+      vehicleInfo: `Audit Vehicle ${index + 1}`,
+      driverLat: coords.lat,
+      driverLng: coords.lng,
+      driverSampledAtMs: Date.now(),
+    },
+  });
+  if (!response.ok) {
+    abort(`Failed to accept ride ${rideId}: ${JSON.stringify(response.body)}`);
+  }
+  return response.body;
+}
+
+async function updateRideStatusAsDriver(config, driver, rideId, status) {
+  const response = await fetchJson({
+    baseUrl: config.apiBaseUrl,
+    requestTimeoutMs: config.requestTimeoutMs,
+    method: "POST",
+    path: "/ride-status-update",
+    token: driver.idToken,
+    body: {
+      rideId,
+      driverId: driver.uid,
+      status,
+    },
+  });
+  if (!response.ok) {
+    abort(`Failed to set ride ${rideId} status=${status}: ${JSON.stringify(response.body)}`);
+  }
+}
+
+async function cancelObserverRide(config, observer, rideId) {
+  const response = await fetchJson({
+    baseUrl: config.apiBaseUrl,
+    requestTimeoutMs: config.requestTimeoutMs,
+    method: "POST",
+    path: `/rides/${encodeURIComponent(rideId)}/cancel-shared-seat`,
+    token: observer.idToken,
+  });
+  if (!response.ok) {
+    abort(`Failed to cancel observer ride ${rideId}: ${JSON.stringify(response.body)}`);
+  }
+}
+
+async function applyScheduledPhase(config, rideId, phase) {
+  const response = await fetchJson({
+    baseUrl: config.apiBaseUrl,
+    requestTimeoutMs: config.requestTimeoutMs,
+    method: "POST",
+    path: `/admin/test/rides/${encodeURIComponent(rideId)}/scheduled-phase`,
+    adminSecret: config.adminSecret,
+    body: { phase },
+  });
+  if (!response.ok) {
+    abort(`Failed to apply phase ${phase} to ${rideId}: ${JSON.stringify(response.body)}`);
+  }
+  return response.body?.ride ?? null;
+}
+
+async function waitForRideSnapshot(config, observer, rideId, predicate, label) {
+  return waitFor(config, label, async () => {
+    const ride = await fetchObserverRideStatus(config, observer, rideId);
+    if (!predicate(ride)) {
+      return { ok: false, reason: formatSnapshotSummary(ride) };
+    }
+    return { ok: true, value: ride };
+  });
+}
+
+async function promptObserverAction(message) {
+  logStep(message);
+  return new Promise((resolve) => {
+    process.stdout.write("[mobile-audit] Press Enter after completing the action on the phone.\n");
+    process.stdin.resume();
+    process.stdin.once("data", () => {
+      process.stdin.pause();
+      resolve();
+    });
+  });
+}
+
+async function runHealthyFlow(ctx) {
+  const ride = await waitForObserverRide(ctx.config, ctx.observer);
+  logStep(`Attached observer ride. ${formatSnapshotSummary(ride)}`);
+  const filled = await fillObserverPool(
+    ctx.config,
+    ctx.helpers,
+    ctx.observer,
+    ride.id
+  );
+  await applyScheduledPhase(ctx.config, filled.id, "dispatch_opened");
+  await waitForRideSnapshot(
+    ctx.config,
+    ctx.observer,
+    filled.id,
+    (item) => item.status === "scheduled_dispatching",
+    "dispatch opened state"
+  );
+  logStep("Dispatch opened on observer ride.");
+
+  await postDriverLocation(ctx.config, ctx.drivers[0], 0);
+  await acceptRideAsDriver(ctx.config, ctx.drivers[0], filled.id, 0);
+  const accepted = await waitForRideSnapshot(
+    ctx.config,
+    ctx.observer,
+    filled.id,
+    (item) => item.status === "accepted",
+    "driver acceptance"
+  );
+  logStep(`Driver accepted. ${formatSnapshotSummary(accepted)}`);
+
+  await applyScheduledPhase(ctx.config, filled.id, "pickup_approaching_20m");
+  const t20 = await waitForRideSnapshot(
+    ctx.config,
+    ctx.observer,
+    filled.id,
+    (item) => item.studentStatusDetail === "pickup_approaching_20m",
+    "pickup approaching 20m"
+  );
+  logStep(`T-20 phase applied. ${formatSnapshotSummary(t20)}`);
+
+  await applyScheduledPhase(ctx.config, filled.id, "pickup_approaching_10m");
+  const t10 = await waitForRideSnapshot(
+    ctx.config,
+    ctx.observer,
+    filled.id,
+    (item) => item.studentStatusDetail === "pickup_approaching_10m",
+    "pickup approaching 10m"
+  );
+  logStep(`T-10 phase applied. ${formatSnapshotSummary(t10)}`);
+
+  await updateRideStatusAsDriver(ctx.config, ctx.drivers[0], filled.id, "picked_up");
+  const pickedUp = await waitForRideSnapshot(
+    ctx.config,
+    ctx.observer,
+    filled.id,
+    (item) => item.status === "picked_up",
+    "picked up state"
+  );
+  logStep(`Ride picked up. ${formatSnapshotSummary(pickedUp)}`);
+
+  await updateRideStatusAsDriver(ctx.config, ctx.drivers[0], filled.id, "in_progress");
+  const inProgress = await waitForRideSnapshot(
+    ctx.config,
+    ctx.observer,
+    filled.id,
+    (item) => item.status === "in_progress",
+    "in progress state"
+  );
+  logStep(`Ride in progress. ${formatSnapshotSummary(inProgress)}`);
+
+  await updateRideStatusAsDriver(ctx.config, ctx.drivers[0], filled.id, "completed");
+  const completed = await waitForRideSnapshot(
+    ctx.config,
+    ctx.observer,
+    filled.id,
+    (item) => item.status === "completed",
+    "completed state"
+  );
+  logStep(`Healthy flow completed. ${formatSnapshotSummary(completed)}`);
+}
+
+async function runMatchingFailed(ctx) {
+  const ride = await waitForObserverRide(ctx.config, ctx.observer);
+  logStep(`Attached observer ride. ${formatSnapshotSummary(ride)}`);
+  await applyScheduledPhase(ctx.config, ride.id, "matching_failed");
+  const failed = await waitForRideSnapshot(
+    ctx.config,
+    ctx.observer,
+    ride.id,
+    (item) => item.studentStatusDetail === "matching_failed",
+    "matching failed state"
+  );
+  logStep(`Matching failed phase applied. ${formatSnapshotSummary(failed)}`);
+}
+
+async function runDriverAssignmentFailed(ctx) {
+  const ride = await waitForObserverRide(ctx.config, ctx.observer);
+  logStep(`Attached observer ride. ${formatSnapshotSummary(ride)}`);
+  const filled = await fillObserverPool(
+    ctx.config,
+    ctx.helpers,
+    ctx.observer,
+    ride.id
+  );
+  await applyScheduledPhase(ctx.config, filled.id, "dispatch_opened");
+  await waitForRideSnapshot(
+    ctx.config,
+    ctx.observer,
+    filled.id,
+    (item) => item.status === "scheduled_dispatching",
+    "dispatch opened state"
+  );
+  await applyScheduledPhase(ctx.config, filled.id, "driver_assignment_failed");
+  const failed = await waitForRideSnapshot(
+    ctx.config,
+    ctx.observer,
+    filled.id,
+    (item) => item.studentStatusDetail === "driver_assignment_failed",
+    "driver assignment failed state"
+  );
+  logStep(`Driver assignment failed phase applied. ${formatSnapshotSummary(failed)}`);
+}
+
+async function runGraceMissed(ctx) {
+  const ride = await waitForObserverRide(ctx.config, ctx.observer);
+  logStep(`Attached observer ride. ${formatSnapshotSummary(ride)}`);
+  const filled = await fillObserverPool(
+    ctx.config,
+    ctx.helpers,
+    ctx.observer,
+    ride.id
+  );
+  await applyScheduledPhase(ctx.config, filled.id, "dispatch_opened");
+  await waitForRideSnapshot(
+    ctx.config,
+    ctx.observer,
+    filled.id,
+    (item) => item.status === "scheduled_dispatching",
+    "dispatch opened state"
+  );
+  await postDriverLocation(ctx.config, ctx.drivers[0], 0);
+  await acceptRideAsDriver(ctx.config, ctx.drivers[0], filled.id, 0);
+  await waitForRideSnapshot(
+    ctx.config,
+    ctx.observer,
+    filled.id,
+    (item) => item.status === "accepted",
+    "driver acceptance"
+  );
+  await applyScheduledPhase(ctx.config, filled.id, "grace_window_started");
+  const grace = await waitForRideSnapshot(
+    ctx.config,
+    ctx.observer,
+    filled.id,
+    (item) => item.studentStatusDetail === "grace_window",
+    "grace window state"
+  );
+  logStep(`Grace window started. ${formatSnapshotSummary(grace)}`);
+
+  await applyScheduledPhase(ctx.config, filled.id, "missed_ride");
+  const missed = await waitForRideSnapshot(
+    ctx.config,
+    ctx.observer,
+    filled.id,
+    (item) => item.status === "missed",
+    "missed ride state"
+  );
+  logStep(`Ride marked missed. ${formatSnapshotSummary(missed)}`);
+}
+
+async function runObserverCancelBeforeDispatch(ctx) {
+  const ride = await waitForObserverRide(ctx.config, ctx.observer);
+  logStep(`Attached observer ride. ${formatSnapshotSummary(ride)}`);
+  if (ctx.config.autoObserverActions) {
+    await cancelObserverRide(ctx.config, ctx.observer, ride.id);
+  } else {
+    await promptObserverAction(
+      "Cancel the ride on the phone now. Stay on the scheduled status screen and confirm the prompt."
+    );
+  }
+  const cancelled = await waitForRideSnapshot(
+    ctx.config,
+    ctx.observer,
+    ride.id,
+    (item) => item.status === "cancelled",
+    "observer cancellation before dispatch"
+  );
+  logStep(`Observer cancellation completed. ${formatSnapshotSummary(cancelled)}`);
+}
+
+async function runObserverCancelAfterDispatch(ctx) {
+  const ride = await waitForObserverRide(ctx.config, ctx.observer);
+  logStep(`Attached observer ride. ${formatSnapshotSummary(ride)}`);
+  const filled = await fillObserverPool(
+    ctx.config,
+    ctx.helpers,
+    ctx.observer,
+    ride.id
+  );
+  await applyScheduledPhase(ctx.config, filled.id, "dispatch_opened");
+  await waitForRideSnapshot(
+    ctx.config,
+    ctx.observer,
+    filled.id,
+    (item) => item.status === "scheduled_dispatching",
+    "dispatch opened state"
+  );
+  if (ctx.config.autoObserverActions) {
+    await cancelObserverRide(ctx.config, ctx.observer, filled.id);
+  } else {
+    await promptObserverAction(
+      "Cancel the ride on the phone now after dispatch has opened."
+    );
+  }
+  const cancelled = await waitForRideSnapshot(
+    ctx.config,
+    ctx.observer,
+    filled.id,
+    (item) => item.status === "cancelled",
+    "observer cancellation after dispatch"
+  );
+  logStep(`Observer cancellation after dispatch completed. ${formatSnapshotSummary(cancelled)}`);
+}
+
+async function main() {
+  const config = buildConfig();
+  assertSafeConfig(config);
+
+  logStep(`Scenario=${config.scenario} api=${config.apiBaseUrl} runId=${config.runId}`);
+  const observer = await loadObserverIdentity(config);
+  const helpers = await loadIdentityPool({
+    role: "helper_student",
+    count: config.helperStudentCount,
+    tokenFile: config.helperStudentTokenFile,
+    uidPrefix: `mobile_audit_${config.runId}_student`,
+    appRole: "student",
+    firebaseWebApiKey: config.firebaseWebApiKey,
+  });
+  const drivers = await loadIdentityPool({
+    role: "driver",
+    count: config.driverCount,
+    tokenFile: config.driverTokenFile,
+    uidPrefix: `mobile_audit_${config.runId}_driver`,
+    appRole: "rider",
+    firebaseWebApiKey: config.firebaseWebApiKey,
+  });
+
+  const ctx = { config, observer, helpers, drivers };
+
+  switch (config.scenario) {
+    case "healthy_flow":
+      await runHealthyFlow(ctx);
+      break;
+    case "matching_failed":
+      await runMatchingFailed(ctx);
+      break;
+    case "driver_assignment_failed":
+      await runDriverAssignmentFailed(ctx);
+      break;
+    case "grace_missed":
+      await runGraceMissed(ctx);
+      break;
+    case "observer_cancel_before_dispatch":
+      await runObserverCancelBeforeDispatch(ctx);
+      break;
+    case "observer_cancel_after_dispatch":
+      await runObserverCancelAfterDispatch(ctx);
+      break;
+    default:
+      abort(`Unhandled scenario ${config.scenario}`);
+  }
+
+  logStep("Scenario finished successfully.");
+}
+
+main().catch((error) => {
+  console.error(`[mobile-audit] FAILED: ${error?.stack || error}`);
+  process.exitCode = 1;
+});

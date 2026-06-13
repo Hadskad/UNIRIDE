@@ -339,6 +339,7 @@ class _RequestRideScreenState extends State<RequestRideScreen> {
       );
       return;
     }
+    final rideConfig = context.read<RideConfigService>();
     final schedule = _scheduleEnabled
         ? buildScheduledRideSchedule(
             scheduledDate: scheduledDate!,
@@ -372,7 +373,6 @@ class _RequestRideScreenState extends State<RequestRideScreen> {
     }
 
     final sync = context.read<SyncService>();
-    final rideConfig = context.read<RideConfigService>();
     final rideSession = context.read<RideSessionService>();
     final app = context.read<AppController>();
     final pickupService = context.read<PickupService>();

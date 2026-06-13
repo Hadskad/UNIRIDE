@@ -7,12 +7,28 @@ const {
   shouldRunLegacySideEffects,
 } = require("./hybridFlags");
 const {
+  SCHEDULED_RIDE_NOTIFICATION_EVENTS,
+  scheduledRideNotificationDedupeKey,
+} = require("./services/scheduledRideNotificationContract");
+const {
   notifyRideStatusStudents,
 } = require("./services/studentRideNotificationFanout");
 
 const ADMIN_SECRET_HEADER = "x-uniride-admin-secret";
 const DRIVER_ONLINE_WINDOW_MS = 90 * 1000;
+const SHARED_SCHEDULED_DISPATCH_LEAD_MINUTES_DEFAULT = 60;
+const SHARED_SCHEDULED_LATEST_ARRIVAL_WINDOW_MS = 40 * 60 * 1000;
+const SCHEDULED_GRACE_WINDOW_MS = 5 * 60 * 1000;
 const ADMIN_MUTABLE_RIDE_STATUSES = new Set(["cancelled", "completed"]);
+const ADMIN_TEST_SCHEDULED_PHASES = new Set([
+  "dispatch_opened",
+  "matching_failed",
+  "driver_assignment_failed",
+  "pickup_approaching_20m",
+  "pickup_approaching_10m",
+  "grace_window_started",
+  "missed_ride",
+]);
 const RIDE_BUCKETS = {
   waiting: ["waiting_for_match", "scheduled_confirmed", "scheduled_dispatching", "waiting"],
   active: ["accepted", "picked_up", "in_progress"],
@@ -23,6 +39,313 @@ function asNonEmptyString(value) {
   if (typeof value !== "string") return null;
   const trimmed = value.trim();
   return trimmed.length === 0 ? null : trimmed;
+}
+
+function asPositiveInt(value) {
+  if (typeof value === "number" && Number.isFinite(value) && value > 0) {
+    return Math.trunc(value);
+  }
+  const parsed = Number(value);
+  return Number.isFinite(parsed) && parsed > 0 ? Math.trunc(parsed) : null;
+}
+
+function normalizePhase(value) {
+  return asNonEmptyString(value)?.toLowerCase() ?? null;
+}
+
+function isProductionReleaseEnv() {
+  return asNonEmptyString(process.env.RELEASE_ENV)?.toLowerCase() === "production";
+}
+
+function readSharedScheduledDispatchLeadMinutes() {
+  const parsed = Number(process.env.SHARED_SCHEDULED_DISPATCH_LEAD_MINUTES);
+  if (Number.isFinite(parsed) && parsed > 0) {
+    return Math.max(1, Math.trunc(parsed));
+  }
+  return SHARED_SCHEDULED_DISPATCH_LEAD_MINUTES_DEFAULT;
+}
+
+function requireNonProductionAdminAccess(req, res) {
+  const authError = requireAdminSecret(req, res);
+  if (authError) return authError;
+  if (isProductionReleaseEnv()) {
+    return res.status(404).json({ error: "Not found." });
+  }
+  return null;
+}
+
+function getLagosDateParts(timestampMs) {
+  const parts = new Intl.DateTimeFormat("en-US", {
+    timeZone: "Africa/Lagos",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "numeric",
+    minute: "2-digit",
+    hour12: true,
+  }).formatToParts(new Date(timestampMs));
+
+  const mapped = Object.create(null);
+  for (const part of parts) {
+    mapped[part.type] = part.value;
+  }
+  return {
+    scheduledDate: `${mapped.year}-${mapped.month}-${mapped.day}`,
+    scheduledTimeLabel: `${mapped.hour}:${mapped.minute} ${mapped.dayPeriod?.toUpperCase?.() ?? "AM"}`,
+  };
+}
+
+function buildScheduleGroupKey(ride, scheduledDate, scheduledDepartureAt) {
+  const pickupId = asNonEmptyString(ride?.pickupId);
+  const destinationId = asNonEmptyString(ride?.destinationId);
+  if (!pickupId || !destinationId || !scheduledDate || scheduledDepartureAt == null) {
+    return null;
+  }
+  return `${pickupId}:${destinationId}:${scheduledDate}:${scheduledDepartureAt}`;
+}
+
+function deriveDispatchLeadMs(ride) {
+  const scheduledDepartureAt = asPositiveInt(ride?.scheduledDepartureAt);
+  const dispatchAt = asPositiveInt(ride?.dispatchAt);
+  if (
+    scheduledDepartureAt != null &&
+    dispatchAt != null &&
+    scheduledDepartureAt > dispatchAt
+  ) {
+    return scheduledDepartureAt - dispatchAt;
+  }
+  return readSharedScheduledDispatchLeadMinutes() * 60 * 1000;
+}
+
+function deriveLatestArrivalWindowMs(ride) {
+  const scheduledDepartureAt = asPositiveInt(ride?.scheduledDepartureAt);
+  const latestArrivalAt = asPositiveInt(ride?.latestArrivalAt);
+  if (
+    scheduledDepartureAt != null &&
+    latestArrivalAt != null &&
+    latestArrivalAt > scheduledDepartureAt
+  ) {
+    return latestArrivalAt - scheduledDepartureAt;
+  }
+  return SHARED_SCHEDULED_LATEST_ARRIVAL_WINDOW_MS;
+}
+
+function buildScheduledPhaseTransition({ ride, phase, now }) {
+  const currentNow = asPositiveInt(now) ?? Date.now();
+  const dispatchLeadMs = deriveDispatchLeadMs(ride);
+  const latestArrivalWindowMs = deriveLatestArrivalWindowMs(ride);
+
+  const withSchedule = (scheduledDepartureAt) => {
+    const parts = getLagosDateParts(scheduledDepartureAt);
+    return {
+      scheduledDate: parts.scheduledDate,
+      scheduledTimeLabel: parts.scheduledTimeLabel,
+      scheduledDepartureAt,
+      latestArrivalAt: scheduledDepartureAt + latestArrivalWindowMs,
+      dispatchAt: scheduledDepartureAt - dispatchLeadMs,
+      scheduleGroupKey: buildScheduleGroupKey(ride, parts.scheduledDate, scheduledDepartureAt),
+    };
+  };
+
+  switch (phase) {
+    case "dispatch_opened": {
+      return {
+        patch: {
+          status: "scheduled_dispatching",
+          studentStatusDetail: "assigning_driver",
+          graceWindowEndsAt: null,
+          keepWaitingUntil: null,
+          driverAssignmentFailureStartedAt: null,
+          suggestedAlternatives: [],
+          updatedAt: currentNow,
+          ...withSchedule(currentNow + (59 * 60 * 1000)),
+        },
+        outboxEvent: {
+          eventType: "ride.status_changed",
+          payloadJson: {
+            rideId: ride.id,
+            status: "scheduled_dispatching",
+            updatedAt: currentNow,
+          },
+          dedupeKey: `ride.status_changed:admin_dispatch_opened:${ride.id}:${currentNow}`,
+        },
+      };
+    }
+    case "matching_failed": {
+      const schedule = withSchedule(currentNow + (29 * 60 * 1000));
+      return {
+        patch: {
+          status: "waiting_for_match",
+          studentStatusDetail: "matching_failed",
+          graceWindowEndsAt: null,
+          keepWaitingUntil: null,
+          driverAssignmentFailureStartedAt: null,
+          suggestedAlternatives: Array.isArray(ride?.suggestedAlternatives)
+            ? ride.suggestedAlternatives
+            : [],
+          updatedAt: currentNow,
+          ...schedule,
+        },
+        outboxEvent: {
+          eventType: "ride.matching_failed",
+          payloadJson: {
+            rideId: ride.id,
+            scheduledEvent: SCHEDULED_RIDE_NOTIFICATION_EVENTS.MATCHING_FAILED,
+            studentStatusDetail: "matching_failed",
+            scheduledDepartureAt: schedule.scheduledDepartureAt,
+            updatedAt: currentNow,
+          },
+          dedupeKey: scheduledRideNotificationDedupeKey({
+            rideId: ride.id,
+            eventType: SCHEDULED_RIDE_NOTIFICATION_EVENTS.MATCHING_FAILED,
+          }),
+        },
+      };
+    }
+    case "driver_assignment_failed": {
+      const schedule = withSchedule(currentNow + (29 * 60 * 1000));
+      return {
+        patch: {
+          status: "scheduled_dispatching",
+          studentStatusDetail: "driver_assignment_failed",
+          graceWindowEndsAt: null,
+          keepWaitingUntil: currentNow + (10 * 60 * 1000),
+          driverAssignmentFailureStartedAt: currentNow,
+          suggestedAlternatives: Array.isArray(ride?.suggestedAlternatives)
+            ? ride.suggestedAlternatives
+            : [],
+          updatedAt: currentNow,
+          ...schedule,
+        },
+        outboxEvent: {
+          eventType: "ride.driver_assignment_failed",
+          payloadJson: {
+            rideId: ride.id,
+            scheduledEvent:
+              SCHEDULED_RIDE_NOTIFICATION_EVENTS.DRIVER_ASSIGNMENT_FAILED,
+            studentStatusDetail: "driver_assignment_failed",
+            scheduledDepartureAt: schedule.scheduledDepartureAt,
+            updatedAt: currentNow,
+          },
+          dedupeKey: scheduledRideNotificationDedupeKey({
+            rideId: ride.id,
+            eventType:
+              SCHEDULED_RIDE_NOTIFICATION_EVENTS.DRIVER_ASSIGNMENT_FAILED,
+          }),
+        },
+      };
+    }
+    case "pickup_approaching_20m": {
+      const schedule = withSchedule(currentNow + (20 * 60 * 1000));
+      return {
+        patch: {
+          status: "accepted",
+          studentStatusDetail: "pickup_approaching_20m",
+          graceWindowEndsAt: null,
+          keepWaitingUntil: null,
+          driverAssignmentFailureStartedAt: null,
+          suggestedAlternatives: [],
+          updatedAt: currentNow,
+          ...schedule,
+        },
+        outboxEvent: {
+          eventType: "ride.pickup_approaching_20m",
+          payloadJson: {
+            rideId: ride.id,
+            scheduledEvent: SCHEDULED_RIDE_NOTIFICATION_EVENTS.PICKUP_APPROACHING_20M,
+            studentStatusDetail: "pickup_approaching_20m",
+            scheduledDepartureAt: schedule.scheduledDepartureAt,
+            updatedAt: currentNow,
+          },
+          dedupeKey: scheduledRideNotificationDedupeKey({
+            rideId: ride.id,
+            eventType:
+              SCHEDULED_RIDE_NOTIFICATION_EVENTS.PICKUP_APPROACHING_20M,
+          }),
+        },
+      };
+    }
+    case "pickup_approaching_10m": {
+      const schedule = withSchedule(currentNow + (10 * 60 * 1000));
+      return {
+        patch: {
+          status: "accepted",
+          studentStatusDetail: "pickup_approaching_10m",
+          graceWindowEndsAt: null,
+          keepWaitingUntil: null,
+          driverAssignmentFailureStartedAt: null,
+          suggestedAlternatives: [],
+          updatedAt: currentNow,
+          ...schedule,
+        },
+        outboxEvent: {
+          eventType: "ride.pickup_approaching_10m",
+          payloadJson: {
+            rideId: ride.id,
+            scheduledEvent: SCHEDULED_RIDE_NOTIFICATION_EVENTS.PICKUP_APPROACHING_10M,
+            studentStatusDetail: "pickup_approaching_10m",
+            scheduledDepartureAt: schedule.scheduledDepartureAt,
+            updatedAt: currentNow,
+          },
+          dedupeKey: scheduledRideNotificationDedupeKey({
+            rideId: ride.id,
+            eventType:
+              SCHEDULED_RIDE_NOTIFICATION_EVENTS.PICKUP_APPROACHING_10M,
+          }),
+        },
+      };
+    }
+    case "grace_window_started": {
+      const schedule = withSchedule(currentNow);
+      return {
+        patch: {
+          status: "accepted",
+          studentStatusDetail: "grace_window",
+          graceWindowEndsAt: currentNow + SCHEDULED_GRACE_WINDOW_MS,
+          keepWaitingUntil: null,
+          driverAssignmentFailureStartedAt: null,
+          suggestedAlternatives: [],
+          updatedAt: currentNow,
+          ...schedule,
+        },
+        outboxEvent: {
+          eventType: "ride.grace_window_started",
+          payloadJson: {
+            rideId: ride.id,
+            graceWindowEndsAt: currentNow + SCHEDULED_GRACE_WINDOW_MS,
+            updatedAt: currentNow,
+          },
+          dedupeKey: `ride.grace_window_started:${ride.id}:${currentNow + SCHEDULED_GRACE_WINDOW_MS}`,
+        },
+      };
+    }
+    case "missed_ride": {
+      const schedule = withSchedule(currentNow - SCHEDULED_GRACE_WINDOW_MS);
+      return {
+        patch: {
+          status: "missed",
+          studentStatusDetail: "missed_ride",
+          graceWindowEndsAt: null,
+          keepWaitingUntil: null,
+          driverAssignmentFailureStartedAt: null,
+          suggestedAlternatives: [],
+          updatedAt: currentNow,
+          ...schedule,
+        },
+        outboxEvent: {
+          eventType: "ride.missed",
+          payloadJson: {
+            rideId: ride.id,
+            status: "missed",
+            updatedAt: currentNow,
+          },
+          dedupeKey: `ride.missed:admin:${ride.id}:${currentNow}`,
+        },
+      };
+    }
+    default:
+      return null;
+  }
 }
 
 function hashSecret(value) {
@@ -79,6 +402,11 @@ function toAdminRideResponse(ride) {
     latestArrivalAt: ride.latestArrivalAt ?? null,
     dispatchAt: ride.dispatchAt ?? null,
     scheduleGroupKey: ride.scheduleGroupKey ?? null,
+    studentStatusDetail: ride.studentStatusDetail ?? null,
+    graceWindowEndsAt: ride.graceWindowEndsAt ?? null,
+    keepWaitingUntil: ride.keepWaitingUntil ?? null,
+    driverAssignmentFailureStartedAt:
+      ride.driverAssignmentFailureStartedAt ?? null,
     fareNaira: ride.fareNaira ?? null,
     createdAt: ride.createdAt ?? null,
     updatedAt: ride.updatedAt ?? null,
@@ -369,7 +697,145 @@ function updateAdminRideStatus({
   };
 }
 
+function advanceAdminScheduledRidePhase({
+  rides,
+  workflow,
+  logger,
+}) {
+  return async (req, res) => {
+    const authError = requireNonProductionAdminAccess(req, res);
+    if (authError) return authError;
+
+    const rideId = asNonEmptyString(req.params.rideId);
+    const phase = normalizePhase(req.body?.phase);
+    const now = asPositiveInt(req.body?.now) ?? Date.now();
+
+    if (rideId == null || phase == null) {
+      return res.status(400).json({ error: "Expected rideId and phase." });
+    }
+    if (!ADMIN_TEST_SCHEDULED_PHASES.has(phase)) {
+      return res.status(400).json({
+        error: "Invalid scheduled test phase.",
+        allowed: Array.from(ADMIN_TEST_SCHEDULED_PHASES),
+      });
+    }
+
+    let ride;
+    try {
+      ride = await rides.getRideById(rideId);
+    } catch (error) {
+      logger?.error?.({
+        event: "admin_test_scheduled_phase_lookup_failed",
+        rideId,
+        phase,
+        err: String(error),
+      });
+      return res.status(500).json({ error: "Failed to load ride." });
+    }
+
+    if (!ride) {
+      return res.status(404).json({ error: "Ride not found." });
+    }
+
+    if ((ride.scheduleType ?? "on_demand") !== "scheduled") {
+      return res.status(409).json({ error: "Ride is not scheduled." });
+    }
+    if ((ride.rideType ?? "private") !== "shared") {
+      return res.status(409).json({ error: "Ride is not a shared scheduled ride." });
+    }
+
+    const currentStatus = asNonEmptyString(ride.status)?.toLowerCase() ?? "";
+    if (currentStatus === "completed" || currentStatus === "cancelled" || currentStatus === "missed") {
+      return res.status(409).json({
+        error: "Ride is already terminal.",
+        status: currentStatus,
+      });
+    }
+
+    if (
+      (phase === "pickup_approaching_20m" ||
+        phase === "pickup_approaching_10m" ||
+        phase === "grace_window_started") &&
+      !asNonEmptyString(ride.driverId)
+    ) {
+      return res.status(409).json({
+        error: "Ride needs a driver assignment before this phase.",
+        status: currentStatus,
+      });
+    }
+
+    const transition = buildScheduledPhaseTransition({ ride, phase, now });
+    if (!transition) {
+      return res.status(400).json({ error: "Unsupported scheduled phase." });
+    }
+
+    try {
+      if (phase === "missed_ride") {
+        await rides.updateRideStatus({
+          rideId,
+          status: "missed",
+          updatedAt: transition.patch.updatedAt,
+          completedAt: null,
+          cancelledAt: null,
+        });
+      }
+
+      if (typeof rides.adminPatchScheduledAuditFields !== "function") {
+        return res.status(503).json({ error: "Scheduled audit controls are unavailable." });
+      }
+
+      await rides.adminPatchScheduledAuditFields({
+        rideId,
+        ...transition.patch,
+      });
+
+      if (workflow?.outbox?.enqueueEvent && transition.outboxEvent) {
+        await workflow.outbox.enqueueEvent({
+          aggregateType: "ride",
+          aggregateId: rideId,
+          eventType: transition.outboxEvent.eventType,
+          payloadJson: transition.outboxEvent.payloadJson,
+          dedupeKey: transition.outboxEvent.dedupeKey,
+          availableAt: transition.patch.updatedAt,
+          createdAt: transition.patch.updatedAt,
+        });
+      }
+    } catch (error) {
+      logger?.error?.({
+        event: "admin_test_scheduled_phase_failed",
+        rideId,
+        phase,
+        err: String(error),
+      });
+      return res.status(500).json({ error: "Failed to advance scheduled phase." });
+    }
+
+    let updatedRide = null;
+    try {
+      updatedRide = await rides.getRideById(rideId);
+    } catch (_) {}
+
+    logger?.info?.({
+      event: "admin_test_scheduled_phase_applied",
+      rideId,
+      phase,
+      status: updatedRide?.status ?? transition.patch.status ?? null,
+      studentStatusDetail:
+        updatedRide?.studentStatusDetail ??
+        transition.patch.studentStatusDetail ??
+        null,
+    });
+
+    return res.status(200).json({
+      ok: true,
+      phase,
+      ride: updatedRide ? toAdminRideResponse(updatedRide) : null,
+    });
+  };
+}
+
 module.exports = {
+  advanceAdminScheduledRidePhase,
   listAdminDrivers,
   listAdminRides,
   updateAdminRideStatus,

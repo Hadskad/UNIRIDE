@@ -170,3 +170,164 @@ test("updateAdminRideStatus cancels scheduled confirmed rides", async () => {
     ctx.cleanup();
   }
 });
+
+test("advanceAdminScheduledRidePhase applies pickup reminder phase and enqueues lifecycle event", async () => {
+  const ctx = createTempSqliteStores();
+  const snapshotSecret = process.env.UNIRIDE_ADMIN_API_SECRET;
+  const snapshotReleaseEnv = process.env.RELEASE_ENV;
+
+  process.env.UNIRIDE_ADMIN_API_SECRET = "test-admin-secret";
+  process.env.RELEASE_ENV = "staging";
+
+  try {
+    await ctx.stores.rides.insertRide({
+      id: "ride_admin_phase_t20",
+      pickupId: "female_hostel",
+      pickupName: "Female Hostel",
+      pickupLat: 11.85,
+      pickupLng: 13.16,
+      destinationId: "library",
+      destLat: 11.86,
+      destLng: 13.17,
+      destinationName: "Library",
+      status: "accepted",
+      rideType: "shared",
+      seatCount: 5,
+      seatCapacity: 5,
+      passengerCount: 3,
+      scheduleType: "scheduled",
+      scheduledDate: "2026-06-04",
+      scheduledDepartureAt: 1_780_548_000_000,
+      latestArrivalAt: 1_780_550_400_000,
+      dispatchAt: 1_780_544_400_000,
+      scheduleGroupKey: "female_hostel:library:2026-06-04:1780548000000",
+      studentStatusDetail: "driver_assigned",
+      studentId: "student_1",
+      studentName: "Ada",
+      studentPhone: "+2348000000000",
+      driverId: "driver_1",
+      driverName: "Driver One",
+      driverPhone: "+2348011111111",
+      vehicleInfo: "ABC-123",
+      scheduledTimeLabel: "6:20 AM",
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+    });
+
+    const handler = adminController.advanceAdminScheduledRidePhase({
+      rides: ctx.stores.rides,
+      workflow: ctx.stores.workflow,
+      logger: createTestLogger(),
+    });
+
+    const response = await invokeHandler(handler, {
+      params: { rideId: "ride_admin_phase_t20" },
+      body: {
+        phase: "pickup_approaching_20m",
+        now: 1_780_548_000_000,
+      },
+      headers: {
+        "x-uniride-admin-secret": "test-admin-secret",
+      },
+    });
+
+    assert.equal(response.statusCode, 200);
+    assert.equal(response.body?.ok, true);
+    assert.equal(response.body?.phase, "pickup_approaching_20m");
+    assert.equal(response.body?.ride?.status, "accepted");
+    assert.equal(
+      response.body?.ride?.studentStatusDetail,
+      "pickup_approaching_20m"
+    );
+    assert.equal(
+      countOutboxEvents(
+        ctx.dbPath,
+        "ride.pickup_approaching_20m",
+        "ride_admin_phase_t20"
+      ),
+      1
+    );
+  } finally {
+    if (snapshotSecret == null) {
+      delete process.env.UNIRIDE_ADMIN_API_SECRET;
+    } else {
+      process.env.UNIRIDE_ADMIN_API_SECRET = snapshotSecret;
+    }
+    if (snapshotReleaseEnv == null) {
+      delete process.env.RELEASE_ENV;
+    } else {
+      process.env.RELEASE_ENV = snapshotReleaseEnv;
+    }
+    ctx.cleanup();
+  }
+});
+
+test("advanceAdminScheduledRidePhase is unavailable in production release env", async () => {
+  const ctx = createTempSqliteStores();
+  const snapshotSecret = process.env.UNIRIDE_ADMIN_API_SECRET;
+  const snapshotReleaseEnv = process.env.RELEASE_ENV;
+
+  process.env.UNIRIDE_ADMIN_API_SECRET = "test-admin-secret";
+  process.env.RELEASE_ENV = "production";
+
+  try {
+    await ctx.stores.rides.insertRide({
+      id: "ride_admin_phase_blocked",
+      pickupId: "female_hostel",
+      pickupName: "Female Hostel",
+      pickupLat: 11.85,
+      pickupLng: 13.16,
+      destinationId: "library",
+      destLat: 11.86,
+      destLng: 13.17,
+      destinationName: "Library",
+      status: "scheduled_confirmed",
+      rideType: "shared",
+      seatCount: 5,
+      seatCapacity: 5,
+      passengerCount: 5,
+      scheduleType: "scheduled",
+      scheduledDate: "2026-06-04",
+      scheduledDepartureAt: 1_780_548_000_000,
+      latestArrivalAt: 1_780_550_400_000,
+      dispatchAt: 1_780_544_400_000,
+      scheduleGroupKey: "female_hostel:library:2026-06-04:1780548000000",
+      studentStatusDetail: "driver_assignment_pending",
+      studentId: "student_1",
+      studentName: "Ada",
+      studentPhone: "+2348000000000",
+      scheduledTimeLabel: "6:20 AM",
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+    });
+
+    const handler = adminController.advanceAdminScheduledRidePhase({
+      rides: ctx.stores.rides,
+      workflow: ctx.stores.workflow,
+      logger: createTestLogger(),
+    });
+
+    const response = await invokeHandler(handler, {
+      params: { rideId: "ride_admin_phase_blocked" },
+      body: { phase: "dispatch_opened" },
+      headers: {
+        "x-uniride-admin-secret": "test-admin-secret",
+      },
+    });
+
+    assert.equal(response.statusCode, 404);
+    assert.equal(response.body?.error, "Not found.");
+  } finally {
+    if (snapshotSecret == null) {
+      delete process.env.UNIRIDE_ADMIN_API_SECRET;
+    } else {
+      process.env.UNIRIDE_ADMIN_API_SECRET = snapshotSecret;
+    }
+    if (snapshotReleaseEnv == null) {
+      delete process.env.RELEASE_ENV;
+    } else {
+      process.env.RELEASE_ENV = snapshotReleaseEnv;
+    }
+    ctx.cleanup();
+  }
+});

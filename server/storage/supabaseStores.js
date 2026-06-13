@@ -586,6 +586,50 @@ async function createSupabaseStores({ supabaseUrl, serviceKey, logger } = {}) {
       });
       return result?.ok === true;
     },
+    async adminPatchScheduledAuditFields({
+      rideId,
+      status,
+      studentStatusDetail,
+      graceWindowEndsAt,
+      keepWaitingUntil,
+      driverAssignmentFailureStartedAt,
+      suggestedAlternatives,
+      scheduledDate,
+      scheduledDepartureAt,
+      latestArrivalAt,
+      dispatchAt,
+      scheduleGroupKey,
+      scheduledTimeLabel,
+      updatedAt,
+    }) {
+      const { error } = await supabase
+        .from("rides")
+        .update({
+          status,
+          student_status_detail: studentStatusDetail ?? null,
+          grace_window_ends_at: graceWindowEndsAt ?? null,
+          keep_waiting_until: keepWaitingUntil ?? null,
+          driver_assignment_failure_started_at:
+            driverAssignmentFailureStartedAt ?? null,
+          keep_waiting_closed_at: null,
+          suggested_alternatives: Array.isArray(suggestedAlternatives)
+            ? suggestedAlternatives
+            : [],
+          scheduled_date: scheduledDate ?? null,
+          scheduled_departure_at: scheduledDepartureAt ?? null,
+          latest_arrival_at: latestArrivalAt ?? null,
+          dispatch_at: dispatchAt ?? null,
+          schedule_group_key: scheduleGroupKey ?? null,
+          scheduled_time_label: scheduledTimeLabel ?? null,
+          completed_at: null,
+          cancelled_at: null,
+          updated_at: updatedAt,
+        })
+        .eq("id", rideId)
+        .eq("schedule_type", "scheduled");
+      if (error) throw error;
+      return true;
+    },
     async countCompletedRidesByStudent(studentId) {
       const id = asNonEmptyString(studentId);
       if (!id) return 0;

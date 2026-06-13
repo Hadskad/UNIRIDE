@@ -855,12 +855,16 @@ function createSqliteStores({ logger } = {}) {
       studentId,
       studentName,
       studentPhone,
+      driverId,
+      driverName,
+      driverPhone,
+      vehicleInfo,
       scheduledTimeLabel,
       completedAt,
       cancelledAt,
       createdAt,
       updatedAt
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `);
   const ridesById = db.prepare("SELECT * FROM rides WHERE id = ?");
   const ridesWaiting = db.prepare(`
@@ -1221,6 +1225,28 @@ function createSqliteStores({ logger } = {}) {
       AND driverId = ?
       AND scheduledDepartureAt IS NOT NULL
       AND scheduledDepartureAt <= ?
+  `);
+  const ridesAdminPatchScheduledAuditFields = db.prepare(`
+    UPDATE rides
+    SET status = ?,
+        studentStatusDetail = ?,
+        graceWindowEndsAt = ?,
+        keepWaitingUntil = ?,
+        driverAssignmentFailureStartedAt = ?,
+        keepWaitingClosedAt = NULL,
+        suggestedAlternatives = ?,
+        scheduledDate = ?,
+        scheduledDepartureAt = ?,
+        latestArrivalAt = ?,
+        dispatchAt = ?,
+        scheduleGroupKey = ?,
+        scheduledTimeLabel = ?,
+        completedAt = NULL,
+        cancelledAt = NULL,
+        rideStateVersion = rideStateVersion + 1,
+        updatedAt = ?
+    WHERE id = ?
+      AND scheduleType = 'scheduled'
   `);
   const scheduledGraceWindowDueRides = db.prepare(`
     SELECT *
@@ -2719,6 +2745,10 @@ function createSqliteStores({ logger } = {}) {
         ride.studentId,
         ride.studentName,
         ride.studentPhone,
+        ride.driverId ?? null,
+        ride.driverName ?? null,
+        ride.driverPhone ?? null,
+        ride.vehicleInfo ?? null,
         ride.scheduledTimeLabel,
         ride.completedAt ?? null,
         ride.cancelledAt ?? null,
@@ -2765,6 +2795,40 @@ function createSqliteStores({ logger } = {}) {
         rideId,
         driverId,
         updatedAt
+      );
+      return result.changes > 0;
+    },
+    async adminPatchScheduledAuditFields({
+      rideId,
+      status,
+      studentStatusDetail,
+      graceWindowEndsAt,
+      keepWaitingUntil,
+      driverAssignmentFailureStartedAt,
+      suggestedAlternatives,
+      scheduledDate,
+      scheduledDepartureAt,
+      latestArrivalAt,
+      dispatchAt,
+      scheduleGroupKey,
+      scheduledTimeLabel,
+      updatedAt,
+    }) {
+      const result = ridesAdminPatchScheduledAuditFields.run(
+        status,
+        studentStatusDetail ?? null,
+        graceWindowEndsAt ?? null,
+        keepWaitingUntil ?? null,
+        driverAssignmentFailureStartedAt ?? null,
+        serializeSuggestedAlternatives(suggestedAlternatives),
+        scheduledDate ?? null,
+        scheduledDepartureAt ?? null,
+        latestArrivalAt ?? null,
+        dispatchAt ?? null,
+        scheduleGroupKey ?? null,
+        scheduledTimeLabel ?? null,
+        updatedAt,
+        rideId
       );
       return result.changes > 0;
     },
