@@ -22,6 +22,7 @@ const SCHEDULED_GRACE_WINDOW_MS = 5 * 60 * 1000;
 const ADMIN_MUTABLE_RIDE_STATUSES = new Set(["cancelled", "completed"]);
 const ADMIN_TEST_SCHEDULED_PHASES = new Set([
   "dispatch_opened",
+  "driver_search_opened",
   "matching_failed",
   "driver_assignment_failed",
   "pickup_approaching_20m",
@@ -168,6 +169,37 @@ function buildScheduledPhaseTransition({ ride, phase, now }) {
             updatedAt: currentNow,
           },
           dedupeKey: `ride.status_changed:admin_dispatch_opened:${ride.id}:${currentNow}`,
+        },
+      };
+    }
+    case "driver_search_opened": {
+      const existingSchedule = {
+        scheduledDate: ride?.scheduledDate ?? null,
+        scheduledTimeLabel: ride?.scheduledTimeLabel ?? null,
+        scheduledDepartureAt: ride?.scheduledDepartureAt ?? null,
+        latestArrivalAt: ride?.latestArrivalAt ?? null,
+        dispatchAt: ride?.dispatchAt ?? null,
+        scheduleGroupKey: ride?.scheduleGroupKey ?? null,
+      };
+      return {
+        patch: {
+          status: "waiting",
+          studentStatusDetail: "assigning_driver",
+          graceWindowEndsAt: null,
+          keepWaitingUntil: null,
+          driverAssignmentFailureStartedAt: null,
+          suggestedAlternatives: [],
+          updatedAt: currentNow,
+          ...existingSchedule,
+        },
+        outboxEvent: {
+          eventType: "ride.status_changed",
+          payloadJson: {
+            rideId: ride.id,
+            status: "waiting",
+            updatedAt: currentNow,
+          },
+          dedupeKey: `ride.status_changed:admin_driver_search_opened:${ride.id}:${currentNow}`,
         },
       };
     }

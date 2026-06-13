@@ -8,6 +8,7 @@ This runner lets the phone stay the real student surface while the script drives
 - Creates helper students to fill the pool when needed
 - Posts driver availability and accepts the ride as a driver
 - Forces time-driven scheduled lifecycle phases through the non-production admin test endpoint
+- Opens both dispatch and live driver search before attempting driver acceptance in happy-path scenarios
 - Waits on the same student `ride-status` snapshots the app uses
 
 ## Supported scenarios
@@ -42,10 +43,10 @@ This runner lets the phone stay the real student surface while the script drives
 
 ```powershell
 $env:API_BASE_URL="https://uniride-api-staging.onrender.com"
-$env:MOBILE_AUDIT_ADMIN_SECRET="your-secret"
-$env:MOBILE_OBSERVER_UID="student_audit_001"
-$env:FIREBASE_WEB_API_KEY="your-web-api-key"
-$env:GOOGLE_APPLICATION_CREDENTIALS="C:\path\to\service-account.json"
+$env:MOBILE_AUDIT_ADMIN_SECRET="unirideadmin@2026"
+$env:MOBILE_OBSERVER_UID="yrG6oQktX9TSwW8ne2eRfvl89ME2"
+$env:FIREBASE_WEB_API_KEY="AIzaSyBdJkp2z5DS6FWkHATrSTZMKAwGmWlcoq4"
+$env:GOOGLE_APPLICATION_CREDENTIALS="C:\Users\HP\Downloads\uniride-staging.json"
 node server/scripts/shared-scheduled-mobile-audit.js healthy_flow
 ```
 

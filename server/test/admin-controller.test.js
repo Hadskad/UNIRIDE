@@ -262,6 +262,90 @@ test("advanceAdminScheduledRidePhase applies pickup reminder phase and enqueues 
   }
 });
 
+test("advanceAdminScheduledRidePhase opens scheduled driver search and keeps acceptance path valid", async () => {
+  const ctx = createTempSqliteStores();
+  const snapshotSecret = process.env.UNIRIDE_ADMIN_API_SECRET;
+  const snapshotReleaseEnv = process.env.RELEASE_ENV;
+
+  process.env.UNIRIDE_ADMIN_API_SECRET = "test-admin-secret";
+  process.env.RELEASE_ENV = "staging";
+
+  try {
+    await ctx.stores.rides.insertRide({
+      id: "ride_admin_phase_driver_search",
+      pickupId: "female_hostel",
+      pickupName: "Female Hostel",
+      pickupLat: 11.85,
+      pickupLng: 13.16,
+      destinationId: "library",
+      destLat: 11.86,
+      destLng: 13.17,
+      destinationName: "Library",
+      status: "scheduled_dispatching",
+      rideType: "shared",
+      seatCount: 5,
+      seatCapacity: 5,
+      passengerCount: 3,
+      scheduleType: "scheduled",
+      scheduledDate: "2026-06-04",
+      scheduledDepartureAt: 1_780_548_000_000,
+      latestArrivalAt: 1_780_550_400_000,
+      dispatchAt: 1_780_544_400_000,
+      scheduleGroupKey: "female_hostel:library:2026-06-04:1780548000000",
+      studentStatusDetail: "assigning_driver",
+      studentId: "student_1",
+      studentName: "Ada",
+      studentPhone: "+2348000000000",
+      scheduledTimeLabel: "6:20 AM",
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+    });
+
+    const handler = adminController.advanceAdminScheduledRidePhase({
+      rides: ctx.stores.rides,
+      workflow: ctx.stores.workflow,
+      logger: createTestLogger(),
+    });
+
+    const response = await invokeHandler(handler, {
+      params: { rideId: "ride_admin_phase_driver_search" },
+      body: {
+        phase: "driver_search_opened",
+        now: 1_780_545_000_000,
+      },
+      headers: {
+        "x-uniride-admin-secret": "test-admin-secret",
+      },
+    });
+
+    assert.equal(response.statusCode, 200);
+    assert.equal(response.body?.ok, true);
+    assert.equal(response.body?.phase, "driver_search_opened");
+    assert.equal(response.body?.ride?.status, "waiting");
+    assert.equal(response.body?.ride?.studentStatusDetail, "assigning_driver");
+    assert.equal(
+      countOutboxEvents(
+        ctx.dbPath,
+        "ride.status_changed",
+        "ride_admin_phase_driver_search"
+      ),
+      1
+    );
+  } finally {
+    if (snapshotSecret == null) {
+      delete process.env.UNIRIDE_ADMIN_API_SECRET;
+    } else {
+      process.env.UNIRIDE_ADMIN_API_SECRET = snapshotSecret;
+    }
+    if (snapshotReleaseEnv == null) {
+      delete process.env.RELEASE_ENV;
+    } else {
+      process.env.RELEASE_ENV = snapshotReleaseEnv;
+    }
+    ctx.cleanup();
+  }
+});
+
 test("advanceAdminScheduledRidePhase is unavailable in production release env", async () => {
   const ctx = createTempSqliteStores();
   const snapshotSecret = process.env.UNIRIDE_ADMIN_API_SECRET;

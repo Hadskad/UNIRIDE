@@ -657,7 +657,7 @@ class ScheduledRideViewState {
           message: 'Your seat is reserved for the scheduled shared ride.',
           notes: [
             "We'll notify you if anything changes about your ride.",
-            'Your driver will be assigned before your pickup time. Check back before your pickup time to see your driver details.',
+            'Your driver will be assigned 30 minutes to 1 hour before your pickup time. Simply relax and be ready, UniRide\'s got you!',
             'Please be at your pickup point on or before your pickup time to avoid missing the ride, which may incur penalty charges.',
           ],
           icon: Icons.check_circle,
@@ -1097,7 +1097,7 @@ class _ScheduledRideSummaryCard extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Text(
-            'Ride summary',
+            'Shared Ride summary',
             style: theme.textTheme.titleMedium?.copyWith(
               fontWeight: FontWeight.w800,
             ),
@@ -1127,7 +1127,7 @@ class _ScheduledRideSummaryCard extends StatelessWidget {
           ),
           _DetailRow(
             icon: Icons.event_seat_outlined,
-            label: 'Seats',
+            label: 'Seats occupied',
             value: '${request.seatCount}',
             isLast: true,
           ),

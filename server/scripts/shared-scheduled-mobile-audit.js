@@ -10,17 +10,17 @@ const DEFAULT_DRIVER_COUNT = 2;
 
 const SCENARIO_DEFINITIONS = {
   healthy_flow:
-    "Fill the pool, open dispatch, accept as driver, move through T-20, T-10, pickup, in-progress, and completion.",
+    "Fill the pool, open dispatch, open driver search, accept as driver, then move through T-20, T-10, pickup, in-progress, and completion.",
   matching_failed:
     "Keep the ride unmatched and force the matching_failed recovery state.",
   driver_assignment_failed:
-    "Fill the pool, open dispatch, and force the driver_assignment_failed recovery state.",
+    "Fill the pool, open dispatch, open driver search, and force the driver_assignment_failed recovery state.",
   grace_missed:
-    "Fill the pool, accept as driver, open grace, then mark the ride missed.",
+    "Fill the pool, open dispatch, open driver search, accept as driver, open grace, then mark the ride missed.",
   observer_cancel_before_dispatch:
     "Cancel the observer ride before dispatch opens.",
   observer_cancel_after_dispatch:
-    "Fill the pool, open dispatch, then cancel the observer ride.",
+    "Fill the pool, open dispatch, open driver search, then cancel the observer ride.",
 };
 
 const SUPPORTED_SCENARIOS = new Set(Object.keys(SCENARIO_DEFINITIONS));
@@ -728,6 +728,16 @@ async function runHealthyFlow(ctx) {
   );
   logStep("Dispatch opened on observer ride.");
 
+  await applyScheduledPhase(ctx.config, filled.id, "driver_search_opened");
+  const waiting = await waitForRideSnapshot(
+    ctx.config,
+    ctx.observer,
+    filled.id,
+    (item) => item.status === "waiting",
+    "driver search opened state"
+  );
+  logStep(`Driver search opened. ${formatSnapshotSummary(waiting)}`);
+
   await postDriverLocation(ctx.config, ctx.drivers[0], 0);
   await acceptRideAsDriver(ctx.config, ctx.drivers[0], filled.id, 0);
   const accepted = await waitForRideSnapshot(
@@ -821,6 +831,14 @@ async function runDriverAssignmentFailed(ctx) {
     (item) => item.status === "scheduled_dispatching",
     "dispatch opened state"
   );
+  await applyScheduledPhase(ctx.config, filled.id, "driver_search_opened");
+  await waitForRideSnapshot(
+    ctx.config,
+    ctx.observer,
+    filled.id,
+    (item) => item.status === "waiting",
+    "driver search opened state"
+  );
   await applyScheduledPhase(ctx.config, filled.id, "driver_assignment_failed");
   const failed = await waitForRideSnapshot(
     ctx.config,
@@ -848,6 +866,14 @@ async function runGraceMissed(ctx) {
     filled.id,
     (item) => item.status === "scheduled_dispatching",
     "dispatch opened state"
+  );
+  await applyScheduledPhase(ctx.config, filled.id, "driver_search_opened");
+  await waitForRideSnapshot(
+    ctx.config,
+    ctx.observer,
+    filled.id,
+    (item) => item.status === "waiting",
+    "driver search opened state"
   );
   await postDriverLocation(ctx.config, ctx.drivers[0], 0);
   await acceptRideAsDriver(ctx.config, ctx.drivers[0], filled.id, 0);
@@ -915,6 +941,14 @@ async function runObserverCancelAfterDispatch(ctx) {
     filled.id,
     (item) => item.status === "scheduled_dispatching",
     "dispatch opened state"
+  );
+  await applyScheduledPhase(ctx.config, filled.id, "driver_search_opened");
+  await waitForRideSnapshot(
+    ctx.config,
+    ctx.observer,
+    filled.id,
+    (item) => item.status === "waiting",
+    "driver search opened state"
   );
   if (ctx.config.autoObserverActions) {
     await cancelObserverRide(ctx.config, ctx.observer, filled.id);
