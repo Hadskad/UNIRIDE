@@ -10,6 +10,8 @@ const DEFAULT_DRIVER_COUNT = 2;
 const DEFAULT_POST_ACCEPTANCE_COMPLETE_DELAY_MS = 3_000;
 
 const SCENARIO_DEFINITIONS = {
+  walkthrough_happy_path:
+    "Interactive phone walkthrough: pauses at each expected happy-path UI state before advancing.",
   healthy_flow:
     "Fill the pool, open dispatch, open driver search, accept as driver, then move through T-20, T-10, pickup, in-progress, and completion.",
   matching_failed:
@@ -22,6 +24,8 @@ const SCENARIO_DEFINITIONS = {
     "Cancel the observer ride before dispatch opens.",
   observer_cancel_after_dispatch:
     "Fill the pool, open dispatch, open driver search, then cancel the observer ride.",
+  inspect_current:
+    "Attach to the observer's latest scheduled ride, including terminal rides, and print the backend snapshot.",
 };
 
 const SUPPORTED_SCENARIOS = new Set(Object.keys(SCENARIO_DEFINITIONS));
@@ -72,6 +76,13 @@ function logStep(message) {
   console.log(`[mobile-audit] ${message}`);
 }
 
+function logBlock(title, lines) {
+  console.log(`\n[mobile-audit] ${title}`);
+  for (const line of lines) {
+    console.log(`[mobile-audit]   ${line}`);
+  }
+}
+
 function abort(message) {
   throw new Error(message);
 }
@@ -110,6 +121,7 @@ Helpful flags:
   MOBILE_AUDIT_WAIT_INTERVAL_MS    Poll interval
   MOBILE_AUDIT_POST_ACCEPTANCE_COMPLETE_DELAY_MS
                                     Delay before the script completes an accepted ride
+  MOBILE_AUDIT_STRICT_UI_CONFIRM   Defaults to true for walkthrough scenarios
 `);
 }
 
@@ -169,6 +181,10 @@ function buildConfig() {
     allowNonStaging: booleanEnv(process.env.SOAK_ALLOW_NON_STAGING, false),
     requireConfirm: asNonEmptyString(process.env.SOAK_CONFIRM) || "",
     autoObserverActions: booleanEnv(process.env.AUTO_OBSERVER_ACTIONS, false),
+    strictUiConfirm: booleanEnv(
+      process.env.MOBILE_AUDIT_STRICT_UI_CONFIRM,
+      scenario.startsWith("walkthrough_")
+    ),
     scenario,
   };
 }
@@ -499,9 +515,11 @@ function isAcceptedOrLater(ride) {
   return status === "accepted" || status === "picked_up" || status === "in_progress";
 }
 
-async function waitForObserverRide(config, observer) {
+async function waitForObserverRide(config, observer, { allowTerminal = false } = {}) {
   logStep(
-    "Book a shared scheduled ride on the phone. The script will attach once the live ride appears."
+    allowTerminal
+      ? "Attaching to the observer's latest shared scheduled ride, including terminal rides."
+      : "Book a shared scheduled ride on the phone. The script will attach once the live ride appears."
   );
   return waitFor(config, "observer shared scheduled ride", async () => {
     const ride = await fetchObserverCurrentOrLatestScheduled(config, observer);
@@ -511,11 +529,26 @@ async function waitForObserverRide(config, observer) {
     if (!isSharedScheduledRide(ride)) {
       return { ok: false, reason: "observer ride is not a shared scheduled ride" };
     }
-    if (TERMINAL_STATUSES.has((ride.status ?? "").toLowerCase())) {
+    if (!allowTerminal && TERMINAL_STATUSES.has((ride.status ?? "").toLowerCase())) {
       return { ok: false, reason: "latest scheduled ride is already terminal" };
     }
     return { ok: true, value: ride };
   });
+}
+
+function assertRideMatches(ride, { status = null, detail = null, label }) {
+  const actualStatus = (ride?.status ?? "").toString().trim();
+  const actualDetail = (ride?.studentStatusDetail ?? "").toString().trim();
+  if (status != null && actualStatus !== status) {
+    abort(
+      `${label} expected status=${status}, got ${formatSnapshotSummary(ride)}`
+    );
+  }
+  if (detail != null && actualDetail !== detail) {
+    abort(
+      `${label} expected studentStatusDetail=${detail}, got ${formatSnapshotSummary(ride)}`
+    );
+  }
 }
 
 function buildHelperSharedRidePayload({ runId, helper, observerRide, index }) {
@@ -782,6 +815,86 @@ async function promptObserverAction(message) {
   });
 }
 
+async function confirmUiCheckpoint(ctx, { title, backend, expectedUi }) {
+  const lines = [
+    `Backend: ${formatSnapshotSummary(backend)}`,
+    "Expected phone UI:",
+    ...expectedUi.map((line) => `- ${line}`),
+  ];
+  logBlock(`CHECKPOINT: ${title}`, lines);
+
+  if (!ctx.config.strictUiConfirm) {
+    return;
+  }
+
+  await new Promise((resolve) => {
+    process.stdout.write(
+      "[mobile-audit] Press Enter once the phone matches this checkpoint.\n"
+    );
+    process.stdin.resume();
+    process.stdin.once("data", () => {
+      process.stdin.pause();
+      resolve();
+    });
+  });
+}
+
+const WALKTHROUGH_UI = {
+  seatReserved: [
+    "Screen remains Scheduled Ride Status / Schedule Confirmed.",
+    "Lifecycle card says Your seat has been reserved.",
+    "Ride summary card is visible with pickup, destination, departure, ride type, and seats.",
+    "No driver details card is visible.",
+    "No backend labels such as waiting_for_match or scheduled_dispatching are visible.",
+  ],
+  driverAssignmentPending: [
+    "Lifecycle status is Driver assignment pending.",
+    "Message says the driver will be assigned before pickup and you will be notified once a driver accepts.",
+    "Ride summary remains visible.",
+    "No driver details card is visible.",
+  ],
+  assigningDriver: [
+    "Lifecycle status is Assigning your driver.",
+    "Message says we're assigning a driver and the student should keep getting ready.",
+    "No driver details card is visible yet.",
+    "No backend search/dispatch labels are visible.",
+  ],
+  driverAssigned: [
+    "Lifecycle headline says Driver Assigned.",
+    "App bar remains Schedule Confirmed because this is the persistent scheduled status screen.",
+    "Driver details card is visible.",
+    "Fare and payment card is visible.",
+    "Call Driver button is visible when a phone number is present.",
+    "Message tells the student to be at pickup on or before the scheduled time.",
+  ],
+  pickup20m: [
+    "Lifecycle status chip says Pickup is almost time.",
+    "Lifecycle headline remains Schedule Confirmed.",
+    "Message says Please head to your pickup point now.",
+    "Driver details and fare/payment cards remain visible.",
+  ],
+  pickup10m: [
+    "Lifecycle status chip still says Pickup is almost time.",
+    "Lifecycle headline remains Schedule Confirmed.",
+    "Message says Please head to your pickup point now.",
+    "Driver details and fare/payment cards remain visible.",
+  ],
+  rideActive: [
+    "Lifecycle status chip says Ride Active.",
+    "Lifecycle headline remains Schedule Confirmed.",
+    "Message says Your ride is now in progress.",
+    "Driver details and fare/payment cards remain visible.",
+    "Cancel action is not visible.",
+  ],
+  rideCompleted: [
+    "Lifecycle status chip says Ride Completed.",
+    "Lifecycle headline remains Schedule Confirmed.",
+    "Message says Your ride has been completed.",
+    "Fare card title is Fare to be paid when payment is still pending.",
+    "Pay action is visible if payment is not complete.",
+  ],
+};
+
 async function runHealthyFlow(ctx) {
   const ride = await waitForObserverRide(ctx.config, ctx.observer);
   logStep(`Attached observer ride. ${formatSnapshotSummary(ride)}`);
@@ -868,6 +981,155 @@ async function runHealthyFlow(ctx) {
   abort(
     `healthy_flow cannot continue from status=${workingRide.status ?? "unknown"} detail=${workingRide.studentStatusDetail ?? "null"}.`
   );
+}
+
+async function runWalkthroughHappyPath(ctx) {
+  let ride = await waitForObserverRide(ctx.config, ctx.observer);
+  assertRideMatches(ride, {
+    status: "waiting_for_match",
+    detail: "seat_reserved",
+    label: "seat reserved checkpoint",
+  });
+  await confirmUiCheckpoint(ctx, {
+    title: "Seat Reserved",
+    backend: ride,
+    expectedUi: WALKTHROUGH_UI.seatReserved,
+  });
+
+  ride = await fillObserverPool(ctx.config, ctx.helpers, ctx.observer, ride.id);
+  assertRideMatches(ride, {
+    status: "scheduled_confirmed",
+    detail: "driver_assignment_pending",
+    label: "driver assignment pending checkpoint",
+  });
+  await confirmUiCheckpoint(ctx, {
+    title: "Driver Assignment Pending",
+    backend: ride,
+    expectedUi: WALKTHROUGH_UI.driverAssignmentPending,
+  });
+
+  await applyScheduledPhase(ctx.config, ride.id, "dispatch_opened");
+  ride = await waitForRideSnapshot(
+    ctx.config,
+    ctx.observer,
+    ride.id,
+    (item) =>
+      item.status === "scheduled_dispatching" &&
+      item.studentStatusDetail === "assigning_driver",
+    "assigning driver state"
+  );
+  await confirmUiCheckpoint(ctx, {
+    title: "Assigning Your Driver",
+    backend: ride,
+    expectedUi: WALKTHROUGH_UI.assigningDriver,
+  });
+
+  await applyScheduledPhase(ctx.config, ride.id, "driver_search_opened");
+  ride = await waitForRideSnapshot(
+    ctx.config,
+    ctx.observer,
+    ride.id,
+    (item) =>
+      item.status === "waiting" &&
+      item.studentStatusDetail === "assigning_driver",
+    "driver search live state"
+  );
+  logStep(
+    `Driver search is live. The phone should still show assigning-driver copy. ${formatSnapshotSummary(ride)}`
+  );
+
+  await postDriverLocation(ctx.config, ctx.drivers[0], 0);
+  await acceptRideAsDriver(ctx.config, ctx.drivers[0], ride.id, 0);
+  ride = await waitForRideSnapshot(
+    ctx.config,
+    ctx.observer,
+    ride.id,
+    (item) =>
+      item.status === "accepted" &&
+      item.studentStatusDetail === "driver_assigned",
+    "driver assigned state"
+  );
+  await confirmUiCheckpoint(ctx, {
+    title: "Driver Assigned",
+    backend: ride,
+    expectedUi: WALKTHROUGH_UI.driverAssigned,
+  });
+
+  await applyScheduledPhase(ctx.config, ride.id, "pickup_approaching_20m");
+  ride = await waitForRideSnapshot(
+    ctx.config,
+    ctx.observer,
+    ride.id,
+    (item) =>
+      item.status === "accepted" &&
+      item.studentStatusDetail === "pickup_approaching_20m",
+    "pickup approaching 20m state"
+  );
+  await confirmUiCheckpoint(ctx, {
+    title: "Pickup Approaching 20m",
+    backend: ride,
+    expectedUi: WALKTHROUGH_UI.pickup20m,
+  });
+
+  await applyScheduledPhase(ctx.config, ride.id, "pickup_approaching_10m");
+  ride = await waitForRideSnapshot(
+    ctx.config,
+    ctx.observer,
+    ride.id,
+    (item) =>
+      item.status === "accepted" &&
+      item.studentStatusDetail === "pickup_approaching_10m",
+    "pickup approaching 10m state"
+  );
+  await confirmUiCheckpoint(ctx, {
+    title: "Pickup Approaching 10m",
+    backend: ride,
+    expectedUi: WALKTHROUGH_UI.pickup10m,
+  });
+
+  await updateRideStatusAsDriver(ctx.config, ctx.drivers[0], ride.id, "picked_up");
+  ride = await waitForRideSnapshot(
+    ctx.config,
+    ctx.observer,
+    ride.id,
+    (item) =>
+      item.status === "picked_up" &&
+      item.studentStatusDetail === "ride_active",
+    "ride active picked-up state"
+  );
+  await confirmUiCheckpoint(ctx, {
+    title: "Ride Active",
+    backend: ride,
+    expectedUi: WALKTHROUGH_UI.rideActive,
+  });
+
+  await updateRideStatusAsDriver(ctx.config, ctx.drivers[0], ride.id, "in_progress");
+  ride = await waitForRideSnapshot(
+    ctx.config,
+    ctx.observer,
+    ride.id,
+    (item) =>
+      item.status === "in_progress" &&
+      item.studentStatusDetail === "ride_active",
+    "ride active in-progress state"
+  );
+  logStep(`Ride is in progress. ${formatSnapshotSummary(ride)}`);
+
+  await updateRideStatusAsDriver(ctx.config, ctx.drivers[0], ride.id, "completed");
+  ride = await waitForRideSnapshot(
+    ctx.config,
+    ctx.observer,
+    ride.id,
+    (item) =>
+      item.status === "completed" &&
+      item.studentStatusDetail === "ride_completed",
+    "ride completed state"
+  );
+  await confirmUiCheckpoint(ctx, {
+    title: "Ride Completed",
+    backend: ride,
+    expectedUi: WALKTHROUGH_UI.rideCompleted,
+  });
 }
 
 async function runMatchingFailed(ctx) {
@@ -1037,6 +1299,27 @@ async function runObserverCancelAfterDispatch(ctx) {
   logStep(`Observer cancellation after dispatch completed. ${formatSnapshotSummary(cancelled)}`);
 }
 
+async function runInspectCurrent(ctx) {
+  const ride = await waitForObserverRide(ctx.config, ctx.observer, {
+    allowTerminal: true,
+  });
+  logBlock("CURRENT OBSERVER SCHEDULED RIDE", [
+    formatSnapshotSummary(ride),
+    `stateVersion=${ride.stateVersion ?? ride.rideStateVersion ?? "null"}`,
+    `updatedAt=${ride.updatedAt ?? "null"}`,
+    `matchingStatus=${ride.matchingStatus ?? "null"}`,
+    `driverName=${ride.driverName ?? "null"}`,
+    `driverPhone=${ride.driverPhone ?? "null"}`,
+    `vehicleInfo=${ride.vehicleInfo ?? "null"}`,
+  ]);
+
+  if (TERMINAL_STATUSES.has((ride.status ?? "").toLowerCase())) {
+    logStep(
+      "Backend says this scheduled ride is terminal. If the phone still shows an active state, rebuild/restart the app and use pull-to-refresh on the scheduled status screen."
+    );
+  }
+}
+
 async function main() {
   const config = buildConfig();
   assertSafeConfig(config);
@@ -1063,6 +1346,9 @@ async function main() {
   const ctx = { config, observer, helpers, drivers };
 
   switch (config.scenario) {
+    case "walkthrough_happy_path":
+      await runWalkthroughHappyPath(ctx);
+      break;
     case "healthy_flow":
       await runHealthyFlow(ctx);
       break;
@@ -1080,6 +1366,9 @@ async function main() {
       break;
     case "observer_cancel_after_dispatch":
       await runObserverCancelAfterDispatch(ctx);
+      break;
+    case "inspect_current":
+      await runInspectCurrent(ctx);
       break;
     default:
       abort(`Unhandled scenario ${config.scenario}`);

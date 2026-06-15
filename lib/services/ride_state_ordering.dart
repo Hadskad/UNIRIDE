@@ -8,13 +8,34 @@ class RideStateOrdering {
     required int? incomingUpdatedAt,
   }) {
     if (incomingStateVersion != null && currentStateVersion != null) {
-      return incomingStateVersion > currentStateVersion;
+      if (incomingStateVersion > currentStateVersion) {
+        return true;
+      }
+      if (incomingStateVersion < currentStateVersion) {
+        return false;
+      }
+
+      if (incomingUpdatedAt != null && currentUpdatedAt != null) {
+        return incomingUpdatedAt > currentUpdatedAt;
+      }
+
+      if (incomingUpdatedAt != null) {
+        return true;
+      }
+
+      return false;
     }
 
-    if (incomingStateVersion != null) {
-      return true;
-    }
+    return _compareUpdatedAt(
+      currentUpdatedAt: currentUpdatedAt,
+      incomingUpdatedAt: incomingUpdatedAt,
+    );
+  }
 
+  static bool _compareUpdatedAt({
+    required int? currentUpdatedAt,
+    required int? incomingUpdatedAt,
+  }) {
     if (incomingUpdatedAt != null && currentUpdatedAt != null) {
       return incomingUpdatedAt > currentUpdatedAt;
     }
@@ -23,6 +44,6 @@ class RideStateOrdering {
       return true;
     }
 
-    return currentStateVersion == null && currentUpdatedAt == null;
+    return currentUpdatedAt == null;
   }
 }

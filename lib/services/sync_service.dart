@@ -165,6 +165,9 @@ class SyncService extends ChangeNotifier {
       snapshot: snapshot,
       existing: existing,
     );
+    final shouldClearDriverDetails = _shouldClearScheduledDriverDetails(
+      nextStudentStatusDetail,
+    );
     final nextSuggestedAlternatives =
         snapshot.suggestedAlternatives ??
         existing?.suggestedAlternatives ??
@@ -189,10 +192,18 @@ class SyncService extends ChangeNotifier {
       statusSynced: true,
       studentName: snapshot.studentName ?? existing?.studentName,
       studentPhone: snapshot.studentPhone ?? existing?.studentPhone,
-      driverId: snapshot.driverId ?? existing?.driverId,
-      driverName: snapshot.driverName ?? existing?.driverName,
-      driverPhone: snapshot.driverPhone ?? existing?.driverPhone,
-      vehicleInfo: snapshot.vehicleInfo ?? existing?.vehicleInfo,
+      driverId: shouldClearDriverDetails
+          ? null
+          : (snapshot.driverId ?? existing?.driverId),
+      driverName: shouldClearDriverDetails
+          ? null
+          : (snapshot.driverName ?? existing?.driverName),
+      driverPhone: shouldClearDriverDetails
+          ? null
+          : (snapshot.driverPhone ?? existing?.driverPhone),
+      vehicleInfo: shouldClearDriverDetails
+          ? null
+          : (snapshot.vehicleInfo ?? existing?.vehicleInfo),
       scheduledTimeLabel:
           snapshot.scheduledTimeLabel ?? existing?.scheduledTimeLabel,
       matchingStatus: snapshot.matchingStatus ?? existing?.matchingStatus,
@@ -663,6 +674,9 @@ class SyncService extends ChangeNotifier {
       snapshot: snapshot,
       existing: current,
     );
+    final shouldClearDriverDetails = _shouldClearScheduledDriverDetails(
+      studentStatusDetail,
+    );
     final scheduleType = snapshot.scheduleType?.trim();
     final scheduledDate = snapshot.scheduledDate?.trim();
     final scheduleGroupKey = snapshot.scheduleGroupKey?.trim();
@@ -681,22 +695,30 @@ class SyncService extends ChangeNotifier {
         snapshot.fareNaira == null &&
         (snapshot.fareMessage == null || snapshot.fareMessage!.trim().isEmpty);
 
-    final nextDriverId = revertedToWaiting
+    final nextDriverId = shouldClearDriverDetails
+        ? null
+        : revertedToWaiting
         ? null
         : ((driverId == null || driverId.isEmpty)
               ? current.driverId
               : driverId);
-    final nextDriverName = revertedToWaiting
+    final nextDriverName = shouldClearDriverDetails
+        ? null
+        : revertedToWaiting
         ? null
         : ((driverName == null || driverName.isEmpty)
               ? current.driverName
               : driverName);
-    final nextDriverPhone = revertedToWaiting
+    final nextDriverPhone = shouldClearDriverDetails
+        ? null
+        : revertedToWaiting
         ? null
         : ((driverPhone == null || driverPhone.isEmpty)
               ? current.driverPhone
               : driverPhone);
-    final nextVehicleInfo = revertedToWaiting
+    final nextVehicleInfo = shouldClearDriverDetails
+        ? null
+        : revertedToWaiting
         ? null
         : ((vehicleInfo == null || vehicleInfo.isEmpty)
               ? current.vehicleInfo
@@ -956,6 +978,15 @@ class SyncService extends ChangeNotifier {
       RideRequest.statusMissed => RideRequest.studentStatusMissedRide,
       _ => existing?.studentStatusDetail,
     };
+  }
+
+  bool _shouldClearScheduledDriverDetails(String? studentStatusDetail) {
+    return studentStatusDetail == RideRequest.studentStatusSeatReserved ||
+        studentStatusDetail ==
+            RideRequest.studentStatusDriverAssignmentPending ||
+        studentStatusDetail == RideRequest.studentStatusAssigningDriver ||
+        studentStatusDetail == RideRequest.studentStatusMatchingFailed ||
+        studentStatusDetail == RideRequest.studentStatusDriverAssignmentFailed;
   }
 
   bool _suggestedAlternativesEqual(

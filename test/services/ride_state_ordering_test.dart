@@ -34,4 +34,59 @@ void main() {
 
     expect(shouldApply, isTrue);
   });
+
+  test('accepts newer updatedAt when stateVersion is unchanged', () {
+    final shouldApply = RideStateOrdering.shouldApply(
+      currentStateVersion: 9,
+      currentUpdatedAt: 4000,
+      incomingStateVersion: 9,
+      incomingUpdatedAt: 5000,
+    );
+
+    expect(shouldApply, isTrue);
+  });
+
+  test('falls back to updatedAt when current stateVersion is missing', () {
+    final shouldApply = RideStateOrdering.shouldApply(
+      currentStateVersion: null,
+      currentUpdatedAt: 4000,
+      incomingStateVersion: 9,
+      incomingUpdatedAt: 5000,
+    );
+
+    expect(shouldApply, isTrue);
+  });
+
+  test('rejects incoming version-only payload when updatedAt is older', () {
+    final shouldApply = RideStateOrdering.shouldApply(
+      currentStateVersion: null,
+      currentUpdatedAt: 5000,
+      incomingStateVersion: 9,
+      incomingUpdatedAt: 4000,
+    );
+
+    expect(shouldApply, isFalse);
+  });
+
+  test('falls back to updatedAt when incoming stateVersion is missing', () {
+    final shouldApply = RideStateOrdering.shouldApply(
+      currentStateVersion: 9,
+      currentUpdatedAt: 4000,
+      incomingStateVersion: null,
+      incomingUpdatedAt: 5000,
+    );
+
+    expect(shouldApply, isTrue);
+  });
+
+  test('treats identical version and identical timestamp as duplicate', () {
+    final shouldApply = RideStateOrdering.shouldApply(
+      currentStateVersion: 9,
+      currentUpdatedAt: 5000,
+      incomingStateVersion: 9,
+      incomingUpdatedAt: 5000,
+    );
+
+    expect(shouldApply, isFalse);
+  });
 }

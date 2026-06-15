@@ -220,8 +220,8 @@ class RideRealtimeService extends ChangeNotifier {
       await _reconcileSubscription(forceResubscribe: _shouldForceResubscribe);
     }
 
-    if (request.reason != RecoveryReason.manualRefresh &&
-        _isSubscribedToDesiredRide) {
+    if (_isSubscribedToDesiredRide &&
+        !_shouldAllowSnapshotRecoveryWhileSubscribed(request.reason)) {
       _recordSnapshotRecoverySkipped(rideId, reason: 'realtime_subscribed');
       return;
     }
@@ -352,6 +352,13 @@ class RideRealtimeService extends ChangeNotifier {
       RecoveryReason.workerLagSuspicion || RecoveryReason.staleTimeout => 2,
       RecoveryReason.appResume => 1,
     };
+  }
+
+  bool _shouldAllowSnapshotRecoveryWhileSubscribed(RecoveryReason reason) {
+    return reason == RecoveryReason.manualRefresh ||
+        reason == RecoveryReason.workerLagSuspicion ||
+        reason == RecoveryReason.staleTimeout ||
+        reason == RecoveryReason.notification;
   }
 
   @override

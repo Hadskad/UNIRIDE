@@ -131,6 +131,8 @@ class _ScheduledRideStatusScreenState extends State<ScheduledRideStatusScreen> {
         reason: reason,
         rideIdOverride: widget.requestId,
       );
+      if (!mounted) return;
+      await _refreshAuthoritativeSnapshot();
     } finally {
       if (mounted) {
         setState(() => _refreshInFlight = false);
@@ -146,6 +148,32 @@ class _ScheduledRideStatusScreenState extends State<ScheduledRideStatusScreen> {
       if (!mounted) return;
       unawaited(_resolveMissingRequest());
     });
+  }
+
+  Future<void> _refreshAuthoritativeSnapshot() async {
+    if (!context.read<AppController>().isOnline) return;
+
+    RideStatusSnapshot? snapshot;
+    try {
+      snapshot = await context.read<RideService>().fetchRideStatus(
+        rideId: widget.requestId,
+      );
+    } catch (_) {
+      snapshot = null;
+    }
+    if (!mounted || snapshot == null) return;
+
+    final recovered = await context.read<SyncService>().upsertRemoteRide(
+      snapshot,
+    );
+    if (!mounted || recovered == null) return;
+
+    if (!shouldUseScheduledRideStatusScreen(recovered)) {
+      await _redirectForRide(recovered, replace: true);
+      return;
+    }
+
+    await _ensureScheduledSession();
   }
 
   Future<void> _resolveMissingRequest() async {
@@ -513,10 +541,9 @@ class ScheduledRideStatusContent extends StatelessWidget {
         SizedBox(
           height: 48,
           child: FilledButton.icon(
-            onPressed:
-                requestingPrivateRide || onRequestPrivateRide == null
-                    ? null
-                    : () => unawaited(onRequestPrivateRide!()),
+            onPressed: requestingPrivateRide || onRequestPrivateRide == null
+                ? null
+                : () => unawaited(onRequestPrivateRide!()),
             icon: requestingPrivateRide
                 ? const SizedBox(
                     width: 16,
@@ -541,10 +568,9 @@ class ScheduledRideStatusContent extends StatelessWidget {
         SizedBox(
           height: 48,
           child: OutlinedButton.icon(
-            onPressed:
-                refreshInFlight || onRefresh == null
-                    ? null
-                    : () => unawaited(onRefresh!()),
+            onPressed: refreshInFlight || onRefresh == null
+                ? null
+                : () => unawaited(onRefresh!()),
             icon: refreshInFlight
                 ? const SizedBox(
                     width: 16,
