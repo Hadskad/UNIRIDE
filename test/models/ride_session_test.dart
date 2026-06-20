@@ -8,8 +8,10 @@ void main() {
       'role': 'student',
       'phase': 'scheduledStatus',
       'updatedAtMs': 1000,
+      'studentStatus': 'accepted',
     });
 
     expect(session.phase, RideSessionPhase.scheduledStatus);
+    expect(session.studentStatus, 'accepted');
   });
 }

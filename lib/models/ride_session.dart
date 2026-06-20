@@ -122,6 +122,7 @@ class RideSession {
     required this.role,
     required this.phase,
     required this.updatedAtMs,
+    this.studentStatus,
     this.stateVersion,
     this.remoteUpdatedAtMs,
     this.riderActiveData,
@@ -131,6 +132,7 @@ class RideSession {
   final RideSessionRole role;
   final RideSessionPhase phase;
   final int updatedAtMs;
+  final String? studentStatus;
   final int? stateVersion;
   final int? remoteUpdatedAtMs;
   final RiderActiveSessionData? riderActiveData;
@@ -140,6 +142,7 @@ class RideSession {
     'role': role.name,
     'phase': phase.name,
     'updatedAtMs': updatedAtMs,
+    'studentStatus': studentStatus,
     'stateVersion': stateVersion,
     'remoteUpdatedAtMs': remoteUpdatedAtMs,
     'riderActiveData': riderActiveData?.toJson(),
@@ -176,6 +179,7 @@ class RideSession {
       updatedAtMs:
           (json['updatedAtMs'] as num?)?.toInt() ??
           DateTime.now().millisecondsSinceEpoch,
+      studentStatus: (json['studentStatus'] as String?)?.trim(),
       stateVersion:
           (json['stateVersion'] as num?)?.toInt() ??
           (riderDataRaw is Map

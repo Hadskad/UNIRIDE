@@ -322,6 +322,34 @@ function outboxEventFromDb(row) {
   };
 }
 
+function notificationAttemptFromDb(row) {
+  if (!row) return null;
+  return {
+    id: row.id,
+    recipientId: row.recipient_id,
+    notificationType: row.notification_type,
+    rideId: row.ride_id ?? null,
+    eventType: row.event_type ?? null,
+    dedupeKey: row.dedupe_key,
+    notification: row.notification_json ?? {},
+    data: row.data_json ?? {},
+    android: row.android_json ?? null,
+    status: row.status,
+    attemptCount: row.attempt_count ?? 0,
+    maxAttempts: row.max_attempts ?? 5,
+    availableAt: row.available_at,
+    lockedAt: row.locked_at ?? null,
+    lockedBy: row.locked_by ?? null,
+    lockToken: row.lock_token ?? null,
+    lastError: row.last_error ?? null,
+    lastErrorCode: row.last_error_code ?? null,
+    lastAttemptAt: row.last_attempt_at ?? null,
+    sentAt: row.sent_at ?? null,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
 function driverOfferFromDb(row) {
   if (!row) return null;
   return {
@@ -1442,6 +1470,79 @@ async function createSupabaseStores({ supabaseUrl, serviceKey, logger } = {}) {
           p_last_error: lastError,
           p_lock_token: lockToken ?? null,
         });
+      },
+    },
+    notificationAttempts: {
+      async enqueueAttempt({
+        recipientId,
+        notificationType,
+        rideId,
+        eventType,
+        dedupeKey,
+        notification,
+        data,
+        android,
+        availableAt,
+        createdAt,
+        maxAttempts,
+      }) {
+        return callApiRpc("enqueue_notification_attempt", {
+          p_recipient_id: recipientId,
+          p_notification_type: notificationType,
+          p_ride_id: rideId ?? null,
+          p_event_type: eventType ?? null,
+          p_dedupe_key: dedupeKey,
+          p_notification_json: notification ?? {},
+          p_data_json: data ?? {},
+          p_android_json: android ?? null,
+          p_available_at: availableAt,
+          p_created_at: createdAt,
+          p_max_attempts: maxAttempts ?? 5,
+        });
+      },
+      async claimDue({ workerId, now, limit, processingLeaseMs }) {
+        const data = await callApiRpc("claim_notification_attempt_batch", {
+          p_worker_id: workerId,
+          p_now: now,
+          p_limit: limit,
+          p_processing_timeout_ms: processingLeaseMs,
+        });
+        return (data ?? []).map(notificationAttemptFromDb).filter(Boolean);
+      },
+      async markSent({ attemptId, workerId, lockToken, sentAt }) {
+        return callApiRpc("mark_notification_attempt_sent", {
+          p_attempt_id: attemptId,
+          p_worker_id: workerId,
+          p_lock_token: lockToken ?? null,
+          p_sent_at: sentAt,
+        });
+      },
+      async scheduleRetry({ attemptId, workerId, lockToken, availableAt, lastError, lastErrorCode, updatedAt }) {
+        return callApiRpc("schedule_notification_attempt_retry", {
+          p_attempt_id: attemptId,
+          p_worker_id: workerId,
+          p_lock_token: lockToken ?? null,
+          p_available_at: availableAt,
+          p_last_error: lastError ?? null,
+          p_last_error_code: lastErrorCode ?? null,
+          p_updated_at: updatedAt,
+        });
+      },
+      async markFailed({ attemptId, workerId, lockToken, lastError, lastErrorCode, updatedAt }) {
+        return callApiRpc("mark_notification_attempt_failed", {
+          p_attempt_id: attemptId,
+          p_worker_id: workerId,
+          p_lock_token: lockToken ?? null,
+          p_last_error: lastError ?? null,
+          p_last_error_code: lastErrorCode ?? null,
+          p_updated_at: updatedAt,
+        });
+      },
+      async getByDedupeKey(dedupeKey) {
+        const data = await callApiRpc("get_notification_attempt_by_dedupe_key", {
+          p_dedupe_key: dedupeKey,
+        });
+        return notificationAttemptFromDb(Array.isArray(data) ? data[0] : data);
       },
     },
     driverOffers: {

@@ -52,6 +52,8 @@ void main() {
       expect(rideService.fetchCurrentOrLatestScheduledRideCalls, 0);
       expect(sessions.current?.rideId, 'ride-1');
       expect(sessions.current?.phase.name, 'scheduledStatus');
+      expect(sessions.current?.studentStatus, RideRequest.statusCompleted);
+      expect(sessions.hasRecoverableStudentRide, isFalse);
     },
   );
 
@@ -78,6 +80,8 @@ void main() {
       expect(rideService.fetchCurrentOrLatestScheduledRideCalls, 1);
       expect(sessions.current?.rideId, 'ride-2');
       expect(sessions.current?.phase.name, 'waiting');
+      expect(sessions.current?.studentStatus, RideRequest.statusWaiting);
+      expect(sessions.hasRecoverableStudentRide, isTrue);
     },
   );
 
@@ -131,6 +135,7 @@ void main() {
       expect(rideService.fetchCurrentOrLatestScheduledRideCalls, 0);
       expect(sessions.current?.rideId, 'session-ride');
       expect(sessions.current?.phase.name, 'waiting');
+      expect(sessions.hasRecoverableStudentRide, isTrue);
     },
   );
 
@@ -162,6 +167,8 @@ void main() {
       expect(rideService.fetchCurrentOrLatestScheduledRideCalls, 1);
       expect(sessions.current?.rideId, 'fresh-ride');
       expect(sessions.current?.phase.name, 'waiting');
+      expect(sessions.current?.studentStatus, RideRequest.statusWaiting);
+      expect(sessions.hasRecoverableStudentRide, isTrue);
     },
   );
 
@@ -188,6 +195,7 @@ void main() {
       expect(rideService.fetchCurrentOrLatestScheduledRideCalls, 0);
       expect(sessions.current?.rideId, cachedRideId);
       expect(sessions.current?.phase.name, 'waiting');
+      expect(sessions.hasRecoverableStudentRide, isTrue);
     },
   );
 }

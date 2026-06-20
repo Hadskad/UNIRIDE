@@ -1,11 +1,11 @@
 import 'dart:async';
 
 import 'driver_tracking_host.dart';
+import 'ride_recovery_host.dart';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 
-import 'ride_recovery_host.dart';
 import 'uniride_theme.dart';
 import '../features/auth/auth_service.dart';
 import '../features/auth/login_screen.dart';
@@ -26,6 +26,7 @@ class UnirideShell extends StatelessWidget {
     if (authService != null) {
       return StreamBuilder<User?>(
         stream: authService.authStateChanges(),
+        initialData: authService.currentUser,
         builder: (context, snapshot) {
           if (snapshot.connectionState == ConnectionState.waiting &&
               !snapshot.hasData) {
@@ -40,11 +41,21 @@ class UnirideShell extends StatelessWidget {
             return LoginScreen(authService: authService);
           }
 
+          final controller = context.watch<AppController>();
+          final cachedProfileState = _cachedCompleteProfileState(
+            controller: controller,
+            user: user,
+          );
+
           return StreamBuilder<UserProfileState>(
+            key: ValueKey(user.uid),
             stream: authService.watchUserProfileState(user.uid),
-            initialData: const UserProfileState.loading(),
+            initialData: cachedProfileState ?? const UserProfileState.loading(),
             builder: (context, profileSnapshot) {
-              final profileState = profileSnapshot.data;
+              final profileState = _effectiveProfileState(
+                remoteState: profileSnapshot.data,
+                cachedState: cachedProfileState,
+              );
               if (profileState == null ||
                   profileState.status == UserProfileStatus.loading) {
                 return const _AuthLoading();
@@ -75,10 +86,18 @@ class UnirideShell extends StatelessWidget {
                 case UserProfileStatus.complete:
                   final userDoc = profileState.doc;
                   if (userDoc == null) return const _AuthLoading();
+                  final canRouteOptimistically =
+                      profileState.isFromCache ||
+                      _controllerMatchesUserDoc(
+                        controller: controller,
+                        user: user,
+                        userDoc: userDoc,
+                      );
                   return _ClaimReadyGate(
                     authService: authService,
                     user: user,
                     userDoc: userDoc,
+                    blockUntilVerified: !canRouteOptimistically,
                     child: _HydratedAuthedShell(user: user, userDoc: userDoc),
                   );
               }
@@ -94,6 +113,74 @@ class UnirideShell extends StatelessWidget {
 
     return const _AuthUnavailable();
   }
+}
+
+UserProfileState? _effectiveProfileState({
+  required UserProfileState? remoteState,
+  required UserProfileState? cachedState,
+}) {
+  if (remoteState == null || remoteState.status == UserProfileStatus.loading) {
+    return cachedState ?? remoteState;
+  }
+  return remoteState;
+}
+
+UserProfileState? _cachedCompleteProfileState({
+  required AppController controller,
+  required User user,
+}) {
+  final type = controller.userType;
+  final profile = controller.profile;
+  if (type == null || profile == null || profile.id != user.uid) {
+    return null;
+  }
+
+  final doc = UserDoc(
+    uid: user.uid,
+    name: profile.name,
+    phone: profile.phone,
+    role: _appRoleFromUserType(type),
+    createdAt: null,
+    plateNumber: profile.plateNumber,
+  );
+  if (!doc.isComplete) return null;
+
+  return UserProfileState(
+    status: UserProfileStatus.complete,
+    doc: doc,
+    claimsSync: null,
+    isFromCache: true,
+    error: null,
+  );
+}
+
+bool _controllerMatchesUserDoc({
+  required AppController controller,
+  required User user,
+  required UserDoc userDoc,
+}) {
+  final type = controller.userType;
+  final profile = controller.profile;
+  if (type == null || profile == null) return false;
+  return profile.id == user.uid &&
+      type == _userTypeFromAppRole(userDoc.role) &&
+      profile.name == userDoc.name &&
+      profile.phone == userDoc.phone &&
+      profile.plateNumber == userDoc.plateNumber;
+}
+
+AppRole _appRoleFromUserType(UserType type) {
+  return switch (type) {
+    UserType.student => AppRole.student,
+    UserType.rider => AppRole.rider,
+  };
+}
+
+UserType _userTypeFromAppRole(AppRole role) {
+  return switch (role) {
+    AppRole.student => UserType.student,
+    AppRole.rider => UserType.rider,
+  };
 }
 
 class _AuthLoading extends StatelessWidget {
@@ -255,12 +342,14 @@ class _ClaimReadyGate extends StatefulWidget {
     required this.authService,
     required this.user,
     required this.userDoc,
+    required this.blockUntilVerified,
     required this.child,
   });
 
   final AuthService authService;
   final User user;
   final UserDoc userDoc;
+  final bool blockUntilVerified;
   final Widget child;
 
   @override
@@ -370,6 +459,10 @@ class _ClaimReadyGateState extends State<_ClaimReadyGate> {
   @override
   Widget build(BuildContext context) {
     _startClaimVerification();
+    if (!widget.blockUntilVerified) {
+      return widget.child;
+    }
+
     final verification = _verification;
 
     if (_verificationError != null) {
@@ -600,13 +693,7 @@ class _HydratedAuthedShellState extends State<_HydratedAuthedShell> {
       );
     }
 
-    if (!controllerIsHydrated) {
-      return const _AuthLoading();
-    }
-
-    return DriverTrackingHost(
-      child: RideRecoveryHost(child: _AuthedShell(resolvedType: resolvedType)),
-    );
+    return DriverTrackingHost(child: _AuthedShell(resolvedType: resolvedType));
   }
 
   void _scheduleHydrationIfNeeded() {

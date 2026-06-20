@@ -55,6 +55,12 @@ class UnirideBootstrap extends StatefulWidget {
 }
 
 class _UnirideBootstrapState extends State<UnirideBootstrap> {
+  static const int _nativeTrackingInitMaxAttempts = 4;
+  static const Duration _nativeTrackingInitBaseDelay = Duration(
+    milliseconds: 600,
+  );
+  static const Duration _nativeTrackingInitMaxDelay = Duration(seconds: 5);
+
   late final Future<_Bootstrapped> _bootstrapped;
   final ValueNotifier<double> _progress = ValueNotifier<double>(0.0);
   final GlobalKey<NavigatorState> _navigatorKey = GlobalKey<NavigatorState>();
@@ -178,10 +184,8 @@ class _UnirideBootstrapState extends State<UnirideBootstrap> {
       pickupService.init(),
       syncService.init(),
       driverLocationService.init(),
-      androidDriverTrackingSnapshotService.init(),
       rideSessionService.init(),
       rideConfigService.init(),
-      localNotificationService.init(),
     ]);
     _setProgress(0.72);
 
@@ -212,9 +216,6 @@ class _UnirideBootstrapState extends State<UnirideBootstrap> {
       rideService: rideService,
       connectivity: connectivity,
     );
-    if (supabaseAuthBridge != null) {
-      await supabaseAuthBridge.start();
-    }
     _setProgress(0.92);
 
     final boot = _Bootstrapped(
@@ -255,7 +256,65 @@ class _UnirideBootstrapState extends State<UnirideBootstrap> {
       rideRealtimeService: rideRealtimeService,
     );
     _resolvedBootstrapped = boot;
+    unawaited(_startDeferredServices(boot));
     return boot;
+  }
+
+  Future<void> _startDeferredServices(_Bootstrapped boot) async {
+    unawaited(_startNativeTrackingSnapshotWithRetry(boot));
+
+    try {
+      await boot.supabaseAuthBridge?.start();
+    } catch (error) {
+      debugPrint(
+        '[Bootstrap] deferred Supabase auth bridge start failed: $error',
+      );
+    }
+  }
+
+  Future<void> _startNativeTrackingSnapshotWithRetry(_Bootstrapped boot) async {
+    Object? lastError;
+    for (
+      var attempt = 1;
+      attempt <= _nativeTrackingInitMaxAttempts;
+      attempt++
+    ) {
+      if (boot.isDisposed) return;
+
+      try {
+        await boot.androidDriverTrackingSnapshotService.init();
+        return;
+      } catch (error) {
+        lastError = error;
+        if (attempt == _nativeTrackingInitMaxAttempts) break;
+
+        final delay = _nativeTrackingInitDelay(attempt);
+        debugPrint(
+          '[Bootstrap] deferred native tracking init failed '
+          '(attempt $attempt/$_nativeTrackingInitMaxAttempts); '
+          'retrying in ${delay.inMilliseconds}ms: $error',
+        );
+        await Future<void>.delayed(delay);
+      }
+    }
+
+    debugPrint(
+      '[Bootstrap] deferred native tracking init failed after '
+      '$_nativeTrackingInitMaxAttempts attempts; using default snapshot: '
+      '$lastError',
+    );
+  }
+
+  Duration _nativeTrackingInitDelay(int failedAttempt) {
+    final multiplier = 1 << (failedAttempt - 1);
+    final milliseconds =
+        _nativeTrackingInitBaseDelay.inMilliseconds * multiplier;
+    return Duration(
+      milliseconds: milliseconds.clamp(
+        _nativeTrackingInitBaseDelay.inMilliseconds,
+        _nativeTrackingInitMaxDelay.inMilliseconds,
+      ),
+    );
   }
 
   Future<FirebaseServices?> _initFirebase() async {
@@ -487,10 +546,16 @@ class _Bootstrapped {
   final SupabaseAuthBridge? supabaseAuthBridge;
   final DriverOffersRealtimeService driverOffersRealtimeService;
   final RideRealtimeService rideRealtimeService;
+  bool _disposed = false;
+
+  bool get isDisposed => _disposed;
 
   void dispose() {
+    if (_disposed) return;
+    _disposed = true;
     driverOffersRealtimeService.dispose();
     rideRealtimeService.dispose();
+    androidDriverTrackingSnapshotService.dispose();
     rideConfigService.dispose();
     supabaseAuthBridge?.dispose();
     unawaited(supabase.dispose());

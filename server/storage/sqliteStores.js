@@ -171,6 +171,43 @@ function outboxEventFromDb(row) {
   };
 }
 
+function parseJsonText(value, fallback) {
+  if (value == null || value === "") return fallback;
+  try {
+    return JSON.parse(value);
+  } catch (_) {
+    return fallback;
+  }
+}
+
+function notificationAttemptFromDb(row) {
+  if (!row) return null;
+  return {
+    id: row.id,
+    recipientId: row.recipientId,
+    notificationType: row.notificationType,
+    rideId: row.rideId ?? null,
+    eventType: row.eventType ?? null,
+    dedupeKey: row.dedupeKey,
+    notification: parseJsonText(row.notificationJson, {}),
+    data: parseJsonText(row.dataJson, {}),
+    android: parseJsonText(row.androidJson, null),
+    status: row.status,
+    attemptCount: row.attemptCount ?? 0,
+    maxAttempts: row.maxAttempts ?? 5,
+    availableAt: row.availableAt,
+    lockedAt: row.lockedAt ?? null,
+    lockedBy: row.lockedBy ?? null,
+    lockToken: row.lockToken ?? null,
+    lastError: row.lastError ?? null,
+    lastErrorCode: row.lastErrorCode ?? null,
+    lastAttemptAt: row.lastAttemptAt ?? null,
+    sentAt: row.sentAt ?? null,
+    createdAt: row.createdAt,
+    updatedAt: row.updatedAt,
+  };
+}
+
 function pickMoreRecentRide(left, right) {
   if (!left) return right ?? null;
   if (!right) return left;
@@ -699,6 +736,39 @@ function createDb() {
     CREATE UNIQUE INDEX IF NOT EXISTS outbox_events_dedupe_key_unique_idx
       ON outbox_events(dedupeKey)
       WHERE dedupeKey IS NOT NULL;
+
+    CREATE TABLE IF NOT EXISTS notification_attempts (
+      id TEXT PRIMARY KEY,
+      recipientId TEXT NOT NULL,
+      notificationType TEXT NOT NULL,
+      rideId TEXT,
+      eventType TEXT,
+      dedupeKey TEXT NOT NULL UNIQUE,
+      notificationJson TEXT NOT NULL,
+      dataJson TEXT NOT NULL,
+      androidJson TEXT NOT NULL,
+      status TEXT NOT NULL,
+      attemptCount INTEGER NOT NULL DEFAULT 0,
+      maxAttempts INTEGER NOT NULL DEFAULT 5,
+      availableAt INTEGER NOT NULL,
+      lockedAt INTEGER,
+      lockedBy TEXT,
+      lockToken TEXT,
+      lastError TEXT,
+      lastErrorCode TEXT,
+      lastAttemptAt INTEGER,
+      sentAt INTEGER,
+      createdAt INTEGER NOT NULL,
+      updatedAt INTEGER NOT NULL
+    );
+
+    CREATE INDEX IF NOT EXISTS notification_attempts_status_available_created_idx
+      ON notification_attempts(status, availableAt, createdAt);
+    CREATE INDEX IF NOT EXISTS notification_attempts_processing_locked_created_idx
+      ON notification_attempts(lockedAt, createdAt)
+      WHERE status = 'processing';
+    CREATE INDEX IF NOT EXISTS notification_attempts_ride_idx
+      ON notification_attempts(rideId, createdAt DESC);
 
     CREATE TABLE IF NOT EXISTS worker_runtime_status (
       workerId TEXT PRIMARY KEY,
@@ -1858,6 +1928,125 @@ function createSqliteStores({ logger } = {}) {
     ORDER BY createdAt DESC, id DESC
     LIMIT 1
   `);
+  const notificationAttemptInsert = db.prepare(`
+    INSERT INTO notification_attempts (
+      id,
+      recipientId,
+      notificationType,
+      rideId,
+      eventType,
+      dedupeKey,
+      notificationJson,
+      dataJson,
+      androidJson,
+      status,
+      attemptCount,
+      maxAttempts,
+      availableAt,
+      lockedAt,
+      lockedBy,
+      lockToken,
+      lastError,
+      lastErrorCode,
+      lastAttemptAt,
+      sentAt,
+      createdAt,
+      updatedAt
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `);
+  const notificationAttemptByDedupeKey = db.prepare(`
+    SELECT *
+    FROM notification_attempts
+    WHERE dedupeKey = ?
+    LIMIT 1
+  `);
+  const notificationAttemptById = db.prepare(`
+    SELECT *
+    FROM notification_attempts
+    WHERE id = ?
+    LIMIT 1
+  `);
+  const notificationAttemptReadyClaimCandidates = db.prepare(`
+    SELECT id
+    FROM notification_attempts
+    WHERE status = 'pending'
+      AND availableAt <= ?
+    ORDER BY availableAt ASC, createdAt ASC
+    LIMIT ?
+  `);
+  const notificationAttemptStaleClaimCandidates = db.prepare(`
+    SELECT id
+    FROM notification_attempts
+    WHERE status = 'processing'
+      AND lockedAt IS NOT NULL
+      AND lockedAt <= ?
+    ORDER BY lockedAt ASC, createdAt ASC
+    LIMIT ?
+  `);
+  const notificationAttemptClaimById = db.prepare(`
+    UPDATE notification_attempts
+    SET status = 'processing',
+        lockedAt = ?,
+        lockedBy = ?,
+        lockToken = ?,
+        attemptCount = attemptCount + 1,
+        lastAttemptAt = ?,
+        updatedAt = ?
+    WHERE id = ?
+      AND (
+        status = 'pending'
+        OR (
+          status = 'processing'
+          AND lockedAt IS NOT NULL
+          AND lockedAt <= ?
+        )
+      )
+  `);
+  const notificationAttemptMarkSent = db.prepare(`
+    UPDATE notification_attempts
+    SET status = 'sent',
+        lockedAt = NULL,
+        lockedBy = NULL,
+        lockToken = NULL,
+        lastError = NULL,
+        lastErrorCode = NULL,
+        sentAt = ?,
+        updatedAt = ?
+    WHERE id = ?
+      AND status = 'processing'
+      AND lockedBy = ?
+      AND lockToken = ?
+  `);
+  const notificationAttemptScheduleRetry = db.prepare(`
+    UPDATE notification_attempts
+    SET status = 'pending',
+        availableAt = ?,
+        lockedAt = NULL,
+        lockedBy = NULL,
+        lockToken = NULL,
+        lastError = ?,
+        lastErrorCode = ?,
+        updatedAt = ?
+    WHERE id = ?
+      AND status = 'processing'
+      AND lockedBy = ?
+      AND lockToken = ?
+      AND attemptCount < maxAttempts
+  `);
+  const notificationAttemptMarkFailed = db.prepare(`
+    UPDATE notification_attempts
+    SET status = 'failed',
+        lockedAt = NULL,
+        lockedBy = NULL,
+        lockToken = NULL,
+        lastError = ?,
+        lastErrorCode = ?,
+        updatedAt = ?
+    WHERE id = ?
+      AND status = 'processing'
+      AND lockedBy = ?
+      AND lockToken = ?
+  `);
   const outboxClaimBatch = ({ workerId, now, limit, processingLeaseMs }) => {
     const safeWorkerId = (workerId ?? "").toString().trim();
     const safeLimit = typeof limit === "number" && Number.isFinite(limit) ? Math.trunc(limit) : 0;
@@ -1954,6 +2143,144 @@ function createSqliteStores({ logger } = {}) {
           duplicate: true,
         };
       }
+      throw error;
+    }
+  };
+  const enqueueNotificationAttempt = ({
+    recipientId,
+    notificationType,
+    rideId,
+    eventType,
+    dedupeKey,
+    notification,
+    data,
+    android,
+    availableAt,
+    createdAt,
+    maxAttempts,
+  }) => {
+    const safeRecipientId = (recipientId ?? "").toString().trim();
+    const safeNotificationType = (notificationType ?? "").toString().trim();
+    const safeDedupeKey = (dedupeKey ?? "").toString().trim();
+    const safeCreatedAt =
+      typeof createdAt === "number" && Number.isFinite(createdAt)
+        ? Math.trunc(createdAt)
+        : Date.now();
+    const safeAvailableAt =
+      typeof availableAt === "number" && Number.isFinite(availableAt)
+        ? Math.trunc(availableAt)
+        : safeCreatedAt;
+    const safeMaxAttempts =
+      typeof maxAttempts === "number" && Number.isFinite(maxAttempts) && maxAttempts > 0
+        ? Math.trunc(maxAttempts)
+        : 5;
+    if (!safeRecipientId || !safeNotificationType || !safeDedupeKey) {
+      return { ok: false, reason: "invalid_notification_attempt" };
+    }
+
+    const attemptId = randomUUID();
+    try {
+      notificationAttemptInsert.run(
+        attemptId,
+        safeRecipientId,
+        safeNotificationType,
+        rideId == null ? null : rideId.toString(),
+        eventType == null ? null : eventType.toString(),
+        safeDedupeKey,
+        JSON.stringify(notification ?? {}),
+        JSON.stringify(data ?? {}),
+        JSON.stringify(android ?? null),
+        "pending",
+        0,
+        safeMaxAttempts,
+        safeAvailableAt,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        safeCreatedAt,
+        safeCreatedAt
+      );
+      return { ok: true, attemptId, duplicate: false };
+    } catch (error) {
+      if (
+        typeof error?.message === "string" &&
+        error.message.toLowerCase().includes("unique")
+      ) {
+        const existing = notificationAttemptByDedupeKey.get(safeDedupeKey);
+        return {
+          ok: true,
+          attemptId: existing?.id ?? null,
+          duplicate: true,
+          status: existing?.status ?? null,
+        };
+      }
+      throw error;
+    }
+  };
+  const claimNotificationAttempts = ({ workerId, now, limit, processingLeaseMs }) => {
+    const safeWorkerId = (workerId ?? "").toString().trim();
+    const safeLimit = typeof limit === "number" && Number.isFinite(limit) ? Math.trunc(limit) : 0;
+    if (!safeWorkerId || safeLimit <= 0) return [];
+
+    const safeNow = typeof now === "number" && Number.isFinite(now) ? Math.trunc(now) : Date.now();
+    const safeProcessingLeaseMs =
+      typeof processingLeaseMs === "number" && Number.isFinite(processingLeaseMs) && processingLeaseMs > 0
+        ? Math.trunc(processingLeaseMs)
+        : 120_000;
+    const staleBefore = safeNow - safeProcessingLeaseMs;
+
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      const claimed = [];
+      const staleCandidates = notificationAttemptStaleClaimCandidates.all(staleBefore, safeLimit);
+      for (const candidate of staleCandidates) {
+        const lockToken = randomUUID();
+        const result = notificationAttemptClaimById.run(
+          safeNow,
+          safeWorkerId,
+          lockToken,
+          safeNow,
+          safeNow,
+          candidate.id,
+          staleBefore
+        );
+        if (result.changes > 0) {
+          const row = notificationAttemptById.get(candidate.id);
+          if (row) claimed.push(notificationAttemptFromDb(row));
+        }
+      }
+
+      const remaining = safeLimit - claimed.length;
+      if (remaining > 0) {
+        const readyCandidates = notificationAttemptReadyClaimCandidates.all(safeNow, remaining);
+        for (const candidate of readyCandidates) {
+          const lockToken = randomUUID();
+          const result = notificationAttemptClaimById.run(
+            safeNow,
+            safeWorkerId,
+            lockToken,
+            safeNow,
+            safeNow,
+            candidate.id,
+            staleBefore
+          );
+          if (result.changes > 0) {
+            const row = notificationAttemptById.get(candidate.id);
+            if (row) claimed.push(notificationAttemptFromDb(row));
+          }
+        }
+      }
+
+      db.exec("COMMIT");
+      return claimed;
+    } catch (error) {
+      try {
+        db.exec("ROLLBACK");
+      } catch (_) {}
       throw error;
     }
   };
@@ -3423,6 +3750,10 @@ function createSqliteStores({ logger } = {}) {
                 null,
                 null,
                 null,
+                null,
+                null,
+                null,
+                null,
                 scheduledTimeLabel ?? null,
                 null,
                 null,
@@ -3638,6 +3969,10 @@ function createSqliteStores({ logger } = {}) {
           studentId ?? null,
           studentName ?? null,
           studentPhone ?? null,
+          null,
+          null,
+          null,
+          null,
           scheduledTimeLabel ?? null,
           null,
           null,
@@ -3936,6 +4271,10 @@ function createSqliteStores({ logger } = {}) {
             studentId,
             passenger.studentName ?? ride.studentName ?? null,
             passenger.studentPhone ?? ride.studentPhone ?? null,
+            null,
+            null,
+            null,
+            null,
             ride.scheduledTimeLabel ?? null,
             null,
             null,
@@ -4197,6 +4536,7 @@ function createSqliteStores({ logger } = {}) {
         const result = db.prepare(`
           UPDATE rides
           SET status = 'completed',
+              studentStatusDetail = 'ride_completed',
               rideStateVersion = rideStateVersion + 1,
               updatedAt = ?,
               completedAt = ?
@@ -4268,6 +4608,7 @@ function createSqliteStores({ logger } = {}) {
         const result = db.prepare(`
           UPDATE rides
           SET status = ?,
+              studentStatusDetail = 'ride_active',
               rideStateVersion = rideStateVersion + 1,
               updatedAt = ?
           WHERE id = ?
@@ -4465,6 +4806,67 @@ function createSqliteStores({ logger } = {}) {
           ok: true,
           eventId,
         };
+      },
+    },
+    notificationAttempts: {
+      async enqueueAttempt(args) {
+        return enqueueNotificationAttempt(args ?? {});
+      },
+      async claimDue({ workerId, now, limit, processingLeaseMs }) {
+        return claimNotificationAttempts({ workerId, now, limit, processingLeaseMs });
+      },
+      async markSent({ attemptId, workerId, lockToken, sentAt }) {
+        const safeSentAt =
+          typeof sentAt === "number" && Number.isFinite(sentAt) ? Math.trunc(sentAt) : Date.now();
+        const result = notificationAttemptMarkSent.run(
+          safeSentAt,
+          safeSentAt,
+          attemptId,
+          workerId,
+          lockToken ?? null
+        );
+        return result.changes > 0
+          ? { ok: true, attemptId }
+          : { ok: false, reason: "not_claimed_by_worker", attemptId };
+      },
+      async scheduleRetry({ attemptId, workerId, lockToken, availableAt, lastError, lastErrorCode, updatedAt }) {
+        const safeUpdatedAt =
+          typeof updatedAt === "number" && Number.isFinite(updatedAt)
+            ? Math.trunc(updatedAt)
+            : Date.now();
+        const result = notificationAttemptScheduleRetry.run(
+          availableAt,
+          lastError ?? null,
+          lastErrorCode ?? null,
+          safeUpdatedAt,
+          attemptId,
+          workerId,
+          lockToken ?? null
+        );
+        return result.changes > 0
+          ? { ok: true, attemptId }
+          : { ok: false, reason: "not_retryable_or_not_claimed", attemptId };
+      },
+      async markFailed({ attemptId, workerId, lockToken, lastError, lastErrorCode, updatedAt }) {
+        const safeUpdatedAt =
+          typeof updatedAt === "number" && Number.isFinite(updatedAt)
+            ? Math.trunc(updatedAt)
+            : Date.now();
+        const result = notificationAttemptMarkFailed.run(
+          lastError ?? null,
+          lastErrorCode ?? null,
+          safeUpdatedAt,
+          attemptId,
+          workerId,
+          lockToken ?? null
+        );
+        return result.changes > 0
+          ? { ok: true, attemptId }
+          : { ok: false, reason: "not_claimed_by_worker", attemptId };
+      },
+      async getByDedupeKey(dedupeKey) {
+        if (!dedupeKey) return null;
+        return notificationAttemptFromDb(notificationAttemptByDedupeKey.get(dedupeKey) ?? null);
       },
     },
     driverOffers: {

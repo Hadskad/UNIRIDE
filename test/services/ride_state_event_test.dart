@@ -88,6 +88,7 @@ void main() {
           'scheduledTimeLabel': '6:20 AM',
           'scheduledDepartureAt': 1780548000000,
           'dispatchAt': 1780547100000,
+          'seatCount': 4,
           'passengerCount': 3,
           'seatCapacity': 5,
         },
@@ -103,6 +104,7 @@ void main() {
           'scheduledTimeLabel': '6:20 AM',
           'scheduledDepartureAt': 1780548000000,
           'dispatchAt': 1780547100000,
+          'seatCount': 4,
           'passengerCount': 3,
           'seatCapacity': 5,
         },
@@ -122,6 +124,7 @@ void main() {
       expect(event.snapshot?.scheduleType, 'scheduled');
       expect(event.snapshot?.scheduledDepartureAt, 1780548000000);
       expect(event.snapshot?.dispatchAt, 1780547100000);
+      expect(event.snapshot?.seatCount, 4);
       expect(event.snapshot?.passengerCount, 3);
       expect(event.snapshot?.seatCapacity, 5);
     });

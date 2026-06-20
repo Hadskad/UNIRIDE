@@ -41,7 +41,7 @@ void main() {
       expect(state.doc, isNull);
     });
 
-    test('treats cached complete user doc as loading', () {
+    test('uses cached complete student user doc for optimistic routing', () {
       final state = UserProfileState.fromFirestoreData(
         uid: 'user_1',
         exists: true,
@@ -53,9 +53,29 @@ void main() {
         isFromCache: true,
       );
 
-      expect(state.status, UserProfileStatus.loading);
+      expect(state.status, UserProfileStatus.complete);
       expect(state.isFromCache, isTrue);
-      expect(state.doc, isNull);
+      expect(state.doc?.uid, 'user_1');
+      expect(state.doc?.role, AppRole.student);
+    });
+
+    test('uses cached complete rider user doc for optimistic routing', () {
+      final state = UserProfileState.fromFirestoreData(
+        uid: 'user_1',
+        exists: true,
+        data: const {
+          'name': 'Ada',
+          'phone': '+2348000000000',
+          'role': 'rider',
+          'plateNumber': 'ABC-123',
+        },
+        isFromCache: true,
+      );
+
+      expect(state.status, UserProfileStatus.complete);
+      expect(state.isFromCache, isTrue);
+      expect(state.doc?.role, AppRole.rider);
+      expect(state.doc?.plateNumber, 'ABC-123');
     });
 
     test('treats server-confirmed incomplete user doc as incomplete', () {

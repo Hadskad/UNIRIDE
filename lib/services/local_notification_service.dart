@@ -214,6 +214,54 @@ class LocalNotificationService {
     return true;
   }
 
+  Future<bool> showForegroundScheduledRideNotification(
+    RemoteMessage message,
+  ) async {
+    await init();
+
+    final payload = payloadFromRemoteMessage(message);
+    if (payload == null || payload.type != 'scheduled_ride_status') {
+      return false;
+    }
+
+    final title = message.notification?.title?.trim().isNotEmpty == true
+        ? message.notification!.title!.trim()
+        : 'Scheduled ride update';
+    final body = message.notification?.body?.trim().isNotEmpty == true
+        ? message.notification!.body!.trim()
+        : 'Open UniRide to view your scheduled ride status.';
+
+    final details = NotificationDetails(
+      android: AndroidNotificationDetails(
+        kRideUpdatesChannelId,
+        _rideUpdatesChannel.name,
+        channelDescription: _rideUpdatesChannel.description,
+        icon: 'ic_stat_uniride',
+        importance: Importance.defaultImportance,
+        priority: Priority.defaultPriority,
+        playSound: true,
+        sound: const RawResourceAndroidNotificationSound(
+          kRideRequestAlertSoundResourceName,
+        ),
+        visibility: NotificationVisibility.public,
+        category: AndroidNotificationCategory.status,
+        styleInformation: BigTextStyleInformation(body),
+        ticker: title,
+        audioAttributesUsage: AudioAttributesUsage.notification,
+        tag: _notificationTagForRideUpdate(message, payload),
+      ),
+    );
+
+    await _plugin.show(
+      id: _notificationIdForRideUpdate(message, payload),
+      title: title,
+      body: body,
+      notificationDetails: details,
+      payload: payload.toJson(),
+    );
+    return true;
+  }
+
   Future<void> _showRideRequestNotification({
     required NotificationRoutePayload payload,
     required String title,
@@ -355,6 +403,40 @@ class LocalNotificationService {
       return '$driverId:$rideId';
     }
     return rideId;
+  }
+
+  int _notificationIdForRideUpdate(
+    RemoteMessage message,
+    NotificationRoutePayload payload,
+  ) {
+    return _rideUpdateNotificationIdentity(message, payload).hashCode &
+        0x7fffffff;
+  }
+
+  String _notificationTagForRideUpdate(
+    RemoteMessage message,
+    NotificationRoutePayload payload,
+  ) {
+    final safeIdentity = _rideUpdateNotificationIdentity(
+      message,
+      payload,
+    ).replaceAll(RegExp(r'[^A-Za-z0-9_.:-]'), '_');
+    return 'ride_update_$safeIdentity';
+  }
+
+  String _rideUpdateNotificationIdentity(
+    RemoteMessage message,
+    NotificationRoutePayload payload,
+  ) {
+    final scheduledEvent = (message.data['scheduledEvent'] ?? '')
+        .toString()
+        .trim();
+    if (scheduledEvent.isNotEmpty) {
+      return '${payload.rideId}:$scheduledEvent';
+    }
+    final status = (message.data['status'] ?? '').toString().trim();
+    if (status.isNotEmpty) return '${payload.rideId}:$status';
+    return payload.rideId;
   }
 
   @mustCallSuper

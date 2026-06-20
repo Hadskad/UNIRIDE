@@ -4,6 +4,7 @@ function createCombinedReconciler({
   scheduledDispatchReconcile,
   scheduledLifecycleReconcile,
   scheduledGraceReconcile,
+  notificationAttemptReconcile,
   searchReconcile,
   walletReconcile,
 } = {}) {
@@ -60,6 +61,25 @@ function createCombinedReconciler({
       }
     }
 
+    let notificationAttempts = null;
+    if (typeof notificationAttemptReconcile === "function") {
+      try {
+        notificationAttempts = await notificationAttemptReconcile(context);
+      } catch (error) {
+        context.logger?.error?.({
+          event: "notification_attempt_reconcile_failed",
+          ...toErrorLogFields(error),
+        });
+        notificationAttempts = {
+          claimed: 0,
+          sent: 0,
+          retried: 0,
+          failed: 0,
+          errored: 1,
+        };
+      }
+    }
+
     let search = {};
     if (typeof searchReconcile === "function") {
       try {
@@ -104,6 +124,7 @@ function createCombinedReconciler({
       ...(scheduledDispatch === null ? {} : { scheduledDispatch }),
       ...(scheduledLifecycle === null ? {} : { scheduledLifecycle }),
       ...(scheduledGrace === null ? {} : { scheduledGrace }),
+      ...(notificationAttempts === null ? {} : { notificationAttempts }),
       wallet,
     };
   };

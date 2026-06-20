@@ -3,14 +3,18 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:uniride/models/ride_request.dart';
 import 'package:uniride/models/scheduled_batch_alternative.dart';
 import 'package:uniride/screens/scheduled_ride_status_screen.dart';
+import 'package:uniride/ui/formatters.dart';
 
 void main() {
   testWidgets(
-    'seat reserved state shows summary and lifecycle copy without backend labels',
+    'seat reserved state shows calm matching copy and live seat progress',
     (tester) async {
       final request = _buildRequest(
         studentStatusDetail: RideRequest.studentStatusSeatReserved,
         canCancel: true,
+        seatCount: 2,
+        seatCapacity: 5,
+        passengerCount: 1,
       );
       final viewState = ScheduledRideViewState.fromRequest(request);
 
@@ -32,14 +36,26 @@ void main() {
         ),
       );
 
-      expect(find.text('Ride summary'), findsOneWidget);
-      expect(find.text('Your seat has been reserved'), findsOneWidget);
+      expect(find.text('Shared Ride summary'), findsOneWidget);
+      expect(find.text('Building your shared ride'), findsOneWidget);
       expect(
-        find.text('Your seat is reserved for the scheduled shared ride.'),
+        find.text(
+          "We're matching students going your route at this time. Your seat is reserved.",
+        ),
         findsOneWidget,
       );
       expect(
-        find.text("We'll notify you if anything changes about your ride."),
+        find.text(
+          'Driver assignment will start once the shared ride is grouped.',
+        ),
+        findsOneWidget,
+      );
+      expect(find.text('Ride progress'), findsOneWidget);
+      expect(find.text('Matching riders'), findsOneWidget);
+      expect(find.text('Shared ride seats'), findsOneWidget);
+      expect(find.text('2 of 5 seats reserved'), findsOneWidget);
+      expect(
+        find.text('Waiting for more students to complete this shared ride.'),
         findsOneWidget,
       );
       expect(find.text('Driver details'), findsNothing);
@@ -47,6 +63,46 @@ void main() {
       expect(find.text('Recovery options'), findsNothing);
       expect(find.text('waiting_for_match'), findsNothing);
       expect(find.text('scheduled_dispatching'), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'seat progress uses seats and shows grouped copy when the ride is full',
+    (tester) async {
+      final request = _buildRequest(
+        studentStatusDetail: RideRequest.studentStatusDriverAssignmentPending,
+        seatCount: 5,
+        seatCapacity: 5,
+        passengerCount: 2,
+      );
+      final viewState = ScheduledRideViewState.fromRequest(request);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: ScheduledRideStatusContent(
+              request: request,
+              viewState: viewState,
+              isOnline: true,
+              refreshInFlight: false,
+              callingDriver: false,
+              cancellingRide: false,
+              requestingPrivateRide: false,
+              openingPayment: false,
+            ),
+          ),
+        ),
+      );
+
+      expect(find.text('Driver assignment pending'), findsAtLeastNWidgets(1));
+      expect(find.text('Shared ride seats'), findsOneWidget);
+      expect(find.text('5 of 5 seats reserved'), findsOneWidget);
+      expect(find.text('2 of 5 seats reserved'), findsNothing);
+      expect(
+        find.text('Your shared ride is grouped. Driver assignment is next.'),
+        findsOneWidget,
+      );
+      expect(find.text('waiting_for_match'), findsNothing);
     },
   );
 
@@ -59,6 +115,7 @@ void main() {
         driverName: 'Abubakar',
         driverPhone: '08012345678',
         vehicleInfo: 'Tricycle',
+        fareNaira: 2400,
         paymentStatus: 'pending',
         payableAmountNaira: 2400,
         canCancel: true,
@@ -87,10 +144,76 @@ void main() {
 
       expect(find.text('Driver details'), findsOneWidget);
       expect(find.text('Fare and payment'), findsOneWidget);
+      expect(find.text('Ride progress'), findsOneWidget);
+      expect(find.text('Driver assigned'), findsOneWidget);
       expect(find.text('Call Driver'), findsOneWidget);
       expect(find.text('Pay'), findsOneWidget);
+      expect(find.text('Fare'), findsOneWidget);
+      expect(find.text(formatNaira(2400)), findsOneWidget);
       expect(find.text('Plate Number'), findsOneWidget);
       expect(find.text('Not available'), findsWidgets);
+    },
+  );
+
+  testWidgets(
+    'fare card mirrors active ride fare states without showing a breakdown',
+    (tester) async {
+      Future<void> pumpFor(RideRequest request) async {
+        final viewState = ScheduledRideViewState.fromRequest(request);
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: ScheduledRideStatusContent(
+                request: request,
+                viewState: viewState,
+                isOnline: true,
+                refreshInFlight: false,
+                callingDriver: false,
+                cancellingRide: false,
+                requestingPrivateRide: false,
+                openingPayment: false,
+                onPay: () async {},
+              ),
+            ),
+          ),
+        );
+      }
+
+      await pumpFor(
+        _buildRequest(
+          studentStatusDetail: RideRequest.studentStatusDriverAssigned,
+          driverId: 'driver-1',
+          fareNaira: 2600,
+        ),
+      );
+
+      expect(find.text(formatNaira(2600)), findsOneWidget);
+      expect(find.text('Calculating fare...'), findsNothing);
+      expect(find.text('Please call driver for pricing'), findsNothing);
+      expect(find.textContaining('Route fare:'), findsNothing);
+      expect(find.textContaining('Driver pickup charge:'), findsNothing);
+
+      await pumpFor(
+        _buildRequest(
+          studentStatusDetail: RideRequest.studentStatusDriverAssigned,
+          driverId: 'driver-1',
+          fareMessage: 'Manual pricing required.',
+        ),
+      );
+
+      expect(find.text('Please call driver for pricing'), findsOneWidget);
+      expect(find.text('Manual pricing required.'), findsOneWidget);
+      expect(find.text('Calculating fare...'), findsNothing);
+
+      await pumpFor(
+        _buildRequest(
+          studentStatusDetail: RideRequest.studentStatusDriverAssigned,
+          driverId: 'driver-1',
+        ),
+      );
+
+      expect(find.text('Calculating fare...'), findsOneWidget);
+      expect(find.text('Please call driver for pricing'), findsNothing);
     },
   );
 
@@ -130,7 +253,9 @@ void main() {
         ),
       );
 
-      expect(find.text('Departure time reached'), findsOneWidget);
+      expect(find.text('Departure time reached'), findsAtLeastNWidgets(1));
+      expect(find.text('Ride progress'), findsOneWidget);
+      expect(find.text('Pickup'), findsAtLeastNWidgets(1));
       expect(find.text('Grace time left'), findsOneWidget);
       expect(find.textContaining(':'), findsWidgets);
       expect(find.text('Recovery options'), findsNothing);
@@ -173,22 +298,25 @@ void main() {
       ),
     );
 
-    expect(find.text('Matching failed'), findsOneWidget);
+    expect(find.text('We could not match this ride'), findsOneWidget);
+    expect(find.text('Matching issue'), findsOneWidget);
     expect(find.text('What to do next'), findsOneWidget);
     expect(find.text('Other available times'), findsOneWidget);
-    expect(find.text('Instructions'), findsOneWidget);
+    expect(find.text('Next steps'), findsOneWidget);
     expect(find.text('6:20 AM'), findsAtLeastNWidgets(1));
     expect(
       find.text(
-        'Choose one of the times below if you want to move this booking.',
+        'To use another time, cancel this ride and schedule one of the available times below.',
       ),
       findsOneWidget,
     );
     expect(
-      find.textContaining('Contact support with ride ID ride-1'),
+      find.text(
+        'To ride at this pickup time, cancel this shared ride and book a private scheduled ride.',
+      ),
       findsOneWidget,
     );
-    expect(find.text('Request Private Ride'), findsOneWidget);
+    expect(find.text('Request Private Ride'), findsNothing);
     expect(find.text('Cancel Ride'), findsOneWidget);
     expect(find.text('Call Driver'), findsNothing);
     expect(find.text('Fare and payment'), findsNothing);
@@ -231,18 +359,21 @@ void main() {
         ),
       );
 
-      expect(find.text('Driver assignment failed'), findsOneWidget);
+      expect(find.text('No driver found yet'), findsOneWidget);
+      expect(find.text('Driver issue'), findsOneWidget);
       expect(
-        find.textContaining('Driver search is still running until 6:10 AM.'),
-        findsWidgets,
+        find.textContaining('We are still searching for a driver until'),
+        findsOneWidget,
       );
       expect(
-        find.text('Wait until 6:10 AM while we keep searching for a driver.'),
+        find.text(
+          'You can keep this screen open while we continue checking for updates.',
+        ),
         findsOneWidget,
       );
       expect(find.text('6:40 AM'), findsAtLeastNWidgets(1));
-      expect(find.text('Request Private Ride'), findsOneWidget);
-      expect(find.text('Keep Waiting 10 More Minutes'), findsOneWidget);
+      expect(find.text('Request Private Ride'), findsNothing);
+      expect(find.text('Keep Waiting 10 More Minutes'), findsNothing);
       expect(find.text('Cancel Ride'), findsOneWidget);
     },
   );
@@ -275,9 +406,61 @@ void main() {
       ),
     );
 
-    expect(find.text('Request Private Ride'), findsOneWidget);
+    expect(find.text('No driver found yet'), findsOneWidget);
+    expect(find.text('Request Private Ride'), findsNothing);
     expect(find.text('Keep Waiting 10 More Minutes'), findsNothing);
     expect(find.text('Cancel Ride'), findsOneWidget);
+  });
+
+  testWidgets('terminal states provide clear closure copy', (tester) async {
+    for (final entry in const [
+      (
+        detail: RideRequest.studentStatusRideCompleted,
+        title: 'Ride completed',
+        message: 'Review your fare and payment status below.',
+      ),
+      (
+        detail: RideRequest.studentStatusMissedRide,
+        title: 'Ride missed',
+        message: 'Book another ride if you still need to travel.',
+      ),
+      (
+        detail: RideRequest.studentStatusCancelled,
+        title: 'Ride cancelled',
+        message: "Book another ride whenever you're ready.",
+      ),
+    ]) {
+      final request = _buildRequest(
+        studentStatusDetail: entry.detail,
+        status: entry.detail == RideRequest.studentStatusRideCompleted
+            ? RideRequest.statusCompleted
+            : entry.detail == RideRequest.studentStatusMissedRide
+            ? RideRequest.statusMissed
+            : RideRequest.statusCancelled,
+      );
+      final viewState = ScheduledRideViewState.fromRequest(request);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: ScheduledRideStatusContent(
+              request: request,
+              viewState: viewState,
+              isOnline: true,
+              refreshInFlight: false,
+              callingDriver: false,
+              cancellingRide: false,
+              requestingPrivateRide: false,
+              openingPayment: false,
+            ),
+          ),
+        ),
+      );
+
+      expect(find.text(entry.title), findsAtLeastNWidgets(1));
+      expect(find.textContaining(entry.message), findsOneWidget);
+      expect(find.text('Schedule Confirmed'), findsNothing);
+    }
   });
 }
 
@@ -288,6 +471,8 @@ RideRequest _buildRequest({
   String? driverName,
   String? driverPhone,
   String? vehicleInfo,
+  int? fareNaira,
+  String? fareMessage,
   String? paymentStatus,
   int? payableAmountNaira,
   bool? canCancel,
@@ -296,6 +481,9 @@ RideRequest _buildRequest({
   bool? canRequestPrivateRide,
   int? graceWindowEndsAtMs,
   int? keepWaitingUntilMs,
+  int seatCount = 1,
+  int seatCapacity = 4,
+  int passengerCount = 1,
   List<ScheduledBatchAlternative> suggestedAlternatives = const [],
 }) {
   return RideRequest(
@@ -317,14 +505,16 @@ RideRequest _buildRequest({
     latestArrivalAt: 1780810800000,
     dispatchAt: 1780806000000,
     rideType: RideRequest.rideTypeShared,
-    seatCount: 1,
-    seatCapacity: 4,
-    passengerCount: 1,
+    seatCount: seatCount,
+    seatCapacity: seatCapacity,
+    passengerCount: passengerCount,
     studentStatusDetail: studentStatusDetail,
     driverId: driverId,
     driverName: driverName,
     driverPhone: driverPhone,
     vehicleInfo: vehicleInfo,
+    fareNaira: fareNaira,
+    fareMessage: fareMessage,
     paymentStatus: paymentStatus,
     payableAmountNaira: payableAmountNaira,
     canCancel: canCancel,

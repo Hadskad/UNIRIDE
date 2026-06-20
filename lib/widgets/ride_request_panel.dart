@@ -32,6 +32,7 @@ class RideRequestPanel extends StatelessWidget {
     this.veryCompactLayout = false,
     this.requestButtonHeight = 68,
     this.requestButtonLabel = 'Request Ride',
+    this.requestButtonHelperText,
   });
 
   final MapLocation? selectedPickup;
@@ -57,6 +58,7 @@ class RideRequestPanel extends StatelessWidget {
   final bool veryCompactLayout;
   final double requestButtonHeight;
   final String requestButtonLabel;
+  final String? requestButtonHelperText;
 
   @override
   Widget build(BuildContext context) {
@@ -300,6 +302,17 @@ class RideRequestPanel extends StatelessWidget {
               child: Text(requestButtonLabel),
             ),
           ),
+          if (requestButtonHelperText?.trim().isNotEmpty == true) ...[
+            const SizedBox(height: 8),
+            Text(
+              requestButtonHelperText!.trim(),
+              textAlign: TextAlign.center,
+              style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                color: const Color(0xFF475569),
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+          ],
         ],
       ),
     );

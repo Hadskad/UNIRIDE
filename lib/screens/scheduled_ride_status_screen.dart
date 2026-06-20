@@ -468,10 +468,17 @@ class ScheduledRideStatusContent extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final sections = <Widget>[
-      _ScheduledRideSummaryCard(request: request),
-      const SizedBox(height: 12),
       _ScheduledRideLifecycleCard(viewState: viewState),
+      const SizedBox(height: 12),
+      _ScheduledRideTimelineCard(viewState: viewState),
+      const SizedBox(height: 12),
+      _ScheduledRideSummaryCard(request: request),
     ];
+
+    if (viewState.showSeatProgressCard) {
+      sections.add(const SizedBox(height: 12));
+      sections.add(_ScheduledRideSeatProgressCard(request: request));
+    }
 
     if (viewState.showDriverCard) {
       sections.add(const SizedBox(height: 12));
@@ -560,33 +567,6 @@ class ScheduledRideStatusContent extends StatelessWidget {
         ),
       );
     }
-    if (request.canKeepWaiting == true) {
-      if (actions.isNotEmpty) {
-        actions.add(const SizedBox(height: 10));
-      }
-      actions.add(
-        SizedBox(
-          height: 48,
-          child: OutlinedButton.icon(
-            onPressed: refreshInFlight || onRefresh == null
-                ? null
-                : () => unawaited(onRefresh!()),
-            icon: refreshInFlight
-                ? const SizedBox(
-                    width: 16,
-                    height: 16,
-                    child: CircularProgressIndicator(strokeWidth: 2),
-                  )
-                : const Icon(Icons.hourglass_bottom_outlined),
-            label: Text(
-              refreshInFlight
-                  ? 'Checking driver search...'
-                  : 'Keep Waiting 10 More Minutes',
-            ),
-          ),
-        ),
-      );
-    }
     if (viewState.showCancelAction) {
       if (actions.isNotEmpty) {
         actions.add(const SizedBox(height: 10));
@@ -623,10 +603,24 @@ class ScheduledRideStatusContent extends StatelessWidget {
   }
 }
 
+enum ScheduledRideTimelinePhase {
+  seatReserved,
+  driverAssignment,
+  driverAssigned,
+  pickup,
+  rideActive,
+  completed,
+  matchingIssue,
+  driverAssignmentIssue,
+  pickupIssue,
+  cancelled,
+}
+
 class ScheduledRideViewState {
   const ScheduledRideViewState({
     required this.screenTitle,
     required this.lifecycle,
+    required this.timelinePhase,
     required this.showDriverCard,
     required this.showFareCard,
     required this.showGraceCard,
@@ -635,12 +629,14 @@ class ScheduledRideViewState {
     required this.showCancelAction,
     required this.showDoneAction,
     required this.showRequestPrivateRideAction,
+    required this.showSeatProgressCard,
     required this.fareCardTitle,
     this.recovery,
   });
 
   final String screenTitle;
   final ScheduledRideLifecycleSpec lifecycle;
+  final ScheduledRideTimelinePhase timelinePhase;
   final bool showDriverCard;
   final bool showFareCard;
   final bool showGraceCard;
@@ -649,6 +645,7 @@ class ScheduledRideViewState {
   final bool showCancelAction;
   final bool showDoneAction;
   final bool showRequestPrivateRideAction;
+  final bool showSeatProgressCard;
   final String fareCardTitle;
   final ScheduledRideRecoverySpec? recovery;
 
@@ -676,15 +673,17 @@ class ScheduledRideViewState {
 
     return switch (detail) {
       RideRequest.studentStatusSeatReserved => ScheduledRideViewState(
-        screenTitle: 'Schedule Confirmed',
+        screenTitle: 'Building your shared ride',
+        timelinePhase: ScheduledRideTimelinePhase.seatReserved,
         lifecycle: const ScheduledRideLifecycleSpec(
           statusLabel: 'Seat reserved',
-          headline: 'Your seat has been reserved',
-          message: 'Your seat is reserved for the scheduled shared ride.',
+          headline: 'Building your shared ride',
+          message:
+              "We're matching students going your route at this time. Your seat is reserved.",
           notes: [
-            "We'll notify you if anything changes about your ride.",
-            'Your driver will be assigned 30 minutes to 1 hour before your pickup time. Simply relax and be ready, UniRide\'s got you!',
-            'Please be at your pickup point on or before your pickup time to avoid missing the ride, which may incur penalty charges.',
+            'Driver assignment will start once the shared ride is grouped.',
+            "We'll notify you if anything changes.",
+            'Please be at your pickup point on or before your pickup time.',
           ],
           icon: Icons.check_circle,
           color: Color(0xFF16A34A),
@@ -697,15 +696,17 @@ class ScheduledRideViewState {
         showCancelAction: request.canCancel == true,
         showDoneAction: false,
         showRequestPrivateRideAction: false,
+        showSeatProgressCard: true,
         fareCardTitle: 'Fare and payment',
       ),
       RideRequest.studentStatusDriverAssignmentPending => ScheduledRideViewState(
         screenTitle: 'Schedule Confirmed',
+        timelinePhase: ScheduledRideTimelinePhase.driverAssignment,
         lifecycle: const ScheduledRideLifecycleSpec(
           statusLabel: 'Driver assignment pending',
-          headline: 'Schedule Confirmed',
+          headline: 'Driver assignment pending',
           message:
-              "Your driver will be assigned before your pickup time. You'll be notified once a driver accepts.",
+              "Your seat is confirmed. Driver assignment will start before pickup. We'll notify you once a driver accepts.",
           icon: Icons.hourglass_top_rounded,
           color: Color(0xFF2563EB),
         ),
@@ -717,15 +718,17 @@ class ScheduledRideViewState {
         showCancelAction: request.canCancel == true,
         showDoneAction: false,
         showRequestPrivateRideAction: false,
+        showSeatProgressCard: true,
         fareCardTitle: 'Fare and payment',
       ),
       RideRequest.studentStatusAssigningDriver => ScheduledRideViewState(
-        screenTitle: 'Schedule Confirmed',
+        screenTitle: 'Assigning your driver',
+        timelinePhase: ScheduledRideTimelinePhase.driverAssignment,
         lifecycle: const ScheduledRideLifecycleSpec(
           statusLabel: 'Assigning your driver',
-          headline: 'Schedule Confirmed',
+          headline: 'Assigning your driver',
           message:
-              "We're assigning a driver for your scheduled ride. Please keep getting ready for pickup.",
+              "We're assigning a driver now. Keep getting ready for pickup.",
           icon: Icons.directions_car_filled_outlined,
           color: Color(0xFFF59E0B),
         ),
@@ -737,15 +740,17 @@ class ScheduledRideViewState {
         showCancelAction: request.canCancel == true,
         showDoneAction: false,
         showRequestPrivateRideAction: false,
+        showSeatProgressCard: false,
         fareCardTitle: 'Fare and payment',
       ),
       RideRequest.studentStatusDriverAssigned => ScheduledRideViewState(
-        screenTitle: 'Schedule Confirmed',
+        screenTitle: 'Driver Assigned',
+        timelinePhase: ScheduledRideTimelinePhase.driverAssigned,
         lifecycle: ScheduledRideLifecycleSpec(
           statusLabel: 'Driver Assigned',
           headline: 'Driver Assigned',
           message:
-              'Please be at your pickup point on or before ${_scheduledTimeLabel(request)} to avoid missing the ride, which may incur penalty charges to cover for the empty seat.',
+              'Please be at your pickup point on or before ${_scheduledTimeLabel(request)} to avoid missing your ride.',
           icon: Icons.person_pin_circle_outlined,
           color: const Color(0xFF2563EB),
         ),
@@ -757,13 +762,15 @@ class ScheduledRideViewState {
         showCancelAction: request.canCancel == true,
         showDoneAction: false,
         showRequestPrivateRideAction: false,
+        showSeatProgressCard: false,
         fareCardTitle: 'Fare and payment',
       ),
       RideRequest.studentStatusPickupApproaching20m => ScheduledRideViewState(
-        screenTitle: 'Schedule Confirmed',
+        screenTitle: 'Pickup is almost time',
+        timelinePhase: ScheduledRideTimelinePhase.pickup,
         lifecycle: const ScheduledRideLifecycleSpec(
-          statusLabel: 'Pickup is almost time',
-          headline: 'Schedule Confirmed',
+          statusLabel: '20 minutes to pickup',
+          headline: 'Pickup is almost time',
           message: 'Please head to your pickup point now.',
           icon: Icons.access_time_filled_rounded,
           color: Color(0xFFF59E0B),
@@ -776,13 +783,15 @@ class ScheduledRideViewState {
         showCancelAction: request.canCancel == true,
         showDoneAction: false,
         showRequestPrivateRideAction: false,
+        showSeatProgressCard: false,
         fareCardTitle: 'Fare and payment',
       ),
       RideRequest.studentStatusPickupApproaching10m => ScheduledRideViewState(
-        screenTitle: 'Schedule Confirmed',
+        screenTitle: 'Pickup in 10 minutes',
+        timelinePhase: ScheduledRideTimelinePhase.pickup,
         lifecycle: const ScheduledRideLifecycleSpec(
-          statusLabel: 'Pickup is almost time',
-          headline: 'Schedule Confirmed',
+          statusLabel: '10 minutes to pickup',
+          headline: 'Pickup is almost time',
           message: 'Please head to your pickup point now.',
           icon: Icons.access_time_filled_rounded,
           color: Color(0xFFEA580C),
@@ -795,15 +804,17 @@ class ScheduledRideViewState {
         showCancelAction: request.canCancel == true,
         showDoneAction: false,
         showRequestPrivateRideAction: false,
+        showSeatProgressCard: false,
         fareCardTitle: 'Fare and payment',
       ),
       RideRequest.studentStatusGraceWindow => ScheduledRideViewState(
-        screenTitle: 'Schedule Confirmed',
+        screenTitle: 'Departure time reached',
+        timelinePhase: ScheduledRideTimelinePhase.pickup,
         lifecycle: const ScheduledRideLifecycleSpec(
           statusLabel: 'Departure time reached',
-          headline: 'Schedule Confirmed',
+          headline: 'Departure time reached',
           message:
-              "Your driver will wait for an additional 5 minutes. Please get to the pickup point immediately to avoid missing the ride, and incurring penalty charges to cover for the empty seat.",
+              'Your driver will wait for 5 more minutes. Please get to the pickup point immediately to avoid missing the ride.',
           icon: Icons.timer_outlined,
           color: Color(0xFFEA580C),
         ),
@@ -815,13 +826,15 @@ class ScheduledRideViewState {
         showCancelAction: false,
         showDoneAction: false,
         showRequestPrivateRideAction: false,
+        showSeatProgressCard: false,
         fareCardTitle: 'Fare and payment',
       ),
       RideRequest.studentStatusRideActive => ScheduledRideViewState(
-        screenTitle: 'Schedule Confirmed',
+        screenTitle: 'Ride active',
+        timelinePhase: ScheduledRideTimelinePhase.rideActive,
         lifecycle: const ScheduledRideLifecycleSpec(
-          statusLabel: 'Ride Active',
-          headline: 'Schedule Confirmed',
+          statusLabel: 'Ride active',
+          headline: 'Ride active',
           message: 'Your ride is now in progress.',
           icon: Icons.alt_route_outlined,
           color: Color(0xFF7C3AED),
@@ -834,14 +847,17 @@ class ScheduledRideViewState {
         showCancelAction: false,
         showDoneAction: false,
         showRequestPrivateRideAction: false,
+        showSeatProgressCard: false,
         fareCardTitle: 'Fare and payment',
       ),
       RideRequest.studentStatusRideCompleted => ScheduledRideViewState(
-        screenTitle: 'Schedule Confirmed',
+        screenTitle: 'Ride completed',
+        timelinePhase: ScheduledRideTimelinePhase.completed,
         lifecycle: const ScheduledRideLifecycleSpec(
-          statusLabel: 'Ride Completed',
-          headline: 'Schedule Confirmed',
-          message: 'Your ride has been completed.',
+          statusLabel: 'Ride completed',
+          headline: 'Ride completed',
+          message:
+              'Your ride has been completed. Review your fare and payment status below.',
           icon: Icons.task_alt_outlined,
           color: Color(0xFF16A34A),
         ),
@@ -853,15 +869,17 @@ class ScheduledRideViewState {
         showCancelAction: false,
         showDoneAction: showDoneAction,
         showRequestPrivateRideAction: false,
+        showSeatProgressCard: false,
         fareCardTitle: 'Fare to be paid',
       ),
       RideRequest.studentStatusMatchingFailed => ScheduledRideViewState(
-        screenTitle: 'Schedule Confirmed',
+        screenTitle: 'Could not match ride',
+        timelinePhase: ScheduledRideTimelinePhase.matchingIssue,
         lifecycle: const ScheduledRideLifecycleSpec(
-          statusLabel: 'Matching failed',
-          headline: 'Schedule Confirmed',
+          statusLabel: 'Matching issue',
+          headline: 'We could not match this ride',
           message:
-              "We couldn't assign enough capacity for this ride. You can switch to another time or request a private ride.",
+              "We couldn't find enough riders for this shared trip. Review the next steps below.",
           icon: Icons.group_off_outlined,
           color: Color(0xFFDC2626),
         ),
@@ -872,7 +890,8 @@ class ScheduledRideViewState {
         showPayAction: false,
         showCancelAction: request.canCancel == true,
         showDoneAction: false,
-        showRequestPrivateRideAction: request.canRequestPrivateRide == true,
+        showRequestPrivateRideAction: false,
+        showSeatProgressCard: false,
         fareCardTitle: 'Fare and payment',
         recovery: ScheduledRideRecoverySpec(
           title: 'What to do next',
@@ -885,10 +904,11 @@ class ScheduledRideViewState {
         ),
       ),
       RideRequest.studentStatusDriverAssignmentFailed => ScheduledRideViewState(
-        screenTitle: 'Schedule Confirmed',
+        screenTitle: 'No driver found yet',
+        timelinePhase: ScheduledRideTimelinePhase.driverAssignmentIssue,
         lifecycle: ScheduledRideLifecycleSpec(
-          statusLabel: 'Driver assignment failed',
-          headline: 'Schedule Confirmed',
+          statusLabel: 'Driver issue',
+          headline: 'No driver found yet',
           message: _driverAssignmentFailedLifecycleMessage(request),
           icon: Icons.error_outline,
           color: Color(0xFFDC2626),
@@ -900,7 +920,8 @@ class ScheduledRideViewState {
         showPayAction: false,
         showCancelAction: request.canCancel == true,
         showDoneAction: false,
-        showRequestPrivateRideAction: request.canRequestPrivateRide == true,
+        showRequestPrivateRideAction: false,
+        showSeatProgressCard: false,
         fareCardTitle: 'Fare and payment',
         recovery: ScheduledRideRecoverySpec(
           title: 'What to do next',
@@ -911,12 +932,13 @@ class ScheduledRideViewState {
         ),
       ),
       RideRequest.studentStatusMissedRide => ScheduledRideViewState(
-        screenTitle: 'Schedule Confirmed',
+        screenTitle: 'Ride missed',
+        timelinePhase: ScheduledRideTimelinePhase.pickupIssue,
         lifecycle: const ScheduledRideLifecycleSpec(
-          statusLabel: 'Missed Ride',
-          headline: 'Schedule Confirmed',
+          statusLabel: 'Ride missed',
+          headline: 'Ride missed',
           message:
-              "You missed this ride after the driver's waiting window expired.",
+              "The driver's waiting window ended before pickup was confirmed. Book another ride if you still need to travel.",
           icon: Icons.event_busy_outlined,
           color: Color(0xFFDC2626),
         ),
@@ -929,14 +951,17 @@ class ScheduledRideViewState {
         showCancelAction: false,
         showDoneAction: showDoneAction,
         showRequestPrivateRideAction: false,
+        showSeatProgressCard: false,
         fareCardTitle: 'Fare and payment',
       ),
       RideRequest.studentStatusCancelled => ScheduledRideViewState(
-        screenTitle: 'Schedule Confirmed',
+        screenTitle: 'Ride cancelled',
+        timelinePhase: ScheduledRideTimelinePhase.cancelled,
         lifecycle: const ScheduledRideLifecycleSpec(
-          statusLabel: 'Ride Cancelled',
-          headline: 'Schedule Confirmed',
-          message: 'This ride has been cancelled.',
+          statusLabel: 'Ride cancelled',
+          headline: 'Ride cancelled',
+          message:
+              "This ride is no longer active. Book another ride whenever you're ready.",
           icon: Icons.cancel_outlined,
           color: Color(0xFF64748B),
         ),
@@ -949,13 +974,15 @@ class ScheduledRideViewState {
         showCancelAction: false,
         showDoneAction: showDoneAction,
         showRequestPrivateRideAction: false,
+        showSeatProgressCard: false,
         fareCardTitle: 'Fare and payment',
       ),
       _ => ScheduledRideViewState(
         screenTitle: 'Schedule Confirmed',
+        timelinePhase: ScheduledRideTimelinePhase.seatReserved,
         lifecycle: const ScheduledRideLifecycleSpec(
           statusLabel: 'Scheduled ride',
-          headline: 'Schedule Confirmed',
+          headline: 'Scheduled ride updating',
           message: 'We are waiting for the latest scheduled ride update.',
           icon: Icons.schedule_outlined,
           color: Color(0xFF2563EB),
@@ -968,6 +995,7 @@ class ScheduledRideViewState {
         showCancelAction: request.canCancel == true,
         showDoneAction: false,
         showRequestPrivateRideAction: false,
+        showSeatProgressCard: false,
         fareCardTitle: 'Fare and payment',
       ),
     };
@@ -1007,14 +1035,7 @@ class ScheduledRideViewState {
   }
 
   static String _driverAssignmentFailedLifecycleMessage(RideRequest request) {
-    final keepWaitingUntil = request.keepWaitingUntilMs;
-    if (request.canKeepWaiting == true && keepWaitingUntil != null) {
-      final until = _formatTimeOnly(
-        DateTime.fromMillisecondsSinceEpoch(keepWaitingUntil),
-      );
-      return "We haven't assigned a driver yet. Driver search is still running until $until.";
-    }
-    return "We haven't assigned a driver yet.";
+    return "We couldn't find a driver for this scheduled ride yet. Review the next steps below.";
   }
 
   static String _driverAssignmentFailedRecoveryMessage(RideRequest request) {
@@ -1032,46 +1053,36 @@ class ScheduledRideViewState {
   }
 
   static List<String> _matchingFailedInstructions(RideRequest request) {
-    final instructions = <String>[];
-    if (request.suggestedAlternatives.isNotEmpty) {
+    final instructions = <String>[
+      if (request.suggestedAlternatives.isNotEmpty)
+        'To use another time, cancel this ride and schedule one of the available times below.'
+      else
+        'To use another time, cancel this ride and check the schedule again.',
+      'To ride at this pickup time, cancel this shared ride and book a private scheduled ride.',
+    ];
+    if (request.canCancel == true) {
       instructions.add(
-        'Choose one of the times below if you want to move this booking.',
+        'If you no longer need the trip, use Cancel Ride below.',
       );
-    } else {
-      instructions.add('Check back later for another available time.');
     }
-    instructions.add(
-      'Contact support with ride ID ${request.id} to move this booking to a new time.',
-    );
-    instructions.add(
-      'If you need a private ride, ask support for a scheduled private ride at the same pickup time.',
-    );
     return instructions;
   }
 
   static List<String> _driverAssignmentFailedInstructions(RideRequest request) {
-    final instructions = <String>[];
-    final keepWaitingUntil = request.keepWaitingUntilMs;
-    if (request.canKeepWaiting == true && keepWaitingUntil != null) {
-      final until = _formatTimeOnly(
-        DateTime.fromMillisecondsSinceEpoch(keepWaitingUntil),
-      );
-      instructions.add(
-        'Wait until $until while we keep searching for a driver.',
-      );
-    } else {
-      instructions.add(
-        'Refresh this screen later to check for a driver update.',
-      );
-    }
+    final instructions = <String>[
+      'You can keep this screen open while we continue checking for updates.',
+      'To avoid waiting, cancel this ride and book a private scheduled ride for the same pickup time.',
+    ];
     if (request.suggestedAlternatives.isNotEmpty) {
       instructions.add(
-        'Use one of the times below if you want support to move this booking.',
+        'If another time works better, cancel this ride and schedule one of the available times below.',
       );
     }
-    instructions.add(
-      'Contact support with ride ID ${request.id} if you want to move this booking or request a scheduled private ride.',
-    );
+    if (request.canCancel == true) {
+      instructions.add(
+        'If you no longer need the trip, use Cancel Ride below.',
+      );
+    }
     return instructions;
   }
 }
@@ -1110,6 +1121,307 @@ class ScheduledRideRecoverySpec {
   final String? alternativesTitle;
 }
 
+class _ScheduledRideTimelineCard extends StatelessWidget {
+  const _ScheduledRideTimelineCard({required this.viewState});
+
+  final ScheduledRideViewState viewState;
+
+  static const _steps = <String>[
+    'Seat reserved',
+    'Driver assignment',
+    'Driver assigned',
+    'Pickup',
+    'Ride active',
+    'Completed',
+  ];
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final activeIndex = _activeStepIndex(viewState.timelinePhase);
+    final issueIndex = _issueStepIndex(viewState.timelinePhase);
+    return _SectionCard(
+      child: Semantics(
+        label: 'Ride progress. ${viewState.lifecycle.statusLabel}.',
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              'Ride progress',
+              style: theme.textTheme.titleMedium?.copyWith(
+                fontWeight: FontWeight.w800,
+              ),
+            ),
+            const SizedBox(height: 12),
+            for (var index = 0; index < _steps.length; index++)
+              _TimelineStepRow(
+                title: _stepTitle(index, viewState.timelinePhase),
+                state: _stepState(
+                  index: index,
+                  activeIndex: activeIndex,
+                  issueIndex: issueIndex,
+                  phase: viewState.timelinePhase,
+                ),
+                isLast: index == _steps.length - 1,
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  static String _stepTitle(int index, ScheduledRideTimelinePhase phase) {
+    if (index == 0 && phase == ScheduledRideTimelinePhase.seatReserved) {
+      return 'Matching riders';
+    }
+    return _steps[index];
+  }
+
+  static int _activeStepIndex(ScheduledRideTimelinePhase phase) {
+    return switch (phase) {
+      ScheduledRideTimelinePhase.seatReserved => 0,
+      ScheduledRideTimelinePhase.driverAssignment => 1,
+      ScheduledRideTimelinePhase.driverAssigned => 2,
+      ScheduledRideTimelinePhase.pickup => 3,
+      ScheduledRideTimelinePhase.rideActive => 4,
+      ScheduledRideTimelinePhase.completed => 5,
+      ScheduledRideTimelinePhase.matchingIssue => 1,
+      ScheduledRideTimelinePhase.driverAssignmentIssue => 1,
+      ScheduledRideTimelinePhase.pickupIssue => 3,
+      ScheduledRideTimelinePhase.cancelled => 0,
+    };
+  }
+
+  static int? _issueStepIndex(ScheduledRideTimelinePhase phase) {
+    return switch (phase) {
+      ScheduledRideTimelinePhase.matchingIssue => 1,
+      ScheduledRideTimelinePhase.driverAssignmentIssue => 1,
+      ScheduledRideTimelinePhase.pickupIssue => 3,
+      ScheduledRideTimelinePhase.cancelled => 0,
+      _ => null,
+    };
+  }
+
+  static _TimelineStepState _stepState({
+    required int index,
+    required int activeIndex,
+    required int? issueIndex,
+    required ScheduledRideTimelinePhase phase,
+  }) {
+    if (issueIndex == index) {
+      return phase == ScheduledRideTimelinePhase.cancelled
+          ? _TimelineStepState.cancelled
+          : _TimelineStepState.issue;
+    }
+    if (issueIndex != null) {
+      return index < issueIndex
+          ? _TimelineStepState.complete
+          : _TimelineStepState.pending;
+    }
+    if (index < activeIndex) return _TimelineStepState.complete;
+    if (index == activeIndex) return _TimelineStepState.current;
+    return _TimelineStepState.pending;
+  }
+}
+
+class _ScheduledRideSeatProgressCard extends StatelessWidget {
+  const _ScheduledRideSeatProgressCard({required this.request});
+
+  final RideRequest request;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final seatCapacity = request.seatCapacity < 1 ? 1 : request.seatCapacity;
+    final reservedSeats = request.seatCount.clamp(0, seatCapacity).toInt();
+    final progress = (reservedSeats / seatCapacity).clamp(0.0, 1.0);
+    final isGrouped = reservedSeats >= seatCapacity;
+    final progressText = '$reservedSeats of $seatCapacity seats reserved';
+    final helperText = isGrouped
+        ? 'Your shared ride is grouped. Driver assignment is next.'
+        : 'Waiting for more students to complete this shared ride.';
+
+    return _SectionCard(
+      child: Semantics(
+        label: 'Shared ride seats. $progressText.',
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Container(
+                  width: 42,
+                  height: 42,
+                  decoration: const BoxDecoration(
+                    color: Color(0xFFEFF6FF),
+                    shape: BoxShape.circle,
+                  ),
+                  child: const Icon(
+                    Icons.event_seat_outlined,
+                    color: Color(0xFF2563EB),
+                  ),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'Shared ride seats',
+                        style: theme.textTheme.titleMedium?.copyWith(
+                          fontWeight: FontWeight.w800,
+                        ),
+                      ),
+                      const SizedBox(height: 4),
+                      Text(
+                        progressText,
+                        style: theme.textTheme.bodyLarge?.copyWith(
+                          color: const Color(0xFF0F172A),
+                          fontWeight: FontWeight.w900,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 14),
+            Semantics(
+              label: progressText,
+              value: '${(progress * 100).round()}%',
+              child: ClipRRect(
+                borderRadius: BorderRadius.circular(999),
+                child: LinearProgressIndicator(
+                  value: progress,
+                  minHeight: 10,
+                  backgroundColor: const Color(0xFFE2E8F0),
+                  valueColor: AlwaysStoppedAnimation<Color>(
+                    isGrouped
+                        ? const Color(0xFF16A34A)
+                        : const Color(0xFF2563EB),
+                  ),
+                ),
+              ),
+            ),
+            const SizedBox(height: 10),
+            Text(
+              helperText,
+              style: theme.textTheme.bodyMedium?.copyWith(
+                color: const Color(0xFF475569),
+                height: 1.4,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+enum _TimelineStepState { complete, current, pending, issue, cancelled }
+
+class _TimelineStepRow extends StatelessWidget {
+  const _TimelineStepRow({
+    required this.title,
+    required this.state,
+    required this.isLast,
+  });
+
+  final String title;
+  final _TimelineStepState state;
+  final bool isLast;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final color = _color(state);
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Column(
+          children: [
+            Container(
+              width: 24,
+              height: 24,
+              decoration: BoxDecoration(color: color, shape: BoxShape.circle),
+              child: Icon(_icon(state), color: Colors.white, size: 15),
+            ),
+            if (!isLast)
+              Container(
+                width: 2,
+                height: 24,
+                color: state == _TimelineStepState.pending
+                    ? const Color(0xFFE2E8F0)
+                    : color.withValues(alpha: 0.45),
+              ),
+          ],
+        ),
+        const SizedBox(width: 12),
+        Expanded(
+          child: Padding(
+            padding: EdgeInsets.only(bottom: isLast ? 0 : 18),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    title,
+                    style: theme.textTheme.bodyMedium?.copyWith(
+                      fontWeight: state == _TimelineStepState.pending
+                          ? FontWeight.w500
+                          : FontWeight.w800,
+                      color: state == _TimelineStepState.pending
+                          ? const Color(0xFF64748B)
+                          : const Color(0xFF0F172A),
+                    ),
+                  ),
+                ),
+                Text(
+                  _label(state),
+                  style: theme.textTheme.labelMedium?.copyWith(
+                    color: color,
+                    fontWeight: FontWeight.w800,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  static IconData _icon(_TimelineStepState state) {
+    return switch (state) {
+      _TimelineStepState.complete => Icons.check_rounded,
+      _TimelineStepState.current => Icons.radio_button_checked_rounded,
+      _TimelineStepState.pending => Icons.circle_outlined,
+      _TimelineStepState.issue => Icons.priority_high_rounded,
+      _TimelineStepState.cancelled => Icons.close_rounded,
+    };
+  }
+
+  static Color _color(_TimelineStepState state) {
+    return switch (state) {
+      _TimelineStepState.complete => const Color(0xFF16A34A),
+      _TimelineStepState.current => const Color(0xFF2563EB),
+      _TimelineStepState.pending => const Color(0xFFCBD5E1),
+      _TimelineStepState.issue => const Color(0xFFDC2626),
+      _TimelineStepState.cancelled => const Color(0xFF64748B),
+    };
+  }
+
+  static String _label(_TimelineStepState state) {
+    return switch (state) {
+      _TimelineStepState.complete => 'Done',
+      _TimelineStepState.current => 'Now',
+      _TimelineStepState.pending => 'Next',
+      _TimelineStepState.issue => 'Issue',
+      _TimelineStepState.cancelled => 'Cancelled',
+    };
+  }
+}
+
 class _ScheduledRideSummaryCard extends StatelessWidget {
   const _ScheduledRideSummaryCard({required this.request});
 
@@ -1118,6 +1430,7 @@ class _ScheduledRideSummaryCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+
     return _SectionCard(
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -1173,61 +1486,66 @@ class _ScheduledRideLifecycleCard extends StatelessWidget {
     final theme = Theme.of(context);
     final lifecycle = viewState.lifecycle;
     return _SectionCard(
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Container(
-                width: 52,
-                height: 52,
-                decoration: BoxDecoration(
-                  color: lifecycle.color,
-                  shape: BoxShape.circle,
+      child: Semantics(
+        liveRegion: true,
+        label:
+            '${lifecycle.headline}. ${lifecycle.statusLabel}. ${lifecycle.message}',
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Container(
+                  width: 52,
+                  height: 52,
+                  decoration: BoxDecoration(
+                    color: lifecycle.color,
+                    shape: BoxShape.circle,
+                  ),
+                  child: Icon(lifecycle.icon, color: Colors.white),
                 ),
-                child: Icon(lifecycle.icon, color: Colors.white),
-              ),
-              const SizedBox(width: 14),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      lifecycle.headline,
-                      style: theme.textTheme.titleLarge?.copyWith(
-                        fontWeight: FontWeight.w900,
-                        color: const Color(0xFF0F172A),
+                const SizedBox(width: 14),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        lifecycle.headline,
+                        style: theme.textTheme.titleLarge?.copyWith(
+                          fontWeight: FontWeight.w900,
+                          color: const Color(0xFF0F172A),
+                        ),
                       ),
-                    ),
-                    const SizedBox(height: 6),
-                    _StatusPill(
-                      label: lifecycle.statusLabel,
-                      color: lifecycle.color,
-                    ),
-                    const SizedBox(height: 12),
-                    Text(
-                      lifecycle.message,
-                      style: theme.textTheme.bodyMedium?.copyWith(
-                        height: 1.45,
-                        color: const Color(0xFF334155),
+                      const SizedBox(height: 6),
+                      _StatusPill(
+                        label: lifecycle.statusLabel,
+                        color: lifecycle.color,
                       ),
-                    ),
-                  ],
+                      const SizedBox(height: 12),
+                      Text(
+                        lifecycle.message,
+                        style: theme.textTheme.bodyMedium?.copyWith(
+                          height: 1.45,
+                          color: const Color(0xFF334155),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+            if (lifecycle.notes.isNotEmpty) ...[
+              const SizedBox(height: 14),
+              ...lifecycle.notes.map(
+                (note) => Padding(
+                  padding: const EdgeInsets.only(bottom: 10),
+                  child: _MessageStrip(text: note),
                 ),
               ),
             ],
-          ),
-          if (lifecycle.notes.isNotEmpty) ...[
-            const SizedBox(height: 14),
-            ...lifecycle.notes.map(
-              (note) => Padding(
-                padding: const EdgeInsets.only(bottom: 10),
-                child: _MessageStrip(text: note),
-              ),
-            ),
           ],
-        ],
+        ),
       ),
     );
   }
@@ -1249,6 +1567,14 @@ class _ScheduledRideDriverCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final hasFareMessage =
+        request.fareMessage != null && request.fareMessage!.trim().isNotEmpty;
+    final fareText = request.fareNaira == null
+        ? (hasFareMessage
+              ? 'Please call driver for pricing'
+              : 'Calculating fare...')
+        : formatNaira(request.fareNaira!);
+
     return _SectionCard(
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -1326,6 +1652,14 @@ class _ScheduledRideFareCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final hasFareMessage =
+        request.fareMessage != null && request.fareMessage!.trim().isNotEmpty;
+    final fareText = request.fareNaira == null
+        ? (hasFareMessage
+              ? 'Please call driver for pricing'
+              : 'Calculating fare...')
+        : formatNaira(request.fareNaira!);
+
     return _SectionCard(
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -1339,21 +1673,16 @@ class _ScheduledRideFareCard extends StatelessWidget {
           const SizedBox(height: 12),
           _DetailRow(
             icon: Icons.payments_outlined,
-            label: 'Amount',
-            value: request.payableAmountNaira == null
-                ? 'To be confirmed'
-                : formatNaira(request.payableAmountNaira!),
+            label: 'Fare',
+            value: fareText,
           ),
           _DetailRow(
             icon: Icons.receipt_long_outlined,
             label: 'Payment status',
             value: _formatPaymentStatus(request.paymentStatus),
-            isLast:
-                request.fareMessage == null ||
-                request.fareMessage!.trim().isEmpty,
+            isLast: !hasFareMessage,
           ),
-          if (request.fareMessage != null &&
-              request.fareMessage!.trim().isNotEmpty) ...[
+          if (hasFareMessage) ...[
             const SizedBox(height: 12),
             _MessageStrip(text: request.fareMessage!),
           ],
@@ -1453,7 +1782,9 @@ class _ScheduledRideRecoveryCard extends StatelessWidget {
                 contentPadding: EdgeInsets.zero,
                 leading: const Icon(Icons.schedule_outlined),
                 title: Text(alternative.scheduledTimeLabel),
-                subtitle: Text(alternative.scheduledDate),
+                subtitle: Text(
+                  'Available for a new booking on ${alternative.scheduledDate}',
+                ),
                 trailing: alternative.availableSeats == null
                     ? null
                     : Text(
@@ -1465,7 +1796,7 @@ class _ScheduledRideRecoveryCard extends StatelessWidget {
           if (recovery.instructions.isNotEmpty) ...[
             const SizedBox(height: 12),
             Text(
-              'Instructions',
+              'Next steps',
               style: theme.textTheme.titleSmall?.copyWith(
                 fontWeight: FontWeight.w700,
                 color: const Color(0xFF0F172A),

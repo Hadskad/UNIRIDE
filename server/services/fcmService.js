@@ -4,6 +4,7 @@ const {
   getScheduledRideNotificationSpec,
   normalizeScheduledRideNotificationEvent,
   scheduledRideNotificationAndroidTag,
+  scheduledRideNotificationDedupeKey,
 } = require("./scheduledRideNotificationContract");
 
 function buildAndroidNotificationConfig({
@@ -52,9 +53,38 @@ function androidSafeNotificationKey(prefix, identity) {
   return `${prefix}_${normalized || "unknown"}`;
 }
 
+function fcmErrorCode(error) {
+  return (error?.code ?? error?.errorInfo?.code ?? "").toString();
+}
+
+function isPermanentTokenErrorCode(code) {
+  const normalized = (code ?? "").toString().toLowerCase();
+  return (
+    normalized.includes("registration-token-not-registered") ||
+    normalized.includes("invalid-registration-token")
+  );
+}
+
+function isTransientFcmErrorCode(code) {
+  const normalized = (code ?? "").toString().toLowerCase();
+  return (
+    normalized.includes("unavailable") ||
+    normalized.includes("internal") ||
+    normalized.includes("quota") ||
+    normalized.includes("rate") ||
+    normalized.includes("too-many") ||
+    normalized.includes("timeout") ||
+    normalized.includes("deadline") ||
+    normalized.includes("resource-exhausted") ||
+    normalized.includes("unknown")
+  );
+}
+
 async function sendToTokens({ tokens, notification, data, logger, fcmTokens, android }) {
   const cleanTokens = (tokens ?? []).map((token) => token.toString().trim()).filter(Boolean);
-  if (cleanTokens.length === 0) return { ok: true, sent: 0 };
+  if (cleanTokens.length === 0) {
+    return { ok: true, sent: 0, failureCount: 0, failures: [], noTokens: true };
+  }
 
   try {
     const response = await firebase.messaging().sendEachForMulticast({
@@ -64,15 +94,20 @@ async function sendToTokens({ tokens, notification, data, logger, fcmTokens, and
       android: android ?? { priority: "high" },
     });
 
+    const failures = [];
     if (response.failureCount > 0) {
       response.responses.forEach((item, index) => {
         if (item.success) return;
         const token = cleanTokens[index];
-        const code = item.error?.code ?? "";
-        if (
-          code.includes("registration-token-not-registered") ||
-          code.includes("invalid-registration-token")
-        ) {
+        const code = fcmErrorCode(item.error);
+        failures.push({
+          token,
+          code,
+          message: item.error?.message ?? null,
+          transient: isTransientFcmErrorCode(code),
+          permanentTokenError: isPermanentTokenErrorCode(code),
+        });
+        if (isPermanentTokenErrorCode(code)) {
           try {
             fcmTokens?.deleteToken?.(token);
           } catch (_) {}
@@ -92,11 +127,19 @@ async function sendToTokens({ tokens, notification, data, logger, fcmTokens, and
       notificationIdentity: data?.notificationIdentity ?? null,
     });
 
-    return { ok: true, sent: response.successCount };
+    return {
+      ok: true,
+      sent: response.successCount,
+      failureCount: response.failureCount,
+      failures,
+      noTokens: false,
+    };
   } catch (error) {
+    const code = fcmErrorCode(error);
     logger?.error?.({
       event: "fcm_send_failed",
       err: String(error),
+      code: code || null,
       type: data?.type ?? null,
       eventId: data?.eventId ?? null,
       offerId: data?.offerId ?? null,
@@ -104,7 +147,16 @@ async function sendToTokens({ tokens, notification, data, logger, fcmTokens, and
       driverId: data?.driverId ?? null,
       notificationIdentity: data?.notificationIdentity ?? null,
     });
-    return { ok: false, sent: 0 };
+    return {
+      ok: false,
+      sent: 0,
+      failureCount: cleanTokens.length,
+      failures: [],
+      errorCode: code || null,
+      errorMessage: error?.message ?? String(error),
+      transient: isTransientFcmErrorCode(code) || !code,
+      noTokens: false,
+    };
   }
 }
 
@@ -307,6 +359,8 @@ async function notifyStudentScheduledRideEvent({
   graceWindowEndsAt,
   scheduledDepartureAt,
   fcmTokens,
+  notificationAttempts,
+  nowMs,
 }) {
   if (!studentId) return { ok: false, sent: 0 };
 
@@ -321,23 +375,64 @@ async function notifyStudentScheduledRideEvent({
 
   if (!spec || !data) return { ok: false, sent: 0 };
 
+  const android = buildAndroidNotificationConfig({
+    channelId: "ride_updates_v2",
+    collapseKey: scheduledRideNotificationAndroidTag({ rideId, eventType: normalizedEvent }),
+    notificationPriority: spec.notificationPriority,
+    sound: "ride_request_alert",
+    useDefaultSound: false,
+    tag: scheduledRideNotificationAndroidTag({ rideId, eventType: normalizedEvent }),
+  });
+  const notification = {
+    title: spec.title,
+    body: spec.body,
+  };
+
+  if (notificationAttempts?.enqueueAttempt) {
+    const createdAt =
+      typeof nowMs === "number" && Number.isFinite(nowMs) ? Math.trunc(nowMs) : Date.now();
+    const baseDedupeKey = scheduledRideNotificationDedupeKey({
+      rideId,
+      eventType: normalizedEvent,
+    });
+    const result = await notificationAttempts.enqueueAttempt({
+      recipientId: studentId,
+      notificationType: "scheduled_ride_status",
+      rideId,
+      eventType: normalizedEvent,
+      dedupeKey: `${baseDedupeKey}:student:${studentId}`,
+      notification,
+      data,
+      android,
+      availableAt: createdAt,
+      createdAt,
+      maxAttempts: 5,
+    });
+    logger?.info?.({
+      event: "student_scheduled_notification_attempt_enqueued",
+      rideId: rideId?.toString?.() ?? null,
+      studentId,
+      scheduledEvent: normalizedEvent,
+      attemptId: result?.attemptId ?? null,
+      duplicate: result?.duplicate === true,
+      status: result?.status ?? null,
+    });
+    return {
+      ok: result?.ok === true,
+      enqueued: result?.ok === true,
+      duplicate: result?.duplicate === true,
+      sent: 0,
+      attemptId: result?.attemptId ?? null,
+    };
+  }
+
   return sendToUser({
     uid: studentId,
-    notification: {
-      title: spec.title,
-      body: spec.body,
-    },
+    notification,
     data,
     logger,
     fcmTokens,
-    android: buildAndroidNotificationConfig({
-      channelId: "ride_updates_v2",
-      collapseKey: scheduledRideNotificationAndroidTag({ rideId, eventType: normalizedEvent }),
-      notificationPriority: spec.notificationPriority,
-      sound: "ride_request_alert",
-      useDefaultSound: false,
-      tag: scheduledRideNotificationAndroidTag({ rideId, eventType: normalizedEvent }),
-    }),
+    android,
   });
 }
 
@@ -353,4 +448,6 @@ module.exports = {
   sendRideRequestNotificationToDriver,
   sendToTokens,
   sendToUser,
+  isPermanentTokenErrorCode,
+  isTransientFcmErrorCode,
 };

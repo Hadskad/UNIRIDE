@@ -1,14 +1,18 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:latlong2/latlong.dart';
 import 'package:provider/provider.dart';
 
 import '../app/uniride_theme.dart';
+import '../features/auth/auth_service.dart';
 import '../map/offline_map_view.dart';
 import '../models/map_location.dart';
 import '../models/ride_request.dart';
 import '../models/scheduled_batch_alternative.dart';
 import '../services/pickup_service.dart';
 import '../services/ride_config_service.dart';
+import '../services/ride_recovery_service.dart';
 import '../services/ride_service.dart';
 import '../services/ride_session_service.dart';
 import '../services/shared_scheduled_ride_onboarding_service.dart';
@@ -38,12 +42,23 @@ class _RequestRideScreenState extends State<RequestRideScreen> {
   bool _sharedRide = true;
   int _seatCount = 1;
   bool _requesting = false;
+  bool _recoveringRide = false;
+  String? _startupRecoveryKey;
+  String? _scheduleSelectionNotice;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _scheduleStartupRecoveryProbe();
+  }
 
   @override
   Widget build(BuildContext context) {
     final controller = context.watch<AppController>();
     final pickupService = context.watch<PickupService>();
-    final sync = context.watch<SyncService>();
+    final hasRecoverableStudentRide = context.select(
+      (RideSessionService service) => service.hasRecoverableStudentRide,
+    );
     final rideConfig = context.watch<RideConfigService>();
     final sharedSeatCapacity = rideConfig.sharedRideSeatCapacity;
     final sharedScheduledDispatchLead = Duration(
@@ -81,6 +96,9 @@ class _RequestRideScreenState extends State<RequestRideScreen> {
     final selectedScheduleTime = hasValidSelectedScheduleTime
         ? _selectedScheduleTime
         : null;
+    final requestButtonLabel = _isSharedScheduledRide
+        ? 'Schedule ${_selectedScheduleTime!.trim()} Ride'
+        : 'Request Ride';
 
     final base = Theme.of(context);
     final scheme = base.colorScheme;
@@ -133,26 +151,16 @@ class _RequestRideScreenState extends State<RequestRideScreen> {
             availableWidth: constraints.maxWidth,
             sharedRide: _sharedRide,
             scheduleEnabled: _scheduleEnabled,
-            showPending:
-                sync.pendingNewRequests + sync.pendingStatusUpdates > 0,
-            showLastMessage:
-                sync.lastSyncMessage != null &&
-                sync.lastSyncMessageAt != null &&
-                DateTime.now().difference(sync.lastSyncMessageAt!).inMinutes <=
-                    3,
           );
 
           final content = Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              _StatusBanner(
-                isOnline: controller.isOnline,
-                pendingNewRequests: sync.pendingNewRequests,
-                pendingStatusUpdates: sync.pendingStatusUpdates,
-                lastSyncMessage: sync.lastSyncMessage,
-                lastSyncMessageAt: sync.lastSyncMessageAt,
-                compactLayout: metrics.compact,
+              _ActiveRideButton(
                 veryCompactLayout: metrics.veryCompact,
+                recoveringRide: _recoveringRide,
+                onRecoverRide: _recoverActiveRide,
+                showActiveRideDot: hasRecoverableStudentRide,
               ),
               SizedBox(height: metrics.statusToMapGap),
               if (metrics.useScrollFallback)
@@ -213,15 +221,18 @@ class _RequestRideScreenState extends State<RequestRideScreen> {
                     if (!enabled) {
                       _selectedScheduleDate = null;
                       _selectedScheduleTime = null;
+                      _scheduleSelectionNotice = null;
                     } else {
                       _selectNextAvailableSchedule(
                         dispatchLead: sharedScheduledDispatchLead,
                       );
+                      _scheduleSelectionNotice = null;
                     }
                   });
                 },
                 onScheduleDateChanged: (value) => setState(() {
                   _selectedScheduleDate = value;
+                  _scheduleSelectionNotice = null;
                   final nextTimes = value == null
                       ? const <String>[]
                       : buildFutureScheduleTimeOptions(
@@ -234,8 +245,10 @@ class _RequestRideScreenState extends State<RequestRideScreen> {
                         : nextTimes.first;
                   }
                 }),
-                onScheduleTimeChanged: (value) =>
-                    setState(() => _selectedScheduleTime = value),
+                onScheduleTimeChanged: (value) => setState(() {
+                  _selectedScheduleTime = value;
+                  _scheduleSelectionNotice = null;
+                }),
                 onSelectedDestination: (d) =>
                     setState(() => _selectedDestination = d),
                 onRequestRide: _requesting
@@ -244,9 +257,8 @@ class _RequestRideScreenState extends State<RequestRideScreen> {
                 compactLayout: metrics.compact,
                 veryCompactLayout: metrics.veryCompact,
                 requestButtonHeight: metrics.requestButtonHeight,
-                requestButtonLabel: _isSharedScheduledRide
-                    ? 'Schedule Ride'
-                    : 'Request Ride',
+                requestButtonLabel: requestButtonLabel,
+                requestButtonHelperText: _scheduleSelectionNotice,
               ),
             ],
           );
@@ -437,9 +449,15 @@ class _RequestRideScreenState extends State<RequestRideScreen> {
         seatCount: _seatCount,
       );
       if (request.isScheduled) {
-        await rideSession.saveStudentScheduledStatus(request.id);
+        await rideSession.saveStudentScheduledStatus(
+          request.id,
+          status: request.status,
+        );
       } else {
-        await rideSession.saveStudentWaiting(request.id);
+        await rideSession.saveStudentWaiting(
+          request.id,
+          status: request.status,
+        );
       }
 
       if (!app.isOnline) {
@@ -486,14 +504,9 @@ class _RequestRideScreenState extends State<RequestRideScreen> {
           _scheduleEnabled = true;
           _selectedScheduleDate = alternative.scheduledDate;
           _selectedScheduleTime = alternative.scheduledTimeLabel;
+          _scheduleSelectionNotice =
+              'Selected ${alternative.scheduledTimeLabel}. Tap Schedule Ride to book this time.';
         });
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(
-              'Selected ${alternative.scheduledTimeLabel}. Tap Schedule Ride to continue.',
-            ),
-          ),
-        );
         return;
       }
       if (!context.mounted) return;
@@ -563,7 +576,7 @@ class _RequestRideScreenState extends State<RequestRideScreen> {
                           ),
                         ),
                         subtitle: seatLabel == null ? null : Text(seatLabel),
-                        trailing: const Icon(Icons.chevron_right),
+                        trailing: const Text('Use this time'),
                         onTap: () => Navigator.of(context).pop(alternative),
                       );
                     }),
@@ -623,6 +636,62 @@ class _RequestRideScreenState extends State<RequestRideScreen> {
     );
     if (!mounted) return;
     setState(() => _selectedPickup = created);
+  }
+
+  Future<void> _recoverActiveRide() async {
+    if (_recoveringRide) return;
+
+    FocusScope.of(context).unfocus();
+    setState(() => _recoveringRide = true);
+
+    try {
+      final recovered = await context
+          .read<RideRecoveryService>()
+          .recoverCurrentUser(context, force: true);
+      if (!mounted || recovered) return;
+
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(const SnackBar(content: Text('No active ride found.')));
+    } catch (_) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Could not load your active ride right now.'),
+        ),
+      );
+    } finally {
+      if (mounted) {
+        setState(() => _recoveringRide = false);
+      }
+    }
+  }
+
+  void _scheduleStartupRecoveryProbe() {
+    final auth = context.read<AuthService?>();
+    final controller = context.read<AppController>();
+    final userId = auth?.currentUser?.uid;
+    final userType = controller.userType;
+    final profile = controller.profile;
+
+    if (userId == null || userType == null || profile == null) {
+      _startupRecoveryKey = null;
+      return;
+    }
+
+    if (userType != UserType.student) {
+      _startupRecoveryKey = null;
+      return;
+    }
+
+    final key = '$userId|${userType.name}';
+    if (_startupRecoveryKey == key) return;
+    _startupRecoveryKey = key;
+
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      unawaited(context.read<RideRecoveryService>().recoverStartup(context));
+    });
   }
 }
 
@@ -696,8 +765,6 @@ class _HomeLayoutMetrics {
     required double availableWidth,
     required bool sharedRide,
     required bool scheduleEnabled,
-    required bool showPending,
-    required bool showLastMessage,
   }) {
     final veryCompact = availableHeight < 610;
     final compact = availableHeight < 700;
@@ -773,14 +840,11 @@ class _HomeLayoutMetrics {
         schedulePaddingVertical +
         scheduleIconExtent +
         (scheduleEnabled ? panelGap + dropdownHeight : 0);
-    final statusHeight =
-        (veryCompact
-            ? 54.0
-            : compact
-            ? 58.0
-            : 68.0) +
-        (showPending ? 18.0 : 0.0) +
-        (showLastMessage ? 34.0 : 0.0);
+    final statusHeight = veryCompact
+        ? 34.0
+        : compact
+        ? 38.0
+        : 42.0;
     final panelHeight =
         selectionCardHeight +
         panelGap +
@@ -888,130 +952,96 @@ class _PickupSearchSheetState extends State<_PickupSearchSheet> {
   }
 }
 
-class _StatusBanner extends StatelessWidget {
-  const _StatusBanner({
-    required this.isOnline,
-    required this.pendingNewRequests,
-    required this.pendingStatusUpdates,
-    required this.lastSyncMessage,
-    required this.lastSyncMessageAt,
-    required this.compactLayout,
+class _ActiveRideButton extends StatelessWidget {
+  const _ActiveRideButton({
     required this.veryCompactLayout,
+    required this.recoveringRide,
+    required this.onRecoverRide,
+    required this.showActiveRideDot,
   });
 
-  final bool isOnline;
-  final int pendingNewRequests;
-  final int pendingStatusUpdates;
-  final String? lastSyncMessage;
-  final DateTime? lastSyncMessageAt;
-  final bool compactLayout;
   final bool veryCompactLayout;
+  final bool recoveringRide;
+  final Future<void> Function() onRecoverRide;
+  final bool showActiveRideDot;
 
   @override
   Widget build(BuildContext context) {
-    final statusText = isOnline ? 'Online' : 'Offline';
-    final icon = isOnline ? Icons.wifi : Icons.wifi_off;
-    final statusColor = isOnline
-        ? const Color(0xFF14B86A)
-        : const Color(0xFFDE6A1F);
-
-    final pendingTotal = pendingNewRequests + pendingStatusUpdates;
-    final showPending = pendingTotal > 0;
-    final showLastMessage =
-        lastSyncMessage != null &&
-        lastSyncMessageAt != null &&
-        DateTime.now().difference(lastSyncMessageAt!).inMinutes <= 3;
-
-    return Container(
-      padding: EdgeInsets.fromLTRB(
-        14,
-        veryCompactLayout
-            ? 9
-            : compactLayout
-            ? 10
-            : 13,
-        14,
-        veryCompactLayout
-            ? 9
-            : compactLayout
-            ? 10
-            : 13,
-      ),
-      decoration: BoxDecoration(
-        color: const Color(0xFFF6F8FC),
-        borderRadius: BorderRadius.circular(17),
-        border: Border.all(color: const Color(0xFFEEF1F7)),
-      ),
-      child: Row(
+    final semanticLabel = showActiveRideDot
+        ? 'My Active Ride. Active ride available.'
+        : 'My Active Ride.';
+    return Align(
+      alignment: Alignment.centerLeft,
+      child: Stack(
+        clipBehavior: Clip.none,
         children: [
-          Container(
-            width: veryCompactLayout ? 36 : 42,
-            height: veryCompactLayout ? 36 : 42,
-            decoration: const BoxDecoration(
-              color: Colors.white,
-              shape: BoxShape.circle,
-            ),
-            child: Icon(
-              icon,
-              color: const Color(0xFF11B96B),
-              size: veryCompactLayout ? 21 : 24,
-            ),
-          ),
-          const SizedBox(width: 14),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                RichText(
+          SizedBox(
+            height: veryCompactLayout ? 34 : 38,
+            child: Semantics(
+              button: true,
+              enabled: !recoveringRide,
+              label: recoveringRide ? 'Checking active ride.' : semanticLabel,
+              child: FilledButton.icon(
+                onPressed: recoveringRide ? null : onRecoverRide,
+                icon: recoveringRide
+                    ? SizedBox(
+                        width: veryCompactLayout ? 15 : 16,
+                        height: veryCompactLayout ? 15 : 16,
+                        child: const CircularProgressIndicator(
+                          strokeWidth: 2,
+                          valueColor: AlwaysStoppedAnimation<Color>(
+                            Colors.white,
+                          ),
+                        ),
+                      )
+                    : const Icon(Icons.local_taxi_rounded, size: 18),
+                label: Text(
+                  recoveringRide ? 'Checking ride...' : 'My Active Ride',
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  text: TextSpan(
-                    style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                      color: const Color(0xFF101828),
-                      fontWeight: FontWeight.w800,
-                    ),
-                    children: [
-                      const TextSpan(text: 'You are '),
-                      TextSpan(
-                        text: statusText,
-                        style: TextStyle(color: statusColor),
-                      ),
-                    ],
-                  ),
                 ),
-                if (showPending) ...[
-                  const SizedBox(height: 4),
-                  Text(
-                    'Sync pending: $pendingTotal',
-                    style: TextStyle(
-                      color: const Color(0xFF667085),
-                      fontWeight: FontWeight.w700,
-                      fontSize: 12,
-                    ),
-                    overflow: TextOverflow.ellipsis,
+                style: FilledButton.styleFrom(
+                  backgroundColor: const Color(0xFFE24D18),
+                  foregroundColor: Colors.white,
+                  disabledBackgroundColor: const Color(0xFFF18B66),
+                  disabledForegroundColor: Colors.white,
+                  elevation: 0,
+                  padding: EdgeInsets.symmetric(
+                    horizontal: veryCompactLayout ? 12 : 14,
+                    vertical: 0,
                   ),
-                ],
-                if (showLastMessage) ...[
-                  const SizedBox(height: 4),
-                  Text(
-                    lastSyncMessage!,
-                    style: TextStyle(
-                      color: const Color(0xFF667085),
-                      fontWeight: FontWeight.w600,
-                      fontSize: 12,
-                    ),
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
+                  minimumSize: const Size(0, 0),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(12),
                   ),
-                ],
-              ],
+                  textStyle: Theme.of(
+                    context,
+                  ).textTheme.bodyMedium?.copyWith(fontWeight: FontWeight.w800),
+                ),
+              ),
             ),
           ),
-          const SizedBox(width: 10),
-          const Icon(
-            Icons.chevron_right_rounded,
-            color: Color(0xFF111827),
-            size: 25,
+          Positioned(
+            top: -4,
+            right: -4,
+            child: IgnorePointer(
+              child: ExcludeSemantics(
+                child: AnimatedScale(
+                  scale: showActiveRideDot ? 1 : 0,
+                  duration: const Duration(milliseconds: 180),
+                  curve: Curves.easeOut,
+                  child: Container(
+                    width: 14,
+                    height: 14,
+                    decoration: BoxDecoration(
+                      color: const Color(0xFF22C55E),
+                      shape: BoxShape.circle,
+                      border: Border.all(color: Colors.white, width: 2),
+                    ),
+                  ),
+                ),
+              ),
+            ),
           ),
         ],
       ),

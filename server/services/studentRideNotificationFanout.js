@@ -148,10 +148,12 @@ async function notifyRideStatusStudents({
   notifier,
   logger,
   fcmTokens,
+  notificationAttempts,
   ride,
   ridePassengers,
   status,
   concurrency,
+  nowMs,
 }) {
   const normalizedStatus = asNonEmptyString(status)?.toLowerCase();
   if (
@@ -181,11 +183,13 @@ async function notifyRideStatusStudents({
         await notifier?.notifyStudentScheduledRideEvent?.({
           logger,
           fcmTokens,
+          notificationAttempts,
           studentId,
           rideId: ride.id,
           eventType: scheduledEvent,
           graceWindowEndsAt: ride.graceWindowEndsAt ?? null,
           scheduledDepartureAt: ride.scheduledDepartureAt ?? null,
+          nowMs,
         });
       } else {
         await notifier?.notifyStudentRideStatus?.({
@@ -213,10 +217,12 @@ async function notifyScheduledRideEventStudents({
   notifier,
   logger,
   fcmTokens,
+  notificationAttempts,
   ride,
   ridePassengers,
   eventType,
   concurrency,
+  nowMs,
 }) {
   const normalizedEventType = asNonEmptyString(eventType);
   if (!normalizedEventType) return { studentIds: [], count: 0 };
@@ -231,11 +237,13 @@ async function notifyScheduledRideEventStudents({
       await notifier?.notifyStudentScheduledRideEvent?.({
         logger,
         fcmTokens,
+        notificationAttempts,
         studentId,
         rideId: ride.id,
         eventType: normalizedEventType,
         graceWindowEndsAt: ride.graceWindowEndsAt ?? null,
         scheduledDepartureAt: ride.scheduledDepartureAt ?? null,
+        nowMs,
       });
     } catch (error) {
       logger?.warn?.({

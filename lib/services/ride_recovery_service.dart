@@ -24,6 +24,32 @@ class RideRecoveryService {
   _RideRecoveryRequest? _pendingRecovery;
   Future<bool>? _activeRecoveryFuture;
 
+  Future<bool> probeCurrentUser(
+    BuildContext context, {
+    String? preferredRideId,
+    bool force = false,
+  }) async {
+    return _recover(
+      context,
+      preferredRideId: preferredRideId,
+      force: force,
+      navigate: false,
+    );
+  }
+
+  Future<bool> recoverCurrentUser(
+    BuildContext context, {
+    String? preferredRideId,
+    bool force = false,
+  }) async {
+    return _recover(
+      context,
+      preferredRideId: preferredRideId,
+      force: force,
+      navigate: true,
+    );
+  }
+
   Future<bool> recoverStartup(BuildContext context) async {
     final controller = context.read<AppController>();
     final auth = context.read<AuthService?>();
@@ -35,14 +61,14 @@ class RideRecoveryService {
     final key = '$userId|${userType.name}';
     if (_startupKey == key) return false;
     _startupKey = key;
-    return _recover(context);
+    return probeCurrentUser(context);
   }
 
   Future<bool> recoverFromNotification(
     BuildContext context, {
     required String rideId,
   }) async {
-    return _recover(context, preferredRideId: rideId, force: true);
+    return recoverCurrentUser(context, preferredRideId: rideId, force: true);
   }
 
   void reset() {
@@ -53,10 +79,12 @@ class RideRecoveryService {
     BuildContext context, {
     String? preferredRideId,
     bool force = false,
+    required bool navigate,
   }) async {
     final request = _RideRecoveryRequest(
       preferredRideId: preferredRideId,
       force: force,
+      navigate: navigate,
     );
     if (_recovering) {
       _queuePendingRecovery(request);
@@ -81,6 +109,7 @@ class RideRecoveryService {
           context,
           preferredRideId: next.preferredRideId,
           force: next.force,
+          navigate: next.navigate,
         );
         recoveredAny = recoveredAny || recovered;
         final pending = _pendingRecovery;
@@ -99,6 +128,7 @@ class RideRecoveryService {
     BuildContext context, {
     String? preferredRideId,
     bool force = false,
+    required bool navigate,
   }) async {
     final controller = context.read<AppController>();
     final auth = context.read<AuthService?>();
@@ -119,6 +149,7 @@ class RideRecoveryService {
             preferredRideId: preferredRideId,
           );
           if (recovered == null) return false;
+          if (!navigate) return true;
           if (!context.mounted) return false;
           await _pushRecoveredStudentRide(navigator, recovered, replace: true);
           return true;
@@ -128,6 +159,7 @@ class RideRecoveryService {
             preferredRideId: preferredRideId,
           );
           if (recovered == null) return false;
+          if (!navigate) return true;
           if (!context.mounted) return false;
           await navigator.push(
             MaterialPageRoute(
@@ -158,7 +190,7 @@ class RideRecoveryService {
 
   void _queuePendingRecovery(_RideRecoveryRequest request) {
     final current = _pendingRecovery;
-    if (current != null && current.force && !request.force) return;
+    if (current != null && current.priority > request.priority) return;
     _pendingRecovery = request;
   }
 
@@ -503,14 +535,17 @@ class StudentRideRecoveryResolver {
 
   Future<void> _persistStudentSession(RideRequest request) async {
     if (shouldUseScheduledRideStatusScreen(request)) {
-      await _sessions.saveStudentScheduledStatus(request.id);
+      await _sessions.saveStudentScheduledStatus(
+        request.id,
+        status: request.status,
+      );
       return;
     }
     if (isLegacyStudentWaitingStatus(request.status)) {
-      await _sessions.saveStudentWaiting(request.id);
+      await _sessions.saveStudentWaiting(request.id, status: request.status);
       return;
     }
-    await _sessions.saveStudentMatched(request.id);
+    await _sessions.saveStudentMatched(request.id, status: request.status);
   }
 
   static bool _isDefinitiveKnownRideMiss(int? statusCode) {
@@ -528,10 +563,14 @@ class _RideRecoveryRequest {
   const _RideRecoveryRequest({
     required this.preferredRideId,
     required this.force,
+    required this.navigate,
   });
 
   final String? preferredRideId;
   final bool force;
+  final bool navigate;
+
+  int get priority => (force ? 2 : 0) + (navigate ? 1 : 0);
 }
 
 enum _KnownRideFetchKind { success, definitiveMiss, transientFailure }

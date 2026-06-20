@@ -19,8 +19,10 @@ class AndroidDriverTrackingSnapshotService extends ChangeNotifier {
   AndroidDriverTrackingDiagnosticsSnapshot _diagnostics =
       const AndroidDriverTrackingDiagnosticsSnapshot.empty();
   Timer? _refreshTimer;
+  Future<void>? _initFuture;
   bool _initialized = false;
   bool _refreshInFlight = false;
+  bool _disposed = false;
 
   AndroidDriverTrackingSnapshot get snapshot => _snapshot;
   AndroidDriverTrackingDiagnosticsSnapshot get diagnostics => _diagnostics;
@@ -93,22 +95,48 @@ class AndroidDriverTrackingSnapshotService extends ChangeNotifier {
 
   Future<void> init() async {
     if (_initialized) return;
-    _initialized = true;
-    if (!isEnabled) return;
+    if (_disposed) return;
+
+    final existing = _initFuture;
+    if (existing != null) return existing;
+
+    final initFuture = _runInit();
+    _initFuture = initFuture;
+    try {
+      await initFuture;
+    } finally {
+      if (identical(_initFuture, initFuture)) {
+        _initFuture = null;
+      }
+    }
+  }
+
+  Future<void> _runInit() async {
+    if (_initialized || _disposed) return;
+    if (!isEnabled) {
+      _initialized = true;
+      return;
+    }
+
     await refreshSnapshot();
-    _refreshTimer = Timer.periodic(_refreshInterval, (_) {
+    if (_disposed) return;
+
+    _refreshTimer ??= Timer.periodic(_refreshInterval, (_) {
       unawaited(refreshSnapshot());
     });
+    _initialized = true;
   }
 
   Future<void> refreshSnapshot() async {
-    if (!isEnabled || _refreshInFlight) return;
+    if (_disposed || !isEnabled || _refreshInFlight) return;
     _refreshInFlight = true;
     try {
       final next = await _bridge.getTrackingSnapshot();
       final nextDiagnostics = diagnosticsVisible
           ? await _bridge.getTrackingDiagnostics()
           : const AndroidDriverTrackingDiagnosticsSnapshot.empty();
+      if (_disposed) return;
+
       final previous = _snapshot;
       final diagnosticsChanged = !_areDiagnosticsEqual(
         _diagnostics,
@@ -126,7 +154,9 @@ class AndroidDriverTrackingSnapshotService extends ChangeNotifier {
 
   @override
   void dispose() {
+    _disposed = true;
     _refreshTimer?.cancel();
+    _refreshTimer = null;
     super.dispose();
   }
 
@@ -223,9 +253,7 @@ class AndroidDriverTrackingSnapshotService extends ChangeNotifier {
       entries.add(entry);
     }
 
-    return entries
-        .map((entry) => '${entry.key}=${entry.value}')
-        .join(', ');
+    return entries.map((entry) => '${entry.key}=${entry.value}').join(', ');
   }
 
   String _ageLabel(int timestampMs) {

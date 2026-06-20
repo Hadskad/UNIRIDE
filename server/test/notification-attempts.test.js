@@ -1,0 +1,262 @@
+const test = require("node:test");
+const assert = require("node:assert/strict");
+
+const { createTempSqliteStores, createTestLogger } = require("../test-support/helpers");
+const {
+  createNotificationAttemptReconciler,
+  retryDelayMs,
+} = require("../services/notificationAttemptReconciler");
+const {
+  notifyStudentScheduledRideEvent,
+} = require("../services/fcmService");
+const {
+  SCHEDULED_RIDE_NOTIFICATION_EVENTS,
+  scheduledRideNotificationDedupeKey,
+} = require("../services/scheduledRideNotificationContract");
+
+test("scheduled student notification enqueues one durable per-recipient attempt", async () => {
+  const ctx = createTempSqliteStores();
+  const nowMs = 1_780_900_000_000;
+  const rideId = "scheduled_attempt_ride";
+  const studentId = "student_attempt_1";
+  const eventType = SCHEDULED_RIDE_NOTIFICATION_EVENTS.PICKUP_APPROACHING_10M;
+  const dedupeKey = `${scheduledRideNotificationDedupeKey({
+    rideId,
+    eventType,
+  })}:student:${studentId}`;
+
+  try {
+    const first = await notifyStudentScheduledRideEvent({
+      logger: createTestLogger(),
+      studentId,
+      rideId,
+      eventType,
+      scheduledDepartureAt: nowMs + 10 * 60_000,
+      notificationAttempts: ctx.stores.workflow.notificationAttempts,
+      nowMs,
+    });
+    const duplicate = await notifyStudentScheduledRideEvent({
+      logger: createTestLogger(),
+      studentId,
+      rideId,
+      eventType,
+      scheduledDepartureAt: nowMs + 10 * 60_000,
+      notificationAttempts: ctx.stores.workflow.notificationAttempts,
+      nowMs,
+    });
+
+    const attempt = await ctx.stores.workflow.notificationAttempts.getByDedupeKey(
+      dedupeKey
+    );
+    assert.equal(first.enqueued, true);
+    assert.equal(first.duplicate, false);
+    assert.equal(duplicate.enqueued, true);
+    assert.equal(duplicate.duplicate, true);
+    assert.equal(attempt.recipientId, studentId);
+    assert.equal(attempt.notificationType, "scheduled_ride_status");
+    assert.equal(attempt.rideId, rideId);
+    assert.equal(attempt.eventType, eventType);
+    assert.equal(attempt.status, "pending");
+    assert.equal(attempt.data.type, "scheduled_ride_status");
+    assert.equal(attempt.data.scheduledEvent, eventType);
+    assert.equal(attempt.android.notification.channelId, "ride_updates_v2");
+  } finally {
+    ctx.cleanup();
+  }
+});
+
+test("notification attempt reconciler marks successful sends as sent", async () => {
+  const ctx = createTempSqliteStores();
+  const nowMs = 1_780_900_000_000;
+  const dedupeKey = "notification:success";
+  const sent = [];
+
+  try {
+    await ctx.stores.workflow.notificationAttempts.enqueueAttempt({
+      recipientId: "student_success",
+      notificationType: "scheduled_ride_status",
+      rideId: "ride_success",
+      eventType: "scheduled.completed",
+      dedupeKey,
+      notification: { title: "Ride completed", body: "Done" },
+      data: { rideId: "ride_success", type: "scheduled_ride_status" },
+      android: { priority: "high" },
+      availableAt: nowMs,
+      createdAt: nowMs,
+      maxAttempts: 3,
+    });
+
+    const reconcile = createNotificationAttemptReconciler({
+      fcmService: {
+        async sendToUser(payload) {
+          sent.push(payload);
+          return { ok: true, sent: 1, failureCount: 0, failures: [] };
+        },
+      },
+      fcmTokens: ctx.stores.fcmTokens,
+      batchSize: 10,
+      concurrency: 1,
+      baseBackoffMs: 1_000,
+      random: () => 0,
+    });
+
+    const summary = await reconcile({
+      stores: ctx.stores,
+      logger: createTestLogger(),
+      workerId: "worker_test",
+      now: () => nowMs + 100,
+    });
+    const attempt = await ctx.stores.workflow.notificationAttempts.getByDedupeKey(
+      dedupeKey
+    );
+
+    assert.equal(summary.claimed, 1);
+    assert.equal(summary.sent, 1);
+    assert.equal(sent.length, 1);
+    assert.equal(attempt.status, "sent");
+    assert.equal(attempt.sentAt, nowMs + 100);
+    assert.equal(attempt.attemptCount, 1);
+  } finally {
+    ctx.cleanup();
+  }
+});
+
+test("notification attempt reconciler retries transient FCM failures with backoff and jitter", async () => {
+  const ctx = createTempSqliteStores();
+  const nowMs = 1_780_900_000_000;
+  const dedupeKey = "notification:transient";
+
+  try {
+    await ctx.stores.workflow.notificationAttempts.enqueueAttempt({
+      recipientId: "student_retry",
+      notificationType: "scheduled_ride_status",
+      rideId: "ride_retry",
+      eventType: "scheduled.pickup_approaching_10m",
+      dedupeKey,
+      notification: { title: "Pickup soon", body: "Move now" },
+      data: { rideId: "ride_retry", type: "scheduled_ride_status" },
+      android: { priority: "high" },
+      availableAt: nowMs,
+      createdAt: nowMs,
+      maxAttempts: 3,
+    });
+
+    const reconcile = createNotificationAttemptReconciler({
+      fcmService: {
+        async sendToUser() {
+          return {
+            ok: false,
+            sent: 0,
+            errorCode: "messaging/unavailable",
+            errorMessage: "FCM temporarily unavailable",
+            transient: true,
+          };
+        },
+      },
+      fcmTokens: ctx.stores.fcmTokens,
+      batchSize: 10,
+      concurrency: 1,
+      baseBackoffMs: 1_000,
+      maxBackoffMs: 60_000,
+      random: () => 0.5,
+    });
+
+    const summary = await reconcile({
+      stores: ctx.stores,
+      logger: createTestLogger(),
+      workerId: "worker_test",
+      now: () => nowMs + 100,
+    });
+    const attempt = await ctx.stores.workflow.notificationAttempts.getByDedupeKey(
+      dedupeKey
+    );
+
+    assert.equal(summary.claimed, 1);
+    assert.equal(summary.retried, 1);
+    assert.equal(attempt.status, "pending");
+    assert.equal(attempt.attemptCount, 1);
+    assert.equal(attempt.availableAt, nowMs + 100 + 1_250);
+    assert.equal(attempt.lastErrorCode, "messaging/unavailable");
+  } finally {
+    ctx.cleanup();
+  }
+});
+
+test("notification attempt reconciler permanently fails attempts with no registered tokens", async () => {
+  const ctx = createTempSqliteStores();
+  const nowMs = 1_780_900_000_000;
+  const dedupeKey = "notification:no_tokens";
+
+  try {
+    await ctx.stores.workflow.notificationAttempts.enqueueAttempt({
+      recipientId: "student_no_tokens",
+      notificationType: "scheduled_ride_status",
+      rideId: "ride_no_tokens",
+      eventType: "scheduled.cancelled",
+      dedupeKey,
+      notification: { title: "Ride cancelled", body: "Cancelled" },
+      data: { rideId: "ride_no_tokens", type: "scheduled_ride_status" },
+      android: { priority: "high" },
+      availableAt: nowMs,
+      createdAt: nowMs,
+      maxAttempts: 3,
+    });
+
+    const reconcile = createNotificationAttemptReconciler({
+      fcmService: {
+        async sendToUser() {
+          return { ok: true, sent: 0, noTokens: true };
+        },
+      },
+      fcmTokens: ctx.stores.fcmTokens,
+      batchSize: 10,
+      concurrency: 1,
+    });
+
+    const summary = await reconcile({
+      stores: ctx.stores,
+      logger: createTestLogger(),
+      workerId: "worker_test",
+      now: () => nowMs + 100,
+    });
+    const attempt = await ctx.stores.workflow.notificationAttempts.getByDedupeKey(
+      dedupeKey
+    );
+
+    assert.equal(summary.failed, 1);
+    assert.equal(attempt.status, "failed");
+    assert.equal(attempt.lastErrorCode, "no_tokens");
+  } finally {
+    ctx.cleanup();
+  }
+});
+
+test("retryDelayMs applies exponential backoff with jitter cap", () => {
+  assert.equal(
+    retryDelayMs({
+      attemptCount: 1,
+      baseBackoffMs: 1_000,
+      maxBackoffMs: 60_000,
+      random: () => 0,
+    }),
+    1_000
+  );
+  assert.equal(
+    retryDelayMs({
+      attemptCount: 4,
+      baseBackoffMs: 1_000,
+      maxBackoffMs: 60_000,
+      random: () => 0.5,
+    }),
+    10_000
+  );
+  assert.equal(
+    retryDelayMs({
+      attemptCount: 20,
+      baseBackoffMs: 1_000,
+      maxBackoffMs: 60_000,
+      random: () => 1,
+    }),
+    60_000
+  );
+});

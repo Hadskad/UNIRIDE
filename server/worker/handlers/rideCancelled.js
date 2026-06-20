@@ -64,7 +64,9 @@ async function rideCancelledHandler(event, context) {
         ridePassengers: context.stores.ridePassengers,
         status: "cancelled",
         fcmTokens: context.fcmTokens,
+        notificationAttempts: context.stores.workflow.notificationAttempts,
         concurrency: context.fcmConcurrency,
+        nowMs: context.now?.() ?? Date.now(),
       }),
   });
 }

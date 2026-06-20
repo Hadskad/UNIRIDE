@@ -195,6 +195,11 @@ class _UnirideRootState extends State<UnirideRoot> with WidgetsBindingObserver {
       return;
     }
 
+    if (type == 'scheduled_ride_status') {
+      unawaited(_showScheduledRideStatusNotification(message));
+      return;
+    }
+
     final notification = message.notification;
     final title = notification?.title?.trim();
     final body = notification?.body?.trim();
@@ -228,6 +233,39 @@ class _UnirideRootState extends State<UnirideRoot> with WidgetsBindingObserver {
     final messenger = ScaffoldMessenger.maybeOf(navContext);
     final shown = await localNotifications
         .showForegroundRideRequestNotification(message);
+    if (shown) return;
+
+    final notification = message.notification;
+    final title = notification?.title?.trim();
+    final body = notification?.body?.trim();
+    if ((title == null || title.isEmpty) && (body == null || body.isEmpty)) {
+      return;
+    }
+
+    if (!mounted || messenger == null) return;
+
+    messenger.showSnackBar(
+      SnackBar(
+        content: Text(
+          [
+            if (title != null && title.isNotEmpty) title,
+            if (body != null && body.isNotEmpty) body,
+          ].join('\n'),
+        ),
+      ),
+    );
+  }
+
+  Future<void> _showScheduledRideStatusNotification(
+    RemoteMessage message,
+  ) async {
+    final navContext = widget.navigatorKey.currentContext;
+    if (navContext == null) return;
+
+    final localNotifications = navContext.read<LocalNotificationService>();
+    final messenger = ScaffoldMessenger.maybeOf(navContext);
+    final shown = await localNotifications
+        .showForegroundScheduledRideNotification(message);
     if (shown) return;
 
     final notification = message.notification;

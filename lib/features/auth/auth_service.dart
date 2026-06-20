@@ -101,11 +101,11 @@ class UserProfileState {
     required Map<String, dynamic>? data,
     required bool isFromCache,
   }) {
-    if (isFromCache) {
-      return const UserProfileState.loading(isFromCache: true);
-    }
-
     if (!exists || data == null) {
+      if (isFromCache) {
+        return const UserProfileState.loading(isFromCache: true);
+      }
+
       return const UserProfileState(
         status: UserProfileStatus.missing,
         doc: null,
@@ -118,6 +118,10 @@ class UserProfileState {
     final doc = UserDoc.tryFromFirestore(uid: uid, data: data);
     final claimsSync = ClaimsSyncState.tryFromFirestore(data['claimsSync']);
     if (doc == null || !doc.isComplete) {
+      if (isFromCache) {
+        return const UserProfileState.loading(isFromCache: true);
+      }
+
       return UserProfileState(
         status: UserProfileStatus.incomplete,
         doc: doc,

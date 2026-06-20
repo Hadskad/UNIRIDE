@@ -91,14 +91,8 @@ function isScheduledRide(ride) {
   return (ride?.scheduleType ?? "on_demand") === "scheduled";
 }
 
-function deriveStudentStatusDetail(ride) {
-  if (!isScheduledRide(ride)) {
-    return null;
-  }
-  const explicit = (ride?.studentStatusDetail ?? "").toString().trim();
-  if (explicit) return explicit;
-
-  switch (ride?.status) {
+function fallbackStudentStatusDetailForStatus(status) {
+  switch (status) {
     case "waiting_for_match":
       return "seat_reserved";
     case "scheduled_confirmed":
@@ -121,6 +115,50 @@ function deriveStudentStatusDetail(ride) {
     default:
       return null;
   }
+}
+
+function isStudentStatusDetailCompatible(status, detail) {
+  if (!detail) return false;
+  switch (status) {
+    case "waiting_for_match":
+      return detail === "seat_reserved" || detail === "matching_failed";
+    case "scheduled_confirmed":
+      return detail === "driver_assignment_pending";
+    case "scheduled_dispatching":
+    case "waiting":
+      return detail === "assigning_driver" || detail === "driver_assignment_failed";
+    case "accepted":
+    case "arriving":
+      return (
+        detail === "driver_assigned" ||
+        detail === "pickup_approaching_20m" ||
+        detail === "pickup_approaching_10m" ||
+        detail === "grace_window"
+      );
+    case "picked_up":
+    case "in_progress":
+      return detail === "ride_active";
+    case "completed":
+      return detail === "ride_completed";
+    case "cancelled":
+      return detail === "cancelled";
+    case "missed":
+      return detail === "missed_ride";
+    default:
+      return false;
+  }
+}
+
+function deriveStudentStatusDetail(ride) {
+  if (!isScheduledRide(ride)) {
+    return null;
+  }
+  const status = normalizedStatus(ride?.status);
+  const explicit = (ride?.studentStatusDetail ?? "").toString().trim();
+  if (isStudentStatusDetailCompatible(status, explicit)) {
+    return explicit;
+  }
+  return fallbackStudentStatusDetailForStatus(status);
 }
 
 function deriveCanCancel(ride) {

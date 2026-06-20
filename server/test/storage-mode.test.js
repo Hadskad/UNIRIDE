@@ -63,6 +63,11 @@ test("createStores allows supabase mode in production", async () => {
     assert.equal(typeof result.stores.workflow?.outbox?.claimBatch, "function");
     assert.equal(typeof result.stores.workflow?.outbox?.completeEvent, "function");
     assert.equal(typeof result.stores.workflow?.outbox?.failEvent, "function");
+    assert.equal(typeof result.stores.workflow?.notificationAttempts?.enqueueAttempt, "function");
+    assert.equal(typeof result.stores.workflow?.notificationAttempts?.claimDue, "function");
+    assert.equal(typeof result.stores.workflow?.notificationAttempts?.markSent, "function");
+    assert.equal(typeof result.stores.workflow?.notificationAttempts?.scheduleRetry, "function");
+    assert.equal(typeof result.stores.workflow?.notificationAttempts?.markFailed, "function");
     assert.equal(typeof result.stores.workflow?.driverOffers?.getById, "function");
     assert.equal(typeof result.stores.workflow?.driverOffers?.listByRideId, "function");
     assert.equal(typeof result.stores.workflow?.driverOffers?.enqueueMissingCreatedEvents, "function");

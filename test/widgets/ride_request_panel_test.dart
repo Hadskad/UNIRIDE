@@ -172,7 +172,7 @@ void main() {
     expect(find.text('8:30 AM'), findsOneWidget);
   });
 
-  testWidgets('uses schedule ride label when supplied', (tester) async {
+  testWidgets('uses supplied schedule label and helper text', (tester) async {
     await tester.pumpWidget(
       MaterialApp(
         home: Scaffold(
@@ -208,13 +208,19 @@ void main() {
             onScheduleTimeChanged: (_) {},
             onSelectedDestination: (_) {},
             onRequestRide: () {},
-            requestButtonLabel: 'Schedule Ride',
+            requestButtonLabel: 'Schedule 8:30 AM Ride',
+            requestButtonHelperText:
+                'Selected 8:30 AM. Tap Schedule Ride to book this time.',
           ),
         ),
       ),
     );
 
-    expect(find.text('Schedule Ride'), findsOneWidget);
+    expect(find.text('Schedule 8:30 AM Ride'), findsOneWidget);
+    expect(
+      find.text('Selected 8:30 AM. Tap Schedule Ride to book this time.'),
+      findsOneWidget,
+    );
     expect(find.text('Request Ride'), findsNothing);
   });
 

@@ -169,6 +169,60 @@ test("buildRideStateSnapshot derives scheduled student detail fields for assigne
   assert.equal(missed.canCancel, false);
 });
 
+test("buildRideStateSnapshot overrides stale scheduled details after pickup and completion", () => {
+  const acceptedReminder = buildRideStateSnapshot(
+    buildRide({
+      status: "accepted",
+      rideType: "shared",
+      scheduleType: "scheduled",
+      studentStatusDetail: "pickup_approaching_10m",
+    })
+  );
+  const pickedUp = buildRideStateSnapshot(
+    buildRide({
+      status: "picked_up",
+      rideType: "shared",
+      scheduleType: "scheduled",
+      studentStatusDetail: "pickup_approaching_10m",
+    })
+  );
+  const inProgress = buildRideStateSnapshot(
+    buildRide({
+      status: "in_progress",
+      rideType: "shared",
+      scheduleType: "scheduled",
+      studentStatusDetail: "pickup_approaching_10m",
+    })
+  );
+  const completed = buildRideStateSnapshot(
+    buildRide({
+      status: "completed",
+      rideType: "shared",
+      scheduleType: "scheduled",
+      studentStatusDetail: "pickup_approaching_10m",
+    })
+  );
+
+  assert.equal(acceptedReminder.studentStatusDetail, "pickup_approaching_10m");
+  assert.equal(pickedUp.studentStatusDetail, "ride_active");
+  assert.equal(inProgress.studentStatusDetail, "ride_active");
+  assert.equal(completed.studentStatusDetail, "ride_completed");
+});
+
+test("buildRideStateSnapshot ignores scheduled failure details after driver assignment", () => {
+  const accepted = buildRideStateSnapshot(
+    buildRide({
+      status: "accepted",
+      rideType: "shared",
+      scheduleType: "scheduled",
+      studentStatusDetail: "driver_assignment_failed",
+    })
+  );
+
+  assert.equal(accepted.studentStatusDetail, "driver_assigned");
+  assert.equal(accepted.canRequestPrivateRide, false);
+});
+
 test("buildRideStateSnapshot derives scheduled failure action flags from durable timing fields", () => {
   const failure = buildRideStateSnapshot(
     buildRide({

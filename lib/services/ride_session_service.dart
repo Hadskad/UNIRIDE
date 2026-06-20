@@ -2,6 +2,7 @@ import 'package:flutter/foundation.dart';
 
 import '../models/ride_offer.dart';
 import '../models/ride_passenger.dart';
+import '../models/ride_request.dart';
 import '../models/ride_session.dart';
 import 'local_storage.dart';
 
@@ -16,41 +17,61 @@ class RideSessionService extends ChangeNotifier {
 
   RideSession? get current => _current;
 
+  bool get hasRecoverableStudentRide {
+    final session = _current;
+    if (session == null || session.role != RideSessionRole.student) {
+      return false;
+    }
+
+    final status = session.studentStatus?.trim().toLowerCase();
+    if (status != null && status.isNotEmpty) {
+      return status != RideRequest.statusCompleted &&
+          status != RideRequest.statusCancelled &&
+          status != RideRequest.statusMissed;
+    }
+
+    return session.phase == RideSessionPhase.waiting ||
+        session.phase == RideSessionPhase.matched;
+  }
+
   Future<void> init() async {
     final json = _storage.getJsonMap(_keyRideSession);
     _current = json == null ? null : RideSession.fromJson(json);
     notifyListeners();
   }
 
-  Future<void> saveStudentWaiting(String rideId) {
+  Future<void> saveStudentWaiting(String rideId, {String? status}) {
     return _save(
       RideSession(
         rideId: rideId,
         role: RideSessionRole.student,
         phase: RideSessionPhase.waiting,
         updatedAtMs: DateTime.now().millisecondsSinceEpoch,
+        studentStatus: _normalize(status),
       ),
     );
   }
 
-  Future<void> saveStudentMatched(String rideId) {
+  Future<void> saveStudentMatched(String rideId, {String? status}) {
     return _save(
       RideSession(
         rideId: rideId,
         role: RideSessionRole.student,
         phase: RideSessionPhase.matched,
         updatedAtMs: DateTime.now().millisecondsSinceEpoch,
+        studentStatus: _normalize(status),
       ),
     );
   }
 
-  Future<void> saveStudentScheduledStatus(String rideId) {
+  Future<void> saveStudentScheduledStatus(String rideId, {String? status}) {
     return _save(
       RideSession(
         rideId: rideId,
         role: RideSessionRole.student,
         phase: RideSessionPhase.scheduledStatus,
         updatedAtMs: DateTime.now().millisecondsSinceEpoch,
+        studentStatus: _normalize(status),
       ),
     );
   }

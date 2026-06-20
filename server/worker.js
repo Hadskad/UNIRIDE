@@ -9,6 +9,7 @@ const { createScheduledGraceWindowReconciler } = require("./services/scheduledGr
 const {
   createScheduledRideLifecycleReconciler,
 } = require("./services/scheduledRideLifecycleReconciler");
+const { createNotificationAttemptReconciler } = require("./services/notificationAttemptReconciler");
 const { createSearchReconciler } = require("./services/searchReconciler");
 const { createWalletDepositReconciler } = require("./services/walletDepositReconciler");
 const { createWalletWithdrawalReconciler } = require("./services/walletWithdrawalReconciler");
@@ -31,6 +32,9 @@ const DEFAULT_WORKER_RECONCILE_INTERVAL_MS = 60_000;
 const DEFAULT_WORKER_MAX_EVENT_CONCURRENCY = 1;
 const DEFAULT_WORKER_FCM_CONCURRENCY = 5;
 const DEFAULT_WORKER_BROADCAST_CONCURRENCY = 5;
+const DEFAULT_NOTIFICATION_ATTEMPT_BATCH_SIZE = 25;
+const DEFAULT_NOTIFICATION_ATTEMPT_BASE_BACKOFF_MS = 60_000;
+const DEFAULT_NOTIFICATION_ATTEMPT_MAX_BACKOFF_MS = 900_000;
 const DEFAULT_WORKER_RUNTIME_STATUS_PERSIST_INTERVAL_MS = 60_000;
 const DEFAULT_WALLET_RECONCILE_PENDING_AGE_MS = 120_000;
 const DEFAULT_WALLET_RECONCILE_ABANDON_AFTER_MS = 86_400_000;
@@ -55,6 +59,9 @@ function createFlaggedFcmService(baseService, enabled) {
       return { ok: true, skipped: true, sent: 0 };
     },
     async notifyStudentScheduledRideEvent() {
+      return { ok: true, skipped: true, sent: 0 };
+    },
+    async sendToUser() {
       return { ok: true, skipped: true, sent: 0 };
     },
   };
@@ -151,6 +158,24 @@ function buildWorkerConfig(env = process.env) {
       DEFAULT_WORKER_BROADCAST_CONCURRENCY,
       1,
       "WORKER_BROADCAST_CONCURRENCY"
+    ),
+    notificationAttemptBatchSize: readPositiveInteger(
+      env.NOTIFICATION_ATTEMPT_BATCH_SIZE,
+      DEFAULT_NOTIFICATION_ATTEMPT_BATCH_SIZE,
+      1,
+      "NOTIFICATION_ATTEMPT_BATCH_SIZE"
+    ),
+    notificationAttemptBaseBackoffMs: readPositiveInteger(
+      env.NOTIFICATION_ATTEMPT_BASE_BACKOFF_MS,
+      DEFAULT_NOTIFICATION_ATTEMPT_BASE_BACKOFF_MS,
+      1_000,
+      "NOTIFICATION_ATTEMPT_BASE_BACKOFF_MS"
+    ),
+    notificationAttemptMaxBackoffMs: readPositiveInteger(
+      env.NOTIFICATION_ATTEMPT_MAX_BACKOFF_MS,
+      DEFAULT_NOTIFICATION_ATTEMPT_MAX_BACKOFF_MS,
+      1_000,
+      "NOTIFICATION_ATTEMPT_MAX_BACKOFF_MS"
     ),
     runtimeStatusPersistIntervalMs: readPositiveInteger(
       env.WORKER_RUNTIME_STATUS_PERSIST_INTERVAL_MS,
@@ -320,6 +345,9 @@ async function main() {
     maxEventConcurrency: config.maxEventConcurrency,
     fcmConcurrency: config.fcmConcurrency,
     broadcastConcurrency: config.broadcastConcurrency,
+    notificationAttemptBatchSize: config.notificationAttemptBatchSize,
+    notificationAttemptBaseBackoffMs: config.notificationAttemptBaseBackoffMs,
+    notificationAttemptMaxBackoffMs: config.notificationAttemptMaxBackoffMs,
     runtimeStatusPersistIntervalMs: config.runtimeStatusPersistIntervalMs,
     walletReconcilePendingAgeMs: config.walletReconcilePendingAgeMs,
     walletReconcileAbandonAfterMs: config.walletReconcileAbandonAfterMs,
@@ -364,6 +392,19 @@ async function main() {
   const scheduledLifecycleReconcile = createScheduledRideLifecycleReconciler();
   const scheduledGraceReconcile = createScheduledGraceWindowReconciler();
   const searchReconcile = createSearchReconciler();
+  const effectiveFcmEnabled = isWorkerFcmEnabled(hybridFlags);
+  const effectiveFcmService = createFlaggedFcmService(fcmService, effectiveFcmEnabled);
+  const notificationAttemptReconcile = effectiveFcmEnabled
+    ? createNotificationAttemptReconciler({
+        fcmService: effectiveFcmService,
+        fcmTokens: stores.fcmTokens,
+        batchSize: config.notificationAttemptBatchSize,
+        concurrency: config.fcmConcurrency,
+        processingLeaseMs: config.outboxProcessingLeaseMs,
+        baseBackoffMs: config.notificationAttemptBaseBackoffMs,
+        maxBackoffMs: config.notificationAttemptMaxBackoffMs,
+      })
+    : null;
   const walletStore = createWalletStore({ firestore: firebase.firestore() });
   const flutterwave =
     (process.env.FLW_SECRET_KEY ?? "").toString().trim().length > 0 ||
@@ -402,11 +443,12 @@ async function main() {
     scheduledDispatchReconcile,
     scheduledLifecycleReconcile,
     scheduledGraceReconcile,
+    notificationAttemptReconcile,
     searchReconcile,
     walletReconcile: walletCombinedReconcile,
   });
   const dispatch = createWorkerDispatcher({
-    fcmService: createFlaggedFcmService(fcmService, isWorkerFcmEnabled(hybridFlags)),
+    fcmService: effectiveFcmService,
     fcmTokens: stores.fcmTokens,
     realtimePublisher,
     fcmConcurrency: config.fcmConcurrency,

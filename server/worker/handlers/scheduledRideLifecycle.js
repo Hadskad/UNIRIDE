@@ -62,10 +62,12 @@ async function scheduledRideLifecycleHandler(event, context) {
         notifier: context.fcmService,
         logger: context.logger,
         fcmTokens: context.fcmTokens,
+        notificationAttempts: context.stores.workflow.notificationAttempts,
         ride,
         ridePassengers: context.stores.ridePassengers,
         eventType: scheduledEvent,
         concurrency: context.fcmConcurrency,
+        nowMs: context.now?.() ?? Date.now(),
       }),
   });
   context.logger?.info?.({

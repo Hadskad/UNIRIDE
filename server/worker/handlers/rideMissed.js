@@ -36,7 +36,9 @@ async function rideMissedHandler(event, context) {
         ridePassengers: context.stores.ridePassengers,
         status: "missed",
         fcmTokens: context.fcmTokens,
+        notificationAttempts: context.stores.workflow.notificationAttempts,
         concurrency: context.fcmConcurrency,
+        nowMs: context.now?.() ?? Date.now(),
       }),
   });
 }
