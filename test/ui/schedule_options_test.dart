@@ -30,9 +30,22 @@ void main() {
     },
   );
 
+  test(
+    'buildScheduleDateOptions keeps Today visible when only cutoff-blocked future slots remain',
+    () {
+      final options = buildScheduleDateOptions(
+        nowUtc: DateTime.utc(2026, 6, 4, 16, 10),
+      );
+
+      expect(options[0].label, 'Today');
+      expect(options[0].value, '2026-06-04');
+      expect(options[1].label, 'Tomorrow');
+    },
+  );
+
   test('buildScheduleDateOptions omits Today when no future slots remain', () {
     final options = buildScheduleDateOptions(
-      nowUtc: DateTime.utc(2026, 6, 4, 17, 0),
+      nowUtc: DateTime.utc(2026, 6, 4, 17, 5),
     );
 
     expect(options, hasLength(1));
@@ -62,33 +75,50 @@ void main() {
   });
 
   test(
-    'buildFutureScheduleTimeOptions omits closed dispatch windows for Today',
+    'buildScheduleTimeOptionsForDate marks passed, cutoff-blocked, and exact-cutoff slots correctly',
     () {
-      final options = buildFutureScheduleTimeOptions(
+      final options = buildScheduleTimeOptionsForDate(
         scheduledDate: '2026-06-04',
-        nowUtc: DateTime.utc(2026, 6, 4, 8, 10),
+        nowUtc: DateTime.utc(2026, 6, 4, 8, 20),
       );
 
-      expect(options, isNot(contains('6:00 AM')));
-      expect(options, isNot(contains('10:00 AM')));
-      expect(options.first, '10:20 AM');
+      final passed = options.firstWhere(
+        (option) => option.timeLabel == '8:40 AM',
+      );
+      final blocked = options.firstWhere(
+        (option) => option.timeLabel == '10:00 AM',
+      );
+      final exactCutoff = options.firstWhere(
+        (option) => option.timeLabel == '10:20 AM',
+      );
+
+      expect(passed.availability, ScheduleTimeAvailability.departurePassed);
+      expect(blocked.availability, ScheduleTimeAvailability.sharedCutoffPassed);
+      expect(blocked.unavailableMessage, contains('1 hour before pickup'));
+      expect(exactCutoff.availability, ScheduleTimeAvailability.available);
+      expect(
+        exactCutoff.schedule.canBookSharedScheduled(
+          nowUtc: DateTime.utc(2026, 6, 4, 8, 20),
+        ),
+        isTrue,
+      );
     },
   );
 
   test(
-    'buildFutureScheduleTimeOptions starts at the next selectable batch for Today',
+    'buildFutureScheduleTimeOptions includes the exact dispatch cutoff slot',
     () {
       final options = buildFutureScheduleTimeOptions(
         scheduledDate: '2026-06-04',
-        nowUtc: DateTime.utc(2026, 6, 4, 6, 0),
+        nowUtc: DateTime.utc(2026, 6, 4, 8, 20),
       );
 
-      expect(options.first, '8:20 AM');
-      expect(options, isNot(contains('8:00 AM')));
+      expect(options.first, '10:20 AM');
+      expect(options, isNot(contains('10:00 AM')));
     },
   );
 
-  test('defaultScheduledRideSchedule chooses the next dispatchable batch', () {
+  test('defaultScheduledRideSchedule chooses the next bookable batch', () {
     final schedule = defaultScheduledRideSchedule(
       nowUtc: DateTime.utc(2026, 6, 4, 8, 10),
     );
@@ -102,7 +132,7 @@ void main() {
     'defaultScheduledRideSchedule falls back to tomorrow after final batch',
     () {
       final schedule = defaultScheduledRideSchedule(
-        nowUtc: DateTime.utc(2026, 6, 4, 18, 0),
+        nowUtc: DateTime.utc(2026, 6, 4, 17, 5),
       );
 
       expect(schedule, isNotNull);
@@ -110,6 +140,12 @@ void main() {
       expect(schedule.scheduledTimeLabel, '6:00 AM');
     },
   );
+
+  test('formatDispatchLeadLabel renders hours and minutes cleanly', () {
+    expect(formatDispatchLeadLabel(const Duration(minutes: 60)), '1 hour');
+    expect(formatDispatchLeadLabel(const Duration(minutes: 120)), '2 hours');
+    expect(formatDispatchLeadLabel(const Duration(minutes: 45)), '45 minutes');
+  });
 
   test('scheduleDateTimeLabel derives relative labels at render time', () {
     final now = DateTime.utc(2026, 6, 3, 10);
@@ -131,4 +167,61 @@ void main() {
       'Tomorrow at 8:30 AM',
     );
   });
+
+  test(
+    'scheduleTimeWithRelativeDayLabel renders time followed by relative day',
+    () {
+      final now = DateTime.utc(2026, 6, 3, 10);
+
+      expect(
+        scheduleTimeWithRelativeDayLabel(
+          scheduledDate: '2026-06-03',
+          scheduledTimeLabel: '7:00 AM',
+          scheduledDepartureAt: null,
+          nowUtc: now,
+        ),
+        '7:00 AM Today',
+      );
+      expect(
+        scheduleTimeWithRelativeDayLabel(
+          scheduledDate: '2026-06-04',
+          scheduledTimeLabel: '7:00 AM',
+          scheduledDepartureAt: null,
+          nowUtc: now,
+        ),
+        '7:00 AM Tomorrow',
+      );
+    },
+  );
+
+  test(
+    'scheduleTimeWithRelativeDayLabel falls back to departure timestamp and later dates',
+    () {
+      final now = DateTime.utc(2026, 6, 3, 10);
+
+      expect(
+        scheduleTimeWithRelativeDayLabel(
+          scheduledDate: null,
+          scheduledTimeLabel: null,
+          scheduledDepartureAt: DateTime.utc(
+            2026,
+            6,
+            5,
+            6,
+          ).millisecondsSinceEpoch,
+          nowUtc: now,
+        ),
+        '7:00 AM 2026-06-05',
+      );
+      expect(
+        scheduleTimeWithRelativeDayLabel(
+          scheduledDate: null,
+          scheduledTimeLabel: null,
+          scheduledDepartureAt: null,
+          nowUtc: now,
+        ),
+        'Not set',
+      );
+    },
+  );
 }

@@ -199,6 +199,22 @@ function readSharedScheduledDispatchLeadMinutes(env = process.env) {
   );
 }
 
+function formatDispatchLeadMinutes(minutes) {
+  const safeMinutes = Math.max(1, Math.trunc(Number(minutes) || 0));
+  if (safeMinutes % 60 === 0) {
+    const hours = safeMinutes / 60;
+    return hours === 1 ? "1 hour" : `${hours} hours`;
+  }
+  return safeMinutes === 1 ? "1 minute" : `${safeMinutes} minutes`;
+}
+
+function scheduledDispatchCutoffMessage(minutes) {
+  return (
+    `Shared rides close ${formatDispatchLeadMinutes(minutes)} before pickup. ` +
+    "For trips this soon, request a private ride instead."
+  );
+}
+
 // For shared scheduled rides this is the maximum number of tricycle-sized
 // groups allowed across all batches sharing one scheduled departure time.
 function readSharedScheduledMaxDriversPerBatch(env = process.env) {
@@ -358,9 +374,9 @@ function createRideRequest({
         code: "INVALID_SCHEDULED_RIDE",
       });
     }
-    if (scheduleType === "scheduled" && effectiveDispatchAt <= now) {
+    if (scheduleType === "scheduled" && effectiveDispatchAt < now) {
       return res.status(400).json({
-        error: "Scheduled rides require enough notice before driver matching begins.",
+        error: scheduledDispatchCutoffMessage(sharedScheduledDispatchLeadMinutes),
         code: "INVALID_SCHEDULED_RIDE",
       });
     }
@@ -471,7 +487,9 @@ function createRideRequest({
 
           if (result?.reason === "scheduled_dispatch_window_closed") {
             return res.status(400).json({
-              error: "Scheduled rides require enough notice before driver matching begins.",
+              error: scheduledDispatchCutoffMessage(
+                sharedScheduledDispatchLeadMinutes
+              ),
               code: "INVALID_SCHEDULED_RIDE",
             });
           }

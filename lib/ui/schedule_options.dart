@@ -5,6 +5,8 @@ class ScheduleDateOption {
   final String value;
 }
 
+enum ScheduleTimeAvailability { available, sharedCutoffPassed, departurePassed }
+
 class ScheduledRideSchedule {
   const ScheduledRideSchedule({
     required this.scheduledDate,
@@ -25,10 +27,32 @@ class ScheduledRideSchedule {
     return scheduledDepartureAt > now.millisecondsSinceEpoch;
   }
 
+  bool canBookSharedScheduled({DateTime? nowUtc}) {
+    final now = (nowUtc ?? DateTime.now()).toUtc();
+    return scheduledDepartureAt > now.millisecondsSinceEpoch &&
+        dispatchAt >= now.millisecondsSinceEpoch;
+  }
+
   bool hasOpenDispatchWindow({DateTime? nowUtc}) {
     final now = (nowUtc ?? DateTime.now()).toUtc();
     return dispatchAt > now.millisecondsSinceEpoch;
   }
+}
+
+class ScheduleTimeOption {
+  const ScheduleTimeOption({
+    required this.timeLabel,
+    required this.schedule,
+    required this.availability,
+    this.unavailableMessage,
+  });
+
+  final String timeLabel;
+  final ScheduledRideSchedule schedule;
+  final ScheduleTimeAvailability availability;
+  final String? unavailableMessage;
+
+  bool get isAvailable => availability == ScheduleTimeAvailability.available;
 }
 
 // Shared scheduled policy. Keep aligned with server/storage/sqliteStores.js and
@@ -54,28 +78,68 @@ List<String> buildScheduleTimeOptions() {
   return options;
 }
 
-List<String> buildFutureScheduleTimeOptions({
+List<ScheduleTimeOption> buildScheduleTimeOptionsForDate({
   required String scheduledDate,
   DateTime? nowUtc,
   Duration dispatchLead = kSharedScheduledDispatchLead,
 }) {
   final options = buildScheduleTimeOptions();
   final date = _parseDate(scheduledDate);
-  if (date == null) return options;
-
-  final today = _lagosDateOnly(nowUtc);
-  if (!_sameDate(date, today)) return options;
+  if (date == null) return const <ScheduleTimeOption>[];
 
   final now = (nowUtc ?? DateTime.now()).toUtc();
   return options
-      .where((timeLabel) {
+      .map((timeLabel) {
         final schedule = buildScheduledRideSchedule(
           scheduledDate: scheduledDate,
           scheduledTimeLabel: timeLabel,
           dispatchLead: dispatchLead,
         );
-        return schedule != null && schedule.hasOpenDispatchWindow(nowUtc: now);
+        if (schedule == null) return null;
+
+        if (!schedule.isFuture(nowUtc: now)) {
+          return ScheduleTimeOption(
+            timeLabel: timeLabel,
+            schedule: schedule,
+            availability: ScheduleTimeAvailability.departurePassed,
+            unavailableMessage:
+                'This departure time has already passed. Choose a later time or Tomorrow.',
+          );
+        }
+
+        if (!schedule.canBookSharedScheduled(nowUtc: now)) {
+          return ScheduleTimeOption(
+            timeLabel: timeLabel,
+            schedule: schedule,
+            availability: ScheduleTimeAvailability.sharedCutoffPassed,
+            unavailableMessage:
+                'Shared rides close ${formatDispatchLeadLabel(dispatchLead)} before pickup. '
+                'For trips this soon, request a private ride instead.',
+          );
+        }
+
+        return ScheduleTimeOption(
+          timeLabel: timeLabel,
+          schedule: schedule,
+          availability: ScheduleTimeAvailability.available,
+        );
       })
+      .whereType<ScheduleTimeOption>()
+      .toList(growable: false);
+}
+
+List<String> buildFutureScheduleTimeOptions({
+  required String scheduledDate,
+  DateTime? nowUtc,
+  Duration dispatchLead = kSharedScheduledDispatchLead,
+}) {
+  return buildScheduleTimeOptionsForDate(
+        scheduledDate: scheduledDate,
+        nowUtc: nowUtc,
+        dispatchLead: dispatchLead,
+      )
+      .where((option) => option.isAvailable)
+      .map((option) => option.timeLabel)
       .toList(growable: false);
 }
 
@@ -87,11 +151,14 @@ List<ScheduleDateOption> buildScheduleDateOptions({
   final tomorrow = today.add(const Duration(days: 1));
   final options = <ScheduleDateOption>[];
   final todayValue = _formatDate(today);
-  if (buildFutureScheduleTimeOptions(
+  final todayTimeOptions = buildScheduleTimeOptionsForDate(
     scheduledDate: todayValue,
     nowUtc: nowUtc,
     dispatchLead: dispatchLead,
-  ).isNotEmpty) {
+  );
+  if (todayTimeOptions.any(
+    (option) => option.availability != ScheduleTimeAvailability.departurePassed,
+  )) {
     options.add(ScheduleDateOption(label: 'Today', value: todayValue));
   }
   options.add(
@@ -109,19 +176,27 @@ ScheduledRideSchedule? defaultScheduledRideSchedule({
     dispatchLead: dispatchLead,
   );
   for (final dateOption in dateOptions) {
-    final timeOptions = buildFutureScheduleTimeOptions(
+    final timeOptions = buildScheduleTimeOptionsForDate(
       scheduledDate: dateOption.value,
       nowUtc: nowUtc,
       dispatchLead: dispatchLead,
     );
-    if (timeOptions.isEmpty) continue;
-    return buildScheduledRideSchedule(
-      scheduledDate: dateOption.value,
-      scheduledTimeLabel: timeOptions.first,
-      dispatchLead: dispatchLead,
-    );
+    for (final option in timeOptions) {
+      if (!option.isAvailable) continue;
+      return option.schedule;
+    }
   }
   return null;
+}
+
+String formatDispatchLeadLabel(Duration dispatchLead) {
+  final totalMinutes = dispatchLead.inMinutes;
+  if (totalMinutes <= 0) return 'this time';
+  if (totalMinutes % 60 == 0) {
+    final hours = totalMinutes ~/ 60;
+    return hours == 1 ? '1 hour' : '$hours hours';
+  }
+  return totalMinutes == 1 ? '1 minute' : '$totalMinutes minutes';
 }
 
 ScheduledRideSchedule? buildScheduledRideSchedule({
@@ -176,6 +251,40 @@ String scheduleDateTimeLabel({
   final date = scheduledDate?.trim();
   if (date == null || date.isEmpty) return time;
   return '${scheduleDateLabel(date, nowUtc: nowUtc)} at $time';
+}
+
+String scheduleTimeWithRelativeDayLabel({
+  required String? scheduledDate,
+  required String? scheduledTimeLabel,
+  required int? scheduledDepartureAt,
+  DateTime? nowUtc,
+}) {
+  final trimmedTime = scheduledTimeLabel?.trim();
+  final date = scheduledDate?.trim();
+
+  if (trimmedTime != null && trimmedTime.isNotEmpty) {
+    if (date != null && date.isNotEmpty) {
+      return '$trimmedTime ${scheduleDateLabel(date, nowUtc: nowUtc)}';
+    }
+    return trimmedTime;
+  }
+
+  if (scheduledDepartureAt != null) {
+    final departureUtc = DateTime.fromMillisecondsSinceEpoch(
+      scheduledDepartureAt,
+      isUtc: true,
+    );
+    final departureLagos = departureUtc.add(kAfricaLagosUtcOffset);
+    final fallbackDate = _formatDate(departureLagos);
+    return '${_formatHourMinute(departureLagos.hour, departureLagos.minute)} '
+        '${scheduleDateLabel(fallbackDate, nowUtc: nowUtc)}';
+  }
+
+  if (date != null && date.isNotEmpty) {
+    return scheduleDateLabel(date, nowUtc: nowUtc);
+  }
+
+  return 'Not set';
 }
 
 String _formatHourMinute(int hour24, int minute) {

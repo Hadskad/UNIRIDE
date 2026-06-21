@@ -15,7 +15,7 @@ class RideRequestPanel extends StatelessWidget {
     required this.scheduleEnabled,
     required this.scheduleDateOptions,
     required this.selectedScheduleDate,
-    required this.scheduleOptions,
+    required this.scheduleTimeOptions,
     required this.selectedScheduleTime,
     required this.sharedRide,
     required this.seatCount,
@@ -41,7 +41,7 @@ class RideRequestPanel extends StatelessWidget {
   final bool scheduleEnabled;
   final List<ScheduleDateOption> scheduleDateOptions;
   final String? selectedScheduleDate;
-  final List<String> scheduleOptions;
+  final List<ScheduleTimeOption> scheduleTimeOptions;
   final String? selectedScheduleTime;
   final bool sharedRide;
   final int seatCount;
@@ -62,7 +62,10 @@ class RideRequestPanel extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final canRequest = selectedPickup != null && selectedDestination != null;
+    final canRequest =
+        selectedPickup != null &&
+        selectedDestination != null &&
+        (!scheduleEnabled || selectedScheduleTime != null);
     final seatCapacity = sharedSeatCapacity < 1 ? 1 : sharedSeatCapacity;
     final selectedSeatCount = seatCount.clamp(1, seatCapacity).toInt();
     final fieldIconExtent = veryCompactLayout
@@ -252,25 +255,14 @@ class RideRequestPanel extends StatelessWidget {
                       ),
                       const SizedBox(width: 10),
                       Expanded(
-                        child: DropdownButtonFormField<String>(
+                        child: _ScheduleTimeField(
                           key: ValueKey<String?>(
                             'schedule-time-${selectedScheduleDate ?? 'none'}-${selectedScheduleTime ?? 'none'}',
                           ),
-                          initialValue: selectedScheduleTime,
-                          isExpanded: true,
+                          selectedScheduleTime: selectedScheduleTime,
+                          scheduleTimeOptions: scheduleTimeOptions,
                           decoration: _scheduleInputDecoration('Time'),
-                          items: scheduleOptions
-                              .map(
-                                (value) => DropdownMenuItem<String>(
-                                  value: value,
-                                  child: Text(
-                                    value,
-                                    overflow: TextOverflow.ellipsis,
-                                  ),
-                                ),
-                              )
-                              .toList(),
-                          onChanged: onScheduleTimeChanged,
+                          onScheduleTimeChanged: onScheduleTimeChanged,
                         ),
                       ),
                     ],
@@ -331,6 +323,192 @@ class RideRequestPanel extends StatelessWidget {
       enabledBorder: OutlineInputBorder(
         borderRadius: BorderRadius.circular(14),
         borderSide: BorderSide.none,
+      ),
+    );
+  }
+}
+
+class _ScheduleTimeField extends StatelessWidget {
+  const _ScheduleTimeField({
+    super.key,
+    required this.selectedScheduleTime,
+    required this.scheduleTimeOptions,
+    required this.decoration,
+    required this.onScheduleTimeChanged,
+  });
+
+  final String? selectedScheduleTime;
+  final List<ScheduleTimeOption> scheduleTimeOptions;
+  final InputDecoration decoration;
+  final ValueChanged<String?> onScheduleTimeChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    final hasOptions = scheduleTimeOptions.isNotEmpty;
+    final hasValue =
+        selectedScheduleTime != null && selectedScheduleTime!.trim().isNotEmpty;
+
+    return Semantics(
+      button: true,
+      enabled: hasOptions,
+      label: hasValue
+          ? 'Schedule time, ${selectedScheduleTime!.trim()} selected.'
+          : 'Schedule time.',
+      child: InkWell(
+        key: const ValueKey('schedule-time-picker-field'),
+        borderRadius: BorderRadius.circular(14),
+        onTap: hasOptions
+            ? () async {
+                final selected = await showModalBottomSheet<String>(
+                  context: context,
+                  showDragHandle: true,
+                  builder: (sheetContext) {
+                    return _ScheduleTimeSheet(
+                      options: scheduleTimeOptions,
+                      selectedScheduleTime: selectedScheduleTime,
+                    );
+                  },
+                );
+                if (selected != null) {
+                  onScheduleTimeChanged(selected);
+                }
+              }
+            : null,
+        child: InputDecorator(
+          decoration: decoration.copyWith(
+            suffixIcon: const Icon(Icons.keyboard_arrow_down_rounded),
+            enabled: hasOptions,
+          ),
+          isEmpty: !hasValue,
+          child: Text(
+            hasValue ? selectedScheduleTime!.trim() : 'Select time',
+            style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+              color: hasOptions
+                  ? const Color(0xFF172033)
+                  : const Color(0xFF94A3B8),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _ScheduleTimeSheet extends StatelessWidget {
+  const _ScheduleTimeSheet({
+    required this.options,
+    required this.selectedScheduleTime,
+  });
+
+  final List<ScheduleTimeOption> options;
+  final String? selectedScheduleTime;
+
+  @override
+  Widget build(BuildContext context) {
+    final maxSheetHeight = MediaQuery.sizeOf(context).height * 0.72;
+
+    return SafeArea(
+      child: SizedBox(
+        height: maxSheetHeight < 420 ? maxSheetHeight : 420,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(20, 8, 20, 12),
+              child: Text(
+                'Choose time',
+                style: Theme.of(context).textTheme.titleMedium?.copyWith(
+                  fontWeight: FontWeight.w800,
+                  color: const Color(0xFF172033),
+                ),
+              ),
+            ),
+            const Divider(height: 1),
+            Expanded(
+              child: ListView.separated(
+                itemCount: options.length,
+                separatorBuilder: (_, __) => const Divider(height: 1),
+                itemBuilder: (context, index) {
+                  final option = options[index];
+                  final selected = selectedScheduleTime == option.timeLabel;
+                  final isAvailable = option.isAvailable;
+                  final titleColor = isAvailable
+                      ? const Color(0xFF172033)
+                      : const Color(0xFF94A3B8);
+
+                  return ListTile(
+                    dense: true,
+                    title: Text(
+                      option.timeLabel,
+                      style: Theme.of(context).textTheme.bodyLarge?.copyWith(
+                        color: titleColor,
+                        fontWeight: selected && isAvailable
+                            ? FontWeight.w800
+                            : FontWeight.w700,
+                      ),
+                    ),
+                    trailing: selected && isAvailable
+                        ? const Icon(
+                            Icons.check_rounded,
+                            color: UnirideTheme.splashBlueTop,
+                          )
+                        : !isAvailable
+                        ? const _UnavailableBadge()
+                        : null,
+                    onTap: () async {
+                      if (isAvailable) {
+                        Navigator.of(context).pop(option.timeLabel);
+                        return;
+                      }
+
+                      await showDialog<void>(
+                        context: context,
+                        builder: (dialogContext) {
+                          return AlertDialog(
+                            title: const Text('Time unavailable'),
+                            content: Text(
+                              option.unavailableMessage ??
+                                  'This time is unavailable. Choose a different time.',
+                            ),
+                            actions: [
+                              TextButton(
+                                onPressed: () =>
+                                    Navigator.of(dialogContext).pop(),
+                                child: const Text('OK'),
+                              ),
+                            ],
+                          );
+                        },
+                      );
+                    },
+                  );
+                },
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _UnavailableBadge extends StatelessWidget {
+  const _UnavailableBadge();
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+      decoration: BoxDecoration(
+        color: const Color(0xFFF1F5F9),
+        borderRadius: BorderRadius.circular(999),
+      ),
+      child: Text(
+        'Unavailable',
+        style: Theme.of(context).textTheme.labelSmall?.copyWith(
+          color: const Color(0xFF64748B),
+          fontWeight: FontWeight.w800,
+        ),
       ),
     );
   }

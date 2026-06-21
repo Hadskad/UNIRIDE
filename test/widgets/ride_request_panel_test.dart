@@ -7,48 +7,46 @@ import 'package:uniride/widgets/ride_request_panel.dart';
 void main() {
   testWidgets('shared seat dropdown uses configured capacity', (tester) async {
     await tester.pumpWidget(
-      MaterialApp(
-        home: Scaffold(
-          body: RideRequestPanel(
-            selectedPickup: const MapLocation(
-              id: 'gate_5',
-              name: 'Gate 5',
-              latitude: 11,
-              longitude: 13,
-            ),
-            selectedDestination: const MapLocation(
+      _buildPanelApp(
+        child: RideRequestPanel(
+          selectedPickup: const MapLocation(
+            id: 'gate_5',
+            name: 'Gate 5',
+            latitude: 11,
+            longitude: 13,
+          ),
+          selectedDestination: const MapLocation(
+            id: 'complex',
+            name: 'Complex',
+            latitude: 12,
+            longitude: 14,
+          ),
+          destinationOptions: const [
+            MapLocation(
               id: 'complex',
               name: 'Complex',
               latitude: 12,
               longitude: 14,
             ),
-            destinationOptions: const [
-              MapLocation(
-                id: 'complex',
-                name: 'Complex',
-                latitude: 12,
-                longitude: 14,
-              ),
-            ],
-            scheduleEnabled: false,
-            scheduleDateOptions: buildScheduleDateOptions(
-              nowUtc: DateTime.utc(2026, 6, 3, 8),
-            ),
-            selectedScheduleDate: null,
-            scheduleOptions: const ['8:30 AM'],
-            selectedScheduleTime: null,
-            sharedRide: true,
-            seatCount: 1,
-            sharedSeatCapacity: 3,
-            onChangePickup: () {},
-            onSharedRideChanged: (_) {},
-            onSeatCountChanged: (_) {},
-            onScheduleEnabledChanged: (_) {},
-            onScheduleDateChanged: (_) {},
-            onScheduleTimeChanged: (_) {},
-            onSelectedDestination: (_) {},
-            onRequestRide: () {},
+          ],
+          scheduleEnabled: false,
+          scheduleDateOptions: buildScheduleDateOptions(
+            nowUtc: DateTime.utc(2026, 6, 3, 8),
           ),
+          selectedScheduleDate: null,
+          scheduleTimeOptions: const [],
+          selectedScheduleTime: null,
+          sharedRide: true,
+          seatCount: 1,
+          sharedSeatCapacity: 3,
+          onChangePickup: () {},
+          onSharedRideChanged: (_) {},
+          onSeatCountChanged: (_) {},
+          onScheduleEnabledChanged: (_) {},
+          onScheduleDateChanged: (_) {},
+          onScheduleTimeChanged: (_) {},
+          onSelectedDestination: (_) {},
+          onRequestRide: () {},
         ),
       ),
     );
@@ -66,31 +64,29 @@ void main() {
     tester,
   ) async {
     await tester.pumpWidget(
-      MaterialApp(
-        home: Scaffold(
-          body: RideRequestPanel(
-            selectedPickup: null,
-            selectedDestination: null,
-            destinationOptions: const [],
-            scheduleEnabled: false,
-            scheduleDateOptions: buildScheduleDateOptions(
-              nowUtc: DateTime.utc(2026, 6, 3, 8),
-            ),
-            selectedScheduleDate: null,
-            scheduleOptions: const ['8:30 AM'],
-            selectedScheduleTime: null,
-            sharedRide: true,
-            seatCount: 5,
-            sharedSeatCapacity: 2,
-            onChangePickup: () {},
-            onSharedRideChanged: (_) {},
-            onSeatCountChanged: (_) {},
-            onScheduleEnabledChanged: (_) {},
-            onScheduleDateChanged: (_) {},
-            onScheduleTimeChanged: (_) {},
-            onSelectedDestination: (_) {},
-            onRequestRide: () {},
+      _buildPanelApp(
+        child: RideRequestPanel(
+          selectedPickup: null,
+          selectedDestination: null,
+          destinationOptions: const [],
+          scheduleEnabled: false,
+          scheduleDateOptions: buildScheduleDateOptions(
+            nowUtc: DateTime.utc(2026, 6, 3, 8),
           ),
+          selectedScheduleDate: null,
+          scheduleTimeOptions: const [],
+          selectedScheduleTime: null,
+          sharedRide: true,
+          seatCount: 5,
+          sharedSeatCapacity: 2,
+          onChangePickup: () {},
+          onSharedRideChanged: (_) {},
+          onSeatCountChanged: (_) {},
+          onScheduleEnabledChanged: (_) {},
+          onScheduleDateChanged: (_) {},
+          onScheduleTimeChanged: (_) {},
+          onSelectedDestination: (_) {},
+          onRequestRide: () {},
         ),
       ),
     );
@@ -100,31 +96,29 @@ void main() {
 
   testWidgets('shared option appears before private option', (tester) async {
     await tester.pumpWidget(
-      MaterialApp(
-        home: Scaffold(
-          body: RideRequestPanel(
-            selectedPickup: null,
-            selectedDestination: null,
-            destinationOptions: const [],
-            scheduleEnabled: false,
-            scheduleDateOptions: buildScheduleDateOptions(
-              nowUtc: DateTime.utc(2026, 6, 3, 8),
-            ),
-            selectedScheduleDate: null,
-            scheduleOptions: const ['8:30 AM'],
-            selectedScheduleTime: null,
-            sharedRide: false,
-            seatCount: 1,
-            sharedSeatCapacity: 3,
-            onChangePickup: () {},
-            onSharedRideChanged: (_) {},
-            onSeatCountChanged: (_) {},
-            onScheduleEnabledChanged: (_) {},
-            onScheduleDateChanged: (_) {},
-            onScheduleTimeChanged: (_) {},
-            onSelectedDestination: (_) {},
-            onRequestRide: () {},
+      _buildPanelApp(
+        child: RideRequestPanel(
+          selectedPickup: null,
+          selectedDestination: null,
+          destinationOptions: const [],
+          scheduleEnabled: false,
+          scheduleDateOptions: buildScheduleDateOptions(
+            nowUtc: DateTime.utc(2026, 6, 3, 8),
           ),
+          selectedScheduleDate: null,
+          scheduleTimeOptions: const [],
+          selectedScheduleTime: null,
+          sharedRide: false,
+          seatCount: 1,
+          sharedSeatCapacity: 3,
+          onChangePickup: () {},
+          onSharedRideChanged: (_) {},
+          onSeatCountChanged: (_) {},
+          onScheduleEnabledChanged: (_) {},
+          onScheduleDateChanged: (_) {},
+          onScheduleTimeChanged: (_) {},
+          onSelectedDestination: (_) {},
+          onRequestRide: () {},
         ),
       ),
     );
@@ -137,31 +131,29 @@ void main() {
 
   testWidgets('shared ride keeps schedule controls visible', (tester) async {
     await tester.pumpWidget(
-      MaterialApp(
-        home: Scaffold(
-          body: RideRequestPanel(
-            selectedPickup: null,
-            selectedDestination: null,
-            destinationOptions: const [],
-            scheduleEnabled: true,
-            scheduleDateOptions: buildScheduleDateOptions(
-              nowUtc: DateTime.utc(2026, 6, 3, 8),
-            ),
-            selectedScheduleDate: '2026-06-03',
-            scheduleOptions: const ['8:30 AM'],
-            selectedScheduleTime: '8:30 AM',
-            sharedRide: true,
-            seatCount: 1,
-            sharedSeatCapacity: 3,
-            onChangePickup: () {},
-            onSharedRideChanged: (_) {},
-            onSeatCountChanged: (_) {},
-            onScheduleEnabledChanged: (_) {},
-            onScheduleDateChanged: (_) {},
-            onScheduleTimeChanged: (_) {},
-            onSelectedDestination: (_) {},
-            onRequestRide: () {},
+      _buildPanelApp(
+        child: RideRequestPanel(
+          selectedPickup: null,
+          selectedDestination: null,
+          destinationOptions: const [],
+          scheduleEnabled: true,
+          scheduleDateOptions: buildScheduleDateOptions(
+            nowUtc: DateTime.utc(2026, 6, 3, 8),
           ),
+          selectedScheduleDate: '2026-06-03',
+          scheduleTimeOptions: _sampleTimeOptions(),
+          selectedScheduleTime: '8:30 AM',
+          sharedRide: true,
+          seatCount: 1,
+          sharedSeatCapacity: 3,
+          onChangePickup: () {},
+          onSharedRideChanged: (_) {},
+          onSeatCountChanged: (_) {},
+          onScheduleEnabledChanged: (_) {},
+          onScheduleDateChanged: (_) {},
+          onScheduleTimeChanged: (_) {},
+          onSelectedDestination: (_) {},
+          onRequestRide: () {},
         ),
       ),
     );
@@ -174,44 +166,42 @@ void main() {
 
   testWidgets('uses supplied schedule label and helper text', (tester) async {
     await tester.pumpWidget(
-      MaterialApp(
-        home: Scaffold(
-          body: RideRequestPanel(
-            selectedPickup: const MapLocation(
-              id: 'gate_5',
-              name: 'Gate 5',
-              latitude: 11,
-              longitude: 13,
-            ),
-            selectedDestination: const MapLocation(
-              id: 'complex',
-              name: 'Complex',
-              latitude: 12,
-              longitude: 14,
-            ),
-            destinationOptions: const [],
-            scheduleEnabled: true,
-            scheduleDateOptions: buildScheduleDateOptions(
-              nowUtc: DateTime.utc(2026, 6, 3, 8),
-            ),
-            selectedScheduleDate: '2026-06-03',
-            scheduleOptions: const ['8:30 AM'],
-            selectedScheduleTime: '8:30 AM',
-            sharedRide: true,
-            seatCount: 1,
-            sharedSeatCapacity: 3,
-            onChangePickup: () {},
-            onSharedRideChanged: (_) {},
-            onSeatCountChanged: (_) {},
-            onScheduleEnabledChanged: (_) {},
-            onScheduleDateChanged: (_) {},
-            onScheduleTimeChanged: (_) {},
-            onSelectedDestination: (_) {},
-            onRequestRide: () {},
-            requestButtonLabel: 'Schedule 8:30 AM Ride',
-            requestButtonHelperText:
-                'Selected 8:30 AM. Tap Schedule Ride to book this time.',
+      _buildPanelApp(
+        child: RideRequestPanel(
+          selectedPickup: const MapLocation(
+            id: 'gate_5',
+            name: 'Gate 5',
+            latitude: 11,
+            longitude: 13,
           ),
+          selectedDestination: const MapLocation(
+            id: 'complex',
+            name: 'Complex',
+            latitude: 12,
+            longitude: 14,
+          ),
+          destinationOptions: const [],
+          scheduleEnabled: true,
+          scheduleDateOptions: buildScheduleDateOptions(
+            nowUtc: DateTime.utc(2026, 6, 3, 8),
+          ),
+          selectedScheduleDate: '2026-06-03',
+          scheduleTimeOptions: _sampleTimeOptions(),
+          selectedScheduleTime: '8:30 AM',
+          sharedRide: true,
+          seatCount: 1,
+          sharedSeatCapacity: 3,
+          onChangePickup: () {},
+          onSharedRideChanged: (_) {},
+          onSeatCountChanged: (_) {},
+          onScheduleEnabledChanged: (_) {},
+          onScheduleDateChanged: (_) {},
+          onScheduleTimeChanged: (_) {},
+          onSelectedDestination: (_) {},
+          onRequestRide: () {},
+          requestButtonLabel: 'Schedule 8:30 AM Ride',
+          requestButtonHelperText:
+              'Selected 8:30 AM. Tap Schedule Ride to book this time.',
         ),
       ),
     );
@@ -224,63 +214,149 @@ void main() {
     expect(find.text('Request Ride'), findsNothing);
   });
 
-  testWidgets('schedule dropdowns follow updated parent selection', (
-    tester,
-  ) async {
-    String? selectedDate = '2026-06-03';
-    String? selectedTime = '7:20 AM';
-    List<String> scheduleOptions = const ['7:20 AM', '7:40 AM'];
+  testWidgets('time sheet selects available schedule option', (tester) async {
+    String? selectedTime = '8:30 AM';
 
     await tester.pumpWidget(
-      MaterialApp(
-        home: StatefulBuilder(
+      _buildPanelApp(
+        child: StatefulBuilder(
           builder: (context, setState) {
-            return Scaffold(
-              body: RideRequestPanel(
-                selectedPickup: null,
-                selectedDestination: null,
-                destinationOptions: const [],
-                scheduleEnabled: true,
-                scheduleDateOptions: const [
-                  ScheduleDateOption(label: 'Today', value: '2026-06-03'),
-                  ScheduleDateOption(label: 'Tomorrow', value: '2026-06-04'),
-                ],
-                selectedScheduleDate: selectedDate,
-                scheduleOptions: scheduleOptions,
-                selectedScheduleTime: selectedTime,
-                sharedRide: true,
-                seatCount: 1,
-                sharedSeatCapacity: 3,
-                onChangePickup: () {},
-                onSharedRideChanged: (_) {},
-                onSeatCountChanged: (_) {},
-                onScheduleEnabledChanged: (_) {},
-                onScheduleDateChanged: (value) {
-                  setState(() {
-                    selectedDate = value;
-                    scheduleOptions = const ['6:00 AM', '6:20 AM'];
-                    selectedTime = '6:00 AM';
-                  });
-                },
-                onScheduleTimeChanged: (value) {
-                  setState(() => selectedTime = value);
-                },
-                onSelectedDestination: (_) {},
-                onRequestRide: () {},
+            return RideRequestPanel(
+              selectedPickup: const MapLocation(
+                id: 'gate_5',
+                name: 'Gate 5',
+                latitude: 11,
+                longitude: 13,
               ),
+              selectedDestination: const MapLocation(
+                id: 'complex',
+                name: 'Complex',
+                latitude: 12,
+                longitude: 14,
+              ),
+              destinationOptions: const [],
+              scheduleEnabled: true,
+              scheduleDateOptions: const [
+                ScheduleDateOption(label: 'Today', value: '2026-06-03'),
+              ],
+              selectedScheduleDate: '2026-06-03',
+              scheduleTimeOptions: _sampleTimeOptions(),
+              selectedScheduleTime: selectedTime,
+              sharedRide: true,
+              seatCount: 1,
+              sharedSeatCapacity: 3,
+              onChangePickup: () {},
+              onSharedRideChanged: (_) {},
+              onSeatCountChanged: (_) {},
+              onScheduleEnabledChanged: (_) {},
+              onScheduleDateChanged: (_) {},
+              onScheduleTimeChanged: (value) {
+                setState(() => selectedTime = value);
+              },
+              onSelectedDestination: (_) {},
+              onRequestRide: () {},
             );
           },
         ),
       ),
     );
 
-    await tester.tap(find.text('Today'));
+    await tester.tap(find.byKey(const ValueKey('schedule-time-picker-field')));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Tomorrow').last);
+    await tester.tap(find.text('9:00 AM').last);
     await tester.pumpAndSettle();
 
-    expect(find.text('Tomorrow'), findsOneWidget);
-    expect(find.text('6:00 AM'), findsOneWidget);
-    expect(find.text('7:20 AM'), findsNothing);
+    expect(find.text('9:00 AM'), findsOneWidget);
   });
+
+  testWidgets('tapping unavailable schedule option shows explanation', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      _buildPanelApp(
+        child: RideRequestPanel(
+          selectedPickup: const MapLocation(
+            id: 'gate_5',
+            name: 'Gate 5',
+            latitude: 11,
+            longitude: 13,
+          ),
+          selectedDestination: const MapLocation(
+            id: 'complex',
+            name: 'Complex',
+            latitude: 12,
+            longitude: 14,
+          ),
+          destinationOptions: const [],
+          scheduleEnabled: true,
+          scheduleDateOptions: const [
+            ScheduleDateOption(label: 'Today', value: '2026-06-03'),
+          ],
+          selectedScheduleDate: '2026-06-03',
+          scheduleTimeOptions: _sampleTimeOptions(),
+          selectedScheduleTime: '8:30 AM',
+          sharedRide: true,
+          seatCount: 1,
+          sharedSeatCapacity: 3,
+          onChangePickup: () {},
+          onSharedRideChanged: (_) {},
+          onSeatCountChanged: (_) {},
+          onScheduleEnabledChanged: (_) {},
+          onScheduleDateChanged: (_) {},
+          onScheduleTimeChanged: (_) {},
+          onSelectedDestination: (_) {},
+          onRequestRide: () {},
+        ),
+      ),
+    );
+
+    await tester.tap(find.byKey(const ValueKey('schedule-time-picker-field')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('8:40 AM').last);
+    await tester.pumpAndSettle();
+
+    expect(find.text('Time unavailable'), findsOneWidget);
+    expect(
+      find.text(
+        'Shared rides close 1 hour before pickup. For trips this soon, request a private ride instead.',
+      ),
+      findsOneWidget,
+    );
+  });
+}
+
+Widget _buildPanelApp({required Widget child}) {
+  return MaterialApp(home: Scaffold(body: child));
+}
+
+List<ScheduleTimeOption> _sampleTimeOptions() {
+  return [
+    _buildOption('8:30 AM', ScheduleTimeAvailability.available),
+    _buildOption(
+      '8:40 AM',
+      ScheduleTimeAvailability.sharedCutoffPassed,
+      unavailableMessage:
+          'Shared rides close 1 hour before pickup. For trips this soon, request a private ride instead.',
+    ),
+    _buildOption('9:00 AM', ScheduleTimeAvailability.available),
+  ];
+}
+
+ScheduleTimeOption _buildOption(
+  String timeLabel,
+  ScheduleTimeAvailability availability, {
+  String? unavailableMessage,
+}) {
+  return ScheduleTimeOption(
+    timeLabel: timeLabel,
+    schedule: ScheduledRideSchedule(
+      scheduledDate: '2026-06-03',
+      scheduledTimeLabel: timeLabel,
+      scheduledDepartureAt: DateTime.utc(2026, 6, 3, 7).millisecondsSinceEpoch,
+      latestArrivalAt: DateTime.utc(2026, 6, 3, 7, 40).millisecondsSinceEpoch,
+      dispatchAt: DateTime.utc(2026, 6, 3, 6).millisecondsSinceEpoch,
+    ),
+    availability: availability,
+    unavailableMessage: unavailableMessage,
+  );
 }

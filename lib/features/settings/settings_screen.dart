@@ -443,91 +443,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
     required AuthService? authService,
     required AccountService accountService,
   }) async {
-    final confirmationController = TextEditingController();
-    String? validationError;
-
     final confirmed = await showDialog<bool>(
       context: context,
       barrierDismissible: false,
-      builder: (dialogContext) {
-        return StatefulBuilder(
-          builder: (context, setDialogState) {
-            return AlertDialog(
-              title: const Text('Delete account?'),
-              content: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  const Text(
-                    'This permanently removes your account access. Your profile will be deleted, renewal billing will be cancelled, and this action cannot be undone.',
-                  ),
-                  const SizedBox(height: 12),
-                  const Text(
-                    'Type DELETE to confirm.',
-                    style: TextStyle(fontWeight: FontWeight.w800),
-                  ),
-                  const SizedBox(height: 10),
-                  TextField(
-                    controller: confirmationController,
-                    autofocus: true,
-                    decoration: InputDecoration(
-                      hintText: 'DELETE',
-                      errorText: validationError,
-                    ),
-                    onChanged: (_) {
-                      if (validationError != null) {
-                        setDialogState(() => validationError = null);
-                      }
-                    },
-                    onSubmitted: (_) {
-                      final matches =
-                          confirmationController.text.trim().toUpperCase() ==
-                          'DELETE';
-                      if (!matches) {
-                        setDialogState(
-                          () => validationError =
-                              'Type DELETE exactly to continue.',
-                        );
-                        return;
-                      }
-                      Navigator.of(dialogContext).pop(true);
-                    },
-                  ),
-                ],
-              ),
-              actions: [
-                TextButton(
-                  onPressed: () => Navigator.of(dialogContext).pop(false),
-                  child: const Text('Cancel'),
-                ),
-                FilledButton(
-                  style: FilledButton.styleFrom(
-                    backgroundColor: const Color(0xFFD32F2F),
-                    foregroundColor: Colors.white,
-                  ),
-                  onPressed: () {
-                    final matches =
-                        confirmationController.text.trim().toUpperCase() ==
-                        'DELETE';
-                    if (!matches) {
-                      setDialogState(
-                        () => validationError =
-                            'Type DELETE exactly to continue.',
-                      );
-                      return;
-                    }
-                    Navigator.of(dialogContext).pop(true);
-                  },
-                  child: const Text('Delete account'),
-                ),
-              ],
-            );
-          },
-        );
-      },
+      builder: (_) => const _DeleteAccountDialog(),
     );
-
-    confirmationController.dispose();
 
     if (confirmed != true) return;
 
@@ -942,6 +862,96 @@ class _SettingsScreenState extends State<SettingsScreen> {
           ],
         );
       },
+    );
+  }
+}
+
+class _DeleteAccountDialog extends StatefulWidget {
+  const _DeleteAccountDialog();
+
+  @override
+  State<_DeleteAccountDialog> createState() => _DeleteAccountDialogState();
+}
+
+class _DeleteAccountDialogState extends State<_DeleteAccountDialog> {
+  late final TextEditingController _confirmationController;
+  String? _validationError;
+
+  @override
+  void initState() {
+    super.initState();
+    _confirmationController = TextEditingController();
+  }
+
+  @override
+  void dispose() {
+    _confirmationController.dispose();
+    super.dispose();
+  }
+
+  void _submit() {
+    final matches =
+        _confirmationController.text.trim().toUpperCase() == 'DELETE';
+    if (!matches) {
+      setState(() {
+        _validationError = 'Type DELETE exactly to continue.';
+      });
+      return;
+    }
+
+    FocusScope.of(context).unfocus();
+    Navigator.of(context).pop(true);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: const Text('Delete account?'),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Text(
+            'This permanently removes your account access. Your profile will be deleted, renewal billing will be cancelled, and this action cannot be undone.',
+          ),
+          const SizedBox(height: 12),
+          const Text(
+            'Type DELETE to confirm.',
+            style: TextStyle(fontWeight: FontWeight.w800),
+          ),
+          const SizedBox(height: 10),
+          TextField(
+            controller: _confirmationController,
+            autofocus: true,
+            decoration: InputDecoration(
+              hintText: 'DELETE',
+              errorText: _validationError,
+            ),
+            onChanged: (_) {
+              if (_validationError == null) return;
+              setState(() => _validationError = null);
+            },
+            onSubmitted: (_) => _submit(),
+          ),
+        ],
+      ),
+      actions: [
+        TextButton(
+          onPressed: () {
+            FocusScope.of(context).unfocus();
+            Navigator.of(context).pop(false);
+          },
+          child: const Text('Cancel'),
+        ),
+        FilledButton(
+          style: FilledButton.styleFrom(
+            backgroundColor: const Color(0xFFD32F2F),
+            foregroundColor: Colors.white,
+          ),
+          onPressed: _submit,
+          child: const Text('Delete account'),
+        ),
+      ],
     );
   }
 }

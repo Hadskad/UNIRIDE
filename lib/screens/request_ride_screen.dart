@@ -17,7 +17,9 @@ import '../services/ride_service.dart';
 import '../services/ride_session_service.dart';
 import '../services/shared_scheduled_ride_onboarding_service.dart';
 import '../services/sync_service.dart';
+import '../services/wallet_read_model_service.dart';
 import '../state/app_controller.dart';
+import '../ui/ride_request_wallet_gate.dart';
 import '../ui/schedule_options.dart';
 import '../ui/user_facing_messages.dart';
 import '../widgets/ride_request_panel.dart';
@@ -45,10 +47,17 @@ class _RequestRideScreenState extends State<RequestRideScreen> {
   bool _recoveringRide = false;
   String? _startupRecoveryKey;
   String? _scheduleSelectionNotice;
+  WalletReadModelService? _walletService;
+  Stream<WalletBalanceReadModel>? _walletStream;
 
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
+    final walletService = context.read<WalletReadModelService>();
+    if (!identical(_walletService, walletService)) {
+      _walletService = walletService;
+      _walletStream = walletService.watchCurrentUserWallet();
+    }
     _scheduleStartupRecoveryProbe();
   }
 
@@ -84,20 +93,23 @@ class _RequestRideScreenState extends State<RequestRideScreen> {
             availableScheduleDates.contains(_selectedScheduleDate)
         ? _selectedScheduleDate
         : null;
-    final panelScheduleOptions = _scheduleEnabled && panelScheduleDate != null
-        ? buildFutureScheduleTimeOptions(
+    final panelScheduleTimeOptions =
+        _scheduleEnabled && panelScheduleDate != null
+        ? buildScheduleTimeOptionsForDate(
             scheduledDate: panelScheduleDate,
             dispatchLead: sharedScheduledDispatchLead,
           )
-        : const <String>[];
-    final hasValidSelectedScheduleTime =
-        _selectedScheduleTime != null &&
-        panelScheduleOptions.contains(_selectedScheduleTime);
-    final selectedScheduleTime = hasValidSelectedScheduleTime
-        ? _selectedScheduleTime
+        : const <ScheduleTimeOption>[];
+    final selectedScheduleTimeOption = _findSelectedScheduleTimeOption(
+      panelScheduleTimeOptions,
+      _selectedScheduleTime,
+    );
+    final selectedScheduleTime = selectedScheduleTimeOption?.isAvailable == true
+        ? selectedScheduleTimeOption!.timeLabel
         : null;
-    final requestButtonLabel = _isSharedScheduledRide
-        ? 'Schedule ${_selectedScheduleTime!.trim()} Ride'
+    final requestButtonLabel =
+        _isSharedScheduledRide && selectedScheduleTime != null
+        ? 'Schedule ${selectedScheduleTime.trim()} Ride'
         : 'Request Ride';
 
     final base = Theme.of(context);
@@ -144,149 +156,164 @@ class _RequestRideScreenState extends State<RequestRideScreen> {
 
     return Theme(
       data: themed,
-      child: LayoutBuilder(
-        builder: (context, constraints) {
-          final metrics = _HomeLayoutMetrics.resolve(
-            availableHeight: constraints.maxHeight,
-            availableWidth: constraints.maxWidth,
-            sharedRide: _sharedRide,
-            scheduleEnabled: _scheduleEnabled,
-          );
+      child: StreamBuilder<WalletBalanceReadModel>(
+        stream: _walletStream,
+        builder: (context, walletSnapshot) {
+          final wallet =
+              walletSnapshot.data ?? WalletBalanceReadModel.unavailable();
+          final walletBlockMessage = rideRequestWalletBlockMessage(wallet);
+          final requestButtonHelperText =
+              walletBlockMessage ?? _scheduleSelectionNotice;
+          final canRequestRide = !_requesting && walletBlockMessage == null;
 
-          final content = Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              _ActiveRideButton(
-                veryCompactLayout: metrics.veryCompact,
-                recoveringRide: _recoveringRide,
-                onRecoverRide: _recoverActiveRide,
-                showActiveRideDot: hasRecoverableStudentRide,
-              ),
-              SizedBox(height: metrics.statusToMapGap),
-              if (metrics.useScrollFallback)
-                SizedBox(
-                  height: metrics.fallbackMapHeight,
-                  child: _MapCard(
-                    pickupService: pickupService,
-                    selectedPickup: _selectedPickup,
-                    draftPickupPoint: _draftPickupPoint,
-                    onSelectPickup: (value) =>
-                        setState(() => _selectedPickup = value),
-                    onLongPressMap: (point) =>
-                        _createCustomPickup(context, point),
-                  ),
-                )
-              else
-                Expanded(
-                  child: _MapCard(
-                    pickupService: pickupService,
-                    selectedPickup: _selectedPickup,
-                    draftPickupPoint: _draftPickupPoint,
-                    onSelectPickup: (value) =>
-                        setState(() => _selectedPickup = value),
-                    onLongPressMap: (point) =>
-                        _createCustomPickup(context, point),
-                  ),
-                ),
-              SizedBox(height: metrics.mapToPanelGap),
-              RideRequestPanel(
-                selectedPickup: _selectedPickup,
-                selectedDestination: _selectedDestination,
-                destinationOptions: destinationLocations,
-                scheduleEnabled: _scheduleEnabled,
-                scheduleDateOptions: scheduleDateOptions,
-                selectedScheduleDate: panelScheduleDate,
-                scheduleOptions: panelScheduleOptions,
-                selectedScheduleTime: selectedScheduleTime,
+          return LayoutBuilder(
+            builder: (context, constraints) {
+              final metrics = _HomeLayoutMetrics.resolve(
+                availableHeight: constraints.maxHeight,
+                availableWidth: constraints.maxWidth,
                 sharedRide: _sharedRide,
-                seatCount: effectiveSeatCount,
-                sharedSeatCapacity: sharedSeatCapacity,
-                onChangePickup: () => _openPickupSearch(
-                  context,
-                  pickupService.hubPickupLocations,
-                ),
-                onSharedRideChanged: (value) => setState(() {
-                  _sharedRide = value;
-                  if (!value) {
-                    _seatCount = 1;
-                  } else if (_seatCount > sharedSeatCapacity) {
-                    _seatCount = sharedSeatCapacity;
-                  }
-                }),
-                onSeatCountChanged: (value) =>
-                    setState(() => _seatCount = value),
-                onScheduleEnabledChanged: (enabled) {
-                  setState(() {
-                    _scheduleEnabled = enabled;
-                    if (!enabled) {
-                      _selectedScheduleDate = null;
-                      _selectedScheduleTime = null;
+                scheduleEnabled: _scheduleEnabled,
+              );
+
+              final content = Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  _ActiveRideButton(
+                    veryCompactLayout: metrics.veryCompact,
+                    recoveringRide: _recoveringRide,
+                    onRecoverRide: _recoverActiveRide,
+                    showActiveRideDot: hasRecoverableStudentRide,
+                  ),
+                  SizedBox(height: metrics.statusToMapGap),
+                  if (metrics.useScrollFallback)
+                    SizedBox(
+                      height: metrics.fallbackMapHeight,
+                      child: _MapCard(
+                        pickupService: pickupService,
+                        selectedPickup: _selectedPickup,
+                        draftPickupPoint: _draftPickupPoint,
+                        onSelectPickup: (value) =>
+                            setState(() => _selectedPickup = value),
+                        onLongPressMap: (point) =>
+                            _createCustomPickup(context, point),
+                      ),
+                    )
+                  else
+                    Expanded(
+                      child: _MapCard(
+                        pickupService: pickupService,
+                        selectedPickup: _selectedPickup,
+                        draftPickupPoint: _draftPickupPoint,
+                        onSelectPickup: (value) =>
+                            setState(() => _selectedPickup = value),
+                        onLongPressMap: (point) =>
+                            _createCustomPickup(context, point),
+                      ),
+                    ),
+                  SizedBox(height: metrics.mapToPanelGap),
+                  RideRequestPanel(
+                    selectedPickup: _selectedPickup,
+                    selectedDestination: _selectedDestination,
+                    destinationOptions: destinationLocations,
+                    scheduleEnabled: _scheduleEnabled,
+                    scheduleDateOptions: scheduleDateOptions,
+                    selectedScheduleDate: panelScheduleDate,
+                    scheduleTimeOptions: panelScheduleTimeOptions,
+                    selectedScheduleTime: selectedScheduleTime,
+                    sharedRide: _sharedRide,
+                    seatCount: effectiveSeatCount,
+                    sharedSeatCapacity: sharedSeatCapacity,
+                    onChangePickup: () => _openPickupSearch(
+                      context,
+                      pickupService.hubPickupLocations,
+                    ),
+                    onSharedRideChanged: (value) => setState(() {
+                      _sharedRide = value;
+                      if (!value) {
+                        _seatCount = 1;
+                      } else if (_seatCount > sharedSeatCapacity) {
+                        _seatCount = sharedSeatCapacity;
+                      }
+                    }),
+                    onSeatCountChanged: (value) =>
+                        setState(() => _seatCount = value),
+                    onScheduleEnabledChanged: (enabled) {
+                      setState(() {
+                        _scheduleEnabled = enabled;
+                        if (!enabled) {
+                          _selectedScheduleDate = null;
+                          _selectedScheduleTime = null;
+                          _scheduleSelectionNotice = null;
+                        } else {
+                          _selectNextAvailableSchedule(
+                            dispatchLead: sharedScheduledDispatchLead,
+                          );
+                          _scheduleSelectionNotice = null;
+                        }
+                      });
+                    },
+                    onScheduleDateChanged: (value) => setState(() {
+                      _selectedScheduleDate = value;
                       _scheduleSelectionNotice = null;
-                    } else {
-                      _selectNextAvailableSchedule(
-                        dispatchLead: sharedScheduledDispatchLead,
+                      final nextTimes = value == null
+                          ? const <ScheduleTimeOption>[]
+                          : buildScheduleTimeOptionsForDate(
+                              scheduledDate: value,
+                              dispatchLead: sharedScheduledDispatchLead,
+                            );
+                      final stillSelected = _findSelectedScheduleTimeOption(
+                        nextTimes,
+                        _selectedScheduleTime,
                       );
+                      if (stillSelected == null || !stillSelected.isAvailable) {
+                        _selectedScheduleTime =
+                            _firstAvailableScheduleTimeLabel(nextTimes);
+                      }
+                    }),
+                    onScheduleTimeChanged: (value) => setState(() {
+                      _selectedScheduleTime = value;
                       _scheduleSelectionNotice = null;
-                    }
-                  });
-                },
-                onScheduleDateChanged: (value) => setState(() {
-                  _selectedScheduleDate = value;
-                  _scheduleSelectionNotice = null;
-                  final nextTimes = value == null
-                      ? const <String>[]
-                      : buildFutureScheduleTimeOptions(
-                          scheduledDate: value,
-                          dispatchLead: sharedScheduledDispatchLead,
-                        );
-                  if (!nextTimes.contains(_selectedScheduleTime)) {
-                    _selectedScheduleTime = nextTimes.isEmpty
-                        ? null
-                        : nextTimes.first;
-                  }
-                }),
-                onScheduleTimeChanged: (value) => setState(() {
-                  _selectedScheduleTime = value;
-                  _scheduleSelectionNotice = null;
-                }),
-                onSelectedDestination: (d) =>
-                    setState(() => _selectedDestination = d),
-                onRequestRide: _requesting
-                    ? null
-                    : () => _handleRequestRidePressed(context),
-                compactLayout: metrics.compact,
-                veryCompactLayout: metrics.veryCompact,
-                requestButtonHeight: metrics.requestButtonHeight,
-                requestButtonLabel: requestButtonLabel,
-                requestButtonHelperText: _scheduleSelectionNotice,
-              ),
-            ],
-          );
+                    }),
+                    onSelectedDestination: (d) =>
+                        setState(() => _selectedDestination = d),
+                    onRequestRide: canRequestRide
+                        ? () => _handleRequestRidePressed(context, wallet)
+                        : null,
+                    compactLayout: metrics.compact,
+                    veryCompactLayout: metrics.veryCompact,
+                    requestButtonHeight: metrics.requestButtonHeight,
+                    requestButtonLabel: requestButtonLabel,
+                    requestButtonHelperText: requestButtonHelperText,
+                  ),
+                ],
+              );
 
-          if (metrics.useScrollFallback) {
-            return SingleChildScrollView(
-              physics: const ClampingScrollPhysics(),
-              padding: EdgeInsets.fromLTRB(
-                metrics.horizontalPadding,
-                0,
-                metrics.horizontalPadding,
-                metrics.bottomPadding,
-              ),
-              child: content,
-            );
-          }
+              if (metrics.useScrollFallback) {
+                return SingleChildScrollView(
+                  physics: const ClampingScrollPhysics(),
+                  padding: EdgeInsets.fromLTRB(
+                    metrics.horizontalPadding,
+                    0,
+                    metrics.horizontalPadding,
+                    metrics.bottomPadding,
+                  ),
+                  child: content,
+                );
+              }
 
-          return Padding(
-            padding: EdgeInsets.fromLTRB(
-              metrics.horizontalPadding,
-              0,
-              metrics.horizontalPadding,
-              metrics.bottomPadding,
-            ),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [Expanded(child: content)],
-            ),
+              return Padding(
+                padding: EdgeInsets.fromLTRB(
+                  metrics.horizontalPadding,
+                  0,
+                  metrics.horizontalPadding,
+                  metrics.bottomPadding,
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [Expanded(child: content)],
+                ),
+              );
+            },
           );
         },
       ),
@@ -299,13 +326,42 @@ class _RequestRideScreenState extends State<RequestRideScreen> {
       (_selectedScheduleDate?.trim().isNotEmpty ?? false) &&
       (_selectedScheduleTime?.trim().isNotEmpty ?? false);
 
+  ScheduleTimeOption? _findSelectedScheduleTimeOption(
+    List<ScheduleTimeOption> options,
+    String? timeLabel,
+  ) {
+    if (timeLabel == null || timeLabel.trim().isEmpty) return null;
+    for (final option in options) {
+      if (option.timeLabel == timeLabel) return option;
+    }
+    return null;
+  }
+
+  String? _firstAvailableScheduleTimeLabel(List<ScheduleTimeOption> options) {
+    for (final option in options) {
+      if (option.isAvailable) return option.timeLabel;
+    }
+    return null;
+  }
+
   void _selectNextAvailableSchedule({required Duration dispatchLead}) {
     final schedule = defaultScheduledRideSchedule(dispatchLead: dispatchLead);
     _selectedScheduleDate = schedule?.scheduledDate;
     _selectedScheduleTime = schedule?.scheduledTimeLabel;
   }
 
-  Future<void> _handleRequestRidePressed(BuildContext context) async {
+  Future<void> _handleRequestRidePressed(
+    BuildContext context,
+    WalletBalanceReadModel wallet,
+  ) async {
+    final walletBlockMessage = rideRequestWalletBlockMessage(wallet);
+    if (walletBlockMessage != null) {
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text(walletBlockMessage)));
+      return;
+    }
+
     if (_isSharedScheduledRide) {
       final onboarding = context.read<SharedScheduledRideOnboardingService>();
       if (!onboarding.hasCompleted) {
@@ -318,11 +374,21 @@ class _RequestRideScreenState extends State<RequestRideScreen> {
       }
     }
 
-    await _requestRide(context);
+    await _requestRide(context, wallet);
   }
 
-  Future<void> _requestRide(BuildContext context) async {
+  Future<void> _requestRide(
+    BuildContext context,
+    WalletBalanceReadModel wallet,
+  ) async {
     if (_requesting) return;
+    final walletBlockMessage = rideRequestWalletBlockMessage(wallet);
+    if (walletBlockMessage != null) {
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text(walletBlockMessage)));
+      return;
+    }
     final pickup = _selectedPickup;
     final destination = _selectedDestination;
     if (pickup == null || destination == null) return;
@@ -344,9 +410,7 @@ class _RequestRideScreenState extends State<RequestRideScreen> {
                 scheduledTimeLabel.trim().isEmpty))) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
-          content: Text(
-            'Select a schedule day and time before requesting the ride.',
-          ),
+          content: Text('Choose an available schedule day and time.'),
         ),
       );
       return;
@@ -373,11 +437,12 @@ class _RequestRideScreenState extends State<RequestRideScreen> {
       );
       return;
     }
-    if (schedule != null && !schedule.hasOpenDispatchWindow()) {
+    if (schedule != null && !schedule.canBookSharedScheduled()) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
+        SnackBar(
           content: Text(
-            'Choose a time with enough notice for driver matching.',
+            'Shared rides close ${formatDispatchLeadLabel(Duration(minutes: rideConfig.sharedScheduledDispatchLeadMinutes))} before pickup. '
+            'For trips this soon, request a private ride instead.',
           ),
         ),
       );

@@ -239,11 +239,105 @@ test("advanceAdminScheduledRidePhase applies pickup reminder phase and enqueues 
       response.body?.ride?.studentStatusDetail,
       "pickup_approaching_20m"
     );
+    assert.equal(response.body?.ride?.scheduledDate, "2026-06-04");
+    assert.equal(response.body?.ride?.scheduledTimeLabel, "6:20 AM");
+    assert.equal(response.body?.ride?.scheduledDepartureAt, 1_780_548_000_000);
+    assert.equal(response.body?.ride?.latestArrivalAt, 1_780_550_400_000);
+    assert.equal(response.body?.ride?.dispatchAt, 1_780_544_400_000);
     assert.equal(
       countOutboxEvents(
         ctx.dbPath,
         "ride.pickup_approaching_20m",
         "ride_admin_phase_t20"
+      ),
+      1
+    );
+  } finally {
+    if (snapshotSecret == null) {
+      delete process.env.UNIRIDE_ADMIN_API_SECRET;
+    } else {
+      process.env.UNIRIDE_ADMIN_API_SECRET = snapshotSecret;
+    }
+    if (snapshotReleaseEnv == null) {
+      delete process.env.RELEASE_ENV;
+    } else {
+      process.env.RELEASE_ENV = snapshotReleaseEnv;
+    }
+    ctx.cleanup();
+  }
+});
+
+test("advanceAdminScheduledRidePhase preserves booked schedule when dispatch opens", async () => {
+  const ctx = createTempSqliteStores();
+  const snapshotSecret = process.env.UNIRIDE_ADMIN_API_SECRET;
+  const snapshotReleaseEnv = process.env.RELEASE_ENV;
+
+  process.env.UNIRIDE_ADMIN_API_SECRET = "test-admin-secret";
+  process.env.RELEASE_ENV = "staging";
+
+  try {
+    await ctx.stores.rides.insertRide({
+      id: "ride_admin_phase_dispatch_opened",
+      pickupId: "female_hostel",
+      pickupName: "Female Hostel",
+      pickupLat: 11.85,
+      pickupLng: 13.16,
+      destinationId: "library",
+      destLat: 11.86,
+      destLng: 13.17,
+      destinationName: "Library",
+      status: "scheduled_confirmed",
+      rideType: "shared",
+      seatCount: 5,
+      seatCapacity: 5,
+      passengerCount: 3,
+      scheduleType: "scheduled",
+      scheduledDate: "2026-06-04",
+      scheduledDepartureAt: 1_780_548_000_000,
+      latestArrivalAt: 1_780_550_400_000,
+      dispatchAt: 1_780_544_400_000,
+      scheduleGroupKey: "female_hostel:library:2026-06-04:1780548000000",
+      studentStatusDetail: "driver_assignment_pending",
+      studentId: "student_1",
+      studentName: "Ada",
+      studentPhone: "+2348000000000",
+      scheduledTimeLabel: "6:20 AM",
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+    });
+
+    const handler = adminController.advanceAdminScheduledRidePhase({
+      rides: ctx.stores.rides,
+      workflow: ctx.stores.workflow,
+      logger: createTestLogger(),
+    });
+
+    const response = await invokeHandler(handler, {
+      params: { rideId: "ride_admin_phase_dispatch_opened" },
+      body: {
+        phase: "dispatch_opened",
+        now: 1_780_545_000_000,
+      },
+      headers: {
+        "x-uniride-admin-secret": "test-admin-secret",
+      },
+    });
+
+    assert.equal(response.statusCode, 200);
+    assert.equal(response.body?.ok, true);
+    assert.equal(response.body?.phase, "dispatch_opened");
+    assert.equal(response.body?.ride?.status, "scheduled_dispatching");
+    assert.equal(response.body?.ride?.studentStatusDetail, "assigning_driver");
+    assert.equal(response.body?.ride?.scheduledDate, "2026-06-04");
+    assert.equal(response.body?.ride?.scheduledTimeLabel, "6:20 AM");
+    assert.equal(response.body?.ride?.scheduledDepartureAt, 1_780_548_000_000);
+    assert.equal(response.body?.ride?.latestArrivalAt, 1_780_550_400_000);
+    assert.equal(response.body?.ride?.dispatchAt, 1_780_544_400_000);
+    assert.equal(
+      countOutboxEvents(
+        ctx.dbPath,
+        "ride.status_changed",
+        "ride_admin_phase_dispatch_opened"
       ),
       1
     );

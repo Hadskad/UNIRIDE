@@ -131,22 +131,42 @@ function deriveLatestArrivalWindowMs(ride) {
   return SHARED_SCHEDULED_LATEST_ARRIVAL_WINDOW_MS;
 }
 
+function resolveScheduledSnapshot(ride) {
+  const scheduledDepartureAt = asPositiveInt(ride?.scheduledDepartureAt);
+  if (scheduledDepartureAt != null) {
+    const parts = getLagosDateParts(scheduledDepartureAt);
+    const scheduledDate = asNonEmptyString(ride?.scheduledDate) ?? parts.scheduledDate;
+    const scheduledTimeLabel =
+      asNonEmptyString(ride?.scheduledTimeLabel) ?? parts.scheduledTimeLabel;
+    return {
+      scheduledDate,
+      scheduledTimeLabel,
+      scheduledDepartureAt,
+      latestArrivalAt:
+        asPositiveInt(ride?.latestArrivalAt) ??
+        scheduledDepartureAt + deriveLatestArrivalWindowMs(ride),
+      dispatchAt:
+        asPositiveInt(ride?.dispatchAt) ??
+        scheduledDepartureAt - deriveDispatchLeadMs(ride),
+      scheduleGroupKey:
+        asNonEmptyString(ride?.scheduleGroupKey) ??
+        buildScheduleGroupKey(ride, scheduledDate, scheduledDepartureAt),
+    };
+  }
+
+  return {
+    scheduledDate: ride?.scheduledDate ?? null,
+    scheduledTimeLabel: ride?.scheduledTimeLabel ?? null,
+    scheduledDepartureAt: ride?.scheduledDepartureAt ?? null,
+    latestArrivalAt: ride?.latestArrivalAt ?? null,
+    dispatchAt: ride?.dispatchAt ?? null,
+    scheduleGroupKey: ride?.scheduleGroupKey ?? null,
+  };
+}
+
 function buildScheduledPhaseTransition({ ride, phase, now }) {
   const currentNow = asPositiveInt(now) ?? Date.now();
-  const dispatchLeadMs = deriveDispatchLeadMs(ride);
-  const latestArrivalWindowMs = deriveLatestArrivalWindowMs(ride);
-
-  const withSchedule = (scheduledDepartureAt) => {
-    const parts = getLagosDateParts(scheduledDepartureAt);
-    return {
-      scheduledDate: parts.scheduledDate,
-      scheduledTimeLabel: parts.scheduledTimeLabel,
-      scheduledDepartureAt,
-      latestArrivalAt: scheduledDepartureAt + latestArrivalWindowMs,
-      dispatchAt: scheduledDepartureAt - dispatchLeadMs,
-      scheduleGroupKey: buildScheduleGroupKey(ride, parts.scheduledDate, scheduledDepartureAt),
-    };
-  };
+  const scheduledSnapshot = resolveScheduledSnapshot(ride);
 
   switch (phase) {
     case "dispatch_opened": {
@@ -159,7 +179,7 @@ function buildScheduledPhaseTransition({ ride, phase, now }) {
           driverAssignmentFailureStartedAt: null,
           suggestedAlternatives: [],
           updatedAt: currentNow,
-          ...withSchedule(currentNow + (59 * 60 * 1000)),
+          ...scheduledSnapshot,
         },
         outboxEvent: {
           eventType: "ride.status_changed",
@@ -173,14 +193,6 @@ function buildScheduledPhaseTransition({ ride, phase, now }) {
       };
     }
     case "driver_search_opened": {
-      const existingSchedule = {
-        scheduledDate: ride?.scheduledDate ?? null,
-        scheduledTimeLabel: ride?.scheduledTimeLabel ?? null,
-        scheduledDepartureAt: ride?.scheduledDepartureAt ?? null,
-        latestArrivalAt: ride?.latestArrivalAt ?? null,
-        dispatchAt: ride?.dispatchAt ?? null,
-        scheduleGroupKey: ride?.scheduleGroupKey ?? null,
-      };
       return {
         patch: {
           status: "waiting",
@@ -190,7 +202,7 @@ function buildScheduledPhaseTransition({ ride, phase, now }) {
           driverAssignmentFailureStartedAt: null,
           suggestedAlternatives: [],
           updatedAt: currentNow,
-          ...existingSchedule,
+          ...scheduledSnapshot,
         },
         outboxEvent: {
           eventType: "ride.status_changed",
@@ -204,7 +216,6 @@ function buildScheduledPhaseTransition({ ride, phase, now }) {
       };
     }
     case "matching_failed": {
-      const schedule = withSchedule(currentNow + (29 * 60 * 1000));
       return {
         patch: {
           status: "waiting_for_match",
@@ -216,7 +227,7 @@ function buildScheduledPhaseTransition({ ride, phase, now }) {
             ? ride.suggestedAlternatives
             : [],
           updatedAt: currentNow,
-          ...schedule,
+          ...scheduledSnapshot,
         },
         outboxEvent: {
           eventType: "ride.matching_failed",
@@ -224,7 +235,7 @@ function buildScheduledPhaseTransition({ ride, phase, now }) {
             rideId: ride.id,
             scheduledEvent: SCHEDULED_RIDE_NOTIFICATION_EVENTS.MATCHING_FAILED,
             studentStatusDetail: "matching_failed",
-            scheduledDepartureAt: schedule.scheduledDepartureAt,
+            scheduledDepartureAt: scheduledSnapshot.scheduledDepartureAt,
             updatedAt: currentNow,
           },
           dedupeKey: scheduledRideNotificationDedupeKey({
@@ -235,19 +246,24 @@ function buildScheduledPhaseTransition({ ride, phase, now }) {
       };
     }
     case "driver_assignment_failed": {
-      const schedule = withSchedule(currentNow + (29 * 60 * 1000));
       return {
         patch: {
           status: "scheduled_dispatching",
           studentStatusDetail: "driver_assignment_failed",
           graceWindowEndsAt: null,
-          keepWaitingUntil: currentNow + (10 * 60 * 1000),
-          driverAssignmentFailureStartedAt: currentNow,
+          keepWaitingUntil:
+            scheduledSnapshot.scheduledDepartureAt == null
+              ? null
+              : scheduledSnapshot.scheduledDepartureAt - (20 * 60 * 1000),
+          driverAssignmentFailureStartedAt:
+            scheduledSnapshot.scheduledDepartureAt == null
+              ? null
+              : scheduledSnapshot.scheduledDepartureAt - (30 * 60 * 1000),
           suggestedAlternatives: Array.isArray(ride?.suggestedAlternatives)
             ? ride.suggestedAlternatives
             : [],
           updatedAt: currentNow,
-          ...schedule,
+          ...scheduledSnapshot,
         },
         outboxEvent: {
           eventType: "ride.driver_assignment_failed",
@@ -256,7 +272,7 @@ function buildScheduledPhaseTransition({ ride, phase, now }) {
             scheduledEvent:
               SCHEDULED_RIDE_NOTIFICATION_EVENTS.DRIVER_ASSIGNMENT_FAILED,
             studentStatusDetail: "driver_assignment_failed",
-            scheduledDepartureAt: schedule.scheduledDepartureAt,
+            scheduledDepartureAt: scheduledSnapshot.scheduledDepartureAt,
             updatedAt: currentNow,
           },
           dedupeKey: scheduledRideNotificationDedupeKey({
@@ -268,7 +284,6 @@ function buildScheduledPhaseTransition({ ride, phase, now }) {
       };
     }
     case "pickup_approaching_20m": {
-      const schedule = withSchedule(currentNow + (20 * 60 * 1000));
       return {
         patch: {
           status: "accepted",
@@ -278,7 +293,7 @@ function buildScheduledPhaseTransition({ ride, phase, now }) {
           driverAssignmentFailureStartedAt: null,
           suggestedAlternatives: [],
           updatedAt: currentNow,
-          ...schedule,
+          ...scheduledSnapshot,
         },
         outboxEvent: {
           eventType: "ride.pickup_approaching_20m",
@@ -286,7 +301,7 @@ function buildScheduledPhaseTransition({ ride, phase, now }) {
             rideId: ride.id,
             scheduledEvent: SCHEDULED_RIDE_NOTIFICATION_EVENTS.PICKUP_APPROACHING_20M,
             studentStatusDetail: "pickup_approaching_20m",
-            scheduledDepartureAt: schedule.scheduledDepartureAt,
+            scheduledDepartureAt: scheduledSnapshot.scheduledDepartureAt,
             updatedAt: currentNow,
           },
           dedupeKey: scheduledRideNotificationDedupeKey({
@@ -298,7 +313,6 @@ function buildScheduledPhaseTransition({ ride, phase, now }) {
       };
     }
     case "pickup_approaching_10m": {
-      const schedule = withSchedule(currentNow + (10 * 60 * 1000));
       return {
         patch: {
           status: "accepted",
@@ -308,7 +322,7 @@ function buildScheduledPhaseTransition({ ride, phase, now }) {
           driverAssignmentFailureStartedAt: null,
           suggestedAlternatives: [],
           updatedAt: currentNow,
-          ...schedule,
+          ...scheduledSnapshot,
         },
         outboxEvent: {
           eventType: "ride.pickup_approaching_10m",
@@ -316,7 +330,7 @@ function buildScheduledPhaseTransition({ ride, phase, now }) {
             rideId: ride.id,
             scheduledEvent: SCHEDULED_RIDE_NOTIFICATION_EVENTS.PICKUP_APPROACHING_10M,
             studentStatusDetail: "pickup_approaching_10m",
-            scheduledDepartureAt: schedule.scheduledDepartureAt,
+            scheduledDepartureAt: scheduledSnapshot.scheduledDepartureAt,
             updatedAt: currentNow,
           },
           dedupeKey: scheduledRideNotificationDedupeKey({
@@ -328,7 +342,6 @@ function buildScheduledPhaseTransition({ ride, phase, now }) {
       };
     }
     case "grace_window_started": {
-      const schedule = withSchedule(currentNow);
       return {
         patch: {
           status: "accepted",
@@ -338,7 +351,7 @@ function buildScheduledPhaseTransition({ ride, phase, now }) {
           driverAssignmentFailureStartedAt: null,
           suggestedAlternatives: [],
           updatedAt: currentNow,
-          ...schedule,
+          ...scheduledSnapshot,
         },
         outboxEvent: {
           eventType: "ride.grace_window_started",
@@ -352,7 +365,6 @@ function buildScheduledPhaseTransition({ ride, phase, now }) {
       };
     }
     case "missed_ride": {
-      const schedule = withSchedule(currentNow - SCHEDULED_GRACE_WINDOW_MS);
       return {
         patch: {
           status: "missed",
@@ -362,7 +374,7 @@ function buildScheduledPhaseTransition({ ride, phase, now }) {
           driverAssignmentFailureStartedAt: null,
           suggestedAlternatives: [],
           updatedAt: currentNow,
-          ...schedule,
+          ...scheduledSnapshot,
         },
         outboxEvent: {
           eventType: "ride.missed",

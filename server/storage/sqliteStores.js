@@ -3614,7 +3614,7 @@ function createSqliteStores({ logger } = {}) {
             rideId,
           };
         }
-        if (normalizedScheduleType === "scheduled" && Number(effectiveDispatchAt) <= requestNow) {
+        if (normalizedScheduleType === "scheduled" && Number(effectiveDispatchAt) < requestNow) {
           return {
             ok: false,
             reason: "scheduled_dispatch_window_closed",

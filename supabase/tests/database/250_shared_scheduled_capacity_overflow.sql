@@ -1,6 +1,6 @@
 begin;
 
-select extensions.plan(10);
+select extensions.plan(11);
 
 select extensions.ok(
   pg_catalog.has_function_privilege(
@@ -223,6 +223,43 @@ select extensions.is(
   ),
   '6:40 AM',
   'full scheduled departure returns the next available 20-minute alternative'
+);
+
+select extensions.is(
+  (
+    api.create_ride_request(
+      'scheduled_dispatch_cutoff_exact_rpc'::text,
+      'gate_8'::text,
+      'Gate 8'::text,
+      11.855::double precision,
+      13.152::double precision,
+      'library_phase4'::text,
+      11.86::double precision,
+      13.16::double precision,
+      'Library'::text,
+      'scheduled_capacity_student_exact'::text,
+      'Student Exact'::text,
+      '+2348000001999'::text,
+      '6:20 AM'::text,
+      'shared'::text,
+      1::integer,
+      5::integer,
+      4102460400000::bigint,
+      4102460400000::bigint,
+      1000::integer,
+      5000::integer,
+      10000::integer,
+      'scheduled'::text,
+      '2100-01-01'::text,
+      4102464000000::bigint,
+      4102466400000::bigint,
+      4102460400000::bigint,
+      null::text,
+      10::integer
+    )->>'status'
+  ),
+  'waiting_for_match',
+  'scheduled RPC allows requests at the exact dispatch cutoff'
 );
 
 select extensions.is(

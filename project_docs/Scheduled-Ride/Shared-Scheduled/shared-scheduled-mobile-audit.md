@@ -58,12 +58,11 @@ This runner lets the phone stay the real student surface while the script drives
 ```powershell
 $env:API_BASE_URL="https://uniride-api-staging.onrender.com"
 $env:MOBILE_AUDIT_ADMIN_SECRET="unirideadmin@2026"
-$env:MOBILE_OBSERVER_UID="0E6H7tgA7FXlPnLopya3ItBPRwG3"
+$env:MOBILE_OBSERVER_UID="UhU1coM6tzdB2YBlgYiM5COmdTf2"
 $env:FIREBASE_WEB_API_KEY="AIzaSyBdJkp2z5DS6FWkHATrSTZMKAwGmWlcoq4"
 $env:GOOGLE_APPLICATION_CREDENTIALS="C:\Users\HP\Downloads\uniride-staging.json"
 node server/scripts/shared-scheduled-mobile-audit.js walkthrough_happy_path
 ```
-
 ## Walkthrough checkpoints
 
 `walkthrough_happy_path` follows the happy path required by the shared scheduled flow:

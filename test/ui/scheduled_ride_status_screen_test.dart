@@ -150,8 +150,15 @@ void main() {
       expect(find.text('Pay'), findsOneWidget);
       expect(find.text('Fare'), findsOneWidget);
       expect(find.text(formatNaira(2400)), findsOneWidget);
-      expect(find.text('Plate Number'), findsOneWidget);
-      expect(find.text('Not available'), findsWidgets);
+      expect(find.text('Tricycle ID'), findsOneWidget);
+      expect(find.text('Tricycle'), findsOneWidget);
+      expect(find.text('Plate Number'), findsNothing);
+      expect(
+        find.text(
+          'Identify your driver with the above Tricycle ID when you get to your pickup point by checking the front of the tricycle.',
+        ),
+        findsOneWidget,
+      );
     },
   );
 

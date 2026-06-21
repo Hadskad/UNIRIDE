@@ -4,19 +4,19 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import 'package:url_launcher/url_launcher.dart';
 
-import '../features/pay-receive/pay_ride/pay_driver_screen.dart'
-    show PayDriverScreen;
+import '../features/pay-receive/pay_ride/pay_ride_screen.dart';
+import '../features/wallet/student_wallet_screen.dart';
 import '../models/realtime/recovery_reason.dart';
 import '../models/ride_request.dart';
 import '../models/ride_session.dart';
 import '../services/ride_realtime_service.dart';
 import '../services/ride_service.dart';
 import '../services/ride_session_service.dart';
-import '../services/student_qr_payment_service.dart';
 import '../services/student_ride_flow.dart';
 import '../services/sync_service.dart';
 import '../state/app_controller.dart';
 import '../ui/formatters.dart';
+import '../ui/schedule_options.dart';
 import '../ui/user_facing_messages.dart';
 import 'ride_matched_screen.dart';
 import 'waiting_for_driver_screen.dart';
@@ -365,37 +365,22 @@ class _ScheduledRideStatusScreenState extends State<ScheduledRideStatusScreen> {
     if (_openingPayment || driverId == null || driverId.isEmpty) return;
 
     setState(() => _openingPayment = true);
-    showDialog<void>(
-      context: context,
-      barrierDismissible: false,
-      builder: (_) => const Center(child: CircularProgressIndicator()),
-    );
 
     try {
-      final profile = await context
-          .read<StudentQrPaymentService>()
-          .fetchDriverProfile(driverId);
-      if (!mounted) return;
-      Navigator.of(context).pop();
       await Navigator.of(context).push<void>(
         MaterialPageRoute(
-          builder: (_) => PayDriverScreen(
-            driverProfile: profile,
+          builder: (_) => PayRideScreen(
+            walletBuilder: (_) => const StudentWalletScreen(),
+            initialDriverId: driverId,
             initialAmountNaira: request.payableAmountNaira,
+            popOnPaymentFlowExit: true,
           ),
         ),
       );
       if (!mounted) return;
       await _refreshNow(reason: RecoveryReason.manualRefresh);
-    } on StudentQrPaymentException catch (error) {
-      if (!mounted) return;
-      Navigator.of(context).pop();
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(SnackBar(content: Text(error.message)));
     } catch (error) {
       if (!mounted) return;
-      Navigator.of(context).pop();
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content: Text(UserFacingMessages.forNetworkException(error))),
       );
@@ -700,13 +685,13 @@ class ScheduledRideViewState {
         fareCardTitle: 'Fare and payment',
       ),
       RideRequest.studentStatusDriverAssignmentPending => ScheduledRideViewState(
-        screenTitle: 'Schedule Confirmed',
+        screenTitle: 'Driver assignment pending',
         timelinePhase: ScheduledRideTimelinePhase.driverAssignment,
         lifecycle: const ScheduledRideLifecycleSpec(
           statusLabel: 'Driver assignment pending',
           headline: 'Driver assignment pending',
           message:
-              "Your seat is confirmed. Driver assignment will start before pickup. We'll notify you once a driver accepts.",
+              "Your seat is confirmed. Driver assignment will start 30 minutes to 1 hour before pickup. We'll notify you once a driver accepts.",
           icon: Icons.hourglass_top_rounded,
           color: Color(0xFF2563EB),
         ),
@@ -750,7 +735,7 @@ class ScheduledRideViewState {
           statusLabel: 'Driver Assigned',
           headline: 'Driver Assigned',
           message:
-              'Please be at your pickup point on or before ${_scheduledTimeLabel(request)} to avoid missing your ride.',
+              'Please be at your pickup point on or before ${_scheduledTimeLabel(request)} to avoid missing your ride. Scroll down to see the driver\'s details and payment information',
           icon: Icons.person_pin_circle_outlined,
           color: const Color(0xFF2563EB),
         ),
@@ -1567,6 +1552,7 @@ class _ScheduledRideDriverCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final tricycleId = request.vehicleInfo?.trim();
     final hasFareMessage =
         request.fareMessage != null && request.fareMessage!.trim().isNotEmpty;
     final fareText = request.fareNaira == null
@@ -1598,14 +1584,19 @@ class _ScheduledRideDriverCard extends StatelessWidget {
           ),
           _DetailRow(
             icon: Icons.local_taxi_outlined,
-            label: 'Vehicle',
-            value: request.vehicleInfo ?? 'Not available',
-          ),
-          const _DetailRow(
-            icon: Icons.badge_outlined,
-            label: 'Plate Number',
-            value: 'Not available',
+            label: 'Tricycle ID',
+            value: tricycleId == null || tricycleId.isEmpty
+                ? 'Not available'
+                : tricycleId,
             isLast: true,
+          ),
+          const SizedBox(height: 12),
+          Text(
+            'Identify your driver with the above Tricycle ID when you get to your pickup point by checking the front of the tricycle.',
+            style: theme.textTheme.bodySmall?.copyWith(
+              color: const Color(0xFF475569),
+              height: 1.4,
+            ),
           ),
           if (showCallDriverAction) ...[
             const SizedBox(height: 12),
@@ -2029,18 +2020,11 @@ class _ScheduledRideStatusLoadingView extends StatelessWidget {
 }
 
 String _departureLabel(RideRequest request) {
-  final scheduledTimeLabel = request.scheduledTimeLabel?.trim();
-  if (scheduledTimeLabel != null && scheduledTimeLabel.isNotEmpty) {
-    return scheduledTimeLabel;
-  }
-  if (request.scheduledDepartureAt != null) {
-    return _formatTimeOnly(
-      DateTime.fromMillisecondsSinceEpoch(request.scheduledDepartureAt!),
-    );
-  }
-  return request.scheduledDate?.trim().isNotEmpty == true
-      ? request.scheduledDate!.trim()
-      : 'Not set';
+  return scheduleTimeWithRelativeDayLabel(
+    scheduledDate: request.scheduledDate,
+    scheduledTimeLabel: request.scheduledTimeLabel,
+    scheduledDepartureAt: request.scheduledDepartureAt,
+  );
 }
 
 String _formatPaymentStatus(String? paymentStatus) {
