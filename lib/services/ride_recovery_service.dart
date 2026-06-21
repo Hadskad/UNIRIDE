@@ -41,12 +41,14 @@ class RideRecoveryService {
     BuildContext context, {
     String? preferredRideId,
     bool force = false,
+    bool replaceCurrentRoute = true,
   }) async {
     return _recover(
       context,
       preferredRideId: preferredRideId,
       force: force,
       navigate: true,
+      replaceCurrentRoute: replaceCurrentRoute,
     );
   }
 
@@ -68,7 +70,12 @@ class RideRecoveryService {
     BuildContext context, {
     required String rideId,
   }) async {
-    return recoverCurrentUser(context, preferredRideId: rideId, force: true);
+    return recoverCurrentUser(
+      context,
+      preferredRideId: rideId,
+      force: true,
+      replaceCurrentRoute: true,
+    );
   }
 
   void reset() {
@@ -80,11 +87,13 @@ class RideRecoveryService {
     String? preferredRideId,
     bool force = false,
     required bool navigate,
+    bool replaceCurrentRoute = true,
   }) async {
     final request = _RideRecoveryRequest(
       preferredRideId: preferredRideId,
       force: force,
       navigate: navigate,
+      replaceCurrentRoute: replaceCurrentRoute,
     );
     if (_recovering) {
       _queuePendingRecovery(request);
@@ -110,6 +119,7 @@ class RideRecoveryService {
           preferredRideId: next.preferredRideId,
           force: next.force,
           navigate: next.navigate,
+          replaceCurrentRoute: next.replaceCurrentRoute,
         );
         recoveredAny = recoveredAny || recovered;
         final pending = _pendingRecovery;
@@ -129,6 +139,7 @@ class RideRecoveryService {
     String? preferredRideId,
     bool force = false,
     required bool navigate,
+    required bool replaceCurrentRoute,
   }) async {
     final controller = context.read<AppController>();
     final auth = context.read<AuthService?>();
@@ -151,7 +162,11 @@ class RideRecoveryService {
           if (recovered == null) return false;
           if (!navigate) return true;
           if (!context.mounted) return false;
-          await _pushRecoveredStudentRide(navigator, recovered, replace: true);
+          await _pushRecoveredStudentRide(
+            navigator,
+            recovered,
+            replace: replaceCurrentRoute,
+          );
           return true;
         case UserType.rider:
           final recovered = await _resolveRiderRide(
@@ -564,11 +579,13 @@ class _RideRecoveryRequest {
     required this.preferredRideId,
     required this.force,
     required this.navigate,
+    required this.replaceCurrentRoute,
   });
 
   final String? preferredRideId;
   final bool force;
   final bool navigate;
+  final bool replaceCurrentRoute;
 
   int get priority => (force ? 2 : 0) + (navigate ? 1 : 0);
 }

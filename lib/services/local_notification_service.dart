@@ -8,7 +8,29 @@ import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 
 const String kRideRequestsChannelId = 'ride_requests_v2';
 const String kRideUpdatesChannelId = 'ride_updates_v2';
+const String kUrgentRideUpdatesChannelId = 'ride_updates_urgent_v2';
 const String kRideRequestAlertSoundResourceName = 'ride_request_alert';
+
+const Set<String> kHighUrgencyScheduledRideEvents = <String>{
+  'scheduled.driver_assigned',
+  'scheduled.pickup_approaching_20m',
+  'scheduled.pickup_approaching_10m',
+  'scheduled.grace_window_started',
+  'scheduled.matching_failed',
+  'scheduled.driver_assignment_failed',
+  'scheduled.missed',
+};
+
+bool isHighUrgencyScheduledRideEvent(String? scheduledEvent) {
+  final normalized = (scheduledEvent ?? '').trim().toLowerCase();
+  return kHighUrgencyScheduledRideEvents.contains(normalized);
+}
+
+String scheduledRideUpdateChannelIdForEvent(String? scheduledEvent) {
+  return isHighUrgencyScheduledRideEvent(scheduledEvent)
+      ? kUrgentRideUpdatesChannelId
+      : kRideUpdatesChannelId;
+}
 
 @immutable
 class NotificationRoutePayload {
@@ -111,6 +133,21 @@ class LocalNotificationService {
         sound: RawResourceAndroidNotificationSound(
           kRideRequestAlertSoundResourceName,
         ),
+        audioAttributesUsage: AudioAttributesUsage.notification,
+      );
+
+  static final AndroidNotificationChannel _urgentRideUpdatesChannel =
+      AndroidNotificationChannel(
+        kUrgentRideUpdatesChannelId,
+        'Urgent ride updates',
+        description: 'Time-sensitive ride reminders and recovery updates.',
+        importance: Importance.high,
+        playSound: true,
+        sound: const RawResourceAndroidNotificationSound(
+          kRideRequestAlertSoundResourceName,
+        ),
+        enableVibration: true,
+        vibrationPattern: _rideRequestVibrationPattern,
         audioAttributesUsage: AudioAttributesUsage.notification,
       );
 
@@ -223,6 +260,12 @@ class LocalNotificationService {
     if (payload == null || payload.type != 'scheduled_ride_status') {
       return false;
     }
+    final scheduledEvent = _optionalData(message, 'scheduledEvent');
+    final highUrgency = isHighUrgencyScheduledRideEvent(scheduledEvent);
+    final channelId = scheduledRideUpdateChannelIdForEvent(scheduledEvent);
+    final channel = highUrgency
+        ? _urgentRideUpdatesChannel
+        : _rideUpdatesChannel;
 
     final title = message.notification?.title?.trim().isNotEmpty == true
         ? message.notification!.title!.trim()
@@ -233,16 +276,20 @@ class LocalNotificationService {
 
     final details = NotificationDetails(
       android: AndroidNotificationDetails(
-        kRideUpdatesChannelId,
-        _rideUpdatesChannel.name,
-        channelDescription: _rideUpdatesChannel.description,
+        channelId,
+        channel.name,
+        channelDescription: channel.description,
         icon: 'ic_stat_uniride',
-        importance: Importance.defaultImportance,
-        priority: Priority.defaultPriority,
+        importance: highUrgency
+            ? Importance.high
+            : Importance.defaultImportance,
+        priority: highUrgency ? Priority.high : Priority.defaultPriority,
         playSound: true,
         sound: const RawResourceAndroidNotificationSound(
           kRideRequestAlertSoundResourceName,
         ),
+        enableVibration: highUrgency,
+        vibrationPattern: highUrgency ? _rideRequestVibrationPattern : null,
         visibility: NotificationVisibility.public,
         category: AndroidNotificationCategory.status,
         styleInformation: BigTextStyleInformation(body),
@@ -372,6 +419,7 @@ class LocalNotificationService {
     if (androidPlugin == null) return;
 
     await androidPlugin.createNotificationChannel(_rideUpdatesChannel);
+    await androidPlugin.createNotificationChannel(_urgentRideUpdatesChannel);
     await androidPlugin.createNotificationChannel(_rideRequestsChannel);
   }
 

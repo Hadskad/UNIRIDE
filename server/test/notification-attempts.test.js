@@ -59,7 +59,40 @@ test("scheduled student notification enqueues one durable per-recipient attempt"
     assert.equal(attempt.status, "pending");
     assert.equal(attempt.data.type, "scheduled_ride_status");
     assert.equal(attempt.data.scheduledEvent, eventType);
+    assert.equal(attempt.android.notification.channelId, "ride_updates_urgent_v2");
+    assert.equal(attempt.android.notification.defaultVibrateTimings, true);
+  } finally {
+    ctx.cleanup();
+  }
+});
+
+test("scheduled completed notification keeps the standard ride-updates channel", async () => {
+  const ctx = createTempSqliteStores();
+  const nowMs = 1_780_900_000_000;
+  const rideId = "scheduled_attempt_completed";
+  const studentId = "student_attempt_completed";
+  const eventType = SCHEDULED_RIDE_NOTIFICATION_EVENTS.COMPLETED;
+  const dedupeKey = `${scheduledRideNotificationDedupeKey({
+    rideId,
+    eventType,
+  })}:student:${studentId}`;
+
+  try {
+    await notifyStudentScheduledRideEvent({
+      logger: createTestLogger(),
+      studentId,
+      rideId,
+      eventType,
+      scheduledDepartureAt: nowMs - 30 * 60_000,
+      notificationAttempts: ctx.stores.workflow.notificationAttempts,
+      nowMs,
+    });
+
+    const attempt = await ctx.stores.workflow.notificationAttempts.getByDedupeKey(
+      dedupeKey
+    );
     assert.equal(attempt.android.notification.channelId, "ride_updates_v2");
+    assert.equal(attempt.android.notification.defaultVibrateTimings, false);
   } finally {
     ctx.cleanup();
   }

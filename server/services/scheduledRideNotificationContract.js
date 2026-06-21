@@ -29,7 +29,7 @@ const SCHEDULED_RIDE_NOTIFICATION_SPEC = Object.freeze({
   [SCHEDULED_RIDE_NOTIFICATION_EVENTS.DRIVER_ASSIGNED]: {
     title: "Driver assigned",
     body: "Your driver has been assigned. Tap to see details.",
-    notificationPriority: "default",
+    notificationPriority: "high",
   },
   [SCHEDULED_RIDE_NOTIFICATION_EVENTS.PICKUP_APPROACHING_20M]: {
     title: "Pickup is almost time",
@@ -73,6 +73,16 @@ const SCHEDULED_RIDE_NOTIFICATION_SPEC = Object.freeze({
   },
 });
 
+const HIGH_URGENCY_SCHEDULED_RIDE_NOTIFICATION_EVENTS = new Set([
+  SCHEDULED_RIDE_NOTIFICATION_EVENTS.DRIVER_ASSIGNED,
+  SCHEDULED_RIDE_NOTIFICATION_EVENTS.PICKUP_APPROACHING_20M,
+  SCHEDULED_RIDE_NOTIFICATION_EVENTS.PICKUP_APPROACHING_10M,
+  SCHEDULED_RIDE_NOTIFICATION_EVENTS.GRACE_WINDOW_STARTED,
+  SCHEDULED_RIDE_NOTIFICATION_EVENTS.MATCHING_FAILED,
+  SCHEDULED_RIDE_NOTIFICATION_EVENTS.DRIVER_ASSIGNMENT_FAILED,
+  SCHEDULED_RIDE_NOTIFICATION_EVENTS.MISSED,
+]);
+
 function normalizeScheduledRideNotificationEvent(eventType) {
   const normalized = (eventType ?? "").toString().trim().toLowerCase();
   return Object.values(SCHEDULED_RIDE_NOTIFICATION_EVENTS).includes(normalized)
@@ -92,6 +102,19 @@ function scheduledRideNotificationAndroidTag({ rideId, eventType }) {
   const normalizedRideId = (rideId ?? "").toString().trim();
   if (!normalizedEvent || !normalizedRideId) return null;
   return `ride_update_${normalizedRideId}_${normalizedEvent.replace(/[^a-z0-9]+/g, "_")}`;
+}
+
+function isHighUrgencyScheduledRideNotification(eventType) {
+  const normalizedEvent = normalizeScheduledRideNotificationEvent(eventType);
+  return normalizedEvent != null
+    ? HIGH_URGENCY_SCHEDULED_RIDE_NOTIFICATION_EVENTS.has(normalizedEvent)
+    : false;
+}
+
+function scheduledRideNotificationAndroidChannelId(eventType) {
+  return isHighUrgencyScheduledRideNotification(eventType)
+    ? "ride_updates_urgent_v2"
+    : "ride_updates_v2";
 }
 
 function normalizedRideStatus(value) {
@@ -180,8 +203,10 @@ module.exports = {
   buildScheduledRideNotificationPayload,
   expectedStudentStatusDetailForScheduledEvent,
   getScheduledRideNotificationSpec,
+  isHighUrgencyScheduledRideNotification,
   isScheduledRideNotificationCurrent,
   normalizeScheduledRideNotificationEvent,
+  scheduledRideNotificationAndroidChannelId,
   scheduledRideNotificationAndroidTag,
   scheduledRideNotificationDedupeKey,
 };

@@ -104,9 +104,11 @@ class _RequestRideScreenState extends State<RequestRideScreen> {
       panelScheduleTimeOptions,
       _selectedScheduleTime,
     );
-    final selectedScheduleTime = selectedScheduleTimeOption?.isAvailable == true
-        ? selectedScheduleTimeOption!.timeLabel
-        : null;
+    final selectedScheduleTime = panelScheduleDate == null
+        ? null
+        : _selectedScheduleTime;
+    final selectedScheduleTimeIsLocallyAvailable =
+        selectedScheduleTimeOption?.isAvailable == true;
     final requestButtonLabel =
         _isSharedScheduledRide && selectedScheduleTime != null
         ? 'Schedule ${selectedScheduleTime.trim()} Ride'
@@ -162,8 +164,17 @@ class _RequestRideScreenState extends State<RequestRideScreen> {
           final wallet =
               walletSnapshot.data ?? WalletBalanceReadModel.unavailable();
           final walletBlockMessage = rideRequestWalletBlockMessage(wallet);
+          final localScheduleAdvisory =
+              _scheduleEnabled &&
+                  panelScheduleDate != null &&
+                  selectedScheduleTime != null &&
+                  !selectedScheduleTimeIsLocallyAvailable
+              ? 'That time is close to pickup. If booking fails, choose another time or request a private ride.'
+              : null;
           final requestButtonHelperText =
-              walletBlockMessage ?? _scheduleSelectionNotice;
+              walletBlockMessage ??
+              _scheduleSelectionNotice ??
+              localScheduleAdvisory;
           final canRequestRide = !_requesting && walletBlockMessage == null;
 
           return LayoutBuilder(
@@ -431,24 +442,6 @@ class _RequestRideScreenState extends State<RequestRideScreen> {
       );
       return;
     }
-    if (schedule != null && !schedule.isFuture()) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Choose a future scheduled departure.')),
-      );
-      return;
-    }
-    if (schedule != null && !schedule.canBookSharedScheduled()) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(
-            'Shared rides close ${formatDispatchLeadLabel(Duration(minutes: rideConfig.sharedScheduledDispatchLeadMinutes))} before pickup. '
-            'For trips this soon, request a private ride instead.',
-          ),
-        ),
-      );
-      return;
-    }
-
     final sync = context.read<SyncService>();
     final rideSession = context.read<RideSessionService>();
     final app = context.read<AppController>();
@@ -712,7 +705,7 @@ class _RequestRideScreenState extends State<RequestRideScreen> {
     try {
       final recovered = await context
           .read<RideRecoveryService>()
-          .recoverCurrentUser(context, force: true);
+          .recoverCurrentUser(context, force: true, replaceCurrentRoute: false);
       if (!mounted || recovered) return;
 
       ScaffoldMessenger.of(

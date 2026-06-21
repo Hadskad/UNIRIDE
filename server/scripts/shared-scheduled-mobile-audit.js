@@ -1,5 +1,9 @@
 const fs = require("fs");
 const { randomUUID } = require("crypto");
+const {
+  SCHEDULED_RIDE_NOTIFICATION_EVENTS,
+  getScheduledRideNotificationSpec,
+} = require("../services/scheduledRideNotificationContract");
 
 const DEFAULT_API_BASE_URL = "http://127.0.0.1:3000";
 const DEFAULT_REQUEST_TIMEOUT_MS = 20_000;
@@ -12,6 +16,8 @@ const DEFAULT_POST_ACCEPTANCE_COMPLETE_DELAY_MS = 3_000;
 const SCENARIO_DEFINITIONS = {
   walkthrough_happy_path:
     "Interactive phone walkthrough: pauses at each expected happy-path UI state before advancing.",
+  walkthrough_notifications_happy_path:
+    "Interactive phone walkthrough for happy-path scheduled notifications: verifies delivery, copy, and tap recovery for driver assigned, T-20, T-10, and ride completed.",
   healthy_flow:
     "Fill the pool, open dispatch, open driver search, accept as driver, then move through T-20, T-10, pickup, in-progress, and completion.",
   matching_failed:
@@ -492,6 +498,31 @@ async function fetchObserverRideStatus(config, observer, rideId) {
   return extractRide(response);
 }
 
+async function fetchScheduledNotificationAudit({
+  config,
+  rideId,
+  studentId,
+  eventType,
+}) {
+  const query = new URLSearchParams({
+    rideId,
+    studentId,
+    eventType,
+  });
+  const response = await fetchJson({
+    baseUrl: config.apiBaseUrl,
+    requestTimeoutMs: config.requestTimeoutMs,
+    path: `/admin/test/notifications/scheduled?${query.toString()}`,
+    adminSecret: config.adminSecret,
+  });
+  if (!response.ok) {
+    abort(
+      `Failed to inspect scheduled notification ${eventType} for ${rideId}: ${JSON.stringify(response.body)}`
+    );
+  }
+  return response.body;
+}
+
 function formatSnapshotSummary(ride) {
   if (!ride) return "ride unavailable";
   return [
@@ -813,6 +844,136 @@ async function promptObserverAction(message) {
       resolve();
     });
   });
+}
+
+async function promptPhoneBackgroundForNotification(title, body) {
+  logBlock("PREPARE PHONE FOR PUSH", [
+    "Send the UniRide app to the background now. Keep the phone unlocked.",
+    `Expected notification title: ${title}`,
+    `Expected notification body: ${body}`,
+    "Press Enter after the app is backgrounded and ready to receive the push.",
+  ]);
+  return new Promise((resolve) => {
+    process.stdout.write("[mobile-audit] Press Enter when the phone is ready.\n");
+    process.stdin.resume();
+    process.stdin.once("data", () => {
+      process.stdin.pause();
+      resolve();
+    });
+  });
+}
+
+async function promptNotificationReceivedAndTapped({
+  eventType,
+  title,
+  body,
+  audit,
+}) {
+  logBlock(`NOTIFICATION: ${eventType}`, [
+    `Expected push title: ${title}`,
+    `Expected push body: ${body}`,
+    `Expected Android channel: ${audit.expectedChannelId ?? "unknown"}`,
+    `Registered observer tokens: ${audit.registeredTokenCount ?? 0}`,
+    `Delivery attempt status: ${audit.attempt?.status ?? "missing"}`,
+    "Confirm the notification arrived on the device, then tap it to reopen UniRide.",
+  ]);
+  return new Promise((resolve) => {
+    process.stdout.write(
+      "[mobile-audit] Press Enter after the notification was received and tapped.\n"
+    );
+    process.stdin.resume();
+    process.stdin.once("data", () => {
+      process.stdin.pause();
+      resolve();
+    });
+  });
+}
+
+async function waitForScheduledNotificationSent({
+  config,
+  observer,
+  rideId,
+  eventType,
+}) {
+  return waitFor(config, `${eventType} notification delivery`, async () => {
+    const audit = await fetchScheduledNotificationAudit({
+      config,
+      rideId,
+      studentId: observer.uid,
+      eventType,
+    });
+
+    const tokenCount = Number(audit?.registeredTokenCount ?? 0);
+    if (tokenCount < 1) {
+      return {
+        ok: false,
+        reason: "observer has no registered FCM tokens",
+      };
+    }
+
+    const status = (audit?.attempt?.status ?? "").toString().trim().toLowerCase();
+    if (status === "sent") {
+      return { ok: true, value: audit };
+    }
+    if (status === "failed") {
+      abort(
+        `Scheduled notification ${eventType} failed permanently: ${audit?.attempt?.lastErrorCode ?? "unknown"} ${audit?.attempt?.lastError ?? ""}`.trim()
+      );
+    }
+
+    return {
+      ok: false,
+      reason:
+        audit?.attempt == null
+          ? "notification attempt has not been created yet"
+          : `notification attempt status=${status || "unknown"}`,
+    };
+  });
+}
+
+async function runScheduledNotificationStep(ctx, {
+  rideId,
+  eventType,
+  advance,
+  waitForSnapshotPredicate,
+  waitLabel,
+  checkpointTitle,
+  expectedUi,
+}) {
+  const spec = getScheduledRideNotificationSpec(eventType);
+  if (!spec) {
+    abort(`Missing scheduled notification spec for ${eventType}.`);
+  }
+
+  await promptPhoneBackgroundForNotification(spec.title, spec.body);
+  await advance();
+
+  const ride = await waitForRideSnapshot(
+    ctx.config,
+    ctx.observer,
+    rideId,
+    waitForSnapshotPredicate,
+    waitLabel
+  );
+  const audit = await waitForScheduledNotificationSent({
+    config: ctx.config,
+    observer: ctx.observer,
+    rideId,
+    eventType,
+  });
+
+  await promptNotificationReceivedAndTapped({
+    eventType,
+    title: spec.title,
+    body: spec.body,
+    audit,
+  });
+  await confirmUiCheckpoint(ctx, {
+    title: checkpointTitle,
+    backend: ride,
+    expectedUi,
+  });
+  return ride;
 }
 
 async function confirmUiCheckpoint(ctx, { title, backend, expectedUi }) {
@@ -1148,6 +1309,118 @@ async function runWalkthroughHappyPath(ctx) {
   });
 }
 
+async function runWalkthroughNotificationsHappyPath(ctx) {
+  let ride = await waitForObserverRide(ctx.config, ctx.observer);
+  logStep(`Attached observer ride. ${formatSnapshotSummary(ride)}`);
+
+  if (ride.status === "waiting_for_match") {
+    ride = await fillObserverPool(ctx.config, ctx.helpers, ctx.observer, ride.id);
+  }
+  if (ride.status === "scheduled_confirmed") {
+    await applyScheduledPhase(ctx.config, ride.id, "dispatch_opened");
+    ride = await waitForRideSnapshot(
+      ctx.config,
+      ctx.observer,
+      ride.id,
+      (item) =>
+        item.status === "scheduled_dispatching" &&
+        item.studentStatusDetail === "assigning_driver",
+      "dispatch opened state"
+    );
+  }
+  if (ride.status === "scheduled_dispatching") {
+    await applyScheduledPhase(ctx.config, ride.id, "driver_search_opened");
+    ride = await waitForRideSnapshot(
+      ctx.config,
+      ctx.observer,
+      ride.id,
+      (item) =>
+        item.status === "waiting" &&
+        item.studentStatusDetail === "assigning_driver",
+      "driver search opened state"
+    );
+  }
+
+  ride = await runScheduledNotificationStep(ctx, {
+    rideId: ride.id,
+    eventType: SCHEDULED_RIDE_NOTIFICATION_EVENTS.DRIVER_ASSIGNED,
+    advance: async () => {
+      await postDriverLocation(ctx.config, ctx.drivers[0], 0);
+      await acceptRideAsDriver(ctx.config, ctx.drivers[0], ride.id, 0);
+    },
+    waitForSnapshotPredicate: (item) =>
+      item.status === "accepted" &&
+      item.studentStatusDetail === "driver_assigned",
+    waitLabel: "driver assigned state",
+    checkpointTitle: "Driver Assigned Notification",
+    expectedUi: WALKTHROUGH_UI.driverAssigned,
+  });
+
+  ride = await runScheduledNotificationStep(ctx, {
+    rideId: ride.id,
+    eventType: SCHEDULED_RIDE_NOTIFICATION_EVENTS.PICKUP_APPROACHING_20M,
+    advance: async () => {
+      await applyScheduledPhase(ctx.config, ride.id, "pickup_approaching_20m");
+    },
+    waitForSnapshotPredicate: (item) =>
+      item.status === "accepted" &&
+      item.studentStatusDetail === "pickup_approaching_20m",
+    waitLabel: "pickup approaching 20m state",
+    checkpointTitle: "Pickup Approaching 20m Notification",
+    expectedUi: WALKTHROUGH_UI.pickup20m,
+  });
+
+  ride = await runScheduledNotificationStep(ctx, {
+    rideId: ride.id,
+    eventType: SCHEDULED_RIDE_NOTIFICATION_EVENTS.PICKUP_APPROACHING_10M,
+    advance: async () => {
+      await applyScheduledPhase(ctx.config, ride.id, "pickup_approaching_10m");
+    },
+    waitForSnapshotPredicate: (item) =>
+      item.status === "accepted" &&
+      item.studentStatusDetail === "pickup_approaching_10m",
+    waitLabel: "pickup approaching 10m state",
+    checkpointTitle: "Pickup Approaching 10m Notification",
+    expectedUi: WALKTHROUGH_UI.pickup10m,
+  });
+
+  await runScheduledNotificationStep(ctx, {
+    rideId: ride.id,
+    eventType: SCHEDULED_RIDE_NOTIFICATION_EVENTS.COMPLETED,
+    advance: async () => {
+      await updateRideStatusAsDriver(ctx.config, ctx.drivers[0], ride.id, "picked_up");
+      await waitForRideSnapshot(
+        ctx.config,
+        ctx.observer,
+        ride.id,
+        (item) =>
+          item.status === "picked_up" &&
+          item.studentStatusDetail === "ride_active",
+        "ride active picked-up state"
+      );
+      await updateRideStatusAsDriver(ctx.config, ctx.drivers[0], ride.id, "in_progress");
+      await waitForRideSnapshot(
+        ctx.config,
+        ctx.observer,
+        ride.id,
+        (item) =>
+          item.status === "in_progress" &&
+          item.studentStatusDetail === "ride_active",
+        "ride active in-progress state"
+      );
+      await updateRideStatusAsDriver(ctx.config, ctx.drivers[0], ride.id, "completed");
+    },
+    waitForSnapshotPredicate: (item) =>
+      item.status === "completed" &&
+      item.studentStatusDetail === "ride_completed",
+    waitLabel: "ride completed state",
+    checkpointTitle: "Ride Completed Notification",
+    expectedUi: WALKTHROUGH_UI.rideCompleted,
+  });
+
+  logStep("Happy-path scheduled notification walkthrough finished.");
+}
+
 async function runMatchingFailed(ctx) {
   const ride = await waitForObserverRide(ctx.config, ctx.observer);
   logStep(`Attached observer ride. ${formatSnapshotSummary(ride)}`);
@@ -1364,6 +1637,9 @@ async function main() {
   switch (config.scenario) {
     case "walkthrough_happy_path":
       await runWalkthroughHappyPath(ctx);
+      break;
+    case "walkthrough_notifications_happy_path":
+      await runWalkthroughNotificationsHappyPath(ctx);
       break;
     case "healthy_flow":
       await runHealthyFlow(ctx);

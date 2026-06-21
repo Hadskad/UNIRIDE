@@ -1750,6 +1750,57 @@ test("scheduled shared ride requests are allowed at the exact dispatch cutoff", 
   }
 });
 
+test("scheduled shared ride creation ignores client dispatchAt and persists the recomputed cutoff", async () => {
+  const ctx = createTempSqliteStores();
+  const originalNow = Date.now;
+  try {
+    const now = 1_780_000_000_000;
+    Date.now = () => now;
+    const handler = rideController.createRideRequest({
+      rides: ctx.stores.rides,
+      workflow: ctx.stores.workflow,
+      entitlements: ctx.stores.entitlements,
+      subscriptions: ctx.stores.subscriptions,
+      logger: createTestLogger(),
+      notificationService: createTestNotificationService(),
+      driverLocations: ctx.stores.driverLocations,
+      rideNotifications: ctx.stores.rideNotifications,
+      fcmTokens: ctx.stores.fcmTokens,
+      hybridFlags: {
+        outboxWriteEnabled: true,
+        legacySideEffectsEnabled: false,
+      },
+    });
+
+    const response = await invokeHandler(handler, {
+      body: buildRideBody({
+        id: "scheduled_dispatch_cutoff_recomputed",
+        rideType: "shared",
+        scheduleType: "scheduled",
+        scheduledDate: "2026-06-05",
+        scheduledTimeLabel: "6:20 AM",
+        seatCount: 1,
+        scheduledDepartureAt: now + 60 * 60 * 1000,
+        latestArrivalAt: now + 100 * 60 * 1000,
+        dispatchAt: 1,
+      }),
+      user: { uid: "student_dispatch_cutoff_recomputed" },
+    });
+
+    assert.equal(response.statusCode, 201);
+    assert.equal(response.body?.dispatchAt, now);
+
+    const ride = await ctx.stores.rides.getRideById(
+      "scheduled_dispatch_cutoff_recomputed"
+    );
+    assert.ok(ride);
+    assert.equal(ride.dispatchAt, now);
+  } finally {
+    Date.now = originalNow;
+    ctx.cleanup();
+  }
+});
+
 test("scheduled confirmed shared seats can be cancelled but not switched to private", async () => {
   const ctx = createTempSqliteStores();
   try {

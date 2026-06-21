@@ -2,7 +2,9 @@ const firebase = require("../firebase");
 const {
   buildScheduledRideNotificationPayload,
   getScheduledRideNotificationSpec,
+  isHighUrgencyScheduledRideNotification,
   normalizeScheduledRideNotificationEvent,
+  scheduledRideNotificationAndroidChannelId,
   scheduledRideNotificationAndroidTag,
   scheduledRideNotificationDedupeKey,
 } = require("./scheduledRideNotificationContract");
@@ -376,12 +378,13 @@ async function notifyStudentScheduledRideEvent({
   if (!spec || !data) return { ok: false, sent: 0 };
 
   const android = buildAndroidNotificationConfig({
-    channelId: "ride_updates_v2",
+    channelId: scheduledRideNotificationAndroidChannelId(normalizedEvent),
     collapseKey: scheduledRideNotificationAndroidTag({ rideId, eventType: normalizedEvent }),
     notificationPriority: spec.notificationPriority,
     sound: "ride_request_alert",
     useDefaultSound: false,
     tag: scheduledRideNotificationAndroidTag({ rideId, eventType: normalizedEvent }),
+    useDefaultVibration: isHighUrgencyScheduledRideNotification(normalizedEvent),
   });
   const notification = {
     title: spec.title,

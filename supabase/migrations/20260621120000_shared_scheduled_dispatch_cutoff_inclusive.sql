@@ -70,10 +70,9 @@ begin
   end if;
 
   if v_schedule_type = 'scheduled' then
-    v_effective_dispatch_at := coalesce(
-      p_dispatch_at,
-      p_scheduled_departure_at - (v_scheduled_dispatch_lead_minutes * 60 * 1000)
-    );
+    -- Recompute dispatch cutoff server-side so scheduled booking policy does
+    -- not depend on client-supplied dispatch_at.
+    v_effective_dispatch_at := p_scheduled_departure_at - (v_scheduled_dispatch_lead_minutes * 60 * 1000);
     v_schedule_group_key := coalesce(
       v_schedule_group_key,
       internal.build_schedule_group_key(p_pickup_id, p_destination_id, p_scheduled_date, p_scheduled_departure_at)

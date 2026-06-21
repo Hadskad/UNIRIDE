@@ -329,6 +329,15 @@ async function main() {
       logger,
     })
   );
+  app.get(
+    "/admin/test/notifications/scheduled",
+    publicReadLimiter,
+    adminController.inspectAdminScheduledNotification({
+      workflow: stores.workflow,
+      fcmTokens: stores.fcmTokens,
+      logger,
+    })
+  );
 
   app.use((req, res, next) => {
     if (isPublicRoutePath(req.path)) {

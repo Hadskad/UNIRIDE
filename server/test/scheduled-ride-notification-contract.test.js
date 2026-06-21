@@ -5,7 +5,9 @@ const {
   SCHEDULED_RIDE_NOTIFICATION_EVENTS,
   buildScheduledRideNotificationPayload,
   getScheduledRideNotificationSpec,
+  isHighUrgencyScheduledRideNotification,
   isScheduledRideNotificationCurrent,
+  scheduledRideNotificationAndroidChannelId,
   scheduledRideNotificationAndroidTag,
   scheduledRideNotificationDedupeKey,
 } = require("../services/scheduledRideNotificationContract");
@@ -46,9 +48,33 @@ test("scheduled notification contract builds persistent status-screen payloads",
 test("scheduled notification contract owns short user-facing copy", () => {
   assert.equal(
     getScheduledRideNotificationSpec(
+      SCHEDULED_RIDE_NOTIFICATION_EVENTS.DRIVER_ASSIGNED
+    )?.notificationPriority,
+    "high"
+  );
+  assert.equal(
+    getScheduledRideNotificationSpec(
       SCHEDULED_RIDE_NOTIFICATION_EVENTS.DRIVER_ASSIGNMENT_FAILED
     )?.body,
     "We couldn't find a driver yet. Check your ride status for next steps."
+  );
+  assert.equal(
+    isHighUrgencyScheduledRideNotification(
+      SCHEDULED_RIDE_NOTIFICATION_EVENTS.DRIVER_ASSIGNED
+    ),
+    true
+  );
+  assert.equal(
+    scheduledRideNotificationAndroidChannelId(
+      SCHEDULED_RIDE_NOTIFICATION_EVENTS.DRIVER_ASSIGNED
+    ),
+    "ride_updates_urgent_v2"
+  );
+  assert.equal(
+    scheduledRideNotificationAndroidChannelId(
+      SCHEDULED_RIDE_NOTIFICATION_EVENTS.COMPLETED
+    ),
+    "ride_updates_v2"
   );
 });
 

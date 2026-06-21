@@ -8,6 +8,9 @@ const {
 } = require("./hybridFlags");
 const {
   SCHEDULED_RIDE_NOTIFICATION_EVENTS,
+  getScheduledRideNotificationSpec,
+  normalizeScheduledRideNotificationEvent,
+  scheduledRideNotificationAndroidChannelId,
   scheduledRideNotificationDedupeKey,
 } = require("./services/scheduledRideNotificationContract");
 const {
@@ -741,6 +744,94 @@ function updateAdminRideStatus({
   };
 }
 
+function inspectAdminScheduledNotification({
+  workflow,
+  fcmTokens,
+  logger,
+}) {
+  return async (req, res) => {
+    const authError = requireNonProductionAdminAccess(req, res);
+    if (authError) return authError;
+
+    const rideId = asNonEmptyString(req.query.rideId);
+    const studentId = asNonEmptyString(req.query.studentId);
+    const eventType = normalizeScheduledRideNotificationEvent(
+      req.query.eventType
+    );
+
+    if (rideId == null || studentId == null || eventType == null) {
+      return res.status(400).json({
+        error: "Expected rideId, studentId, and a valid scheduled eventType.",
+      });
+    }
+
+    const baseDedupeKey = scheduledRideNotificationDedupeKey({
+      rideId,
+      eventType,
+    });
+    if (baseDedupeKey == null) {
+      return res.status(400).json({
+        error: "Unable to derive the scheduled notification dedupe key.",
+      });
+    }
+
+    if (typeof workflow?.notificationAttempts?.getByDedupeKey !== "function") {
+      return res.status(503).json({
+        error: "Scheduled notification audit inspection is unavailable.",
+      });
+    }
+
+    const dedupeKey = `${baseDedupeKey}:student:${studentId}`;
+    try {
+      const [attempt, tokens] = await Promise.all([
+        workflow.notificationAttempts.getByDedupeKey(dedupeKey),
+        typeof fcmTokens?.tokensForUid === "function"
+          ? fcmTokens.tokensForUid(studentId)
+          : [],
+      ]);
+
+      return res.status(200).json({
+        rideId,
+        studentId,
+        eventType,
+        dedupeKey,
+        expectedChannelId: scheduledRideNotificationAndroidChannelId(eventType),
+        notificationSpec: getScheduledRideNotificationSpec(eventType),
+        registeredTokenCount: Array.isArray(tokens) ? tokens.length : 0,
+        attempt:
+          attempt == null
+            ? null
+            : {
+                id: attempt.id,
+                status: attempt.status,
+                attemptCount: attempt.attemptCount ?? null,
+                maxAttempts: attempt.maxAttempts ?? null,
+                availableAt: attempt.availableAt ?? null,
+                sentAt: attempt.sentAt ?? null,
+                lastErrorCode: attempt.lastErrorCode ?? null,
+                lastError: attempt.lastError ?? null,
+                createdAt: attempt.createdAt ?? null,
+                updatedAt: attempt.updatedAt ?? null,
+                notificationType: attempt.notificationType ?? null,
+                rideId: attempt.rideId ?? null,
+                eventType: attempt.eventType ?? null,
+              },
+      });
+    } catch (error) {
+      logger?.error?.({
+        event: "admin_scheduled_notification_inspect_failed",
+        rideId,
+        studentId,
+        eventType,
+        err: String(error),
+      });
+      return res.status(500).json({
+        error: "Failed to inspect scheduled notification state.",
+      });
+    }
+  };
+}
+
 function advanceAdminScheduledRidePhase({
   rides,
   workflow,
@@ -880,6 +971,7 @@ function advanceAdminScheduledRidePhase({
 
 module.exports = {
   advanceAdminScheduledRidePhase,
+  inspectAdminScheduledNotification,
   listAdminDrivers,
   listAdminRides,
   updateAdminRideStatus,

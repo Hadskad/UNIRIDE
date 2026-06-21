@@ -65,7 +65,8 @@ class RideRequestPanel extends StatelessWidget {
     final canRequest =
         selectedPickup != null &&
         selectedDestination != null &&
-        (!scheduleEnabled || selectedScheduleTime != null);
+        (!scheduleEnabled ||
+            (selectedScheduleDate != null && selectedScheduleTime != null));
     final seatCapacity = sharedSeatCapacity < 1 ? 1 : sharedSeatCapacity;
     final selectedSeatCount = seatCount.clamp(1, seatCapacity).toInt();
     final fieldIconExtent = veryCompactLayout

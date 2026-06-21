@@ -4,6 +4,10 @@ const Database = require("better-sqlite3");
 
 const adminController = require("../adminController");
 const {
+  SCHEDULED_RIDE_NOTIFICATION_EVENTS,
+  scheduledRideNotificationDedupeKey,
+} = require("../services/scheduledRideNotificationContract");
+const {
   createTempSqliteStores,
   createTestLogger,
   invokeHandler,
@@ -495,6 +499,91 @@ test("advanceAdminScheduledRidePhase is unavailable in production release env", 
 
     assert.equal(response.statusCode, 404);
     assert.equal(response.body?.error, "Not found.");
+  } finally {
+    if (snapshotSecret == null) {
+      delete process.env.UNIRIDE_ADMIN_API_SECRET;
+    } else {
+      process.env.UNIRIDE_ADMIN_API_SECRET = snapshotSecret;
+    }
+    if (snapshotReleaseEnv == null) {
+      delete process.env.RELEASE_ENV;
+    } else {
+      process.env.RELEASE_ENV = snapshotReleaseEnv;
+    }
+    ctx.cleanup();
+  }
+});
+
+test("inspectAdminScheduledNotification reports token presence and durable attempt status", async () => {
+  const ctx = createTempSqliteStores();
+  const snapshotSecret = process.env.UNIRIDE_ADMIN_API_SECRET;
+  const snapshotReleaseEnv = process.env.RELEASE_ENV;
+
+  process.env.UNIRIDE_ADMIN_API_SECRET = "test-admin-secret";
+  process.env.RELEASE_ENV = "staging";
+
+  try {
+    const rideId = "ride_admin_notification_inspect";
+    const studentId = "student_notification_inspect";
+    const eventType = SCHEDULED_RIDE_NOTIFICATION_EVENTS.DRIVER_ASSIGNED;
+    const dedupeKey = `${scheduledRideNotificationDedupeKey({
+      rideId,
+      eventType,
+    })}:student:${studentId}`;
+
+    await ctx.stores.fcmTokens.upsertToken({
+      uid: studentId,
+      token: "fcm_token_inspect",
+      platform: "android",
+      updatedAt: 1_780_900_000_000,
+    });
+    await ctx.stores.workflow.notificationAttempts.enqueueAttempt({
+      recipientId: studentId,
+      notificationType: "scheduled_ride_status",
+      rideId,
+      eventType,
+      dedupeKey,
+      notification: { title: "Driver assigned", body: "Tap to see details." },
+      data: {
+        rideId,
+        type: "scheduled_ride_status",
+        scheduledEvent: eventType,
+      },
+      android: {
+        notification: {
+          channelId: "ride_updates_urgent_v2",
+        },
+      },
+      availableAt: 1_780_900_000_000,
+      createdAt: 1_780_900_000_000,
+      maxAttempts: 5,
+    });
+
+    const handler = adminController.inspectAdminScheduledNotification({
+      workflow: ctx.stores.workflow,
+      fcmTokens: ctx.stores.fcmTokens,
+      logger: createTestLogger(),
+    });
+
+    const response = await invokeHandler(handler, {
+      query: {
+        rideId,
+        studentId,
+        eventType,
+      },
+      headers: {
+        "x-uniride-admin-secret": "test-admin-secret",
+      },
+    });
+
+    assert.equal(response.statusCode, 200);
+    assert.equal(response.body?.rideId, rideId);
+    assert.equal(response.body?.studentId, studentId);
+    assert.equal(response.body?.eventType, eventType);
+    assert.equal(response.body?.registeredTokenCount, 1);
+    assert.equal(response.body?.expectedChannelId, "ride_updates_urgent_v2");
+    assert.equal(response.body?.attempt?.status, "pending");
+    assert.equal(response.body?.attempt?.eventType, eventType);
   } finally {
     if (snapshotSecret == null) {
       delete process.env.UNIRIDE_ADMIN_API_SECRET;

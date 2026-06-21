@@ -323,6 +323,103 @@ void main() {
       findsOneWidget,
     );
   });
+
+  testWidgets(
+    'request button stays enabled for a previously selected stale schedule time',
+    (tester) async {
+      await tester.pumpWidget(
+        _buildPanelApp(
+          child: RideRequestPanel(
+            selectedPickup: const MapLocation(
+              id: 'gate_5',
+              name: 'Gate 5',
+              latitude: 11,
+              longitude: 13,
+            ),
+            selectedDestination: const MapLocation(
+              id: 'complex',
+              name: 'Complex',
+              latitude: 12,
+              longitude: 14,
+            ),
+            destinationOptions: const [],
+            scheduleEnabled: true,
+            scheduleDateOptions: const [
+              ScheduleDateOption(label: 'Today', value: '2026-06-03'),
+            ],
+            selectedScheduleDate: '2026-06-03',
+            scheduleTimeOptions: _sampleTimeOptions(),
+            selectedScheduleTime: '8:40 AM',
+            sharedRide: true,
+            seatCount: 1,
+            sharedSeatCapacity: 3,
+            onChangePickup: () {},
+            onSharedRideChanged: (_) {},
+            onSeatCountChanged: (_) {},
+            onScheduleEnabledChanged: (_) {},
+            onScheduleDateChanged: (_) {},
+            onScheduleTimeChanged: (_) {},
+            onSelectedDestination: (_) {},
+            onRequestRide: () {},
+          ),
+        ),
+      );
+
+      final button = tester.widget<FilledButton>(
+        find.byType(FilledButton).last,
+      );
+      expect(button.onPressed, isNotNull);
+      expect(find.text('8:40 AM'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'request button stays disabled when no visible schedule day is selected',
+    (tester) async {
+      await tester.pumpWidget(
+        _buildPanelApp(
+          child: RideRequestPanel(
+            selectedPickup: const MapLocation(
+              id: 'gate_5',
+              name: 'Gate 5',
+              latitude: 11,
+              longitude: 13,
+            ),
+            selectedDestination: const MapLocation(
+              id: 'complex',
+              name: 'Complex',
+              latitude: 12,
+              longitude: 14,
+            ),
+            destinationOptions: const [],
+            scheduleEnabled: true,
+            scheduleDateOptions: const [
+              ScheduleDateOption(label: 'Tomorrow', value: '2026-06-04'),
+            ],
+            selectedScheduleDate: null,
+            scheduleTimeOptions: const [],
+            selectedScheduleTime: '8:40 AM',
+            sharedRide: true,
+            seatCount: 1,
+            sharedSeatCapacity: 3,
+            onChangePickup: () {},
+            onSharedRideChanged: (_) {},
+            onSeatCountChanged: (_) {},
+            onScheduleEnabledChanged: (_) {},
+            onScheduleDateChanged: (_) {},
+            onScheduleTimeChanged: (_) {},
+            onSelectedDestination: (_) {},
+            onRequestRide: () {},
+          ),
+        ),
+      );
+
+      final button = tester.widget<FilledButton>(
+        find.byType(FilledButton).last,
+      );
+      expect(button.onPressed, isNull);
+    },
+  );
 }
 
 Widget _buildPanelApp({required Widget child}) {

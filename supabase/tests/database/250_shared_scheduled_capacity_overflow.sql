@@ -1,6 +1,6 @@
 begin;
 
-select extensions.plan(11);
+select extensions.plan(14);
 
 select extensions.ok(
   pg_catalog.has_function_privilege(
@@ -264,6 +264,63 @@ select extensions.is(
 
 select extensions.is(
   (
+    select dispatch_at
+      from public.rides
+     where id = 'scheduled_dispatch_cutoff_exact_rpc'
+  ),
+  4102460400000::bigint,
+  'scheduled RPC stores the recomputed dispatch cutoff for exact-cutoff bookings'
+);
+
+select extensions.is(
+  (
+    api.create_ride_request(
+      'scheduled_dispatch_cutoff_exact_stale_client_dispatch'::text,
+      'gate_8'::text,
+      'Gate 8'::text,
+      11.855::double precision,
+      13.152::double precision,
+      'library_phase4'::text,
+      11.86::double precision,
+      13.16::double precision,
+      'Library'::text,
+      'scheduled_capacity_student_exact_stale_dispatch'::text,
+      'Student Exact Stale Dispatch'::text,
+      '+2348000001998'::text,
+      '6:20 AM'::text,
+      'shared'::text,
+      1::integer,
+      5::integer,
+      4102460400000::bigint,
+      4102460400000::bigint,
+      1000::integer,
+      5000::integer,
+      10000::integer,
+      'scheduled'::text,
+      '2100-01-01'::text,
+      4102464000000::bigint,
+      4102466400000::bigint,
+      1::bigint,
+      null::text,
+      10::integer
+    )->>'status'
+  ),
+  'waiting_for_match',
+  'scheduled RPC ignores stale client dispatchAt when the recomputed cutoff is still valid'
+);
+
+select extensions.is(
+  (
+    select dispatch_at
+      from public.rides
+     where id = 'scheduled_dispatch_cutoff_exact_stale_client_dispatch'
+  ),
+  4102460400000::bigint,
+  'scheduled RPC persists the recomputed dispatch cutoff instead of stale client dispatchAt'
+);
+
+select extensions.is(
+  (
     api.create_ride_request(
       'scheduled_dispatch_cutoff_closed_rpc'::text,
       'gate_8'::text,
@@ -301,12 +358,59 @@ select extensions.is(
 
 select extensions.is(
   (
+    api.create_ride_request(
+      'scheduled_dispatch_cutoff_closed_late_client_dispatch'::text,
+      'gate_8'::text,
+      'Gate 8'::text,
+      11.855::double precision,
+      13.152::double precision,
+      'library_phase4'::text,
+      11.86::double precision,
+      13.16::double precision,
+      'Library'::text,
+      'scheduled_capacity_student_late_dispatch'::text,
+      'Student Late Dispatch'::text,
+      '+2348000001006'::text,
+      '6:20 AM'::text,
+      'shared'::text,
+      1::integer,
+      5::integer,
+      4102460400001::bigint,
+      4102460400001::bigint,
+      1000::integer,
+      5000::integer,
+      10000::integer,
+      'scheduled'::text,
+      '2100-01-01'::text,
+      4102464000000::bigint,
+      4102466400000::bigint,
+      4102464000000::bigint,
+      null::text,
+      10::integer
+    )->>'reason'
+  ),
+  'scheduled_dispatch_window_closed',
+  'scheduled RPC ignores late client dispatchAt and still rejects after the recomputed cutoff'
+);
+
+select extensions.is(
+  (
     select count(*)::integer
       from public.rides
      where id = 'scheduled_dispatch_cutoff_closed_rpc'
   ),
   0,
   'dispatch cutoff rejection does not create a ride'
+);
+
+select extensions.is(
+  (
+    select count(*)::integer
+      from public.rides
+     where id = 'scheduled_dispatch_cutoff_closed_late_client_dispatch'
+  ),
+  0,
+  'late client dispatchAt rejection also does not create a ride'
 );
 
 select * from extensions.finish();
