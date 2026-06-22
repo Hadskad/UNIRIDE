@@ -19,15 +19,15 @@ select api.create_ride_request(
   'shared'::text,
   3::integer,
   5::integer,
-  1000::bigint,
-  1000::bigint,
+  900000::bigint,
+  900000::bigint,
   1000::integer,
   5000::integer,
   10000::integer,
   'scheduled'::text,
   '2026-06-04'::text,
-  1900000::bigint,
-  4300000::bigint,
+  4600000::bigint,
+  7000000::bigint,
   1000000::bigint,
   null::text
 );
@@ -49,15 +49,15 @@ select api.create_ride_request(
   'shared'::text,
   2::integer,
   5::integer,
-  1001::bigint,
-  1001::bigint,
+  900001::bigint,
+  900001::bigint,
   1000::integer,
   5000::integer,
   10000::integer,
   'scheduled'::text,
   '2026-06-04'::text,
-  1900000::bigint,
-  4300000::bigint,
+  4600000::bigint,
+  7000000::bigint,
   1000000::bigint,
   null::text
 );
@@ -166,10 +166,10 @@ insert into internal.driver_offers (
     '6:20 AM',
     'scheduled',
     '2026-06-04',
-    1900000,
-    4300000,
+    4600000,
+    7000000,
     1000000,
-    'gate_6:library:2026-06-04:1900000',
+    'gate_6:library:2026-06-04:4600000',
     1000000,
     1000000
   ),
@@ -188,10 +188,10 @@ insert into internal.driver_offers (
     '6:20 AM',
     'scheduled',
     '2026-06-04',
-    1900000,
-    4300000,
+    4600000,
+    7000000,
     1000000,
-    'gate_6:library:2026-06-04:1900000',
+    'gate_6:library:2026-06-04:4600000',
     1000000,
     1000000
   );
@@ -231,7 +231,7 @@ select extensions.is(
      where ride_id = 'scheduled_dispatch_due'
        and driver_id = 'driver_scheduled_winner'
   ),
-  'scheduled:2026-06-04:1900000',
+  'scheduled:2026-06-04:4600000',
   'scheduled acceptance preserves winning offer schedule metadata'
 );
 

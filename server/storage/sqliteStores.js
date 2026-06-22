@@ -1044,6 +1044,35 @@ function createSqliteStores({ logger } = {}) {
     ORDER BY rides.updatedAt DESC, rides.createdAt DESC
     LIMIT 1
   `);
+  const healTerminalPassengerRowsByStudent = db.prepare(`
+    UPDATE ride_passengers
+       SET status = CASE (
+             SELECT rides.status
+               FROM rides
+              WHERE rides.id = ride_passengers.rideId
+           )
+             WHEN 'completed' THEN 'completed'
+             WHEN 'cancelled' THEN 'cancelled'
+             WHEN 'missed' THEN 'missed'
+             ELSE status
+           END,
+           updatedAt = MAX(
+             COALESCE(updatedAt, ?),
+             COALESCE((
+               SELECT rides.updatedAt
+                 FROM rides
+                WHERE rides.id = ride_passengers.rideId
+             ), ?),
+             ?
+           )
+     WHERE studentId = ?
+       AND status = 'active'
+       AND rideId IN (
+         SELECT id
+           FROM rides
+          WHERE status IN ('completed', 'cancelled', 'missed')
+       )
+  `);
   const scheduledRideByStudent = db.prepare(`
     SELECT *
     FROM rides
@@ -3623,6 +3652,12 @@ function createSqliteStores({ logger } = {}) {
         }
 
         if (studentId) {
+          healTerminalPassengerRowsByStudent.run(
+            requestNow,
+            requestNow,
+            requestNow,
+            studentId
+          );
           const existingActiveRide =
             ridesLatestActiveByStudent.get(
             studentId,

@@ -15,7 +15,7 @@ const DEFAULT_POST_ACCEPTANCE_COMPLETE_DELAY_MS = 3_000;
 
 const SCENARIO_DEFINITIONS = {
   walkthrough_happy_path:
-    "Interactive phone walkthrough: pauses at each expected happy-path UI state before advancing.",
+    "Interactive phone walkthrough for the complete happy path: verifies early UI states plus notification delivery, copy, tap recovery, and final completion in user order.",
   walkthrough_notifications_happy_path:
     "Interactive phone walkthrough for happy-path scheduled notifications: verifies delivery, copy, and tap recovery for driver assigned, T-20, T-10, and ride completed.",
   healthy_flow:
@@ -1215,52 +1215,46 @@ async function runWalkthroughHappyPath(ctx) {
     `Driver search is live. The phone should still show assigning-driver copy. ${formatSnapshotSummary(ride)}`
   );
 
-  await postDriverLocation(ctx.config, ctx.drivers[0], 0);
-  await acceptRideAsDriver(ctx.config, ctx.drivers[0], ride.id, 0);
-  ride = await waitForRideSnapshot(
-    ctx.config,
-    ctx.observer,
-    ride.id,
-    (item) =>
+  ride = await runScheduledNotificationStep(ctx, {
+    rideId: ride.id,
+    eventType: SCHEDULED_RIDE_NOTIFICATION_EVENTS.DRIVER_ASSIGNED,
+    advance: async () => {
+      await postDriverLocation(ctx.config, ctx.drivers[0], 0);
+      await acceptRideAsDriver(ctx.config, ctx.drivers[0], ride.id, 0);
+    },
+    waitForSnapshotPredicate: (item) =>
       item.status === "accepted" &&
       item.studentStatusDetail === "driver_assigned",
-    "driver assigned state"
-  );
-  await confirmUiCheckpoint(ctx, {
-    title: "Driver Assigned",
-    backend: ride,
+    waitLabel: "driver assigned state",
+    checkpointTitle: "Driver Assigned",
     expectedUi: WALKTHROUGH_UI.driverAssigned,
   });
 
-  await applyScheduledPhase(ctx.config, ride.id, "pickup_approaching_20m");
-  ride = await waitForRideSnapshot(
-    ctx.config,
-    ctx.observer,
-    ride.id,
-    (item) =>
+  ride = await runScheduledNotificationStep(ctx, {
+    rideId: ride.id,
+    eventType: SCHEDULED_RIDE_NOTIFICATION_EVENTS.PICKUP_APPROACHING_20M,
+    advance: async () => {
+      await applyScheduledPhase(ctx.config, ride.id, "pickup_approaching_20m");
+    },
+    waitForSnapshotPredicate: (item) =>
       item.status === "accepted" &&
       item.studentStatusDetail === "pickup_approaching_20m",
-    "pickup approaching 20m state"
-  );
-  await confirmUiCheckpoint(ctx, {
-    title: "Pickup Approaching 20m",
-    backend: ride,
+    waitLabel: "pickup approaching 20m state",
+    checkpointTitle: "Pickup Approaching 20m",
     expectedUi: WALKTHROUGH_UI.pickup20m,
   });
 
-  await applyScheduledPhase(ctx.config, ride.id, "pickup_approaching_10m");
-  ride = await waitForRideSnapshot(
-    ctx.config,
-    ctx.observer,
-    ride.id,
-    (item) =>
+  ride = await runScheduledNotificationStep(ctx, {
+    rideId: ride.id,
+    eventType: SCHEDULED_RIDE_NOTIFICATION_EVENTS.PICKUP_APPROACHING_10M,
+    advance: async () => {
+      await applyScheduledPhase(ctx.config, ride.id, "pickup_approaching_10m");
+    },
+    waitForSnapshotPredicate: (item) =>
       item.status === "accepted" &&
       item.studentStatusDetail === "pickup_approaching_10m",
-    "pickup approaching 10m state"
-  );
-  await confirmUiCheckpoint(ctx, {
-    title: "Pickup Approaching 10m",
-    backend: ride,
+    waitLabel: "pickup approaching 10m state",
+    checkpointTitle: "Pickup Approaching 10m",
     expectedUi: WALKTHROUGH_UI.pickup10m,
   });
 
@@ -1292,21 +1286,21 @@ async function runWalkthroughHappyPath(ctx) {
   );
   logStep(`Ride is in progress. ${formatSnapshotSummary(ride)}`);
 
-  await updateRideStatusAsDriver(ctx.config, ctx.drivers[0], ride.id, "completed");
-  ride = await waitForRideSnapshot(
-    ctx.config,
-    ctx.observer,
-    ride.id,
-    (item) =>
+  await runScheduledNotificationStep(ctx, {
+    rideId: ride.id,
+    eventType: SCHEDULED_RIDE_NOTIFICATION_EVENTS.COMPLETED,
+    advance: async () => {
+      await updateRideStatusAsDriver(ctx.config, ctx.drivers[0], ride.id, "completed");
+    },
+    waitForSnapshotPredicate: (item) =>
       item.status === "completed" &&
       item.studentStatusDetail === "ride_completed",
-    "ride completed state"
-  );
-  await confirmUiCheckpoint(ctx, {
-    title: "Ride Completed",
-    backend: ride,
+    waitLabel: "ride completed state",
+    checkpointTitle: "Ride Completed",
     expectedUi: WALKTHROUGH_UI.rideCompleted,
   });
+
+  logStep("Full happy-path walkthrough finished.");
 }
 
 async function runWalkthroughNotificationsHappyPath(ctx) {

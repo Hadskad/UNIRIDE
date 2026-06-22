@@ -2784,6 +2784,136 @@ test("shared ride completion releases active passenger rows", async () => {
   }
 });
 
+test("createRideRequest repairs stale active shared passenger rows on terminal rides before rebooking", async () => {
+  const ctx = createTempSqliteStores();
+  const db = new Database(ctx.dbPath);
+  try {
+    const createHandler = rideController.createRideRequest({
+      rides: ctx.stores.rides,
+      workflow: ctx.stores.workflow,
+      entitlements: ctx.stores.entitlements,
+      subscriptions: ctx.stores.subscriptions,
+      logger: createTestLogger(),
+      notificationService: createTestNotificationService(),
+      driverLocations: ctx.stores.driverLocations,
+      rideNotifications: ctx.stores.rideNotifications,
+      fcmTokens: ctx.stores.fcmTokens,
+      hybridFlags: {
+        outboxWriteEnabled: true,
+        legacySideEffectsEnabled: false,
+      },
+    });
+    const acceptHandler = rideController.acceptRide({
+      rides: ctx.stores.rides,
+      workflow: ctx.stores.workflow,
+      ridePassengers: ctx.stores.ridePassengers,
+      routeFares: ctx.stores.routeFares,
+      driverLocations: ctx.stores.driverLocations,
+      logger: createTestLogger(),
+      notificationService: createTestNotificationService(),
+      fcmTokens: ctx.stores.fcmTokens,
+      hybridFlags: {
+        outboxWriteEnabled: true,
+        legacySideEffectsEnabled: false,
+      },
+    });
+    const updateHandler = rideController.updateRideStatus({
+      rides: ctx.stores.rides,
+      workflow: ctx.stores.workflow,
+      logger: createTestLogger(),
+      notificationService: createTestNotificationService(),
+      fcmTokens: ctx.stores.fcmTokens,
+      hybridFlags: {
+        outboxWriteEnabled: true,
+        legacySideEffectsEnabled: false,
+      },
+    });
+
+    assert.equal(
+      (
+        await invokeHandler(createHandler, {
+          body: buildRideBody({
+            id: "shared_stale_terminal_group",
+            rideType: "shared",
+            seatCount: 3,
+          }),
+          user: { uid: "student_stale_terminal_a" },
+        })
+      ).statusCode,
+      201
+    );
+    assert.equal(
+      (
+        await invokeHandler(createHandler, {
+          body: buildRideBody({
+            id: "shared_stale_terminal_joiner",
+            rideType: "shared",
+            seatCount: 2,
+          }),
+          user: { uid: "student_stale_terminal_b" },
+        })
+      ).body?.status,
+      "waiting"
+    );
+
+    const accepted = await invokeHandler(acceptHandler, {
+      body: {
+        rideId: "shared_stale_terminal_group",
+        driverId: "driver_stale_terminal",
+        driverName: "Driver Stale",
+        driverPhone: "+2348444444444",
+      },
+      user: { uid: "driver_stale_terminal" },
+    });
+    assert.equal(accepted.statusCode, 200);
+
+    const completed = await invokeHandler(updateHandler, {
+      body: { rideId: "shared_stale_terminal_group", status: "completed" },
+      user: { uid: "driver_stale_terminal" },
+    });
+    assert.equal(completed.statusCode, 200);
+
+    db.prepare(`
+      UPDATE ride_passengers
+         SET status = 'active',
+             updatedAt = ?
+       WHERE rideId = ?
+         AND studentId = ?
+    `).run(9_999_999, "shared_stale_terminal_group", "student_stale_terminal_a");
+
+    const stalePassengerBefore = db.prepare(`
+      SELECT status
+        FROM ride_passengers
+       WHERE rideId = ?
+         AND studentId = ?
+    `).get("shared_stale_terminal_group", "student_stale_terminal_a");
+    assert.equal(stalePassengerBefore?.status, "active");
+
+    const nextRide = await invokeHandler(createHandler, {
+      body: buildRideBody({
+        id: "ride_after_stale_terminal_heal",
+        pickupName: "Main Gate",
+        destinationName: "Senate Building",
+      }),
+      user: { uid: "student_stale_terminal_a" },
+    });
+
+    assert.equal(nextRide.statusCode, 201);
+    assert.equal(nextRide.body?.id, "ride_after_stale_terminal_heal");
+
+    const healedPassenger = db.prepare(`
+      SELECT status
+        FROM ride_passengers
+       WHERE rideId = ?
+         AND studentId = ?
+    `).get("shared_stale_terminal_group", "student_stale_terminal_a");
+    assert.equal(healedPassenger?.status, "completed");
+  } finally {
+    db.close();
+    ctx.cleanup();
+  }
+});
+
 test("shared ride cannot be cancelled through generic status endpoint after dispatch", async () => {
   const ctx = createTempSqliteStores();
   try {
