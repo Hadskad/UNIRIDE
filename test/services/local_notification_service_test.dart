@@ -2,18 +2,18 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:uniride/services/local_notification_service.dart';
 
 void main() {
-  test('urgent scheduled events map to the urgent ride-updates channel', () {
+  test('urgent scheduled events map to the shared high-urgency channel', () {
     expect(
       isHighUrgencyScheduledRideEvent('scheduled.driver_assigned'),
       isTrue,
     );
     expect(
       scheduledRideUpdateChannelIdForEvent('scheduled.driver_assigned'),
-      kUrgentRideUpdatesChannelId,
+      kHighUrgencyNotificationsChannelId,
     );
     expect(
       scheduledRideUpdateChannelIdForEvent('scheduled.pickup_approaching_10m'),
-      kUrgentRideUpdatesChannelId,
+      kHighUrgencyNotificationsChannelId,
     );
   });
 

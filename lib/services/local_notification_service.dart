@@ -6,9 +6,12 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 
-const String kRideRequestsChannelId = 'ride_requests_v2';
+// Keep the proven channel ID stable so existing Android channel behavior
+// and user settings continue to apply to all high-urgency notifications.
+const String kHighUrgencyNotificationsChannelId = 'ride_requests_v2';
+const String kRideRequestsChannelId = kHighUrgencyNotificationsChannelId;
 const String kRideUpdatesChannelId = 'ride_updates_v2';
-const String kUrgentRideUpdatesChannelId = 'ride_updates_urgent_v2';
+const String kLegacyUrgentRideUpdatesChannelId = 'ride_updates_urgent_v2';
 const String kRideRequestAlertSoundResourceName = 'ride_request_alert';
 
 const Set<String> kHighUrgencyScheduledRideEvents = <String>{
@@ -28,7 +31,7 @@ bool isHighUrgencyScheduledRideEvent(String? scheduledEvent) {
 
 String scheduledRideUpdateChannelIdForEvent(String? scheduledEvent) {
   return isHighUrgencyScheduledRideEvent(scheduledEvent)
-      ? kUrgentRideUpdatesChannelId
+      ? kHighUrgencyNotificationsChannelId
       : kRideUpdatesChannelId;
 }
 
@@ -110,9 +113,10 @@ class LocalNotificationService {
 
   static final AndroidNotificationChannel _rideRequestsChannel =
       AndroidNotificationChannel(
-        kRideRequestsChannelId,
-        'Ride requests',
-        description: 'Urgent ride requests for nearby drivers.',
+        kHighUrgencyNotificationsChannelId,
+        'High urgency notifications',
+        description:
+            'Time-sensitive ride requests and urgent scheduled ride updates.',
         importance: Importance.high,
         playSound: true,
         sound: const RawResourceAndroidNotificationSound(
@@ -133,21 +137,6 @@ class LocalNotificationService {
         sound: RawResourceAndroidNotificationSound(
           kRideRequestAlertSoundResourceName,
         ),
-        audioAttributesUsage: AudioAttributesUsage.notification,
-      );
-
-  static final AndroidNotificationChannel _urgentRideUpdatesChannel =
-      AndroidNotificationChannel(
-        kUrgentRideUpdatesChannelId,
-        'Urgent ride updates',
-        description: 'Time-sensitive ride reminders and recovery updates.',
-        importance: Importance.high,
-        playSound: true,
-        sound: const RawResourceAndroidNotificationSound(
-          kRideRequestAlertSoundResourceName,
-        ),
-        enableVibration: true,
-        vibrationPattern: _rideRequestVibrationPattern,
         audioAttributesUsage: AudioAttributesUsage.notification,
       );
 
@@ -264,7 +253,7 @@ class LocalNotificationService {
     final highUrgency = isHighUrgencyScheduledRideEvent(scheduledEvent);
     final channelId = scheduledRideUpdateChannelIdForEvent(scheduledEvent);
     final channel = highUrgency
-        ? _urgentRideUpdatesChannel
+        ? _rideRequestsChannel
         : _rideUpdatesChannel;
 
     final title = message.notification?.title?.trim().isNotEmpty == true
@@ -316,7 +305,7 @@ class LocalNotificationService {
   }) async {
     final details = NotificationDetails(
       android: AndroidNotificationDetails(
-        kRideRequestsChannelId,
+        kHighUrgencyNotificationsChannelId,
         _rideRequestsChannel.name,
         channelDescription: _rideRequestsChannel.description,
         icon: 'ic_stat_uniride',
@@ -351,7 +340,7 @@ class LocalNotificationService {
 
     final details = NotificationDetails(
       android: AndroidNotificationDetails(
-        kRideRequestsChannelId,
+        kHighUrgencyNotificationsChannelId,
         _rideRequestsChannel.name,
         channelDescription: _rideRequestsChannel.description,
         icon: 'ic_stat_uniride',
@@ -419,8 +408,10 @@ class LocalNotificationService {
     if (androidPlugin == null) return;
 
     await androidPlugin.createNotificationChannel(_rideUpdatesChannel);
-    await androidPlugin.createNotificationChannel(_urgentRideUpdatesChannel);
     await androidPlugin.createNotificationChannel(_rideRequestsChannel);
+    await androidPlugin.deleteNotificationChannel(
+      channelId: kLegacyUrgentRideUpdatesChannelId,
+    );
   }
 
   void _handleNotificationResponse(NotificationResponse response) {

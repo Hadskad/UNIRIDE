@@ -113,7 +113,7 @@ function isHighUrgencyScheduledRideNotification(eventType) {
 
 function scheduledRideNotificationAndroidChannelId(eventType) {
   return isHighUrgencyScheduledRideNotification(eventType)
-    ? "ride_updates_urgent_v2"
+    ? "ride_requests_v2"
     : "ride_updates_v2";
 }
 

@@ -126,6 +126,23 @@ function countRideRows(dbPath, rideId) {
   }
 }
 
+function getScheduledDepartureCapacity(dbPath, scheduledDepartureAt) {
+  const db = new Database(dbPath, { readonly: true });
+  try {
+    return (
+      db
+        .prepare(
+          `SELECT COALESCE(activeGroupCount, 0) AS activeGroupCount
+             FROM scheduled_departure_capacity
+            WHERE scheduledDepartureAt = ?`
+        )
+        .get(scheduledDepartureAt)?.activeGroupCount ?? 0
+    );
+  } finally {
+    db.close();
+  }
+}
+
 function listScheduledBatchGroups(dbPath, pickupId, destinationId, scheduledDepartureAt) {
   const db = new Database(dbPath, { readonly: true });
   try {
@@ -1434,6 +1451,10 @@ test("shared scheduled batches create groups up to the configured tricycle limit
     assert.equal(first.statusCode, 201);
     assert.equal(first.body?.id, "scheduled_batch_pool_a");
     assert.equal(first.body?.status, "waiting_for_match");
+    assert.equal(
+      getScheduledDepartureCapacity(ctx.dbPath, schedule.scheduledDepartureAt),
+      1
+    );
 
     const second = await invokeHandler(handler, {
       body: buildRideBody({
@@ -1449,6 +1470,10 @@ test("shared scheduled batches create groups up to the configured tricycle limit
     assert.equal(second.statusCode, 201);
     assert.equal(second.body?.id, "scheduled_batch_pool_b");
     assert.equal(second.body?.status, "waiting_for_match");
+    assert.equal(
+      getScheduledDepartureCapacity(ctx.dbPath, schedule.scheduledDepartureAt),
+      2
+    );
 
     const joiner = await invokeHandler(handler, {
       body: buildRideBody({
@@ -1464,6 +1489,10 @@ test("shared scheduled batches create groups up to the configured tricycle limit
     assert.equal(joiner.statusCode, 201);
     assert.equal(joiner.body?.id, "scheduled_batch_pool_a");
     assert.equal(joiner.body?.status, "scheduled_confirmed");
+    assert.equal(
+      getScheduledDepartureCapacity(ctx.dbPath, schedule.scheduledDepartureAt),
+      2
+    );
     assert.deepEqual(
       listScheduledBatchGroups(
         ctx.dbPath,
@@ -1514,6 +1543,10 @@ test("shared scheduled batches create groups up to the configured tricycle limit
     });
     assert.equal(cancelled.ok, true);
     assert.equal(cancelled.status, "cancelled");
+    assert.equal(
+      getScheduledDepartureCapacity(ctx.dbPath, schedule.scheduledDepartureAt),
+      1
+    );
 
     const afterCancel = await invokeHandler(handler, {
       body: buildRideBody({
@@ -1528,6 +1561,10 @@ test("shared scheduled batches create groups up to the configured tricycle limit
     });
     assert.equal(afterCancel.statusCode, 201);
     assert.equal(afterCancel.body?.id, "scheduled_batch_after_cancel");
+    assert.equal(
+      getScheduledDepartureCapacity(ctx.dbPath, schedule.scheduledDepartureAt),
+      2
+    );
   } finally {
     if (originalMaxDrivers == null) {
       delete process.env.SHARED_SCHEDULED_MAX_DRIVERS_PER_BATCH;
@@ -1580,6 +1617,10 @@ test("shared scheduled fleet limit is enforced across different batches at one d
     });
     assert.equal(firstBatch.statusCode, 201);
     assert.equal(firstBatch.body?.id, "scheduled_departure_route_a");
+    assert.equal(
+      getScheduledDepartureCapacity(ctx.dbPath, schedule.scheduledDepartureAt),
+      1
+    );
 
     const secondBatch = await invokeHandler(handler, {
       body: buildRideBody({
@@ -1602,6 +1643,10 @@ test("shared scheduled fleet limit is enforced across different batches at one d
     });
     assert.equal(secondBatch.statusCode, 201);
     assert.equal(secondBatch.body?.id, "scheduled_departure_route_b");
+    assert.equal(
+      getScheduledDepartureCapacity(ctx.dbPath, schedule.scheduledDepartureAt),
+      2
+    );
 
     const joinExistingBatch = await invokeHandler(handler, {
       body: buildRideBody({
@@ -1617,6 +1662,10 @@ test("shared scheduled fleet limit is enforced across different batches at one d
     assert.equal(joinExistingBatch.statusCode, 201);
     assert.equal(joinExistingBatch.body?.id, "scheduled_departure_route_a");
     assert.equal(joinExistingBatch.body?.status, "scheduled_confirmed");
+    assert.equal(
+      getScheduledDepartureCapacity(ctx.dbPath, schedule.scheduledDepartureAt),
+      2
+    );
 
     const blockedThirdBatch = await invokeHandler(handler, {
       body: buildRideBody({
@@ -1645,6 +1694,10 @@ test("shared scheduled fleet limit is enforced across different batches at one d
       ["6:40 AM", "7:00 AM", "7:20 AM"]
     );
     assert.equal(countRideRows(ctx.dbPath, "scheduled_departure_route_c"), 0);
+    assert.equal(
+      getScheduledDepartureCapacity(ctx.dbPath, schedule.scheduledDepartureAt),
+      2
+    );
 
     const cancelled = await ctx.stores.workflow.rides.cancelSharedSeat({
       rideId: "scheduled_departure_route_b",
@@ -1654,6 +1707,10 @@ test("shared scheduled fleet limit is enforced across different batches at one d
     });
     assert.equal(cancelled.ok, true);
     assert.equal(cancelled.status, "cancelled");
+    assert.equal(
+      getScheduledDepartureCapacity(ctx.dbPath, schedule.scheduledDepartureAt),
+      1
+    );
 
     const freedThirdBatch = await invokeHandler(handler, {
       body: buildRideBody({
@@ -1676,6 +1733,10 @@ test("shared scheduled fleet limit is enforced across different batches at one d
     });
     assert.equal(freedThirdBatch.statusCode, 201);
     assert.equal(freedThirdBatch.body?.id, "scheduled_departure_route_c_after_cancel");
+    assert.equal(
+      getScheduledDepartureCapacity(ctx.dbPath, schedule.scheduledDepartureAt),
+      2
+    );
   } finally {
     if (originalDepartureLimit == null) {
       delete process.env.SHARED_SCHEDULED_MAX_DRIVERS_PER_DEPARTURE;

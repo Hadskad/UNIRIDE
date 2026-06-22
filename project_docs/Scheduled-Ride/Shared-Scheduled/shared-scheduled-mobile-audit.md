@@ -30,7 +30,7 @@ This runner lets the phone stay the real student surface while the script drives
 
 - `walkthrough_happy_path`: canonical full interactive audit for the happy path. It verifies the early foreground-only states, then backgrounds the app at each real push point and checks notification delivery plus tap recovery before continuing.
 - `walkthrough_notifications_happy_path`: backward-compatible alias for `walkthrough_happy_path`.
-- `healthy_flow`: now runs the same full interactive happy-path audit as `walkthrough_happy_path`.
+- `healthy_flow`: now runs the same full interactive happy-path audit as `walkthrough_happy_path`.  
 - `matching_failed`: interactive unmatched-ride failure walkthrough. It verifies the initial seat-reserved UI, then the matching-failed notification and recovery surface.
 - `driver_assignment_failed`: interactive no-driver-found failure walkthrough. It verifies the pre-dispatch states, then the failure notification and recovery surface.
 - `grace_missed`: interactive grace-window and missed-ride walkthrough. It verifies the entire lead-up, then the grace notification, countdown UI, missed notification, and terminal UI.

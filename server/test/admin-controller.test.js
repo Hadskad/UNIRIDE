@@ -551,7 +551,7 @@ test("inspectAdminScheduledNotification reports token presence and durable attem
       },
       android: {
         notification: {
-          channelId: "ride_updates_urgent_v2",
+          channelId: "ride_requests_v2",
         },
       },
       availableAt: 1_780_900_000_000,
@@ -581,7 +581,7 @@ test("inspectAdminScheduledNotification reports token presence and durable attem
     assert.equal(response.body?.studentId, studentId);
     assert.equal(response.body?.eventType, eventType);
     assert.equal(response.body?.registeredTokenCount, 1);
-    assert.equal(response.body?.expectedChannelId, "ride_updates_urgent_v2");
+    assert.equal(response.body?.expectedChannelId, "ride_requests_v2");
     assert.equal(response.body?.attempt?.status, "pending");
     assert.equal(response.body?.attempt?.eventType, eventType);
   } finally {

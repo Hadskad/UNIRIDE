@@ -501,6 +501,177 @@ function createDb() {
       ON rides(scheduleGroupKey)
       WHERE scheduleGroupKey IS NOT NULL;
 
+    CREATE TABLE IF NOT EXISTS scheduled_departure_capacity (
+      scheduledDepartureAt INTEGER PRIMARY KEY,
+      activeGroupCount INTEGER NOT NULL DEFAULT 0,
+      updatedAt INTEGER NOT NULL,
+      CHECK (activeGroupCount >= 0)
+    );
+
+    DROP TRIGGER IF EXISTS rides_sync_scheduled_departure_capacity_insert;
+    DROP TRIGGER IF EXISTS rides_sync_scheduled_departure_capacity_update;
+    DROP TRIGGER IF EXISTS rides_sync_scheduled_departure_capacity_delete;
+
+    CREATE TRIGGER rides_sync_scheduled_departure_capacity_insert
+    AFTER INSERT ON rides
+    WHEN NEW.rideType = 'shared'
+      AND NEW.scheduleType = 'scheduled'
+      AND NEW.scheduledDepartureAt IS NOT NULL
+      AND NEW.status <> 'cancelled'
+    BEGIN
+      INSERT INTO scheduled_departure_capacity (
+        scheduledDepartureAt,
+        activeGroupCount,
+        updatedAt
+      ) VALUES (
+        NEW.scheduledDepartureAt,
+        0,
+        COALESCE(NEW.updatedAt, NEW.createdAt)
+      )
+      ON CONFLICT(scheduledDepartureAt) DO NOTHING;
+
+      UPDATE scheduled_departure_capacity
+         SET activeGroupCount = activeGroupCount + 1,
+             updatedAt = COALESCE(NEW.updatedAt, NEW.createdAt)
+       WHERE scheduledDepartureAt = NEW.scheduledDepartureAt;
+    END;
+
+    CREATE TRIGGER rides_sync_scheduled_departure_capacity_update
+    AFTER UPDATE ON rides
+    WHEN (
+      (
+        OLD.rideType = 'shared'
+        AND OLD.scheduleType = 'scheduled'
+        AND OLD.scheduledDepartureAt IS NOT NULL
+        AND OLD.status <> 'cancelled'
+      ) <> (
+        NEW.rideType = 'shared'
+        AND NEW.scheduleType = 'scheduled'
+        AND NEW.scheduledDepartureAt IS NOT NULL
+        AND NEW.status <> 'cancelled'
+      )
+      OR NEW.scheduledDepartureAt IS NOT OLD.scheduledDepartureAt
+    )
+    BEGIN
+      INSERT INTO scheduled_departure_capacity (
+        scheduledDepartureAt,
+        activeGroupCount,
+        updatedAt
+      )
+      SELECT
+        OLD.scheduledDepartureAt,
+        0,
+        COALESCE(NEW.updatedAt, OLD.updatedAt, OLD.createdAt)
+      WHERE OLD.rideType = 'shared'
+        AND OLD.scheduleType = 'scheduled'
+        AND OLD.scheduledDepartureAt IS NOT NULL
+        AND OLD.status <> 'cancelled'
+        AND (
+          NEW.rideType <> 'shared'
+          OR NEW.scheduleType <> 'scheduled'
+          OR NEW.scheduledDepartureAt IS NULL
+          OR NEW.status = 'cancelled'
+          OR NEW.scheduledDepartureAt IS NOT OLD.scheduledDepartureAt
+        )
+      ON CONFLICT(scheduledDepartureAt) DO NOTHING;
+
+      UPDATE scheduled_departure_capacity
+         SET activeGroupCount = activeGroupCount - 1,
+             updatedAt = COALESCE(NEW.updatedAt, OLD.updatedAt, OLD.createdAt)
+       WHERE scheduledDepartureAt = OLD.scheduledDepartureAt
+         AND OLD.rideType = 'shared'
+         AND OLD.scheduleType = 'scheduled'
+         AND OLD.scheduledDepartureAt IS NOT NULL
+         AND OLD.status <> 'cancelled'
+         AND (
+           NEW.rideType <> 'shared'
+           OR NEW.scheduleType <> 'scheduled'
+           OR NEW.scheduledDepartureAt IS NULL
+           OR NEW.status = 'cancelled'
+           OR NEW.scheduledDepartureAt IS NOT OLD.scheduledDepartureAt
+         );
+
+      INSERT INTO scheduled_departure_capacity (
+        scheduledDepartureAt,
+        activeGroupCount,
+        updatedAt
+      )
+      SELECT
+        NEW.scheduledDepartureAt,
+        0,
+        COALESCE(NEW.updatedAt, NEW.createdAt, OLD.updatedAt, OLD.createdAt)
+      WHERE NEW.rideType = 'shared'
+        AND NEW.scheduleType = 'scheduled'
+        AND NEW.scheduledDepartureAt IS NOT NULL
+        AND NEW.status <> 'cancelled'
+        AND (
+          OLD.rideType <> 'shared'
+          OR OLD.scheduleType <> 'scheduled'
+          OR OLD.scheduledDepartureAt IS NULL
+          OR OLD.status = 'cancelled'
+          OR NEW.scheduledDepartureAt IS NOT OLD.scheduledDepartureAt
+        )
+      ON CONFLICT(scheduledDepartureAt) DO NOTHING;
+
+      UPDATE scheduled_departure_capacity
+         SET activeGroupCount = activeGroupCount + 1,
+             updatedAt = COALESCE(NEW.updatedAt, NEW.createdAt, OLD.updatedAt, OLD.createdAt)
+       WHERE scheduledDepartureAt = NEW.scheduledDepartureAt
+         AND NEW.rideType = 'shared'
+         AND NEW.scheduleType = 'scheduled'
+         AND NEW.scheduledDepartureAt IS NOT NULL
+         AND NEW.status <> 'cancelled'
+         AND (
+           OLD.rideType <> 'shared'
+           OR OLD.scheduleType <> 'scheduled'
+           OR OLD.scheduledDepartureAt IS NULL
+           OR OLD.status = 'cancelled'
+           OR NEW.scheduledDepartureAt IS NOT OLD.scheduledDepartureAt
+         );
+    END;
+
+    CREATE TRIGGER rides_sync_scheduled_departure_capacity_delete
+    AFTER DELETE ON rides
+    WHEN OLD.rideType = 'shared'
+      AND OLD.scheduleType = 'scheduled'
+      AND OLD.scheduledDepartureAt IS NOT NULL
+      AND OLD.status <> 'cancelled'
+    BEGIN
+      INSERT INTO scheduled_departure_capacity (
+        scheduledDepartureAt,
+        activeGroupCount,
+        updatedAt
+      ) VALUES (
+        OLD.scheduledDepartureAt,
+        0,
+        COALESCE(OLD.updatedAt, OLD.createdAt)
+      )
+      ON CONFLICT(scheduledDepartureAt) DO NOTHING;
+
+      UPDATE scheduled_departure_capacity
+         SET activeGroupCount = activeGroupCount - 1,
+             updatedAt = COALESCE(OLD.updatedAt, OLD.createdAt)
+       WHERE scheduledDepartureAt = OLD.scheduledDepartureAt;
+    END;
+
+    DELETE FROM scheduled_departure_capacity;
+
+    INSERT INTO scheduled_departure_capacity (
+      scheduledDepartureAt,
+      activeGroupCount,
+      updatedAt
+    )
+    SELECT
+      scheduledDepartureAt,
+      COUNT(*) AS activeGroupCount,
+      MAX(COALESCE(updatedAt, createdAt)) AS updatedAt
+    FROM rides
+    WHERE rideType = 'shared'
+      AND scheduleType = 'scheduled'
+      AND scheduledDepartureAt IS NOT NULL
+      AND status <> 'cancelled'
+    GROUP BY scheduledDepartureAt;
+
     CREATE TABLE IF NOT EXISTS ride_passengers (
       id TEXT PRIMARY KEY,
       rideId TEXT NOT NULL,
@@ -1004,13 +1175,18 @@ function createSqliteStores({ logger } = {}) {
       AND rides.status <> 'cancelled'
       AND passengers.status = 'active'
   `);
+  const scheduledDepartureCapacityEnsure = db.prepare(`
+    INSERT INTO scheduled_departure_capacity (
+      scheduledDepartureAt,
+      activeGroupCount,
+      updatedAt
+    ) VALUES (?, 0, ?)
+    ON CONFLICT(scheduledDepartureAt) DO NOTHING
+  `);
   const sharedScheduledDepartureGroupCount = db.prepare(`
-    SELECT COUNT(*) AS totalGroups
-    FROM rides
-    WHERE rideType = 'shared'
-      AND scheduleType = 'scheduled'
-      AND scheduledDepartureAt = ?
-      AND status <> 'cancelled'
+    SELECT COALESCE(activeGroupCount, 0) AS totalGroups
+    FROM scheduled_departure_capacity
+    WHERE scheduledDepartureAt = ?
   `);
   const sharedScheduledJoinableGroupByBatch = db.prepare(`
     SELECT id, seatCapacity - seatCount AS remainingSeats
@@ -3714,6 +3890,19 @@ function createSqliteStores({ logger } = {}) {
                   )
                 : sharedOpenGroupByRoute.get(pickupId, destinationId, requestedSeats);
             if (normalizedScheduleType === "scheduled") {
+              if (!group) {
+                scheduledDepartureCapacityEnsure.run(
+                  scheduledDepartureAt,
+                  updatedAt ?? requestNow
+                );
+                group = sharedScheduledReplacementGroupBySchedule.get(
+                  pickupId,
+                  destinationId,
+                  scheduledDepartureAt,
+                  requestedSeats
+                );
+              }
+
               const activeGroups =
                 Number(
                   sharedScheduledDepartureGroupCount.get(scheduledDepartureAt)?.totalGroups

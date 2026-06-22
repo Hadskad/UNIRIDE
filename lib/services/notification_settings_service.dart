@@ -15,10 +15,10 @@ class NotificationSettingsService {
   Future<bool> openDriverRideAlertSettings() async {
     if (!_isAndroid) return false;
     try {
-      return await _channel.invokeMethod<bool>(
+        return await _channel.invokeMethod<bool>(
             'openRideRequestChannelSettings',
             <String, Object?>{
-              'channelId': kRideRequestsChannelId,
+              'channelId': kHighUrgencyNotificationsChannelId,
             },
           ) ??
           false;

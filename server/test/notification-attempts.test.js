@@ -59,7 +59,7 @@ test("scheduled student notification enqueues one durable per-recipient attempt"
     assert.equal(attempt.status, "pending");
     assert.equal(attempt.data.type, "scheduled_ride_status");
     assert.equal(attempt.data.scheduledEvent, eventType);
-    assert.equal(attempt.android.notification.channelId, "ride_updates_urgent_v2");
+    assert.equal(attempt.android.notification.channelId, "ride_requests_v2");
     assert.equal(attempt.android.notification.defaultVibrateTimings, true);
   } finally {
     ctx.cleanup();

@@ -68,7 +68,7 @@ test("scheduled notification contract owns short user-facing copy", () => {
     scheduledRideNotificationAndroidChannelId(
       SCHEDULED_RIDE_NOTIFICATION_EVENTS.DRIVER_ASSIGNED
     ),
-    "ride_updates_urgent_v2"
+    "ride_requests_v2"
   );
   assert.equal(
     scheduledRideNotificationAndroidChannelId(
