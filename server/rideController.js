@@ -14,6 +14,7 @@ const {
   notifyRideAcceptedStudents,
   notifyRideStatusStudents,
 } = require("./services/studentRideNotificationFanout");
+const { toErrorLogFields } = require("./errorUtils");
 
 const ALLOWED_STATUSES = new Set([
   "waiting_for_match",
@@ -565,7 +566,13 @@ function createRideRequest({
         }
       } catch (_) {}
 
-      logger?.error?.({ event: "ride_create_failed", err: String(e) });
+      logger?.error?.({
+        event: "ride_create_failed",
+        rideId: id,
+        studentId,
+        operation: "create_ride_request",
+        ...toErrorLogFields(e),
+      });
       return res.status(500).json({ error: "Failed to create ride." });
     }
 

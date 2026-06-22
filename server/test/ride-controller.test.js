@@ -979,6 +979,80 @@ test("createRideRequest does not retry active ride or duplicate ride workflow fa
   }
 });
 
+test("createRideRequest logs structured workflow errors when ride creation fails unexpectedly", async () => {
+  const ctx = createTempSqliteStores();
+  const loggedErrors = [];
+
+  try {
+    const handler = rideController.createRideRequest({
+      rides: ctx.stores.rides,
+      workflow: {
+        rides: {
+          async createRideRequest() {
+            throw {
+              message: "function api.create_ride_request(text, text) does not exist",
+              code: "42883",
+              details: "No function matches the given name and argument types.",
+              hint: "Check the function signature and migration state.",
+              status: 400,
+            };
+          },
+        },
+      },
+      entitlements: ctx.stores.entitlements,
+      subscriptions: ctx.stores.subscriptions,
+      logger: {
+        info() {},
+        debug() {},
+        warn() {},
+        error(payload) {
+          loggedErrors.push(payload);
+        },
+      },
+      notificationService: createTestNotificationService(),
+      driverLocations: ctx.stores.driverLocations,
+      rideNotifications: ctx.stores.rideNotifications,
+      fcmTokens: ctx.stores.fcmTokens,
+      hybridFlags: {
+        outboxWriteEnabled: true,
+        legacySideEffectsEnabled: false,
+      },
+    });
+
+    const response = await invokeHandler(handler, {
+      body: buildRideBody({
+        id: "ride_logging_failure",
+        rideType: "shared",
+        seatCount: 1,
+      }),
+      user: { uid: "student_logging_failure" },
+    });
+
+    assert.equal(response.statusCode, 500);
+    assert.equal(response.body?.error, "Failed to create ride.");
+    assert.equal(loggedErrors.length, 1);
+    assert.deepEqual(loggedErrors[0], {
+      event: "ride_create_failed",
+      rideId: "ride_logging_failure",
+      studentId: "student_logging_failure",
+      operation: "create_ride_request",
+      errorMessage: "function api.create_ride_request(text, text) does not exist",
+      errorCode: "42883",
+      errorDetails: "No function matches the given name and argument types.",
+      errorHint: "Check the function signature and migration state.",
+      errorStatus: 400,
+      errorName: null,
+      errorStack: null,
+      errorRaw:
+        '{"message":"function api.create_ride_request(text, text) does not exist","code":"42883","details":"No function matches the given name and argument types.","hint":"Check the function signature and migration state.","status":400}',
+      formattedError:
+        "function api.create_ride_request(text, text) does not exist | 42883 | No function matches the given name and argument types. | Check the function signature and migration state.",
+    });
+  } finally {
+    ctx.cleanup();
+  }
+});
+
 test("shared ride requests wait for exact-route seat match before dispatch", async () => {
   const ctx = createTempSqliteStores();
   try {
