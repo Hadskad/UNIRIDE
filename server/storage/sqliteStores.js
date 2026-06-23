@@ -2489,6 +2489,65 @@ function createSqliteStores({ logger } = {}) {
       throw error;
     }
   };
+  const claimNotificationAttemptByDedupeKey = ({
+    dedupeKey,
+    workerId,
+    now,
+    processingLeaseMs,
+  }) => {
+    const safeDedupeKey = (dedupeKey ?? "").toString().trim();
+    const safeWorkerId = (workerId ?? "").toString().trim();
+    if (!safeDedupeKey || !safeWorkerId) return null;
+
+    const safeNow =
+      typeof now === "number" && Number.isFinite(now) ? Math.trunc(now) : Date.now();
+    const safeProcessingLeaseMs =
+      typeof processingLeaseMs === "number" &&
+      Number.isFinite(processingLeaseMs) &&
+      processingLeaseMs > 0
+        ? Math.trunc(processingLeaseMs)
+        : 120_000;
+    const staleBefore = safeNow - safeProcessingLeaseMs;
+
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      const existing = notificationAttemptByDedupeKey.get(safeDedupeKey);
+      if (
+        !existing ||
+        (existing.status === "pending" && Number(existing.availableAt) > safeNow) ||
+        (existing.status === "processing" &&
+          (existing.lockedAt == null || Number(existing.lockedAt) > staleBefore)) ||
+        (existing.status !== "pending" && existing.status !== "processing")
+      ) {
+        db.exec("COMMIT");
+        return null;
+      }
+
+      const lockToken = randomUUID();
+      const result = notificationAttemptClaimById.run(
+        safeNow,
+        safeWorkerId,
+        lockToken,
+        safeNow,
+        safeNow,
+        existing.id,
+        staleBefore
+      );
+      if (result.changes < 1) {
+        db.exec("COMMIT");
+        return null;
+      }
+
+      const row = notificationAttemptById.get(existing.id);
+      db.exec("COMMIT");
+      return notificationAttemptFromDb(row);
+    } catch (error) {
+      try {
+        db.exec("ROLLBACK");
+      } catch (_) {}
+      throw error;
+    }
+  };
   const enqueueDriverOfferCreatedEvent = (offer, createdAt) => {
     if (!offer?.id || !offer?.rideId || !offer?.driverId) {
       return {
@@ -5038,6 +5097,14 @@ function createSqliteStores({ logger } = {}) {
       },
       async claimDue({ workerId, now, limit, processingLeaseMs }) {
         return claimNotificationAttempts({ workerId, now, limit, processingLeaseMs });
+      },
+      async claimByDedupeKey({ dedupeKey, workerId, now, processingLeaseMs }) {
+        return claimNotificationAttemptByDedupeKey({
+          dedupeKey,
+          workerId,
+          now,
+          processingLeaseMs,
+        });
       },
       async markSent({ attemptId, workerId, lockToken, sentAt }) {
         const safeSentAt =

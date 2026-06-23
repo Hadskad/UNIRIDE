@@ -98,6 +98,116 @@ test("scheduled completed notification keeps the standard ride-updates channel",
   }
 });
 
+test("high-urgency scheduled notification sends immediately after durable enqueue", async () => {
+  const ctx = createTempSqliteStores();
+  const nowMs = 1_780_900_000_000;
+  const rideId = "scheduled_attempt_immediate";
+  const studentId = "student_attempt_immediate";
+  const eventType = SCHEDULED_RIDE_NOTIFICATION_EVENTS.MATCHING_FAILED;
+  const dedupeKey = `${scheduledRideNotificationDedupeKey({
+    rideId,
+    eventType,
+  })}:student:${studentId}`;
+  const sent = [];
+
+  try {
+    await ctx.stores.fcmTokens.upsertToken({
+      uid: studentId,
+      token: "token_immediate",
+      platform: "android",
+      updatedAt: nowMs,
+    });
+
+    const result = await notifyStudentScheduledRideEvent({
+      logger: createTestLogger(),
+      studentId,
+      rideId,
+      eventType,
+      notificationAttempts: ctx.stores.workflow.notificationAttempts,
+      fcmTokens: ctx.stores.fcmTokens,
+      nowMs,
+      async sendToUserForImmediateAttempt(payload) {
+        sent.push(payload);
+        return { ok: true, sent: 1, failureCount: 0, failures: [] };
+      },
+    });
+
+    const attempt = await ctx.stores.workflow.notificationAttempts.getByDedupeKey(
+      dedupeKey
+    );
+
+    assert.equal(result.enqueued, true);
+    assert.equal(result.sent, 1);
+    assert.equal(result.immediate.claimed, true);
+    assert.equal(sent.length, 1);
+    assert.equal(sent[0].uid, studentId);
+    assert.equal(sent[0].notification.title, "Shared ride update");
+    assert.equal(sent[0].data.scheduledEvent, eventType);
+    assert.equal(sent[0].android.notification.channelId, "ride_requests_v2");
+    assert.equal(attempt.status, "sent");
+    assert.equal(attempt.attemptCount, 1);
+    assert.equal(attempt.sentAt, nowMs);
+  } finally {
+    ctx.cleanup();
+  }
+});
+
+test("high-urgency scheduled notification remains retryable when immediate send is transient", async () => {
+  const ctx = createTempSqliteStores();
+  const nowMs = 1_780_900_000_000;
+  const rideId = "scheduled_attempt_immediate_retry";
+  const studentId = "student_attempt_immediate_retry";
+  const eventType = SCHEDULED_RIDE_NOTIFICATION_EVENTS.PICKUP_APPROACHING_20M;
+  const dedupeKey = `${scheduledRideNotificationDedupeKey({
+    rideId,
+    eventType,
+  })}:student:${studentId}`;
+
+  try {
+    await ctx.stores.fcmTokens.upsertToken({
+      uid: studentId,
+      token: "token_immediate_retry",
+      platform: "android",
+      updatedAt: nowMs,
+    });
+
+    const result = await notifyStudentScheduledRideEvent({
+      logger: createTestLogger(),
+      studentId,
+      rideId,
+      eventType,
+      notificationAttempts: ctx.stores.workflow.notificationAttempts,
+      fcmTokens: ctx.stores.fcmTokens,
+      nowMs,
+      immediateAttemptRandom: () => 0,
+      async sendToUserForImmediateAttempt() {
+        return {
+          ok: false,
+          sent: 0,
+          errorCode: "messaging/unavailable",
+          errorMessage: "FCM temporarily unavailable",
+          transient: true,
+        };
+      },
+    });
+
+    const attempt = await ctx.stores.workflow.notificationAttempts.getByDedupeKey(
+      dedupeKey
+    );
+
+    assert.equal(result.enqueued, true);
+    assert.equal(result.sent, 0);
+    assert.equal(result.immediate.claimed, true);
+    assert.equal(result.immediate.retried, 1);
+    assert.equal(attempt.status, "pending");
+    assert.equal(attempt.attemptCount, 1);
+    assert.equal(attempt.availableAt, nowMs + 60_000);
+    assert.equal(attempt.lastErrorCode, "messaging/unavailable");
+  } finally {
+    ctx.cleanup();
+  }
+});
+
 test("notification attempt reconciler marks successful sends as sent", async () => {
   const ctx = createTempSqliteStores();
   const nowMs = 1_780_900_000_000;

@@ -183,6 +183,51 @@ async function processAttempt({
   }
 }
 
+async function processNotificationAttempt({
+  attempt,
+  attemptsStore,
+  fcmService,
+  fcmTokens,
+  logger,
+  workerId,
+  now = Date.now,
+  baseBackoffMs = DEFAULT_BASE_BACKOFF_MS,
+  maxBackoffMs = DEFAULT_MAX_BACKOFF_MS,
+  random = Math.random,
+} = {}) {
+  const summary = {
+    sent: 0,
+    retried: 0,
+    failed: 0,
+  };
+
+  if (!attempt || !attemptsStore || !fcmService?.sendToUser) {
+    return summary;
+  }
+
+  const safeBaseBackoffMs = positiveInteger(baseBackoffMs, DEFAULT_BASE_BACKOFF_MS);
+  const safeMaxBackoffMs = Math.max(
+    safeBaseBackoffMs,
+    positiveInteger(maxBackoffMs, DEFAULT_MAX_BACKOFF_MS)
+  );
+
+  await processAttempt({
+    attempt,
+    attemptsStore,
+    fcmService,
+    fcmTokens,
+    logger,
+    workerId,
+    now,
+    baseBackoffMs: safeBaseBackoffMs,
+    maxBackoffMs: safeMaxBackoffMs,
+    random,
+    summary,
+  });
+
+  return summary;
+}
+
 function createNotificationAttemptReconciler({
   fcmService,
   fcmTokens,
@@ -254,5 +299,6 @@ function createNotificationAttemptReconciler({
 
 module.exports = {
   createNotificationAttemptReconciler,
+  processNotificationAttempt,
   retryDelayMs,
 };

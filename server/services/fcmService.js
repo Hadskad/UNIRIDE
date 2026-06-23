@@ -1,5 +1,8 @@
 const firebase = require("../firebase");
 const {
+  processNotificationAttempt,
+} = require("./notificationAttemptReconciler");
+const {
   buildScheduledRideNotificationPayload,
   getScheduledRideNotificationSpec,
   isHighUrgencyScheduledRideNotification,
@@ -353,6 +356,60 @@ async function notifyStudentRideStatus({ logger, studentId, rideId, status, fcmT
   });
 }
 
+async function processHighUrgencyScheduledAttemptImmediately({
+  notificationAttempts,
+  fcmTokens,
+  logger,
+  dedupeKey,
+  nowMs,
+  sendToUserForAttempt = sendToUser,
+  random,
+}) {
+  if (
+    !notificationAttempts?.claimByDedupeKey ||
+    !fcmTokens?.tokensForUid ||
+    !dedupeKey
+  ) {
+    return null;
+  }
+
+  const currentNow =
+    typeof nowMs === "number" && Number.isFinite(nowMs)
+      ? Math.trunc(nowMs)
+      : Date.now();
+  const workerId = "scheduled-notification-immediate";
+  const claimed = await notificationAttempts.claimByDedupeKey({
+    dedupeKey,
+    workerId,
+    now: currentNow,
+    processingLeaseMs: 120_000,
+  });
+  if (!claimed) {
+    return {
+      claimed: false,
+      sent: 0,
+      retried: 0,
+      failed: 0,
+    };
+  }
+
+  const summary = await processNotificationAttempt({
+    attempt: claimed,
+    attemptsStore: notificationAttempts,
+    fcmService: { sendToUser: sendToUserForAttempt },
+    fcmTokens,
+    logger,
+    workerId,
+    now: () => currentNow,
+    random,
+  });
+
+  return {
+    claimed: true,
+    ...summary,
+  };
+}
+
 async function notifyStudentScheduledRideEvent({
   logger,
   studentId,
@@ -363,6 +420,8 @@ async function notifyStudentScheduledRideEvent({
   fcmTokens,
   notificationAttempts,
   nowMs,
+  sendToUserForImmediateAttempt = sendToUser,
+  immediateAttemptRandom,
 }) {
   if (!studentId) return { ok: false, sent: 0 };
 
@@ -398,12 +457,13 @@ async function notifyStudentScheduledRideEvent({
       rideId,
       eventType: normalizedEvent,
     });
+    const dedupeKey = `${baseDedupeKey}:student:${studentId}`;
     const result = await notificationAttempts.enqueueAttempt({
       recipientId: studentId,
       notificationType: "scheduled_ride_status",
       rideId,
       eventType: normalizedEvent,
-      dedupeKey: `${baseDedupeKey}:student:${studentId}`,
+      dedupeKey,
       notification,
       data,
       android,
@@ -411,6 +471,22 @@ async function notifyStudentScheduledRideEvent({
       createdAt,
       maxAttempts: 5,
     });
+    let immediate = null;
+    if (
+      result?.ok === true &&
+      result?.duplicate !== true &&
+      isHighUrgencyScheduledRideNotification(normalizedEvent)
+    ) {
+      immediate = await processHighUrgencyScheduledAttemptImmediately({
+        notificationAttempts,
+        fcmTokens,
+        logger,
+        dedupeKey,
+        nowMs: createdAt,
+        sendToUserForAttempt: sendToUserForImmediateAttempt,
+        random: immediateAttemptRandom,
+      });
+    }
     logger?.info?.({
       event: "student_scheduled_notification_attempt_enqueued",
       rideId: rideId?.toString?.() ?? null,
@@ -419,12 +495,14 @@ async function notifyStudentScheduledRideEvent({
       attemptId: result?.attemptId ?? null,
       duplicate: result?.duplicate === true,
       status: result?.status ?? null,
+      immediate,
     });
     return {
       ok: result?.ok === true,
       enqueued: result?.ok === true,
       duplicate: result?.duplicate === true,
-      sent: 0,
+      sent: Number(immediate?.sent ?? 0),
+      immediate,
       attemptId: result?.attemptId ?? null,
     };
   }

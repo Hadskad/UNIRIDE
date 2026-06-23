@@ -26,9 +26,9 @@ void main() {
               viewState: viewState,
               isOnline: true,
               refreshInFlight: false,
+              authoritativeRefreshCompleted: true,
               callingDriver: false,
               cancellingRide: false,
-              requestingPrivateRide: false,
               openingPayment: false,
               onCancel: () async {},
             ),
@@ -85,9 +85,9 @@ void main() {
               viewState: viewState,
               isOnline: true,
               refreshInFlight: false,
+              authoritativeRefreshCompleted: true,
               callingDriver: false,
               cancellingRide: false,
-              requestingPrivateRide: false,
               openingPayment: false,
             ),
           ),
@@ -130,9 +130,9 @@ void main() {
               viewState: viewState,
               isOnline: true,
               refreshInFlight: false,
+              authoritativeRefreshCompleted: true,
               callingDriver: false,
               cancellingRide: false,
-              requestingPrivateRide: false,
               openingPayment: false,
               onCallDriver: () async {},
               onPay: () async {},
@@ -175,9 +175,9 @@ void main() {
                 viewState: viewState,
                 isOnline: true,
                 refreshInFlight: false,
+                authoritativeRefreshCompleted: true,
                 callingDriver: false,
                 cancellingRide: false,
-                requestingPrivateRide: false,
                 openingPayment: false,
                 onPay: () async {},
               ),
@@ -249,9 +249,9 @@ void main() {
               viewState: viewState,
               isOnline: true,
               refreshInFlight: false,
+              authoritativeRefreshCompleted: true,
               callingDriver: false,
               cancellingRide: false,
-              requestingPrivateRide: false,
               openingPayment: false,
               onCallDriver: () async {},
               onPay: () async {},
@@ -296,9 +296,9 @@ void main() {
             viewState: viewState,
             isOnline: true,
             refreshInFlight: false,
+            authoritativeRefreshCompleted: true,
             callingDriver: false,
             cancellingRide: false,
-            requestingPrivateRide: false,
             openingPayment: false,
           ),
         ),
@@ -357,9 +357,9 @@ void main() {
               viewState: viewState,
               isOnline: true,
               refreshInFlight: false,
+              authoritativeRefreshCompleted: true,
               callingDriver: false,
               cancellingRide: false,
-              requestingPrivateRide: false,
               openingPayment: false,
             ),
           ),
@@ -404,9 +404,9 @@ void main() {
             viewState: viewState,
             isOnline: true,
             refreshInFlight: false,
+            authoritativeRefreshCompleted: true,
             callingDriver: false,
             cancellingRide: false,
-            requestingPrivateRide: false,
             openingPayment: false,
           ),
         ),
@@ -418,6 +418,82 @@ void main() {
     expect(find.text('Keep Waiting 10 More Minutes'), findsNothing);
     expect(find.text('Cancel Ride'), findsOneWidget);
   });
+
+  testWidgets(
+    'actionable scheduled states show loading before the first authoritative refresh completes',
+    (tester) async {
+      final request = _buildRequest(
+        studentStatusDetail: RideRequest.studentStatusDriverAssignmentFailed,
+        canCancel: null,
+      );
+      final viewState = ScheduledRideViewState.fromRequest(request);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: ScheduledRideStatusContent(
+              request: request,
+              viewState: viewState,
+              isOnline: true,
+              refreshInFlight: true,
+              authoritativeRefreshCompleted: false,
+              callingDriver: false,
+              cancellingRide: false,
+              openingPayment: false,
+            ),
+          ),
+        ),
+      );
+
+      expect(
+        find.text(
+          'Checking your latest ride options. This usually takes a moment.',
+        ),
+        findsOneWidget,
+      );
+      expect(find.text('Refresh status'), findsNothing);
+      expect(find.text('Cancel Ride'), findsNothing);
+      expect(find.byType(CircularProgressIndicator), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'actionable scheduled states fall back to refresh after recovery if no action is available',
+    (tester) async {
+      final request = _buildRequest(
+        studentStatusDetail: RideRequest.studentStatusDriverAssignmentFailed,
+        canCancel: false,
+      );
+      final viewState = ScheduledRideViewState.fromRequest(request);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: ScheduledRideStatusContent(
+              request: request,
+              viewState: viewState,
+              isOnline: true,
+              refreshInFlight: false,
+              authoritativeRefreshCompleted: true,
+              callingDriver: false,
+              cancellingRide: false,
+              openingPayment: false,
+              onRefresh: () async {},
+            ),
+          ),
+        ),
+      );
+
+      expect(
+        find.text(
+          'We do not have a ride action available right now. Refresh to check for the latest update.',
+        ),
+        findsOneWidget,
+      );
+      expect(find.text('Refresh status'), findsOneWidget);
+      expect(find.text('Cancel Ride'), findsNothing);
+    },
+  );
 
   testWidgets('terminal states provide clear closure copy', (tester) async {
     for (final entry in const [
@@ -455,9 +531,9 @@ void main() {
               viewState: viewState,
               isOnline: true,
               refreshInFlight: false,
+              authoritativeRefreshCompleted: true,
               callingDriver: false,
               cancellingRide: false,
-              requestingPrivateRide: false,
               openingPayment: false,
             ),
           ),

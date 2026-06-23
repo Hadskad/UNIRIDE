@@ -84,6 +84,13 @@ void main() {
               'destLng': 14.0,
               'destinationName': 'Destination',
               'scheduleType': 'scheduled',
+              'studentStatusDetail': 'driver_assignment_failed',
+              'canCancel': true,
+              'canChangeTime': true,
+              'canKeepWaiting': true,
+              'keepWaitingUntil': 1780546800000,
+              'driverAssignmentFailureStartedAt': 1780546200000,
+              'canRequestPrivateRide': true,
               'createdAt': DateTime(2026, 6, 1).millisecondsSinceEpoch,
             },
           }),
@@ -101,6 +108,13 @@ void main() {
       expect(snapshot!.rideId, 'scheduled-terminal');
       expect(snapshot.status, 'cancelled');
       expect(snapshot.scheduleType, 'scheduled');
+      expect(snapshot.studentStatusDetail, 'driver_assignment_failed');
+      expect(snapshot.canCancel, isTrue);
+      expect(snapshot.canChangeTime, isTrue);
+      expect(snapshot.canKeepWaiting, isTrue);
+      expect(snapshot.keepWaitingUntil, 1780546800000);
+      expect(snapshot.driverAssignmentFailureStartedAt, 1780546200000);
+      expect(snapshot.canRequestPrivateRide, isTrue);
     },
   );
 

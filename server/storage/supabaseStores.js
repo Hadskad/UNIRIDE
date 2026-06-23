@@ -1509,6 +1509,15 @@ async function createSupabaseStores({ supabaseUrl, serviceKey, logger } = {}) {
         });
         return (data ?? []).map(notificationAttemptFromDb).filter(Boolean);
       },
+      async claimByDedupeKey({ dedupeKey, workerId, now, processingLeaseMs }) {
+        const data = await callApiRpc("claim_notification_attempt_by_dedupe_key", {
+          p_dedupe_key: dedupeKey,
+          p_worker_id: workerId,
+          p_now: now,
+          p_processing_timeout_ms: processingLeaseMs,
+        });
+        return notificationAttemptFromDb(Array.isArray(data) ? data[0] : data);
+      },
       async markSent({ attemptId, workerId, lockToken, sentAt }) {
         return callApiRpc("mark_notification_attempt_sent", {
           p_attempt_id: attemptId,

@@ -110,6 +110,45 @@ void main() {
   );
 
   test(
+    'scheduled failure recovery preserves authoritative action fields from ride-status',
+    () async {
+      await sessions.saveStudentScheduledStatus('ride-failure');
+      rideService.statusResponses['ride-failure'] = _snapshot(
+        rideId: 'ride-failure',
+        status: RideRequest.statusWaiting,
+        scheduleType: RideRequest.scheduleTypeScheduled,
+        rideType: RideRequest.rideTypeShared,
+        studentStatusDetail: RideRequest.studentStatusDriverAssignmentFailed,
+        canCancel: true,
+        canKeepWaiting: true,
+        keepWaitingUntil: 1780546800000,
+        canRequestPrivateRide: true,
+      );
+
+      final resolver = StudentRideRecoveryResolver(
+        sessions: sessions,
+        sync: sync,
+        rideService: rideService,
+        online: true,
+      );
+
+      final request = await resolver.resolve();
+
+      expect(request, isNotNull);
+      expect(request!.id, 'ride-failure');
+      expect(
+        request.studentStatusDetail,
+        RideRequest.studentStatusDriverAssignmentFailed,
+      );
+      expect(request.canCancel, isTrue);
+      expect(request.canKeepWaiting, isTrue);
+      expect(request.keepWaitingUntilMs, 1780546800000);
+      expect(request.canRequestPrivateRide, isTrue);
+      expect(sessions.current?.phase.name, 'scheduledStatus');
+    },
+  );
+
+  test(
     'notification recovery preserves an unrelated stored session on definitive miss',
     () async {
       await sessions.saveStudentWaiting('session-ride');
@@ -205,6 +244,11 @@ RideStatusSnapshot _snapshot({
   required String status,
   String scheduleType = RideRequest.scheduleTypeOnDemand,
   String rideType = RideRequest.rideTypePrivate,
+  String? studentStatusDetail,
+  bool? canCancel,
+  bool? canKeepWaiting,
+  int? keepWaitingUntil,
+  bool? canRequestPrivateRide,
 }) {
   return RideStatusSnapshot(
     rideId: rideId,
@@ -218,6 +262,11 @@ RideStatusSnapshot _snapshot({
     createdAt: DateTime(2026, 6, 1).millisecondsSinceEpoch,
     scheduleType: scheduleType,
     rideType: rideType,
+    studentStatusDetail: studentStatusDetail,
+    canCancel: canCancel,
+    canKeepWaiting: canKeepWaiting,
+    keepWaitingUntil: keepWaitingUntil,
+    canRequestPrivateRide: canRequestPrivateRide,
     seatCount: 1,
     seatCapacity: 1,
     passengerCount: 1,
@@ -323,6 +372,8 @@ class TestSyncService extends SyncService {
           snapshot.scheduleType ??
           existing?.scheduleType ??
           RideRequest.scheduleTypeOnDemand,
+      studentStatusDetail:
+          snapshot.studentStatusDetail ?? existing?.studentStatusDetail,
       scheduledDate: snapshot.scheduledDate ?? existing?.scheduledDate,
       scheduledDepartureAt:
           snapshot.scheduledDepartureAt ?? existing?.scheduledDepartureAt,
@@ -332,6 +383,12 @@ class TestSyncService extends SyncService {
           snapshot.rideType ??
           existing?.rideType ??
           RideRequest.rideTypePrivate,
+      canCancel: snapshot.canCancel ?? existing?.canCancel,
+      canKeepWaiting: snapshot.canKeepWaiting ?? existing?.canKeepWaiting,
+      keepWaitingUntilMs:
+          snapshot.keepWaitingUntil ?? existing?.keepWaitingUntilMs,
+      canRequestPrivateRide:
+          snapshot.canRequestPrivateRide ?? existing?.canRequestPrivateRide,
       seatCount: snapshot.seatCount ?? existing?.seatCount ?? 1,
       seatCapacity: snapshot.seatCapacity ?? existing?.seatCapacity ?? 1,
       passengerCount: snapshot.passengerCount ?? existing?.passengerCount ?? 1,

@@ -33,11 +33,11 @@ class ScheduledRideStatusScreen extends StatefulWidget {
 
 class _ScheduledRideStatusScreenState extends State<ScheduledRideStatusScreen> {
   bool _refreshInFlight = false;
+  bool _authoritativeRefreshCompleted = false;
   bool _resolvingMissingRequest = false;
   bool _redirectingLegacyRoute = false;
   bool _callingDriver = false;
   bool _cancellingRide = false;
-  bool _requestingPrivateRide = false;
   bool _openingPayment = false;
 
   @override
@@ -79,9 +79,9 @@ class _ScheduledRideStatusScreenState extends State<ScheduledRideStatusScreen> {
           viewState: viewState,
           isOnline: app.isOnline,
           refreshInFlight: _refreshInFlight,
+          authoritativeRefreshCompleted: _authoritativeRefreshCompleted,
           callingDriver: _callingDriver,
           cancellingRide: _cancellingRide,
-          requestingPrivateRide: _requestingPrivateRide,
           openingPayment: _openingPayment,
           onRefresh: _refreshInFlight
               ? null
@@ -92,9 +92,6 @@ class _ScheduledRideStatusScreenState extends State<ScheduledRideStatusScreen> {
           onPay: viewState.showPayAction ? () => _openPayDriver(request) : null,
           onCancel: viewState.showCancelAction
               ? () => _confirmCancel(request)
-              : null,
-          onRequestPrivateRide: viewState.showRequestPrivateRideAction
-              ? () => _requestPrivateRide(request)
               : null,
           onDone: viewState.showDoneAction ? _completeAndExit : null,
         ),
@@ -135,9 +132,13 @@ class _ScheduledRideStatusScreenState extends State<ScheduledRideStatusScreen> {
       await _refreshAuthoritativeSnapshot();
     } finally {
       if (mounted) {
-        setState(() => _refreshInFlight = false);
+        setState(() {
+          _refreshInFlight = false;
+          _authoritativeRefreshCompleted = true;
+        });
       } else {
         _refreshInFlight = false;
+        _authoritativeRefreshCompleted = true;
       }
     }
   }
@@ -333,33 +334,6 @@ class _ScheduledRideStatusScreenState extends State<ScheduledRideStatusScreen> {
     }
   }
 
-  Future<void> _requestPrivateRide(RideRequest request) async {
-    if (_requestingPrivateRide) return;
-    setState(() => _requestingPrivateRide = true);
-    try {
-      final snapshot = await context
-          .read<RideService>()
-          .switchSharedSeatToPrivate(rideId: request.id);
-      if (!mounted || snapshot == null) return;
-      final recovered = await context.read<SyncService>().upsertRemoteRide(
-        snapshot,
-      );
-      if (!mounted || recovered == null) return;
-      await _redirectForRide(recovered, replace: true);
-    } catch (error) {
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(UserFacingMessages.forNetworkException(error))),
-      );
-    } finally {
-      if (mounted) {
-        setState(() => _requestingPrivateRide = false);
-      } else {
-        _requestingPrivateRide = false;
-      }
-    }
-  }
-
   Future<void> _openPayDriver(RideRequest request) async {
     final driverId = request.driverId?.trim();
     if (_openingPayment || driverId == null || driverId.isEmpty) return;
@@ -423,15 +397,14 @@ class ScheduledRideStatusContent extends StatelessWidget {
     required this.viewState,
     required this.isOnline,
     required this.refreshInFlight,
+    required this.authoritativeRefreshCompleted,
     required this.callingDriver,
     required this.cancellingRide,
-    required this.requestingPrivateRide,
     required this.openingPayment,
     this.onRefresh,
     this.onCallDriver,
     this.onPay,
     this.onCancel,
-    this.onRequestPrivateRide,
     this.onDone,
   });
 
@@ -439,15 +412,14 @@ class ScheduledRideStatusContent extends StatelessWidget {
   final ScheduledRideViewState viewState;
   final bool isOnline;
   final bool refreshInFlight;
+  final bool authoritativeRefreshCompleted;
   final bool callingDriver;
   final bool cancellingRide;
-  final bool requestingPrivateRide;
   final bool openingPayment;
   final Future<void> Function()? onRefresh;
   final Future<void> Function()? onCallDriver;
   final Future<void> Function()? onPay;
   final Future<void> Function()? onCancel;
-  final Future<void> Function()? onRequestPrivateRide;
   final Future<void> Function()? onDone;
 
   @override
@@ -527,35 +499,33 @@ class ScheduledRideStatusContent extends StatelessWidget {
   }
 
   Widget? _buildBottomActions(BuildContext context) {
-    final actions = <Widget>[];
-    if (viewState.showRequestPrivateRideAction) {
-      actions.add(
-        SizedBox(
+    final actionPolicy = ScheduledRideActionPolicy.resolve(
+      viewState: viewState,
+      refreshInFlight: refreshInFlight,
+      authoritativeRefreshCompleted: authoritativeRefreshCompleted,
+      canRefresh: onRefresh != null,
+    );
+
+    if (actionPolicy.showLoadingState) {
+      return _ScheduledRideActionStatus(
+        message:
+            'Checking your latest ride options. This usually takes a moment.',
+        child: const SizedBox(
           height: 48,
-          child: FilledButton.icon(
-            onPressed: requestingPrivateRide || onRequestPrivateRide == null
-                ? null
-                : () => unawaited(onRequestPrivateRide!()),
-            icon: requestingPrivateRide
-                ? const SizedBox(
-                    width: 16,
-                    height: 16,
-                    child: CircularProgressIndicator(strokeWidth: 2),
-                  )
-                : const Icon(Icons.local_taxi_outlined),
-            label: Text(
-              requestingPrivateRide
-                  ? 'Requesting private ride...'
-                  : 'Request Private Ride',
+          child: OutlinedButton(
+            onPressed: null,
+            child: SizedBox(
+              width: 18,
+              height: 18,
+              child: CircularProgressIndicator(strokeWidth: 2),
             ),
           ),
         ),
       );
     }
+
+    final actions = <Widget>[];
     if (viewState.showCancelAction) {
-      if (actions.isNotEmpty) {
-        actions.add(const SizedBox(height: 10));
-      }
       actions.add(
         SizedBox(
           height: 48,
@@ -578,6 +548,20 @@ class ScheduledRideStatusContent extends StatelessWidget {
           child: FilledButton(
             onPressed: onDone == null ? null : () => unawaited(onDone!()),
             child: const Text('Done'),
+          ),
+        ),
+      );
+    }
+
+    if (actions.isEmpty && actionPolicy.showRefreshFallback) {
+      return _ScheduledRideActionStatus(
+        message: actionPolicy.refreshMessage,
+        child: SizedBox(
+          height: 48,
+          child: OutlinedButton.icon(
+            onPressed: onRefresh == null ? null : () => unawaited(onRefresh!()),
+            icon: const Icon(Icons.refresh_rounded),
+            label: const Text('Refresh status'),
           ),
         ),
       );
@@ -611,9 +595,10 @@ class ScheduledRideViewState {
     required this.showGraceCard,
     required this.showCallDriverAction,
     required this.showPayAction,
+    required this.isActionableState,
+    required this.actionAvailabilityPending,
     required this.showCancelAction,
     required this.showDoneAction,
-    required this.showRequestPrivateRideAction,
     required this.showSeatProgressCard,
     required this.fareCardTitle,
     this.recovery,
@@ -627,9 +612,10 @@ class ScheduledRideViewState {
   final bool showGraceCard;
   final bool showCallDriverAction;
   final bool showPayAction;
+  final bool isActionableState;
+  final bool actionAvailabilityPending;
   final bool showCancelAction;
   final bool showDoneAction;
-  final bool showRequestPrivateRideAction;
   final bool showSeatProgressCard;
   final String fareCardTitle;
   final ScheduledRideRecoverySpec? recovery;
@@ -655,6 +641,9 @@ class ScheduledRideViewState {
         !_isPaymentComplete(request.paymentStatus);
     final showDoneAction =
         isStudentTerminalStatus(request.status) && !showPayAction;
+    final isActionableState = _isActionableState(detail);
+    final actionAvailabilityPending =
+        isActionableState && request.canCancel == null;
 
     return switch (detail) {
       RideRequest.studentStatusSeatReserved => ScheduledRideViewState(
@@ -678,9 +667,10 @@ class ScheduledRideViewState {
         showGraceCard: false,
         showCallDriverAction: false,
         showPayAction: false,
+        isActionableState: isActionableState,
+        actionAvailabilityPending: actionAvailabilityPending,
         showCancelAction: request.canCancel == true,
         showDoneAction: false,
-        showRequestPrivateRideAction: false,
         showSeatProgressCard: true,
         fareCardTitle: 'Fare and payment',
       ),
@@ -700,9 +690,10 @@ class ScheduledRideViewState {
         showGraceCard: false,
         showCallDriverAction: false,
         showPayAction: false,
+        isActionableState: isActionableState,
+        actionAvailabilityPending: actionAvailabilityPending,
         showCancelAction: request.canCancel == true,
         showDoneAction: false,
-        showRequestPrivateRideAction: false,
         showSeatProgressCard: true,
         fareCardTitle: 'Fare and payment',
       ),
@@ -722,9 +713,10 @@ class ScheduledRideViewState {
         showGraceCard: false,
         showCallDriverAction: false,
         showPayAction: false,
+        isActionableState: isActionableState,
+        actionAvailabilityPending: actionAvailabilityPending,
         showCancelAction: request.canCancel == true,
         showDoneAction: false,
-        showRequestPrivateRideAction: false,
         showSeatProgressCard: false,
         fareCardTitle: 'Fare and payment',
       ),
@@ -744,9 +736,10 @@ class ScheduledRideViewState {
         showGraceCard: false,
         showCallDriverAction: hasDriverPhone,
         showPayAction: showPayAction,
+        isActionableState: isActionableState,
+        actionAvailabilityPending: actionAvailabilityPending,
         showCancelAction: request.canCancel == true,
         showDoneAction: false,
-        showRequestPrivateRideAction: false,
         showSeatProgressCard: false,
         fareCardTitle: 'Fare and payment',
       ),
@@ -765,9 +758,10 @@ class ScheduledRideViewState {
         showGraceCard: false,
         showCallDriverAction: hasDriverPhone,
         showPayAction: showPayAction,
+        isActionableState: isActionableState,
+        actionAvailabilityPending: actionAvailabilityPending,
         showCancelAction: request.canCancel == true,
         showDoneAction: false,
-        showRequestPrivateRideAction: false,
         showSeatProgressCard: false,
         fareCardTitle: 'Fare and payment',
       ),
@@ -786,9 +780,10 @@ class ScheduledRideViewState {
         showGraceCard: false,
         showCallDriverAction: hasDriverPhone,
         showPayAction: showPayAction,
+        isActionableState: isActionableState,
+        actionAvailabilityPending: actionAvailabilityPending,
         showCancelAction: request.canCancel == true,
         showDoneAction: false,
-        showRequestPrivateRideAction: false,
         showSeatProgressCard: false,
         fareCardTitle: 'Fare and payment',
       ),
@@ -808,9 +803,10 @@ class ScheduledRideViewState {
         showGraceCard: true,
         showCallDriverAction: hasDriverPhone,
         showPayAction: showPayAction,
+        isActionableState: isActionableState,
+        actionAvailabilityPending: actionAvailabilityPending,
         showCancelAction: false,
         showDoneAction: false,
-        showRequestPrivateRideAction: false,
         showSeatProgressCard: false,
         fareCardTitle: 'Fare and payment',
       ),
@@ -829,9 +825,10 @@ class ScheduledRideViewState {
         showGraceCard: false,
         showCallDriverAction: false,
         showPayAction: showPayAction,
+        isActionableState: isActionableState,
+        actionAvailabilityPending: actionAvailabilityPending,
         showCancelAction: false,
         showDoneAction: false,
-        showRequestPrivateRideAction: false,
         showSeatProgressCard: false,
         fareCardTitle: 'Fare and payment',
       ),
@@ -851,9 +848,10 @@ class ScheduledRideViewState {
         showGraceCard: false,
         showCallDriverAction: false,
         showPayAction: showPayAction,
+        isActionableState: isActionableState,
+        actionAvailabilityPending: actionAvailabilityPending,
         showCancelAction: false,
         showDoneAction: showDoneAction,
-        showRequestPrivateRideAction: false,
         showSeatProgressCard: false,
         fareCardTitle: 'Fare to be paid',
       ),
@@ -873,9 +871,10 @@ class ScheduledRideViewState {
         showGraceCard: false,
         showCallDriverAction: false,
         showPayAction: false,
+        isActionableState: isActionableState,
+        actionAvailabilityPending: actionAvailabilityPending,
         showCancelAction: request.canCancel == true,
         showDoneAction: false,
-        showRequestPrivateRideAction: false,
         showSeatProgressCard: false,
         fareCardTitle: 'Fare and payment',
         recovery: ScheduledRideRecoverySpec(
@@ -903,9 +902,10 @@ class ScheduledRideViewState {
         showGraceCard: false,
         showCallDriverAction: false,
         showPayAction: false,
+        isActionableState: isActionableState,
+        actionAvailabilityPending: actionAvailabilityPending,
         showCancelAction: request.canCancel == true,
         showDoneAction: false,
-        showRequestPrivateRideAction: false,
         showSeatProgressCard: false,
         fareCardTitle: 'Fare and payment',
         recovery: ScheduledRideRecoverySpec(
@@ -933,9 +933,10 @@ class ScheduledRideViewState {
         showGraceCard: false,
         showCallDriverAction: false,
         showPayAction: showPayAction,
+        isActionableState: isActionableState,
+        actionAvailabilityPending: actionAvailabilityPending,
         showCancelAction: false,
         showDoneAction: showDoneAction,
-        showRequestPrivateRideAction: false,
         showSeatProgressCard: false,
         fareCardTitle: 'Fare and payment',
       ),
@@ -956,9 +957,10 @@ class ScheduledRideViewState {
         showGraceCard: false,
         showCallDriverAction: false,
         showPayAction: showPayAction,
+        isActionableState: isActionableState,
+        actionAvailabilityPending: actionAvailabilityPending,
         showCancelAction: false,
         showDoneAction: showDoneAction,
-        showRequestPrivateRideAction: false,
         showSeatProgressCard: false,
         fareCardTitle: 'Fare and payment',
       ),
@@ -977,9 +979,10 @@ class ScheduledRideViewState {
         showGraceCard: false,
         showCallDriverAction: false,
         showPayAction: false,
+        isActionableState: isActionableState,
+        actionAvailabilityPending: actionAvailabilityPending,
         showCancelAction: request.canCancel == true,
         showDoneAction: false,
-        showRequestPrivateRideAction: false,
         showSeatProgressCard: false,
         fareCardTitle: 'Fare and payment',
       ),
@@ -993,6 +996,17 @@ class ScheduledRideViewState {
         detail == RideRequest.studentStatusGraceWindow ||
         detail == RideRequest.studentStatusRideActive ||
         detail == RideRequest.studentStatusRideCompleted;
+  }
+
+  static bool _isActionableState(String? detail) {
+    return detail == RideRequest.studentStatusSeatReserved ||
+        detail == RideRequest.studentStatusDriverAssignmentPending ||
+        detail == RideRequest.studentStatusAssigningDriver ||
+        detail == RideRequest.studentStatusDriverAssigned ||
+        detail == RideRequest.studentStatusPickupApproaching20m ||
+        detail == RideRequest.studentStatusPickupApproaching10m ||
+        detail == RideRequest.studentStatusMatchingFailed ||
+        detail == RideRequest.studentStatusDriverAssignmentFailed;
   }
 
   static bool _hasAnyDriverDetails(RideRequest request) {
@@ -1104,6 +1118,91 @@ class ScheduledRideRecoverySpec {
   final bool showAlternatives;
   final List<String> instructions;
   final String? alternativesTitle;
+}
+
+class ScheduledRideActionPolicy {
+  const ScheduledRideActionPolicy({
+    required this.showLoadingState,
+    required this.showRefreshFallback,
+    required this.refreshMessage,
+  });
+
+  final bool showLoadingState;
+  final bool showRefreshFallback;
+  final String refreshMessage;
+
+  static ScheduledRideActionPolicy resolve({
+    required ScheduledRideViewState viewState,
+    required bool refreshInFlight,
+    required bool authoritativeRefreshCompleted,
+    required bool canRefresh,
+  }) {
+    if (viewState.showDoneAction || viewState.showCancelAction) {
+      return const ScheduledRideActionPolicy(
+        showLoadingState: false,
+        showRefreshFallback: false,
+        refreshMessage: '',
+      );
+    }
+
+    if (!viewState.isActionableState) {
+      return const ScheduledRideActionPolicy(
+        showLoadingState: false,
+        showRefreshFallback: false,
+        refreshMessage: '',
+      );
+    }
+
+    if (viewState.actionAvailabilityPending && !authoritativeRefreshCompleted) {
+      return const ScheduledRideActionPolicy(
+        showLoadingState: true,
+        showRefreshFallback: false,
+        refreshMessage: '',
+      );
+    }
+
+    if (!canRefresh && refreshInFlight) {
+      return const ScheduledRideActionPolicy(
+        showLoadingState: true,
+        showRefreshFallback: false,
+        refreshMessage: '',
+      );
+    }
+
+    return const ScheduledRideActionPolicy(
+      showLoadingState: false,
+      showRefreshFallback: true,
+      refreshMessage:
+          'We do not have a ride action available right now. Refresh to check for the latest update.',
+    );
+  }
+}
+
+class _ScheduledRideActionStatus extends StatelessWidget {
+  const _ScheduledRideActionStatus({
+    required this.message,
+    required this.child,
+  });
+
+  final String message;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Text(
+          message,
+          style: Theme.of(
+            context,
+          ).textTheme.bodyMedium?.copyWith(color: const Color(0xFF475569)),
+        ),
+        const SizedBox(height: 10),
+        child,
+      ],
+    );
+  }
 }
 
 class _ScheduledRideTimelineCard extends StatelessWidget {

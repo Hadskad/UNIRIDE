@@ -20,7 +20,7 @@ This runner lets the phone stay the real student surface while the script drives
 - `walkthrough_notifications_happy_path`
 - `healthy_flow`
 - `matching_failed`
-- `driver_assignment_failed`
+- `x`
 - `grace_missed`
 - `observer_cancel_before_dispatch`
 - `observer_cancel_after_dispatch`
