@@ -172,6 +172,26 @@ class SyncService extends ChangeNotifier {
         snapshot.suggestedAlternatives ??
         existing?.suggestedAlternatives ??
         const [];
+    final nextCanCancel = _resolveScheduledCanCancel(
+      snapshot: snapshot,
+      existing: existing,
+      studentStatusDetail: nextStudentStatusDetail,
+    );
+    final nextCanChangeTime = _resolveScheduledCanChangeTime(
+      snapshot: snapshot,
+      existing: existing,
+      studentStatusDetail: nextStudentStatusDetail,
+    );
+    final nextCanKeepWaiting = _resolveScheduledCanKeepWaiting(
+      snapshot: snapshot,
+      existing: existing,
+      studentStatusDetail: nextStudentStatusDetail,
+    );
+    final nextCanRequestPrivateRide = _resolveScheduledCanRequestPrivateRide(
+      snapshot: snapshot,
+      existing: existing,
+      studentStatusDetail: nextStudentStatusDetail,
+    );
 
     final next = RideRequest(
       id: rideId,
@@ -253,16 +273,15 @@ class SyncService extends ChangeNotifier {
           : (snapshot.fareCalculatedAt ?? existing?.fareCalculatedAtMs),
       graceWindowEndsAtMs:
           snapshot.graceWindowEndsAt ?? existing?.graceWindowEndsAtMs,
-      canCancel: snapshot.canCancel ?? existing?.canCancel,
-      canChangeTime: snapshot.canChangeTime ?? existing?.canChangeTime,
-      canKeepWaiting: snapshot.canKeepWaiting ?? existing?.canKeepWaiting,
+      canCancel: nextCanCancel,
+      canChangeTime: nextCanChangeTime,
+      canKeepWaiting: nextCanKeepWaiting,
       keepWaitingUntilMs:
           snapshot.keepWaitingUntil ?? existing?.keepWaitingUntilMs,
       driverAssignmentFailureStartedAtMs:
           snapshot.driverAssignmentFailureStartedAt ??
           existing?.driverAssignmentFailureStartedAtMs,
-      canRequestPrivateRide:
-          snapshot.canRequestPrivateRide ?? existing?.canRequestPrivateRide,
+      canRequestPrivateRide: nextCanRequestPrivateRide,
       suggestedAlternatives: nextSuggestedAlternatives,
       paymentStatus: snapshot.paymentStatus ?? existing?.paymentStatus,
       payableAmountNaira:
@@ -790,17 +809,34 @@ class SyncService extends ChangeNotifier {
         : (snapshot.fareCalculatedAt ?? current.fareCalculatedAtMs);
     final nextGraceWindowEndsAtMs =
         snapshot.graceWindowEndsAt ?? current.graceWindowEndsAtMs;
-    final nextCanCancel = snapshot.canCancel ?? current.canCancel;
-    final nextCanChangeTime = snapshot.canChangeTime ?? current.canChangeTime;
-    final nextCanKeepWaiting =
-        snapshot.canKeepWaiting ?? current.canKeepWaiting;
     final nextKeepWaitingUntilMs =
         snapshot.keepWaitingUntil ?? current.keepWaitingUntilMs;
     final nextDriverAssignmentFailureStartedAtMs =
         snapshot.driverAssignmentFailureStartedAt ??
         current.driverAssignmentFailureStartedAtMs;
-    final nextCanRequestPrivateRide =
-        snapshot.canRequestPrivateRide ?? current.canRequestPrivateRide;
+    final nextCanCancel = _resolveScheduledCanCancel(
+      snapshot: snapshot,
+      existing: current,
+      studentStatusDetail: nextStudentStatusDetail,
+    );
+    final nextCanChangeTime = _resolveScheduledCanChangeTime(
+      snapshot: snapshot,
+      existing: current,
+      studentStatusDetail: nextStudentStatusDetail,
+      dispatchAt: nextDispatchAt,
+    );
+    final nextCanKeepWaiting = _resolveScheduledCanKeepWaiting(
+      snapshot: snapshot,
+      existing: current,
+      studentStatusDetail: nextStudentStatusDetail,
+      keepWaitingUntil: nextKeepWaitingUntilMs,
+      driverAssignmentFailureStartedAt: nextDriverAssignmentFailureStartedAtMs,
+    );
+    final nextCanRequestPrivateRide = _resolveScheduledCanRequestPrivateRide(
+      snapshot: snapshot,
+      existing: current,
+      studentStatusDetail: nextStudentStatusDetail,
+    );
     final nextSuggestedAlternatives =
         snapshot.suggestedAlternatives ?? current.suggestedAlternatives;
     final nextPaymentStatus = snapshot.paymentStatus ?? current.paymentStatus;
@@ -937,8 +973,9 @@ class SyncService extends ChangeNotifier {
     required RideStatusSnapshot snapshot,
     RideRequest? existing,
   }) {
+    final status = _snapshotStatus(snapshot, existing);
     final explicit = snapshot.studentStatusDetail?.trim().toLowerCase();
-    if (explicit != null && explicit.isNotEmpty) {
+    if (_isScheduledStudentStatusDetailCompatible(status, explicit)) {
       return explicit;
     }
 
@@ -962,7 +999,7 @@ class SyncService extends ChangeNotifier {
       return derivedFromMatching;
     }
 
-    return switch (snapshot.status.trim().toLowerCase()) {
+    return switch (status) {
       RideRequest.statusWaitingForMatch =>
         RideRequest.studentStatusSeatReserved,
       RideRequest.statusScheduledConfirmed =>
@@ -978,6 +1015,158 @@ class SyncService extends ChangeNotifier {
       RideRequest.statusMissed => RideRequest.studentStatusMissedRide,
       _ => existing?.studentStatusDetail,
     };
+  }
+
+  bool _isScheduledStudentStatusDetailCompatible(
+    String status,
+    String? detail,
+  ) {
+    if (detail == null || detail.isEmpty) return false;
+    return switch (status) {
+      RideRequest.statusWaitingForMatch =>
+        detail == RideRequest.studentStatusSeatReserved ||
+            detail == RideRequest.studentStatusMatchingFailed,
+      RideRequest.statusScheduledConfirmed =>
+        detail == RideRequest.studentStatusDriverAssignmentPending,
+      RideRequest.statusScheduledDispatching || RideRequest.statusWaiting =>
+        detail == RideRequest.studentStatusAssigningDriver ||
+            detail == RideRequest.studentStatusDriverAssignmentFailed,
+      RideRequest.statusAccepted || RideRequest.statusArriving =>
+        detail == RideRequest.studentStatusDriverAssigned ||
+            detail == RideRequest.studentStatusPickupApproaching20m ||
+            detail == RideRequest.studentStatusPickupApproaching10m ||
+            detail == RideRequest.studentStatusGraceWindow,
+      RideRequest.statusPickedUp || RideRequest.statusInProgress =>
+        detail == RideRequest.studentStatusRideActive,
+      RideRequest.statusCompleted =>
+        detail == RideRequest.studentStatusRideCompleted,
+      RideRequest.statusCancelled =>
+        detail == RideRequest.studentStatusCancelled,
+      RideRequest.statusMissed => detail == RideRequest.studentStatusMissedRide,
+      _ => false,
+    };
+  }
+
+  bool? _resolveScheduledCanCancel({
+    required RideStatusSnapshot snapshot,
+    required RideRequest? existing,
+    required String? studentStatusDetail,
+  }) {
+    if (snapshot.canCancel != null) return snapshot.canCancel;
+    if (!_isScheduledSnapshot(snapshot, existing)) return existing?.canCancel;
+    final status = _snapshotStatus(snapshot, existing);
+    if (_isScheduledStartedOrTerminalStatus(status)) return false;
+    if (_isScheduledCancelBlockingDetail(studentStatusDetail)) return false;
+    return _isScheduledCancellableStatus(status);
+  }
+
+  bool? _resolveScheduledCanChangeTime({
+    required RideStatusSnapshot snapshot,
+    required RideRequest? existing,
+    required String? studentStatusDetail,
+    int? dispatchAt,
+  }) {
+    if (snapshot.canChangeTime != null) return snapshot.canChangeTime;
+    if (!_isScheduledSnapshot(snapshot, existing))
+      return existing?.canChangeTime;
+    final status = _snapshotStatus(snapshot, existing);
+    if (_isScheduledFailureDetail(studentStatusDetail)) {
+      return _isScheduledCancellableStatus(status);
+    }
+    final resolvedDispatchAt =
+        dispatchAt ?? snapshot.dispatchAt ?? existing?.dispatchAt;
+    if (resolvedDispatchAt == null) return false;
+    return (status == RideRequest.statusWaitingForMatch ||
+            status == RideRequest.statusScheduledConfirmed) &&
+        DateTime.now().millisecondsSinceEpoch < resolvedDispatchAt;
+  }
+
+  bool? _resolveScheduledCanKeepWaiting({
+    required RideStatusSnapshot snapshot,
+    required RideRequest? existing,
+    required String? studentStatusDetail,
+    int? keepWaitingUntil,
+    int? driverAssignmentFailureStartedAt,
+  }) {
+    if (snapshot.canKeepWaiting != null) return snapshot.canKeepWaiting;
+    if (!_isScheduledSnapshot(snapshot, existing))
+      return existing?.canKeepWaiting;
+    if (studentStatusDetail !=
+        RideRequest.studentStatusDriverAssignmentFailed) {
+      return false;
+    }
+    final status = _snapshotStatus(snapshot, existing);
+    if (!_isScheduledCancellableStatus(status)) return false;
+    final failureStartedAt =
+        driverAssignmentFailureStartedAt ??
+        snapshot.driverAssignmentFailureStartedAt ??
+        existing?.driverAssignmentFailureStartedAtMs;
+    final waitingUntil =
+        keepWaitingUntil ??
+        snapshot.keepWaitingUntil ??
+        existing?.keepWaitingUntilMs;
+    if (failureStartedAt == null || waitingUntil == null) return false;
+    final now = DateTime.now().millisecondsSinceEpoch;
+    return now >= failureStartedAt && now < waitingUntil;
+  }
+
+  bool? _resolveScheduledCanRequestPrivateRide({
+    required RideStatusSnapshot snapshot,
+    required RideRequest? existing,
+    required String? studentStatusDetail,
+  }) {
+    if (snapshot.canRequestPrivateRide != null) {
+      return snapshot.canRequestPrivateRide;
+    }
+    if (!_isScheduledSnapshot(snapshot, existing)) {
+      return existing?.canRequestPrivateRide;
+    }
+    return _isScheduledCancellableStatus(_snapshotStatus(snapshot, existing)) &&
+        _isScheduledFailureDetail(studentStatusDetail);
+  }
+
+  bool _isScheduledSnapshot(
+    RideStatusSnapshot snapshot,
+    RideRequest? existing,
+  ) {
+    return (snapshot.scheduleType ?? existing?.scheduleType) ==
+        RideRequest.scheduleTypeScheduled;
+  }
+
+  String _snapshotStatus(RideStatusSnapshot snapshot, RideRequest? existing) {
+    final status = snapshot.status.trim().toLowerCase();
+    if (status.isNotEmpty) return status;
+    return existing?.status.trim().toLowerCase() ?? '';
+  }
+
+  bool _isScheduledCancellableStatus(String status) {
+    return status == RideRequest.statusWaitingForMatch ||
+        status == RideRequest.statusScheduledConfirmed ||
+        status == RideRequest.statusScheduledDispatching ||
+        status == RideRequest.statusWaiting ||
+        status == RideRequest.statusAccepted ||
+        status == RideRequest.statusArriving;
+  }
+
+  bool _isScheduledStartedOrTerminalStatus(String status) {
+    return status == RideRequest.statusPickedUp ||
+        status == RideRequest.statusInProgress ||
+        status == RideRequest.statusCompleted ||
+        status == RideRequest.statusCancelled ||
+        status == RideRequest.statusMissed;
+  }
+
+  bool _isScheduledCancelBlockingDetail(String? detail) {
+    return detail == RideRequest.studentStatusGraceWindow ||
+        detail == RideRequest.studentStatusRideActive ||
+        detail == RideRequest.studentStatusRideCompleted ||
+        detail == RideRequest.studentStatusCancelled ||
+        detail == RideRequest.studentStatusMissedRide;
+  }
+
+  bool _isScheduledFailureDetail(String? detail) {
+    return detail == RideRequest.studentStatusMatchingFailed ||
+        detail == RideRequest.studentStatusDriverAssignmentFailed;
   }
 
   bool _shouldClearScheduledDriverDetails(String? studentStatusDetail) {

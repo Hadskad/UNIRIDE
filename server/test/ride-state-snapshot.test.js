@@ -296,3 +296,140 @@ test("buildRideStateSnapshot suppresses keep waiting after close marker", () => 
 
   assert.equal(failure.canKeepWaiting, false);
 });
+
+test("buildRideStateSnapshot derives scheduled action flags from status and student detail matrix", () => {
+  const cases = [
+    {
+      status: "waiting_for_match",
+      detail: "seat_reserved",
+      canCancel: true,
+      canChangeTime: true,
+      canRequestPrivateRide: false,
+    },
+    {
+      status: "scheduled_confirmed",
+      detail: "driver_assignment_pending",
+      canCancel: true,
+      canChangeTime: true,
+      canRequestPrivateRide: false,
+    },
+    {
+      status: "scheduled_dispatching",
+      detail: "assigning_driver",
+      canCancel: true,
+      canChangeTime: false,
+      canRequestPrivateRide: false,
+    },
+    {
+      status: "waiting",
+      detail: "assigning_driver",
+      canCancel: true,
+      canChangeTime: false,
+      canRequestPrivateRide: false,
+    },
+    {
+      status: "accepted",
+      detail: "driver_assigned",
+      canCancel: true,
+      canChangeTime: false,
+      canRequestPrivateRide: false,
+    },
+    {
+      status: "accepted",
+      detail: "pickup_approaching_20m",
+      canCancel: true,
+      canChangeTime: false,
+      canRequestPrivateRide: false,
+    },
+    {
+      status: "accepted",
+      detail: "pickup_approaching_10m",
+      canCancel: true,
+      canChangeTime: false,
+      canRequestPrivateRide: false,
+    },
+    {
+      status: "accepted",
+      detail: "grace_window",
+      canCancel: false,
+      canChangeTime: false,
+      canRequestPrivateRide: false,
+    },
+    {
+      status: "waiting_for_match",
+      detail: "matching_failed",
+      canCancel: true,
+      canChangeTime: true,
+      canRequestPrivateRide: true,
+    },
+    {
+      status: "waiting",
+      detail: "driver_assignment_failed",
+      canCancel: true,
+      canChangeTime: true,
+      canRequestPrivateRide: true,
+    },
+    {
+      status: "picked_up",
+      detail: "ride_active",
+      canCancel: false,
+      canChangeTime: false,
+      canRequestPrivateRide: false,
+    },
+    {
+      status: "in_progress",
+      detail: "ride_active",
+      canCancel: false,
+      canChangeTime: false,
+      canRequestPrivateRide: false,
+    },
+    {
+      status: "completed",
+      detail: "ride_completed",
+      canCancel: false,
+      canChangeTime: false,
+      canRequestPrivateRide: false,
+    },
+    {
+      status: "cancelled",
+      detail: "cancelled",
+      canCancel: false,
+      canChangeTime: false,
+      canRequestPrivateRide: false,
+    },
+    {
+      status: "missed",
+      detail: "missed_ride",
+      canCancel: false,
+      canChangeTime: false,
+      canRequestPrivateRide: false,
+    },
+  ];
+
+  for (const item of cases) {
+    const snapshot = buildRideStateSnapshot(
+      buildRide({
+        status: item.status,
+        rideType: "shared",
+        scheduleType: "scheduled",
+        studentStatusDetail: item.detail,
+        dispatchAt: 1_780_547_100_000,
+        scheduledDepartureAt: 1_780_548_000_000,
+      }),
+      { nowMs: 1_780_546_000_000 }
+    );
+
+    assert.equal(snapshot.studentStatusDetail, item.detail, item.detail);
+    assert.equal(snapshot.canCancel, item.canCancel, `${item.detail}: canCancel`);
+    assert.equal(
+      snapshot.canChangeTime,
+      item.canChangeTime,
+      `${item.detail}: canChangeTime`
+    );
+    assert.equal(
+      snapshot.canRequestPrivateRide,
+      item.canRequestPrivateRide,
+      `${item.detail}: canRequestPrivateRide`
+    );
+  }
+});

@@ -1,6 +1,6 @@
 begin;
 
-select extensions.plan(10);
+select extensions.plan(11);
 
 select extensions.isnt(
   to_regprocedure('api.broadcast_ride_state_snapshot(text,text,text,text)'),
@@ -179,6 +179,43 @@ select extensions.is(
   ),
   1,
   'waiting broadcast includes search progress snapshot'
+);
+
+update public.rides
+   set ride_type = 'shared',
+       schedule_type = 'scheduled',
+       scheduled_date = '2026-06-23',
+       scheduled_time_label = '6:00 AM',
+       scheduled_departure_at = 1782180000000,
+       latest_arrival_at = 1782181200000,
+       dispatch_at = 1782176400000,
+       schedule_group_key = 'broadcast:scheduled:2026-06-23:1782180000000',
+       seat_count = 6,
+       seat_capacity = 6,
+       passenger_count = 6,
+       status = 'completed',
+       student_status_detail = 'driver_assignment_failed',
+       updated_at = 5000
+ where id = 'ride_state_broadcast_test';
+
+select api.broadcast_ride_state_snapshot(
+  'ride_state_broadcast_test',
+  'ride.completed',
+  'evt_broadcast_stale_scheduled_detail_test',
+  'driver_broadcast'
+);
+
+select extensions.is(
+  (
+    select (payload->>'studentStatusDetail') || ':' || (payload->>'canCancel')
+      from realtime.messages
+     where topic = 'ride:ride_state_broadcast_test:state'
+       and event = 'ride.completed'
+     order by inserted_at desc
+     limit 1
+  ),
+  'ride_completed:false',
+  'scheduled realtime broadcast normalizes stale student detail before action flags'
 );
 
 select * from extensions.finish();

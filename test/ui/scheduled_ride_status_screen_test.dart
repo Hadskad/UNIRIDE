@@ -545,6 +545,91 @@ void main() {
       expect(find.text('Schedule Confirmed'), findsNothing);
     }
   });
+
+  test('scheduled lifecycle states expose deterministic action specs', () {
+    void expectActions({
+      required RideRequest request,
+      required List<ScheduledRideActionType> types,
+    }) {
+      final viewState = ScheduledRideViewState.fromRequest(request);
+      expect(viewState.actions.map((action) => action.type), types);
+    }
+
+    for (final detail in const [
+      RideRequest.studentStatusSeatReserved,
+      RideRequest.studentStatusDriverAssignmentPending,
+      RideRequest.studentStatusAssigningDriver,
+      RideRequest.studentStatusDriverAssigned,
+      RideRequest.studentStatusPickupApproaching20m,
+      RideRequest.studentStatusPickupApproaching10m,
+      RideRequest.studentStatusMatchingFailed,
+      RideRequest.studentStatusDriverAssignmentFailed,
+    ]) {
+      expectActions(
+        request: _buildRequest(studentStatusDetail: detail, canCancel: true),
+        types: const [ScheduledRideActionType.cancelRide],
+      );
+    }
+
+    expectActions(
+      request: _buildRequest(
+        studentStatusDetail: RideRequest.studentStatusDriverAssignmentFailed,
+        canCancel: null,
+      ),
+      types: const [],
+    );
+    expectActions(
+      request: _buildRequest(
+        studentStatusDetail: RideRequest.studentStatusDriverAssignmentFailed,
+        canCancel: false,
+      ),
+      types: const [],
+    );
+
+    for (final entry in const [
+      (
+        detail: RideRequest.studentStatusGraceWindow,
+        status: RideRequest.statusAccepted,
+      ),
+      (
+        detail: RideRequest.studentStatusRideActive,
+        status: RideRequest.statusPickedUp,
+      ),
+    ]) {
+      expectActions(
+        request: _buildRequest(
+          studentStatusDetail: entry.detail,
+          status: entry.status,
+          canCancel: false,
+        ),
+        types: const [ScheduledRideActionType.refreshStatus],
+      );
+    }
+
+    for (final entry in const [
+      (
+        detail: RideRequest.studentStatusRideCompleted,
+        status: RideRequest.statusCompleted,
+      ),
+      (
+        detail: RideRequest.studentStatusMissedRide,
+        status: RideRequest.statusMissed,
+      ),
+      (
+        detail: RideRequest.studentStatusCancelled,
+        status: RideRequest.statusCancelled,
+      ),
+    ]) {
+      expectActions(
+        request: _buildRequest(
+          studentStatusDetail: entry.detail,
+          status: entry.status,
+          canCancel: false,
+        ),
+        types: const [ScheduledRideActionType.done],
+      );
+    }
+  });
 }
 
 RideRequest _buildRequest({

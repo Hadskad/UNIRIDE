@@ -104,7 +104,7 @@ services:
       - key: WORKER_BATCH_SIZE
         value: "4"
       - key: WORKER_IDLE_SLEEP_MS
-        value: "30000"
+        value: "10000"
       - key: WORKER_ERROR_BACKOFF_MS
         value: "5000"
       - key: OUTBOX_PROCESSING_LEASE_MS

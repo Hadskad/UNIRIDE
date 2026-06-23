@@ -76,6 +76,28 @@ const SCHEDULED_FAILURE_STUDENT_STATUSES = new Set([
   "matching_failed",
   "driver_assignment_failed",
 ]);
+const SCHEDULED_CANCELLABLE_STATUSES = new Set([
+  "waiting_for_match",
+  "scheduled_confirmed",
+  "scheduled_dispatching",
+  "waiting",
+  "accepted",
+  "arriving",
+]);
+const SCHEDULED_CANCEL_BLOCKING_STUDENT_STATUSES = new Set([
+  "grace_window",
+  "ride_active",
+  "ride_completed",
+  "cancelled",
+  "missed_ride",
+]);
+const SCHEDULED_TERMINAL_OR_STARTED_STATUSES = new Set([
+  "picked_up",
+  "in_progress",
+  "completed",
+  "cancelled",
+  "missed",
+]);
 
 function asFiniteNumber(value) {
   if (typeof value === "number" && Number.isFinite(value)) return value;
@@ -161,49 +183,26 @@ function deriveStudentStatusDetail(ride) {
   return fallbackStudentStatusDetailForStatus(status);
 }
 
-function deriveCanCancel(ride) {
+function isScheduledActionableRideStatus(status) {
+  return SCHEDULED_CANCELLABLE_STATUSES.has(status);
+}
+
+function deriveCanCancel(ride, studentStatusDetail = deriveStudentStatusDetail(ride)) {
   if (!isScheduledRide(ride)) {
     return null;
   }
   const status = normalizedStatus(ride?.status);
-  const studentStatusDetail = deriveStudentStatusDetail(ride);
-  if (
-    status === "picked_up" ||
-    status === "in_progress" ||
-    status === "completed" ||
-    status === "cancelled" ||
-    status === "missed"
-  ) {
+  if (SCHEDULED_TERMINAL_OR_STARTED_STATUSES.has(status)) {
     return false;
   }
-  if ((ride?.rideType ?? "private") === "shared") {
-    if (studentStatusDetail === "grace_window") return false;
-    if (
-      studentStatusDetail === "matching_failed" ||
-      studentStatusDetail === "driver_assignment_failed"
-    ) {
-      return (
-        status === "waiting_for_match" ||
-        status === "scheduled_confirmed" ||
-        status === "scheduled_dispatching" ||
-        status === "waiting" ||
-        status === "accepted"
-      );
-    }
-    return (
-      status === "waiting_for_match" ||
-      status === "scheduled_confirmed" ||
-      status === "scheduled_dispatching" ||
-      status === "waiting" ||
-      status === "accepted"
-    );
+  if (SCHEDULED_CANCEL_BLOCKING_STUDENT_STATUSES.has(studentStatusDetail)) {
+    return false;
   }
-  return (
-    status === "waiting" ||
-    status === "accepted" ||
-    status === "scheduled_confirmed" ||
-    status === "scheduled_dispatching"
-  );
+  const statusAllowsCancel = isScheduledActionableRideStatus(status);
+  if ((ride?.rideType ?? "private") === "shared") {
+    return statusAllowsCancel;
+  }
+  return statusAllowsCancel;
 }
 
 function deriveDriverAssignmentFailureStartedAt(ride, studentStatusDetail) {
@@ -236,6 +235,9 @@ function deriveCanKeepWaiting(
   if (!isScheduledRide(ride)) {
     return null;
   }
+  if (!isScheduledActionableRideStatus(normalizedStatus(ride?.status))) {
+    return false;
+  }
   if (studentStatusDetail !== "driver_assignment_failed") {
     return false;
   }
@@ -259,7 +261,10 @@ function deriveCanRequestPrivateRide(ride, studentStatusDetail) {
   if (!isScheduledRide(ride)) {
     return null;
   }
-  return SCHEDULED_FAILURE_STUDENT_STATUSES.has(studentStatusDetail);
+  return (
+    isScheduledActionableRideStatus(normalizedStatus(ride?.status)) &&
+    SCHEDULED_FAILURE_STUDENT_STATUSES.has(studentStatusDetail)
+  );
 }
 
 function deriveCanChangeTime(
@@ -271,7 +276,7 @@ function deriveCanChangeTime(
     return null;
   }
   if (SCHEDULED_FAILURE_STUDENT_STATUSES.has(studentStatusDetail)) {
-    return true;
+    return isScheduledActionableRideStatus(normalizedStatus(ride?.status));
   }
 
   const status = normalizedStatus(ride?.status);
@@ -360,7 +365,7 @@ function buildRideStateSnapshot(
     fareMessage: revealFare ? (ride.fareMessage ?? null) : null,
     fareCalculatedAt: revealFare ? (ride.fareCalculatedAt ?? null) : null,
     graceWindowEndsAt: ride.graceWindowEndsAt ?? null,
-    canCancel: deriveCanCancel(ride),
+    canCancel: deriveCanCancel(ride, studentStatusDetail),
     canChangeTime: deriveCanChangeTime(ride, studentStatusDetail, { nowMs }),
     canKeepWaiting: deriveCanKeepWaiting(ride, studentStatusDetail, { nowMs }),
     keepWaitingUntil,

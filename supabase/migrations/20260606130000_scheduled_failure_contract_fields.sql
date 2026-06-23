@@ -310,9 +310,25 @@ begin
 
   if coalesce(v_ride.schedule_type, 'on_demand') = 'scheduled' then
     v_can_request_private_ride :=
-      v_student_status_detail in ('matching_failed', 'driver_assignment_failed');
+      v_ride.status in (
+        'waiting_for_match',
+        'scheduled_confirmed',
+        'scheduled_dispatching',
+        'waiting',
+        'accepted',
+        'arriving'
+      )
+      and v_student_status_detail in ('matching_failed', 'driver_assignment_failed');
 
-    if v_student_status_detail = 'driver_assignment_failed' then
+    if v_student_status_detail = 'driver_assignment_failed'
+      and v_ride.status in (
+        'waiting_for_match',
+        'scheduled_confirmed',
+        'scheduled_dispatching',
+        'waiting',
+        'accepted',
+        'arriving'
+      ) then
       v_driver_assignment_failure_started_at := coalesce(
         v_ride.driver_assignment_failure_started_at,
         case
@@ -337,7 +353,15 @@ begin
         and v_now < v_keep_waiting_until;
     end if;
 
-    if v_student_status_detail in ('matching_failed', 'driver_assignment_failed') then
+    if v_student_status_detail in ('matching_failed', 'driver_assignment_failed')
+      and v_ride.status in (
+        'waiting_for_match',
+        'scheduled_confirmed',
+        'scheduled_dispatching',
+        'waiting',
+        'accepted',
+        'arriving'
+      ) then
       v_can_change_time := true;
     elsif v_ride.status in ('waiting_for_match', 'scheduled_confirmed')
       and v_ride.dispatch_at is not null
@@ -347,7 +371,13 @@ begin
       v_can_change_time := false;
     end if;
 
-    if v_student_status_detail = 'grace_window'
+    if v_student_status_detail in (
+        'grace_window',
+        'ride_active',
+        'ride_completed',
+        'cancelled',
+        'missed_ride'
+      )
       or v_ride.status in ('picked_up', 'in_progress', 'completed', 'cancelled', 'missed') then
       v_can_cancel := false;
     elsif coalesce(v_ride.ride_type, 'private') = 'shared'
@@ -357,7 +387,8 @@ begin
         'scheduled_confirmed',
         'scheduled_dispatching',
         'waiting',
-        'accepted'
+        'accepted',
+        'arriving'
       );
     elsif coalesce(v_ride.ride_type, 'private') = 'shared' then
       v_can_cancel := v_ride.status = 'waiting_for_match';

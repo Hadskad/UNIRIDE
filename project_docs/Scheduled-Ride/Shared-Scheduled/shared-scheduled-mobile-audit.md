@@ -20,7 +20,7 @@ This runner lets the phone stay the real student surface while the script drives
 - `walkthrough_notifications_happy_path`
 - `healthy_flow`
 - `matching_failed`
-- `x`
+- `driver_assignment_failed`
 - `grace_missed`
 - `observer_cancel_before_dispatch`
 - `observer_cancel_after_dispatch`
@@ -62,7 +62,7 @@ This runner lets the phone stay the real student surface while the script drives
 ```powershell
 $env:API_BASE_URL="https://uniride-api-staging.onrender.com"
 $env:MOBILE_AUDIT_ADMIN_SECRET="unirideadmin@2026"
-$env:MOBILE_OBSERVER_UID="UhU1coM6tzdB2YBlgYiM5COmdTf2"
+$env:MOBILE_OBSERVER_UID="3bEsKuYRzMaKO6Owuc5cenyeqQs1"
 $env:FIREBASE_WEB_API_KEY="AIzaSyBdJkp2z5DS6FWkHATrSTZMKAwGmWlcoq4"
 $env:GOOGLE_APPLICATION_CREDENTIALS="C:\Users\HP\Downloads\uniride-staging.json"
 node server/scripts/shared-scheduled-mobile-audit.js walkthrough_happy_path
