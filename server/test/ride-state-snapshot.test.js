@@ -262,6 +262,7 @@ test("buildRideStateSnapshot derives scheduled failure action flags from durable
     }
   );
 
+  assert.equal(failure.canCancel, true);
   assert.equal(failure.canChangeTime, true);
   assert.equal(failure.canKeepWaiting, true);
   assert.equal(failure.keepWaitingUntil, 1_780_546_800_000);

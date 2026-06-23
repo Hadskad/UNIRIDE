@@ -178,6 +178,18 @@ function deriveCanCancel(ride) {
   }
   if ((ride?.rideType ?? "private") === "shared") {
     if (studentStatusDetail === "grace_window") return false;
+    if (
+      studentStatusDetail === "matching_failed" ||
+      studentStatusDetail === "driver_assignment_failed"
+    ) {
+      return (
+        status === "waiting_for_match" ||
+        status === "scheduled_confirmed" ||
+        status === "scheduled_dispatching" ||
+        status === "waiting" ||
+        status === "accepted"
+      );
+    }
     return (
       status === "waiting_for_match" ||
       status === "scheduled_confirmed" ||

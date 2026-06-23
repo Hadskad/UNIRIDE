@@ -473,6 +473,9 @@ class ScheduledRideStatusContent extends StatelessWidget {
         _ScheduledRideRecoveryCard(
           request: request,
           recovery: viewState.recovery!,
+          showInlineCancelAction: viewState.showInlineRecoveryCancelAction,
+          cancellingRide: cancellingRide,
+          onCancel: onCancel,
         ),
       );
     }
@@ -525,7 +528,8 @@ class ScheduledRideStatusContent extends StatelessWidget {
     }
 
     final actions = <Widget>[];
-    if (viewState.showCancelAction) {
+    if (viewState.showCancelAction &&
+        !viewState.showInlineRecoveryCancelAction) {
       actions.add(
         SizedBox(
           height: 48,
@@ -598,6 +602,7 @@ class ScheduledRideViewState {
     required this.isActionableState,
     required this.actionAvailabilityPending,
     required this.showCancelAction,
+    required this.showInlineRecoveryCancelAction,
     required this.showDoneAction,
     required this.showSeatProgressCard,
     required this.fareCardTitle,
@@ -615,6 +620,7 @@ class ScheduledRideViewState {
   final bool isActionableState;
   final bool actionAvailabilityPending;
   final bool showCancelAction;
+  final bool showInlineRecoveryCancelAction;
   final bool showDoneAction;
   final bool showSeatProgressCard;
   final String fareCardTitle;
@@ -670,6 +676,7 @@ class ScheduledRideViewState {
         isActionableState: isActionableState,
         actionAvailabilityPending: actionAvailabilityPending,
         showCancelAction: request.canCancel == true,
+        showInlineRecoveryCancelAction: false,
         showDoneAction: false,
         showSeatProgressCard: true,
         fareCardTitle: 'Fare and payment',
@@ -693,6 +700,7 @@ class ScheduledRideViewState {
         isActionableState: isActionableState,
         actionAvailabilityPending: actionAvailabilityPending,
         showCancelAction: request.canCancel == true,
+        showInlineRecoveryCancelAction: false,
         showDoneAction: false,
         showSeatProgressCard: true,
         fareCardTitle: 'Fare and payment',
@@ -716,6 +724,7 @@ class ScheduledRideViewState {
         isActionableState: isActionableState,
         actionAvailabilityPending: actionAvailabilityPending,
         showCancelAction: request.canCancel == true,
+        showInlineRecoveryCancelAction: false,
         showDoneAction: false,
         showSeatProgressCard: false,
         fareCardTitle: 'Fare and payment',
@@ -739,6 +748,7 @@ class ScheduledRideViewState {
         isActionableState: isActionableState,
         actionAvailabilityPending: actionAvailabilityPending,
         showCancelAction: request.canCancel == true,
+        showInlineRecoveryCancelAction: false,
         showDoneAction: false,
         showSeatProgressCard: false,
         fareCardTitle: 'Fare and payment',
@@ -761,6 +771,7 @@ class ScheduledRideViewState {
         isActionableState: isActionableState,
         actionAvailabilityPending: actionAvailabilityPending,
         showCancelAction: request.canCancel == true,
+        showInlineRecoveryCancelAction: false,
         showDoneAction: false,
         showSeatProgressCard: false,
         fareCardTitle: 'Fare and payment',
@@ -783,6 +794,7 @@ class ScheduledRideViewState {
         isActionableState: isActionableState,
         actionAvailabilityPending: actionAvailabilityPending,
         showCancelAction: request.canCancel == true,
+        showInlineRecoveryCancelAction: false,
         showDoneAction: false,
         showSeatProgressCard: false,
         fareCardTitle: 'Fare and payment',
@@ -806,6 +818,7 @@ class ScheduledRideViewState {
         isActionableState: isActionableState,
         actionAvailabilityPending: actionAvailabilityPending,
         showCancelAction: false,
+        showInlineRecoveryCancelAction: false,
         showDoneAction: false,
         showSeatProgressCard: false,
         fareCardTitle: 'Fare and payment',
@@ -828,6 +841,7 @@ class ScheduledRideViewState {
         isActionableState: isActionableState,
         actionAvailabilityPending: actionAvailabilityPending,
         showCancelAction: false,
+        showInlineRecoveryCancelAction: false,
         showDoneAction: false,
         showSeatProgressCard: false,
         fareCardTitle: 'Fare and payment',
@@ -851,6 +865,7 @@ class ScheduledRideViewState {
         isActionableState: isActionableState,
         actionAvailabilityPending: actionAvailabilityPending,
         showCancelAction: false,
+        showInlineRecoveryCancelAction: false,
         showDoneAction: showDoneAction,
         showSeatProgressCard: false,
         fareCardTitle: 'Fare to be paid',
@@ -874,6 +889,7 @@ class ScheduledRideViewState {
         isActionableState: isActionableState,
         actionAvailabilityPending: actionAvailabilityPending,
         showCancelAction: request.canCancel == true,
+        showInlineRecoveryCancelAction: false,
         showDoneAction: false,
         showSeatProgressCard: false,
         fareCardTitle: 'Fare and payment',
@@ -905,6 +921,7 @@ class ScheduledRideViewState {
         isActionableState: isActionableState,
         actionAvailabilityPending: actionAvailabilityPending,
         showCancelAction: request.canCancel == true,
+        showInlineRecoveryCancelAction: request.canCancel == true,
         showDoneAction: false,
         showSeatProgressCard: false,
         fareCardTitle: 'Fare and payment',
@@ -936,6 +953,7 @@ class ScheduledRideViewState {
         isActionableState: isActionableState,
         actionAvailabilityPending: actionAvailabilityPending,
         showCancelAction: false,
+        showInlineRecoveryCancelAction: false,
         showDoneAction: showDoneAction,
         showSeatProgressCard: false,
         fareCardTitle: 'Fare and payment',
@@ -960,6 +978,7 @@ class ScheduledRideViewState {
         isActionableState: isActionableState,
         actionAvailabilityPending: actionAvailabilityPending,
         showCancelAction: false,
+        showInlineRecoveryCancelAction: false,
         showDoneAction: showDoneAction,
         showSeatProgressCard: false,
         fareCardTitle: 'Fare and payment',
@@ -982,6 +1001,7 @@ class ScheduledRideViewState {
         isActionableState: isActionableState,
         actionAvailabilityPending: actionAvailabilityPending,
         showCancelAction: request.canCancel == true,
+        showInlineRecoveryCancelAction: false,
         showDoneAction: false,
         showSeatProgressCard: false,
         fareCardTitle: 'Fare and payment',
@@ -1048,6 +1068,9 @@ class ScheduledRideViewState {
     if (request.suggestedAlternatives.isNotEmpty) {
       return 'You can review the other times below while we continue checking for a driver.';
     }
+    if (request.canCancel == true) {
+      return 'You can keep waiting for an update or cancel this ride if you no longer need the trip.';
+    }
     return 'Refresh this screen later to check for a driver update.';
   }
 
@@ -1070,11 +1093,16 @@ class ScheduledRideViewState {
   static List<String> _driverAssignmentFailedInstructions(RideRequest request) {
     final instructions = <String>[
       'You can keep this screen open while we continue checking for updates.',
-      'To avoid waiting, cancel this ride and book a private scheduled ride for the same pickup time.',
+      if (request.canCancel == true)
+        'To avoid waiting, cancel this ride and book a private scheduled ride for the same pickup time.'
+      else
+        'To avoid waiting, book a private scheduled ride for the same pickup time after checking the latest ride status.',
     ];
     if (request.suggestedAlternatives.isNotEmpty) {
       instructions.add(
-        'If another time works better, cancel this ride and schedule one of the available times below.',
+        request.canCancel == true
+            ? 'If another time works better, cancel this ride and schedule one of the available times below.'
+            : 'If another time works better, schedule one of the available times below after checking the latest ride status.',
       );
     }
     if (request.canCancel == true) {
@@ -1831,10 +1859,16 @@ class _ScheduledRideRecoveryCard extends StatelessWidget {
   const _ScheduledRideRecoveryCard({
     required this.request,
     required this.recovery,
+    required this.showInlineCancelAction,
+    required this.cancellingRide,
+    this.onCancel,
   });
 
   final RideRequest request;
   final ScheduledRideRecoverySpec recovery;
+  final bool showInlineCancelAction;
+  final bool cancellingRide;
+  final Future<void> Function()? onCancel;
 
   @override
   Widget build(BuildContext context) {
@@ -1918,6 +1952,20 @@ class _ScheduledRideRecoveryCard extends StatelessWidget {
                       ),
                     ),
                   ],
+                ),
+              ),
+            ),
+          ],
+          if (showInlineCancelAction) ...[
+            const SizedBox(height: 12),
+            SizedBox(
+              height: 48,
+              child: OutlinedButton(
+                onPressed: cancellingRide || onCancel == null
+                    ? null
+                    : () => unawaited(onCancel!()),
+                child: Text(
+                  cancellingRide ? 'Cancelling ride...' : 'Cancel Ride',
                 ),
               ),
             ),
