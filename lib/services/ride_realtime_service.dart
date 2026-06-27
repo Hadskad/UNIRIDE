@@ -137,6 +137,7 @@ class RideRealtimeService extends ChangeNotifier {
   String? _lastRiderExitStatus;
   final Map<String, int> _lastAppliedStateVersionByRideId = {};
   final Map<String, int> _lastAppliedUpdatedAtByRideId = {};
+  final Map<String, String> _lastPassengerScopedPaymentRecoveryKeyByRideId = {};
   _RideRealtimePendingRecovery? _pendingRecovery;
   Completer<void>? _recoveryCompleter;
   int _consecutiveSubscribeFailures = 0;
@@ -692,6 +693,24 @@ class RideRealtimeService extends ChangeNotifier {
     if (session.role == RideSessionRole.student) {
       await _syncService.upsertRemoteRide(snapshot);
       _mergeDriverLocation(snapshot.driverLocation);
+      final paymentRecoveryKey = _passengerScopedScheduledPaymentRecoveryKey(
+        snapshot,
+      );
+      if (_shouldRecoverPassengerScopedScheduledPayment(snapshot) &&
+          paymentRecoveryKey != null &&
+          _lastPassengerScopedPaymentRecoveryKeyByRideId[event.rideId] !=
+              paymentRecoveryKey) {
+        _lastPassengerScopedPaymentRecoveryKeyByRideId[event.rideId] =
+            paymentRecoveryKey;
+        unawaited(
+          recoverNow(
+            reason: RecoveryReason.notification,
+            rideIdOverride: event.rideId,
+            resubscribe: false,
+            recoveryTrigger: RideRealtimeRecoveryTrigger.notification,
+          ),
+        );
+      }
     } else if (session.role == RideSessionRole.rider) {
       await _applyRiderSnapshot(snapshot);
     }
@@ -741,11 +760,42 @@ class RideRealtimeService extends ChangeNotifier {
     if (stateVersion != null) {
       _lastAppliedStateVersionByRideId[rideId] = stateVersion;
     }
+    if (snapshot.payableAmountNaira != null) {
+      _lastPassengerScopedPaymentRecoveryKeyByRideId.remove(rideId);
+    }
     final updatedAt = snapshot.updatedAt;
     if (updatedAt != null) {
       _lastAppliedUpdatedAtByRideId[rideId] = updatedAt;
     }
     return true;
+  }
+
+  String? _passengerScopedScheduledPaymentRecoveryKey(
+    RideStatusSnapshot snapshot,
+  ) {
+    if (!_shouldRecoverPassengerScopedScheduledPayment(snapshot)) return null;
+    return [
+      snapshot.status.trim().toLowerCase(),
+      snapshot.fareCalculatedAt ?? -1,
+      snapshot.updatedAt ?? -1,
+    ].join(':');
+  }
+
+  bool _shouldRecoverPassengerScopedScheduledPayment(
+    RideStatusSnapshot snapshot,
+  ) {
+    final rideType = snapshot.rideType?.trim().toLowerCase();
+    final scheduleType = snapshot.scheduleType?.trim().toLowerCase();
+    final status = snapshot.status.trim().toLowerCase();
+    final hasFareOutcome =
+        snapshot.fareCalculatedAt != null ||
+        (snapshot.fareMessage?.trim().isNotEmpty ?? false);
+
+    return rideType == RideRequest.rideTypeShared &&
+        scheduleType == RideRequest.scheduleTypeScheduled &&
+        status == RideRequest.statusAccepted &&
+        hasFareOutcome &&
+        snapshot.payableAmountNaira == null;
   }
 
   Future<void> _applyRiderSnapshot(RideStatusSnapshot snapshot) async {

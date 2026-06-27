@@ -226,33 +226,80 @@ MAX_WITHDRAWAL_NGN=20000
 DAILY_WITHDRAWAL_LIMIT_NGN=50000
 
                                       TO-DOs
-2. A Scheduled Ride Can Be Marked “Missed” Through the Wrong Path
-In plain English: there are two ways the system can say “the student missed the ride.”
-One path is the proper path:
-driver reports no-show
-5-minute grace window starts
-if time expires, ride becomes missed
-But there is also a shortcut path where a scheduled accepted ride can be marked missed directly through the generic ride-status update route. That is like having a front door with security, but also a side door that skips the rules.
-Why this matters:
-The student can lose the ride without the intended grace process.
-Notifications and lifecycle behavior can become inconsistent.
-Different code paths can produce slightly different outcomes for the same business event.
-Best fix:
-Remove direct missed updates for scheduled rides from the generic /ride-status-update flow.
-Make markStudentNoShow the only allowed way to begin a missed-ride flow for scheduled rides.
-Make grace expiry the only path that turns grace_window into missed.
-What to change:
-In [rideController.js (line 1635)](C:/Users/HP/flutter_projects/uniride/server/rideController.js:1635), reject status === "missed" for scheduled rides in the generic update endpoint.
-If needed, allow direct missed only for admin/test tooling, not production user routes.
-Consider deprecating legacy_update_ride_status for scheduled terminal transitions.
-The best implementation shape:
-Scheduled flow:accepted
-driver triggers markStudentNoShow
-ride enters grace_window
-worker expires grace
-ride becomes missed
+1. Worker Outage
+Best fix: treat scheduled rides as a worker-backed product and add a worker health gate before booking.
+Concretely:
+Add a backend health check inside POST /ride-requests for scheduleType=scheduled.
+Before accepting a scheduled booking, verify the worker has sent a fresh heartbeat recently, for example within 60-90 seconds.
+If unhealthy, reject with a clear temporary error: SCHEDULED_WORKER_UNAVAILABLE.
+Keep a watchdog alert for:due scheduled rides not dispatched,
+scheduled_confirmed rides past dispatchAt,
+outbox lag,
+worker heartbeat stale.
 
-No other production path should set scheduled rides to missed.
+This is better than accepting bookings that might never dispatch. Scheduled rides are time-bound, so “fail closed” is safer than “accept and hope the worker comes back.”
+2. Fallback Polling Cost
+Best fix: make polling adaptive and server-guided.
+Current fallback polling is useful, but too aggressive at scale. I would change it to:
+Poll fast only near critical windows:booking just created,
+dispatch window,
+driver assignment window,
+pickup/grace window.
+
+Poll slowly when far from pickup:if pickup is hours away, poll every 1-5 minutes, not 10-15 seconds.
+
+Add jitter so thousands of phones do not poll together.
+Stop polling when realtime is healthy.
+Add server response fields like nextRecommendedPollAt or nextImportantTransitionAt.
+For scheduled rides, the backend already knows the next important time. The client should use that instead of a fixed loop.
+3. Exact Cutoff Race
+If latency flips a client-accepted slot into backend rejection, the request does not become a ride.
+Current behavior should be:
+Mobile creates a local draft.
+Backend rejects with INVALID_SCHEDULED_RIDE.
+SyncService discards the local scheduled/shared draft.
+User sees the backend error.
+Student does not enter a valid scheduled lifecycle.
+So it fails cleanly, but the UX may feel annoying: the student selected a visible time and got rejected after submit.
+Best fix: add a buffer. Do not expose a slot as bookable unless it is at least, say, 2-5 minutes before dispatch cutoff. For a 6:00 AM ride with 60-minute dispatch lead, close shared scheduled booking at 4:55-4:58 AM, not 5:00 AM exactly.
+4. Weak But Working Network
+Yes, a weak-but-working network can experience the lifecycle reliably, provided the initial booking request succeeds.
+The system has good recovery properties after creation:
+state is durable in the backend,
+mobile caches locally,
+realtime is not the only path,
+manual refresh and snapshot recovery can fetch /ride-status/:rideId,
+cold start can recover via /rides/current-or-latest-scheduled.
+Weak points:
+initial booking can timeout even if the server later accepted it;
+FCM/realtime may arrive late or not at all;
+status screen may lag until polling/manual refresh succeeds;
+payment and cancellation actions still need a successful request.
+Best fix for weak networks: make create idempotency very explicit in the UI. Since the client sends a generated ride id, after timeout the app should recover by checking that same ride id or current scheduled ride before telling the user booking failed.
+5. Realtime Subscribed But Stale
+You cannot make mobile socket delivery perfectly reliable. You can make the product reliable by treating realtime as acceleration, not truth.
+Do this:
+Track last realtime event time per ride.
+If no event arrives within a state-dependent window, run snapshot recovery even if socket says “subscribed.”
+Use shorter stale thresholds near critical times:dispatch window,
+driver assignment,
+pickup/grace.
+
+Keep heartbeat/ping diagnostics if Supabase exposes enough signal.
+Continue using stateVersion so late realtime events cannot overwrite fresher polling snapshots.
+Keep FCM as a wake-up signal, not as the authoritative state.
+So the goal is not “reliable socket delivery.” The goal is “reliable convergence to backend state.”
+6. Schema Source Of Truth
+Make migrations the only source of truth, then verify them continuously.
+Needed work:
+Stop treating server/supabase_schema.sql as authoritative unless it is regenerated from the latest migrated database.
+Add a documented command: reset local Supabase, apply all migrations, run DB tests.
+Add CI that runs:migration reset,
+database tests,
+backend tests that hit the RPC contracts.
+
+Add a generated schema snapshot after migrations, and fail CI if it drifts unexpectedly.
+Keep SQLite parity tests for local/dev mode, but production truth should be Supabase migrations.
 3. The Worker Is Too Small for Rush-Hour Scale
 In plain English: the architecture depends on a background worker to do important tasks like:
 dispatch scheduled rides

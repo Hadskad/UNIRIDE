@@ -76,9 +76,13 @@ class _ActiveRideScreenState extends State<ActiveRideScreen> {
   bool _refreshingDetails = false;
   bool _allowExit = false;
   bool _sessionBootstrapped = false;
+  Timer? _noShowUiTimer;
+  bool _noShowUiTimerPeriodic = false;
+  int? _noShowUiWakeAtMs;
   late final ManualRetryController _manualRefreshRetry =
       ManualRetryController();
   bool _handledSessionExit = false;
+  final Set<String> _passengerNoShowUpdates = <String>{};
 
   String? _studentName;
   String? _studentPhone;
@@ -99,7 +103,6 @@ class _ActiveRideScreenState extends State<ActiveRideScreen> {
     _routeBaseFareNaira = widget.routeBaseFareNaira;
     _driverPickupSurchargeNaira = widget.driverPickupSurchargeNaira;
     _fareMessage = widget.fareMessage;
-
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       unawaited(_ensureActiveSessionAndRecover());
@@ -109,6 +112,7 @@ class _ActiveRideScreenState extends State<ActiveRideScreen> {
   @override
   void dispose() {
     _manualRefreshRetry.dispose();
+    _noShowUiTimer?.cancel();
     _mapController.dispose();
     super.dispose();
   }
@@ -168,6 +172,19 @@ class _ActiveRideScreenState extends State<ActiveRideScreen> {
     final scheduledTimeLabel = scheduleDateTimeLabel(
       scheduledDate: offer.scheduledDate,
       scheduledTimeLabel: activeScheduledTimeLabel ?? offer.scheduledTimeLabel,
+    );
+    final displayPassengers = _displayPassengers(
+      activeData: activeData,
+      fallbackName: studentName,
+      fallbackPhone: studentPhone,
+    );
+    final pickupDueForNoShow =
+        offer.scheduleType == RideRequest.scheduleTypeScheduled &&
+        offer.scheduledDepartureAt != null &&
+        DateTime.now().millisecondsSinceEpoch >= offer.scheduledDepartureAt!;
+    _reconcileNoShowUiTimer(
+      scheduledDepartureAtMs: offer.scheduledDepartureAt,
+      passengers: displayPassengers,
     );
 
     return PopScope<void>(
@@ -266,13 +283,13 @@ class _ActiveRideScreenState extends State<ActiveRideScreen> {
                         ],
                         const SizedBox(height: 10),
                         _PassengerCard(
-                          passengers: _displayPassengers(
-                            activeData: activeData,
-                            fallbackName: studentName,
-                            fallbackPhone: studentPhone,
-                          ),
+                          passengers: displayPassengers,
                           calling: _calling,
                           onCall: _calling ? null : _callPhone,
+                          showNoShowActions: pickupDueForNoShow,
+                          updatingPassengerIds: _passengerNoShowUpdates,
+                          onStartNoShowGrace: _startPassengerNoShowGrace,
+                          onMarkNoShow: _markPassengerNoShow,
                         ),
                         const SizedBox(height: 12),
                         _PickupCard(
@@ -488,6 +505,82 @@ class _ActiveRideScreenState extends State<ActiveRideScreen> {
     }
   }
 
+  Future<void> _startPassengerNoShowGrace(RidePassenger passenger) async {
+    final passengerId = passenger.id?.trim();
+    if (passengerId == null || passengerId.isEmpty) return;
+    if (_passengerNoShowUpdates.contains(passengerId)) return;
+
+    setState(() => _passengerNoShowUpdates.add(passengerId));
+    final rideAction = context.read<RideActionService>();
+    final app = context.read<AppController>();
+    final messenger = ScaffoldMessenger.of(context);
+    try {
+      final result = await rideAction.startPassengerNoShowGrace(
+        rideId: widget.offer.id,
+        passengerId: passengerId,
+      );
+      if (!mounted) return;
+      if (!result.ok) {
+        final msg = result.message?.trim().isNotEmpty == true
+            ? result.message!.trim()
+            : app.isOnline
+            ? UserFacingMessages.backendUnavailable
+            : UserFacingMessages.noInternet;
+        messenger.showSnackBar(SnackBar(content: Text(msg)));
+        return;
+      }
+      final updatedPassenger =
+          result.passenger ??
+          passenger.copyWith(noShowGraceEndsAtMs: result.graceWindowEndsAt);
+      await _persistPassengerUpdate(updatedPassenger);
+      await _recoverRideSnapshot(reason: RecoveryReason.manualRefresh);
+    } finally {
+      if (mounted) {
+        setState(() => _passengerNoShowUpdates.remove(passengerId));
+      } else {
+        _passengerNoShowUpdates.remove(passengerId);
+      }
+    }
+  }
+
+  Future<void> _markPassengerNoShow(RidePassenger passenger) async {
+    final passengerId = passenger.id?.trim();
+    if (passengerId == null || passengerId.isEmpty) return;
+    if (_passengerNoShowUpdates.contains(passengerId)) return;
+
+    setState(() => _passengerNoShowUpdates.add(passengerId));
+    final rideAction = context.read<RideActionService>();
+    final app = context.read<AppController>();
+    final messenger = ScaffoldMessenger.of(context);
+    try {
+      final result = await rideAction.markPassengerNoShow(
+        rideId: widget.offer.id,
+        passengerId: passengerId,
+      );
+      if (!mounted) return;
+      if (!result.ok) {
+        final msg = result.message?.trim().isNotEmpty == true
+            ? result.message!.trim()
+            : app.isOnline
+            ? 'The 5-minute grace window has not finished yet.'
+            : UserFacingMessages.noInternet;
+        messenger.showSnackBar(SnackBar(content: Text(msg)));
+        return;
+      }
+      final updatedPassenger =
+          result.passenger ??
+          passenger.copyWith(status: RideRequest.statusMissed);
+      await _persistPassengerUpdate(updatedPassenger);
+      await _recoverRideSnapshot(reason: RecoveryReason.manualRefresh);
+    } finally {
+      if (mounted) {
+        setState(() => _passengerNoShowUpdates.remove(passengerId));
+      } else {
+        _passengerNoShowUpdates.remove(passengerId);
+      }
+    }
+  }
+
   static String _normalizePhone(String input) {
     final trimmed = input.trim();
     if (trimmed.isEmpty) return '';
@@ -582,6 +675,101 @@ class _ActiveRideScreenState extends State<ActiveRideScreen> {
       driverPickupSurchargeNaira: _driverPickupSurchargeNaira,
       fareMessage: _fareMessage,
       passengers: widget.passengers,
+    );
+  }
+
+  void _reconcileNoShowUiTimer({
+    required int? scheduledDepartureAtMs,
+    required List<RidePassenger> passengers,
+  }) {
+    final nowMs = DateTime.now().millisecondsSinceEpoch;
+    final hasVisibleCountdown = passengers.any((passenger) {
+      final status = passenger.status?.trim().toLowerCase();
+      return (status == null || status.isEmpty || status == 'active') &&
+          passenger.noShowGraceEndsAtMs != null &&
+          passenger.noShowGraceEndsAtMs! > nowMs;
+    });
+
+    if (hasVisibleCountdown) {
+      if (_noShowUiTimerPeriodic && (_noShowUiTimer?.isActive ?? false)) {
+        return;
+      }
+      _noShowUiTimer?.cancel();
+      _noShowUiWakeAtMs = null;
+      _noShowUiTimerPeriodic = true;
+      _noShowUiTimer = Timer.periodic(const Duration(seconds: 1), (_) {
+        if (mounted) setState(() {});
+      });
+      return;
+    }
+
+    final shouldWakeAtPickup =
+        scheduledDepartureAtMs != null && scheduledDepartureAtMs > nowMs;
+    if (shouldWakeAtPickup) {
+      if (!_noShowUiTimerPeriodic &&
+          _noShowUiWakeAtMs == scheduledDepartureAtMs &&
+          (_noShowUiTimer?.isActive ?? false)) {
+        return;
+      }
+      _noShowUiTimer?.cancel();
+      _noShowUiTimerPeriodic = false;
+      _noShowUiWakeAtMs = scheduledDepartureAtMs;
+      _noShowUiTimer = Timer(
+        Duration(milliseconds: scheduledDepartureAtMs - nowMs),
+        () {
+          _noShowUiWakeAtMs = null;
+          if (mounted) setState(() {});
+        },
+      );
+      return;
+    }
+
+    if (_noShowUiTimer != null) {
+      _noShowUiTimer?.cancel();
+      _noShowUiTimer = null;
+      _noShowUiTimerPeriodic = false;
+      _noShowUiWakeAtMs = null;
+    }
+  }
+
+  Future<void> _persistPassengerUpdate(RidePassenger updatedPassenger) async {
+    final updatedPassengerId = updatedPassenger.id?.trim();
+    if (updatedPassengerId == null || updatedPassengerId.isEmpty) return;
+
+    final sessions = context.read<RideSessionService>();
+    final activeData = _activeSessionData(sessions.current);
+    final currentPassengers = activeData?.passengers.isNotEmpty == true
+        ? activeData!.passengers
+        : widget.passengers;
+    if (currentPassengers.isEmpty) return;
+
+    var matched = false;
+    final nextPassengers = currentPassengers.map((passenger) {
+      if (passenger.id?.trim() != updatedPassengerId) return passenger;
+      matched = true;
+      return updatedPassenger;
+    }).toList();
+    if (!matched) {
+      nextPassengers.add(updatedPassenger);
+    }
+
+    final activeOffer = activeData?.offer ?? widget.offer;
+    await sessions.saveRiderActive(
+      offer: activeOffer,
+      studentName: activeData?.studentName ?? _studentName,
+      studentPhone: activeData?.studentPhone ?? _studentPhone,
+      scheduledTimeLabel:
+          activeData?.scheduledTimeLabel ?? widget.scheduledTimeLabel,
+      fareNaira: activeData?.fareNaira ?? _fareNaira,
+      driverToPickupMeters:
+          activeData?.driverToPickupMeters ?? _driverToPickupMeters,
+      routeBaseFareNaira: activeData?.routeBaseFareNaira ?? _routeBaseFareNaira,
+      driverPickupSurchargeNaira:
+          activeData?.driverPickupSurchargeNaira ?? _driverPickupSurchargeNaira,
+      fareMessage: activeData?.fareMessage ?? _fareMessage,
+      passengers: nextPassengers,
+      stateVersion: activeData?.stateVersion,
+      remoteUpdatedAtMs: activeData?.remoteUpdatedAtMs,
     );
   }
 }
@@ -731,11 +919,19 @@ class _PassengerCard extends StatelessWidget {
     required this.passengers,
     required this.calling,
     required this.onCall,
+    required this.showNoShowActions,
+    required this.updatingPassengerIds,
+    required this.onStartNoShowGrace,
+    required this.onMarkNoShow,
   });
 
   final List<RidePassenger> passengers;
   final bool calling;
   final ValueChanged<String>? onCall;
+  final bool showNoShowActions;
+  final Set<String> updatingPassengerIds;
+  final ValueChanged<RidePassenger> onStartNoShowGrace;
+  final ValueChanged<RidePassenger> onMarkNoShow;
 
   @override
   Widget build(BuildContext context) {
@@ -763,6 +959,12 @@ class _PassengerCard extends StatelessWidget {
                 passenger: passenger,
                 calling: calling,
                 onCall: onCall,
+                showNoShowActions: showNoShowActions,
+                updating:
+                    passenger.id != null &&
+                    updatingPassengerIds.contains(passenger.id),
+                onStartNoShowGrace: onStartNoShowGrace,
+                onMarkNoShow: onMarkNoShow,
               ),
               if (passenger != passengers.last)
                 Divider(color: Colors.black.withValues(alpha: 0.08)),
@@ -779,11 +981,19 @@ class _PassengerRow extends StatelessWidget {
     required this.passenger,
     required this.calling,
     required this.onCall,
+    required this.showNoShowActions,
+    required this.updating,
+    required this.onStartNoShowGrace,
+    required this.onMarkNoShow,
   });
 
   final RidePassenger passenger;
   final bool calling;
   final ValueChanged<String>? onCall;
+  final bool showNoShowActions;
+  final bool updating;
+  final ValueChanged<RidePassenger> onStartNoShowGrace;
+  final ValueChanged<RidePassenger> onMarkNoShow;
 
   @override
   Widget build(BuildContext context) {
@@ -795,69 +1005,189 @@ class _PassengerRow extends StatelessWidget {
         ? passenger.studentPhone!.trim()
         : '';
     final initials = _passengerInitials(name);
+    final status = passenger.status?.trim().toLowerCase();
+    final passengerId = passenger.id?.trim();
+    final isMissed = status == RideRequest.statusMissed;
+    final isActive = status == null || status.isEmpty || status == 'active';
+    final canUseNoShow =
+        showNoShowActions &&
+        isActive &&
+        passengerId != null &&
+        passengerId.isNotEmpty;
+    final graceEndsAt = passenger.noShowGraceEndsAtMs;
+    final graceRemaining = graceEndsAt == null
+        ? Duration.zero
+        : Duration(
+            milliseconds: graceEndsAt - DateTime.now().millisecondsSinceEpoch,
+          );
+    final graceRemainingClamped = graceRemaining.isNegative
+        ? Duration.zero
+        : graceRemaining;
+    final canMarkNoShow =
+        canUseNoShow &&
+        graceEndsAt != null &&
+        graceRemainingClamped == Duration.zero;
 
-    return Row(
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Container(
-          width: 44,
-          height: 44,
-          decoration: BoxDecoration(
-            shape: BoxShape.circle,
-            color: Colors.black.withValues(alpha: 0.06),
-            border: Border.all(color: Colors.black.withValues(alpha: 0.08)),
-          ),
-          child: Center(
-            child: Text(
-              initials,
-              style: base.textTheme.titleMedium?.copyWith(
-                fontWeight: FontWeight.w700,
-                color: Colors.black.withValues(alpha: 0.65),
+        Row(
+          children: [
+            Container(
+              width: 44,
+              height: 44,
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                color: Colors.black.withValues(alpha: 0.06),
+                border: Border.all(color: Colors.black.withValues(alpha: 0.08)),
+              ),
+              child: Center(
+                child: Text(
+                  initials,
+                  style: base.textTheme.titleMedium?.copyWith(
+                    fontWeight: FontWeight.w700,
+                    color: Colors.black.withValues(alpha: 0.65),
+                  ),
+                ),
               ),
             ),
-          ),
-        ),
-        const SizedBox(width: 12),
-        Expanded(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                name,
-                style: base.textTheme.titleMedium?.copyWith(
-                  fontWeight: FontWeight.w800,
-                ),
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    name,
+                    style: base.textTheme.titleMedium?.copyWith(
+                      fontWeight: FontWeight.w800,
+                    ),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    phone.isEmpty ? 'No phone number' : phone,
+                    style: base.textTheme.bodyMedium?.copyWith(
+                      color: Colors.black.withValues(alpha: 0.6),
+                      fontWeight: FontWeight.w600,
+                    ),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ],
               ),
-              const SizedBox(height: 2),
-              Text(
-                phone.isEmpty ? 'No phone number' : phone,
-                style: base.textTheme.bodyMedium?.copyWith(
-                  color: Colors.black.withValues(alpha: 0.6),
-                  fontWeight: FontWeight.w600,
+            ),
+            if (isMissed) ...[
+              Container(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 10,
+                  vertical: 6,
                 ),
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
+                decoration: BoxDecoration(
+                  color: const Color(0xFFFFE4E6),
+                  borderRadius: BorderRadius.circular(999),
+                ),
+                child: Text(
+                  'No-show',
+                  style: base.textTheme.labelMedium?.copyWith(
+                    color: const Color(0xFFBE123C),
+                    fontWeight: FontWeight.w900,
+                  ),
+                ),
+              ),
+            ] else ...[
+              IconButton.filled(
+                tooltip: 'Call passenger',
+                onPressed: phone.isEmpty || calling || onCall == null
+                    ? null
+                    : () => onCall!(phone),
+                icon: calling
+                    ? const SizedBox(
+                        width: 18,
+                        height: 18,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : const Icon(Icons.call),
               ),
             ],
-          ),
+          ],
         ),
-        IconButton.filled(
-          tooltip: 'Call passenger',
-          onPressed: phone.isEmpty || calling || onCall == null
-              ? null
-              : () => onCall!(phone),
-          icon: calling
-              ? const SizedBox(
-                  width: 18,
-                  height: 18,
-                  child: CircularProgressIndicator(strokeWidth: 2),
-                )
-              : const Icon(Icons.call),
-        ),
+        if (canUseNoShow) ...[
+          const SizedBox(height: 10),
+          if (graceEndsAt == null)
+            Align(
+              alignment: Alignment.centerRight,
+              child: TextButton.icon(
+                onPressed: updating
+                    ? null
+                    : () => onStartNoShowGrace(passenger),
+                icon: updating
+                    ? const SizedBox(
+                        width: 16,
+                        height: 16,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : const Icon(Icons.person_off_outlined),
+                label: Text(updating ? 'Sending alert...' : 'Student Not Here'),
+              ),
+            )
+          else
+            Container(
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(
+                color: const Color(0xFFFFFBEB),
+                borderRadius: BorderRadius.circular(14),
+                border: Border.all(color: const Color(0xFFFDE68A)),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Text(
+                    graceRemainingClamped == Duration.zero
+                        ? 'Grace window complete'
+                        : 'Grace time left: ${_formatPassengerNoShowCountdown(graceRemainingClamped)}',
+                    style: base.textTheme.bodyMedium?.copyWith(
+                      color: const Color(0xFF92400E),
+                      fontWeight: FontWeight.w800,
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  SizedBox(
+                    height: 44,
+                    child: FilledButton.icon(
+                      onPressed: updating || !canMarkNoShow
+                          ? null
+                          : () => onMarkNoShow(passenger),
+                      style: FilledButton.styleFrom(
+                        backgroundColor: const Color(0xFF991B1B),
+                        foregroundColor: Colors.white,
+                      ),
+                      icon: updating
+                          ? const SizedBox(
+                              width: 16,
+                              height: 16,
+                              child: CircularProgressIndicator(
+                                strokeWidth: 2,
+                                color: Colors.white,
+                              ),
+                            )
+                          : const Icon(Icons.block_outlined),
+                      label: Text(updating ? 'Updating...' : 'Mark As No-show'),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+        ],
       ],
     );
   }
+}
+
+String _formatPassengerNoShowCountdown(Duration duration) {
+  final minutes = duration.inMinutes.remainder(60).toString().padLeft(2, '0');
+  final seconds = duration.inSeconds.remainder(60).toString().padLeft(2, '0');
+  return '$minutes:$seconds';
 }
 
 String _passengerInitials(String name) {

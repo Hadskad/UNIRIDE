@@ -1,5 +1,9 @@
 begin;
 
+update public.app_config
+   set value_int = 2,
+       updated_at = (extract(epoch from now()) * 1000)::bigint
+ where key = 'shared_scheduled_max_drivers_per_departure';
 select extensions.plan(16);
 
 select extensions.ok(

@@ -27,15 +27,23 @@ class ScheduledRideSchedule {
     return scheduledDepartureAt > now.millisecondsSinceEpoch;
   }
 
-  bool canBookSharedScheduled({DateTime? nowUtc}) {
+  bool canBookSharedScheduled({
+    DateTime? nowUtc,
+    Duration bookingCutoffBuffer = kSharedScheduledBookingCutoffBuffer,
+  }) {
     final now = (nowUtc ?? DateTime.now()).toUtc();
+    final bookingCutoffAt = dispatchAt - bookingCutoffBuffer.inMilliseconds;
     return scheduledDepartureAt > now.millisecondsSinceEpoch &&
-        dispatchAt >= now.millisecondsSinceEpoch;
+        now.millisecondsSinceEpoch < bookingCutoffAt;
   }
 
-  bool hasOpenDispatchWindow({DateTime? nowUtc}) {
+  bool hasOpenDispatchWindow({
+    DateTime? nowUtc,
+    Duration bookingCutoffBuffer = Duration.zero,
+  }) {
     final now = (nowUtc ?? DateTime.now()).toUtc();
-    return dispatchAt > now.millisecondsSinceEpoch;
+    return now.millisecondsSinceEpoch <
+        dispatchAt - bookingCutoffBuffer.inMilliseconds;
   }
 }
 
@@ -55,21 +63,29 @@ class ScheduleTimeOption {
   bool get isAvailable => availability == ScheduleTimeAvailability.available;
 }
 
-// Shared scheduled policy. Keep aligned with server/storage/sqliteStores.js and
-// the Supabase shared scheduled migration until this is served from config.
 const Duration kAfricaLagosUtcOffset = Duration(hours: 1);
 const Duration kSharedScheduledDispatchLead = Duration(minutes: 60);
+const Duration kSharedScheduledBookingCutoffBuffer = Duration(minutes: 5);
 const Duration kSharedScheduledLatestArrivalWindow = Duration(minutes: 40);
+const int kSharedScheduledStartMinutes = 6 * 60;
+const int kSharedScheduledEndMinutes = 18 * 60;
+const int kSharedScheduledIntervalMinutes = 20;
+const int kSharedScheduledBookingDaysAhead = 1;
 
-List<String> buildScheduleTimeOptions() {
+List<String> buildScheduleTimeOptions({
+  int startMinutes = kSharedScheduledStartMinutes,
+  int endMinutes = kSharedScheduledEndMinutes,
+  int intervalMinutes = kSharedScheduledIntervalMinutes,
+}) {
+  final safeStart = startMinutes.clamp(0, 23 * 60 + 59).toInt();
+  final safeEnd = endMinutes.clamp(safeStart, 23 * 60 + 59).toInt();
+  final safeInterval = intervalMinutes < 1 ? 1 : intervalMinutes;
   final options = <String>[];
-  const startMinutes = 6 * 60;
-  const endMinutes = 18 * 60;
 
   for (
-    var totalMinutes = startMinutes;
-    totalMinutes <= endMinutes;
-    totalMinutes += 20
+    var totalMinutes = safeStart;
+    totalMinutes <= safeEnd;
+    totalMinutes += safeInterval
   ) {
     final hour = totalMinutes ~/ 60;
     final minute = totalMinutes % 60;
@@ -82,8 +98,18 @@ List<ScheduleTimeOption> buildScheduleTimeOptionsForDate({
   required String scheduledDate,
   DateTime? nowUtc,
   Duration dispatchLead = kSharedScheduledDispatchLead,
+  Duration bookingCutoffBuffer = kSharedScheduledBookingCutoffBuffer,
+  Duration utcOffset = kAfricaLagosUtcOffset,
+  Duration latestArrivalWindow = kSharedScheduledLatestArrivalWindow,
+  int startMinutes = kSharedScheduledStartMinutes,
+  int endMinutes = kSharedScheduledEndMinutes,
+  int intervalMinutes = kSharedScheduledIntervalMinutes,
 }) {
-  final options = buildScheduleTimeOptions();
+  final options = buildScheduleTimeOptions(
+    startMinutes: startMinutes,
+    endMinutes: endMinutes,
+    intervalMinutes: intervalMinutes,
+  );
   final date = _parseDate(scheduledDate);
   if (date == null) return const <ScheduleTimeOption>[];
 
@@ -94,6 +120,8 @@ List<ScheduleTimeOption> buildScheduleTimeOptionsForDate({
           scheduledDate: scheduledDate,
           scheduledTimeLabel: timeLabel,
           dispatchLead: dispatchLead,
+          utcOffset: utcOffset,
+          latestArrivalWindow: latestArrivalWindow,
         );
         if (schedule == null) return null;
 
@@ -107,13 +135,16 @@ List<ScheduleTimeOption> buildScheduleTimeOptionsForDate({
           );
         }
 
-        if (!schedule.canBookSharedScheduled(nowUtc: now)) {
+        if (!schedule.canBookSharedScheduled(
+          nowUtc: now,
+          bookingCutoffBuffer: bookingCutoffBuffer,
+        )) {
           return ScheduleTimeOption(
             timeLabel: timeLabel,
             schedule: schedule,
             availability: ScheduleTimeAvailability.sharedCutoffPassed,
             unavailableMessage:
-                'Shared rides close ${formatDispatchLeadLabel(dispatchLead)} before pickup. '
+                'Shared rides close ${formatDispatchLeadLabel(dispatchLead + bookingCutoffBuffer)} before pickup. '
                 'For trips this soon, request a private ride instead.',
           );
         }
@@ -132,11 +163,23 @@ List<String> buildFutureScheduleTimeOptions({
   required String scheduledDate,
   DateTime? nowUtc,
   Duration dispatchLead = kSharedScheduledDispatchLead,
+  Duration bookingCutoffBuffer = kSharedScheduledBookingCutoffBuffer,
+  Duration utcOffset = kAfricaLagosUtcOffset,
+  Duration latestArrivalWindow = kSharedScheduledLatestArrivalWindow,
+  int startMinutes = kSharedScheduledStartMinutes,
+  int endMinutes = kSharedScheduledEndMinutes,
+  int intervalMinutes = kSharedScheduledIntervalMinutes,
 }) {
   return buildScheduleTimeOptionsForDate(
         scheduledDate: scheduledDate,
         nowUtc: nowUtc,
         dispatchLead: dispatchLead,
+        bookingCutoffBuffer: bookingCutoffBuffer,
+        utcOffset: utcOffset,
+        latestArrivalWindow: latestArrivalWindow,
+        startMinutes: startMinutes,
+        endMinutes: endMinutes,
+        intervalMinutes: intervalMinutes,
       )
       .where((option) => option.isAvailable)
       .map((option) => option.timeLabel)
@@ -146,40 +189,73 @@ List<String> buildFutureScheduleTimeOptions({
 List<ScheduleDateOption> buildScheduleDateOptions({
   DateTime? nowUtc,
   Duration dispatchLead = kSharedScheduledDispatchLead,
+  Duration bookingCutoffBuffer = kSharedScheduledBookingCutoffBuffer,
+  Duration utcOffset = kAfricaLagosUtcOffset,
+  Duration latestArrivalWindow = kSharedScheduledLatestArrivalWindow,
+  int startMinutes = kSharedScheduledStartMinutes,
+  int endMinutes = kSharedScheduledEndMinutes,
+  int intervalMinutes = kSharedScheduledIntervalMinutes,
+  int bookingDaysAhead = kSharedScheduledBookingDaysAhead,
 }) {
-  final today = _lagosDateOnly(nowUtc);
-  final tomorrow = today.add(const Duration(days: 1));
+  final today = _localDateOnly(nowUtc, utcOffset);
   final options = <ScheduleDateOption>[];
-  final todayValue = _formatDate(today);
-  final todayTimeOptions = buildScheduleTimeOptionsForDate(
-    scheduledDate: todayValue,
-    nowUtc: nowUtc,
-    dispatchLead: dispatchLead,
-  );
-  if (todayTimeOptions.any(
-    (option) => option.availability != ScheduleTimeAvailability.departurePassed,
-  )) {
-    options.add(ScheduleDateOption(label: 'Today', value: todayValue));
+  for (var dayOffset = 0; dayOffset <= bookingDaysAhead; dayOffset += 1) {
+    final date = today.add(Duration(days: dayOffset));
+    final value = _formatDate(date);
+    final timeOptions = buildScheduleTimeOptionsForDate(
+      scheduledDate: value,
+      nowUtc: nowUtc,
+      dispatchLead: dispatchLead,
+      bookingCutoffBuffer: bookingCutoffBuffer,
+      utcOffset: utcOffset,
+      latestArrivalWindow: latestArrivalWindow,
+      startMinutes: startMinutes,
+      endMinutes: endMinutes,
+      intervalMinutes: intervalMinutes,
+    );
+    final hasFutureSlot = timeOptions.any(
+      (option) =>
+          option.availability != ScheduleTimeAvailability.departurePassed,
+    );
+    if (dayOffset == 0 && !hasFutureSlot) continue;
+    options.add(ScheduleDateOption(label: _dayLabel(dayOffset), value: value));
   }
-  options.add(
-    ScheduleDateOption(label: 'Tomorrow', value: _formatDate(tomorrow)),
-  );
   return options;
 }
 
 ScheduledRideSchedule? defaultScheduledRideSchedule({
   DateTime? nowUtc,
   Duration dispatchLead = kSharedScheduledDispatchLead,
+  Duration bookingCutoffBuffer = kSharedScheduledBookingCutoffBuffer,
+  Duration utcOffset = kAfricaLagosUtcOffset,
+  Duration latestArrivalWindow = kSharedScheduledLatestArrivalWindow,
+  int startMinutes = kSharedScheduledStartMinutes,
+  int endMinutes = kSharedScheduledEndMinutes,
+  int intervalMinutes = kSharedScheduledIntervalMinutes,
+  int bookingDaysAhead = kSharedScheduledBookingDaysAhead,
 }) {
   final dateOptions = buildScheduleDateOptions(
     nowUtc: nowUtc,
     dispatchLead: dispatchLead,
+    bookingCutoffBuffer: bookingCutoffBuffer,
+    utcOffset: utcOffset,
+    latestArrivalWindow: latestArrivalWindow,
+    startMinutes: startMinutes,
+    endMinutes: endMinutes,
+    intervalMinutes: intervalMinutes,
+    bookingDaysAhead: bookingDaysAhead,
   );
   for (final dateOption in dateOptions) {
     final timeOptions = buildScheduleTimeOptionsForDate(
       scheduledDate: dateOption.value,
       nowUtc: nowUtc,
       dispatchLead: dispatchLead,
+      bookingCutoffBuffer: bookingCutoffBuffer,
+      utcOffset: utcOffset,
+      latestArrivalWindow: latestArrivalWindow,
+      startMinutes: startMinutes,
+      endMinutes: endMinutes,
+      intervalMinutes: intervalMinutes,
     );
     for (final option in timeOptions) {
       if (!option.isAvailable) continue;
@@ -203,19 +279,19 @@ ScheduledRideSchedule? buildScheduledRideSchedule({
   required String scheduledDate,
   required String scheduledTimeLabel,
   Duration dispatchLead = kSharedScheduledDispatchLead,
+  Duration utcOffset = kAfricaLagosUtcOffset,
+  Duration latestArrivalWindow = kSharedScheduledLatestArrivalWindow,
 }) {
   final date = _parseDate(scheduledDate);
   final minutes = _parseTimeLabel(scheduledTimeLabel);
   if (date == null || minutes == null) return null;
 
-  final hour = minutes ~/ 60;
-  final minute = minutes % 60;
   final departureUtc = DateTime.utc(
     date.year,
     date.month,
     date.day,
-    hour - kAfricaLagosUtcOffset.inHours,
-    minute,
+    0,
+    minutes - utcOffset.inMinutes,
   );
   final departureAt = departureUtc.millisecondsSinceEpoch;
   return ScheduledRideSchedule(
@@ -223,7 +299,7 @@ ScheduledRideSchedule? buildScheduledRideSchedule({
     scheduledTimeLabel: scheduledTimeLabel.trim(),
     scheduledDepartureAt: departureAt,
     latestArrivalAt: departureUtc
-        .add(kSharedScheduledLatestArrivalWindow)
+        .add(latestArrivalWindow)
         .millisecondsSinceEpoch,
     dispatchAt: departureUtc.subtract(dispatchLead).millisecondsSinceEpoch,
   );
@@ -233,7 +309,7 @@ String scheduleDateLabel(String scheduledDate, {DateTime? nowUtc}) {
   final date = _parseDate(scheduledDate);
   if (date == null) return scheduledDate.trim();
 
-  final today = _lagosDateOnly(nowUtc);
+  final today = _localDateOnly(nowUtc, kAfricaLagosUtcOffset);
   final tomorrow = today.add(const Duration(days: 1));
   if (_sameDate(date, today)) return 'Today';
   if (_sameDate(date, tomorrow)) return 'Tomorrow';
@@ -287,6 +363,12 @@ String scheduleTimeWithRelativeDayLabel({
   return 'Not set';
 }
 
+String _dayLabel(int dayOffset) {
+  if (dayOffset == 0) return 'Today';
+  if (dayOffset == 1) return 'Tomorrow';
+  return 'In $dayOffset days';
+}
+
 String _formatHourMinute(int hour24, int minute) {
   final period = hour24 < 12 ? 'AM' : 'PM';
   final hour12Base = hour24 % 12;
@@ -295,11 +377,9 @@ String _formatHourMinute(int hour24, int minute) {
   return '$hour12:$minuteText $period';
 }
 
-DateTime _lagosDateOnly(DateTime? nowUtc) {
-  final lagosNow = (nowUtc ?? DateTime.now()).toUtc().add(
-    kAfricaLagosUtcOffset,
-  );
-  return DateTime(lagosNow.year, lagosNow.month, lagosNow.day);
+DateTime _localDateOnly(DateTime? nowUtc, Duration utcOffset) {
+  final localNow = (nowUtc ?? DateTime.now()).toUtc().add(utcOffset);
+  return DateTime(localNow.year, localNow.month, localNow.day);
 }
 
 DateTime? _parseDate(String value) {

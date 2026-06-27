@@ -14,6 +14,11 @@ const {
   notifyRideAcceptedStudents,
   notifyRideStatusStudents,
 } = require("./services/studentRideNotificationFanout");
+const {
+  createSharedScheduledPolicyReader,
+  normalizeSharedScheduledPolicy,
+  policyToRideConfigResponse,
+} = require("./services/sharedScheduledPolicy");
 const { toErrorLogFields } = require("./errorUtils");
 
 const ALLOWED_STATUSES = new Set([
@@ -39,9 +44,6 @@ const ACTIVE_RIDE_STATUSES = [
 ];
 const MANUAL_PRICING_MESSAGE = "Please call driver for pricing";
 const SCHEDULED_PICKUP_GRACE_WINDOW_MS = 5 * 60 * 1000;
-const SHARED_RIDE_SEAT_CAPACITY_DEFAULT = 5;
-const SHARED_SCHEDULED_MAX_DRIVERS_PER_BATCH_DEFAULT = 10;
-const SHARED_SCHEDULED_DISPATCH_LEAD_MINUTES_DEFAULT = 60;
 const SHARED_ROUTE_BUSY_RETRY_DELAYS_MS = [
   [100, 250],
   [250, 600],
@@ -189,15 +191,11 @@ function asPositiveInt(value) {
   return normalized > 0 ? normalized : null;
 }
 
-function readSharedRideSeatCapacity(env = process.env) {
-  return asPositiveInt(env.SHARED_RIDE_SEAT_CAPACITY) ?? SHARED_RIDE_SEAT_CAPACITY_DEFAULT;
-}
-
-function readSharedScheduledDispatchLeadMinutes(env = process.env) {
-  return (
-    asPositiveInt(env.SHARED_SCHEDULED_DISPATCH_LEAD_MINUTES) ??
-    SHARED_SCHEDULED_DISPATCH_LEAD_MINUTES_DEFAULT
-  );
+function asNonNegativeInt(value) {
+  const parsed = asNumber(value);
+  if (parsed == null) return null;
+  const normalized = Math.trunc(parsed);
+  return normalized >= 0 ? normalized : null;
 }
 
 function formatDispatchLeadMinutes(minutes) {
@@ -216,32 +214,21 @@ function scheduledDispatchCutoffMessage(minutes) {
   );
 }
 
-// For shared scheduled rides this is the maximum number of tricycle-sized
-// groups allowed across all batches sharing one scheduled departure time.
-function readSharedScheduledMaxDriversPerBatch(env = process.env) {
-  return (
-    asPositiveInt(env.SHARED_SCHEDULED_MAX_DRIVERS_PER_DEPARTURE) ??
-    asPositiveInt(env.SHARED_SCHEDULED_MAX_DRIVERS_PER_BATCH) ??
-    SHARED_SCHEDULED_MAX_DRIVERS_PER_BATCH_DEFAULT
-  );
+function scheduledBookingCutoffMessage(dispatchLeadMinutes, bookingCutoffBufferMinutes) {
+  return scheduledDispatchCutoffMessage(dispatchLeadMinutes + bookingCutoffBufferMinutes);
 }
 
-function getRideConfig({ env = process.env } = {}) {
-  return (_req, res) => {
-    const seatCapacity = readSharedRideSeatCapacity(env);
-    const departureFleetLimit = readSharedScheduledMaxDriversPerBatch(env);
-    const dispatchLeadMinutes = readSharedScheduledDispatchLeadMinutes(env);
-    return res.status(200).json({
-      sharedRide: {
-        seatCapacity,
-      },
-      sharedScheduledRide: {
-        // Keep the existing config contract for mobile compatibility.
-        maxDriversPerBatch: departureFleetLimit,
-        batchCapacity: seatCapacity * departureFleetLimit,
-        dispatchLeadMinutes,
-      },
+function getRideConfig({ configStore, entitlements, env = process.env, policyReader } = {}) {
+  const readPolicy =
+    policyReader ??
+    createSharedScheduledPolicyReader({
+      configStore: configStore ?? entitlements,
+      env,
     });
+  return async (_req, res) => {
+    const policy = await readPolicy();
+    res.set?.("Cache-Control", "public, max-age=30, stale-while-revalidate=300");
+    return res.status(200).json(policyToRideConfigResponse(policy));
   };
 }
 
@@ -286,6 +273,79 @@ function asScheduledTimeLabel(value) {
   return /^(1[0-2]|[1-9]):([0-5][0-9]) (AM|PM)$/.test(label) ? label : null;
 }
 
+function parseScheduledDate(value) {
+  const date = asNonEmptyString(value);
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(date ?? "");
+  if (!match) return null;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const parsed = new Date(Date.UTC(year, month - 1, day));
+  if (
+    parsed.getUTCFullYear() !== year ||
+    parsed.getUTCMonth() !== month - 1 ||
+    parsed.getUTCDate() !== day
+  ) {
+    return null;
+  }
+  return { year, month, day, value: date };
+}
+
+function scheduledTimeLabelToMinutes(label) {
+  const match = /^(\d{1,2}):([0-5][0-9]) (AM|PM)$/.exec(label ?? "");
+  if (!match) return null;
+  const hour12 = Number(match[1]);
+  const minute = Number(match[2]);
+  const period = match[3];
+  if (!Number.isInteger(hour12) || hour12 < 1 || hour12 > 12) return null;
+  const hour24 =
+    period === "PM" ? (hour12 === 12 ? 12 : hour12 + 12) : hour12 === 12 ? 0 : hour12;
+  return hour24 * 60 + minute;
+}
+
+function formatDateWithOffset(timestampMs, utcOffsetMinutes) {
+  return new Date(timestampMs + utcOffsetMinutes * 60_000).toISOString().slice(0, 10);
+}
+
+function deriveScheduledRideSnapshot({ scheduledDate, scheduledTimeLabel, policy, now }) {
+  const date = parseScheduledDate(scheduledDate);
+  const minutes = scheduledTimeLabelToMinutes(scheduledTimeLabel);
+  if (!date || minutes == null) return null;
+  if (minutes < policy.startMinutes || minutes > policy.endMinutes) return null;
+  if ((minutes - policy.startMinutes) % policy.intervalMinutes !== 0) return null;
+
+  const departureAt =
+    Date.UTC(date.year, date.month - 1, date.day, 0, minutes) -
+    policy.utcOffsetMinutes * 60_000;
+  const latestArrivalAt = departureAt + policy.latestArrivalWindowMinutes * 60_000;
+  const dispatchAt = departureAt - policy.dispatchLeadMinutes * 60_000;
+  const today = formatDateWithOffset(now, policy.utcOffsetMinutes);
+  const todayParsed = parseScheduledDate(today);
+  const scheduledDayStart =
+    Date.UTC(date.year, date.month - 1, date.day) - policy.utcOffsetMinutes * 60_000;
+  const todayStart =
+    Date.UTC(todayParsed.year, todayParsed.month - 1, todayParsed.day) -
+    policy.utcOffsetMinutes * 60_000;
+  const dayOffset = Math.floor((scheduledDayStart - todayStart) / 86_400_000);
+  if (dayOffset < 0 || dayOffset > policy.bookingDaysAhead) return null;
+
+  return {
+    scheduledDate: date.value,
+    scheduledTimeLabel,
+    scheduledDepartureAt: departureAt,
+    latestArrivalAt,
+    dispatchAt,
+  };
+}
+
+function timestampDoesNotMatch(body, key, serverValue) {
+  if (!Object.prototype.hasOwnProperty.call(body, key) || body[key] == null) {
+    return false;
+  }
+  const parsed = asPositiveInt(body[key]);
+  return parsed == null || parsed !== serverValue;
+}
+
 function createRideRequest({
   rides,
   workflow,
@@ -297,7 +357,15 @@ function createRideRequest({
   hybridFlags,
   sharedRouteBusyRetryDelays,
   sharedRouteBusyRetrySleep,
+  entitlements,
+  configStore,
+  policyReader,
 }) {
+  const readPolicy =
+    policyReader ??
+    createSharedScheduledPolicyReader({
+      configStore: configStore ?? entitlements,
+    });
   return async (req, res) => {
     const body = req.body ?? {};
 
@@ -316,10 +384,22 @@ function createRideRequest({
     const studentPhone = asNonEmptyString(body.studentPhone);
     const rideType = body.rideType === "shared" ? "shared" : "private";
     const scheduleType = body.scheduleType === "scheduled" ? "scheduled" : "on_demand";
-    const seatCapacity = readSharedRideSeatCapacity();
-    const sharedScheduledDepartureFleetLimit = readSharedScheduledMaxDriversPerBatch();
-    const sharedScheduledDispatchLeadMinutes = readSharedScheduledDispatchLeadMinutes();
-    const sharedScheduledDispatchLeadMs = sharedScheduledDispatchLeadMinutes * 60_000;
+    let policy;
+    try {
+      policy = await readPolicy();
+    } catch (e) {
+      logger?.warn?.({
+        event: "shared_scheduled_policy_read_failed",
+        err: String(e),
+      });
+      policy = normalizeSharedScheduledPolicy();
+    }
+    const seatCapacity = policy.sharedRideSeatCapacity;
+    const sharedScheduledDepartureFleetLimit = policy.maxDriversPerDeparture;
+    const sharedScheduledDispatchLeadMinutes = policy.dispatchLeadMinutes;
+    const sharedScheduledBookingCutoffBufferMinutes = policy.bookingCutoffBufferMinutes;
+    const sharedScheduledBookingCutoffBufferMs =
+      sharedScheduledBookingCutoffBufferMinutes * 60_000;
     const scheduledBatchCapacity = seatCapacity * sharedScheduledDepartureFleetLimit;
     const seatCount = rideType === "shared" ? asPositiveInt(body.seatCount) : 1;
     const scheduleRawProvided = Object.prototype.hasOwnProperty.call(body, "scheduledTimeLabel");
@@ -328,16 +408,22 @@ function createRideRequest({
       typeof scheduleValue === "string" ? scheduleValue.trim().length > 0 : scheduleValue != null;
     const scheduledTimeLabel = asScheduledTimeLabel(scheduleValue);
     const scheduledDate = asNonEmptyString(body.scheduledDate);
-    const scheduledDepartureAt = asPositiveInt(body.scheduledDepartureAt);
-    const latestArrivalAt = asPositiveInt(body.latestArrivalAt);
-    const dispatchAt = asPositiveInt(body.dispatchAt);
+    const now = Date.now();
+    const scheduledSnapshot =
+      scheduleType === "scheduled"
+        ? deriveScheduledRideSnapshot({
+            scheduledDate,
+            scheduledTimeLabel,
+            policy,
+            now,
+          })
+        : null;
+    const scheduledDepartureAt = scheduledSnapshot?.scheduledDepartureAt ?? null;
+    const latestArrivalAt = scheduledSnapshot?.latestArrivalAt ?? null;
     const effectiveDispatchAt =
-      scheduleType === "scheduled" && scheduledDepartureAt != null
-        ? scheduledDepartureAt - sharedScheduledDispatchLeadMs
-        : dispatchAt;
+      scheduleType === "scheduled" ? scheduledSnapshot?.dispatchAt ?? null : asPositiveInt(body.dispatchAt);
     const scheduleGroupKey = asNonEmptyString(body.scheduleGroupKey);
     const studentId = req.user?.uid ?? null;
-    const now = Date.now();
     res.locals = res.locals ?? {};
     res.locals.trace = {
       rideId: id,
@@ -362,23 +448,40 @@ function createRideRequest({
         code: "INVALID_SCHEDULED_PRIVATE_RIDE",
       });
     }
-    if (
-      scheduleType === "scheduled" &&
-      (scheduledDate == null ||
-        scheduledDepartureAt == null ||
-        latestArrivalAt == null ||
-        effectiveDispatchAt == null)
-    ) {
+    if (scheduleType === "scheduled" && !policy.enabled) {
+      return res.status(503).json({
+        error: "Scheduled shared rides are temporarily unavailable.",
+        code: "SCHEDULED_RIDE_DISABLED",
+      });
+    }
+    if (scheduleType === "scheduled" && scheduledSnapshot == null) {
       return res.status(400).json({
-        error:
-          "Scheduled rides require scheduledDate, scheduledDepartureAt, latestArrivalAt, and dispatchAt.",
+        error: "Scheduled rides require an available scheduledDate and scheduledTimeLabel.",
         code: "INVALID_SCHEDULED_RIDE",
       });
     }
-    if (scheduleType === "scheduled" && effectiveDispatchAt < now) {
+    if (
+      scheduleType === "scheduled" &&
+      (timestampDoesNotMatch(body, "scheduledDepartureAt", scheduledDepartureAt) ||
+        timestampDoesNotMatch(body, "latestArrivalAt", latestArrivalAt) ||
+        timestampDoesNotMatch(body, "dispatchAt", effectiveDispatchAt))
+    ) {
       return res.status(400).json({
-        error: scheduledDispatchCutoffMessage(sharedScheduledDispatchLeadMinutes),
-        code: "INVALID_SCHEDULED_RIDE",
+        error: "Scheduled ride timestamps do not match server policy.",
+        code: "INVALID_SCHEDULED_RIDE_POLICY",
+      });
+    }
+    if (
+      scheduleType === "scheduled" &&
+      rideType === "shared" &&
+      effectiveDispatchAt - sharedScheduledBookingCutoffBufferMs <= now
+    ) {
+      return res.status(400).json({
+        error: scheduledBookingCutoffMessage(
+          sharedScheduledDispatchLeadMinutes,
+          sharedScheduledBookingCutoffBufferMinutes
+        ),
+        code: "SCHEDULED_CUTOFF_PASSED",
       });
     }
     if (rideType === "shared") {
@@ -433,6 +536,9 @@ function createRideRequest({
           scheduleGroupKey,
           scheduledBatchCapacity,
           scheduledDispatchLeadMinutes: sharedScheduledDispatchLeadMinutes,
+          scheduledBookingCutoffBufferMinutes: sharedScheduledBookingCutoffBufferMinutes,
+          scheduledLatestArrivalWindowMinutes: policy.latestArrivalWindowMinutes,
+          scheduledAlternativeLimit: policy.alternativeLimit,
           createdAt: now,
           updatedAt: now,
           stepMeters: matching.stepMeters,
@@ -486,12 +592,32 @@ function createRideRequest({
             });
           }
 
+          if (result?.reason === "scheduled_policy_disabled") {
+            await readPolicy({ force: true });
+            return res.status(503).json({
+              error: "Scheduled shared rides are temporarily unavailable.",
+              code: "SCHEDULED_RIDE_DISABLED",
+            });
+          }
+
+          if (
+            result?.reason === "invalid_scheduled_policy" ||
+            result?.reason === "invalid_scheduled_request"
+          ) {
+            await readPolicy({ force: true });
+            return res.status(400).json({
+              error: "This scheduled time is no longer available under current policy.",
+              code: "INVALID_SCHEDULED_RIDE_POLICY",
+            });
+          }
+
           if (result?.reason === "scheduled_dispatch_window_closed") {
             return res.status(400).json({
-              error: scheduledDispatchCutoffMessage(
-                sharedScheduledDispatchLeadMinutes
+              error: scheduledBookingCutoffMessage(
+                sharedScheduledDispatchLeadMinutes,
+                sharedScheduledBookingCutoffBufferMinutes
               ),
-              code: "INVALID_SCHEDULED_RIDE",
+              code: "SCHEDULED_CUTOFF_PASSED",
             });
           }
 
@@ -530,7 +656,7 @@ function createRideRequest({
           scheduledDate,
           scheduledDepartureAt,
           latestArrivalAt,
-          dispatchAt,
+          dispatchAt: effectiveDispatchAt,
           scheduleGroupKey,
           studentId,
           studentName: studentName ?? null,

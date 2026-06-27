@@ -32,6 +32,9 @@ const { createStores } = require("./storage");
 const { createWalletStore } = require("./walletStore");
 const { createFlutterwaveClient } = require("./flutterwaveClient");
 const { createRealtimePublisher } = require("./services/realtimePublisher");
+const {
+  createSharedScheduledPolicyReader,
+} = require("./services/sharedScheduledPolicy");
 
 const ONE_MINUTE_MS = 60 * 1000;
 
@@ -77,6 +80,9 @@ async function main() {
   const { mode, stores } = await createStores({ logger });
   const walletStore = createWalletStore({ firestore: firebase.firestore() });
   const hybridFlags = readHybridFlags();
+  const sharedScheduledPolicyReader = createSharedScheduledPolicyReader({
+    configStore: stores.entitlements,
+  });
   const realtimePublisher = await createRealtimePublisher({
     supabaseUrl: process.env.SUPABASE_URL,
     serviceKey: process.env.SUPABASE_SERVICE_ROLE_KEY,
@@ -210,7 +216,10 @@ async function main() {
   app.get(
     "/ride-config",
     publicReadLimiter,
-    rideController.getRideConfig()
+    rideController.getRideConfig({
+      entitlements: stores.entitlements,
+      policyReader: sharedScheduledPolicyReader,
+    })
   );
 
   app.post(
@@ -478,6 +487,8 @@ async function main() {
       driverLocations: stores.driverLocations,
       rideNotifications: stores.rideNotifications,
       fcmTokens: stores.fcmTokens,
+      entitlements: stores.entitlements,
+      policyReader: sharedScheduledPolicyReader,
       hybridFlags,
     })
   );
@@ -561,6 +572,34 @@ async function main() {
     requireRider,
     rideController.markStudentNoShow({
       rides: stores.rides,
+      workflow: stores.workflow,
+      logger,
+      notificationService,
+      fcmTokens: stores.fcmTokens,
+      hybridFlags,
+    })
+  );
+  app.post(
+    "/rides/:rideId/passengers/:passengerId/no-show-grace",
+    authWriteLimiter,
+    requireRider,
+    rideController.startPassengerNoShowGrace({
+      rides: stores.rides,
+      ridePassengers: stores.ridePassengers,
+      workflow: stores.workflow,
+      logger,
+      notificationService,
+      fcmTokens: stores.fcmTokens,
+      hybridFlags,
+    })
+  );
+  app.post(
+    "/rides/:rideId/passengers/:passengerId/no-show",
+    authWriteLimiter,
+    requireRider,
+    rideController.markPassengerNoShow({
+      rides: stores.rides,
+      ridePassengers: stores.ridePassengers,
       workflow: stores.workflow,
       logger,
       notificationService,

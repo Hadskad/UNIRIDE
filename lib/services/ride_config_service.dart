@@ -9,6 +9,176 @@ import 'local_storage.dart';
 
 const int kDefaultSharedRideSeatCapacity = 5;
 const int kDefaultSharedScheduledDispatchLeadMinutes = 60;
+const int kDefaultSharedScheduledBookingCutoffBufferMinutes = 5;
+const int kDefaultSharedScheduledUtcOffsetMinutes = 60;
+const int kDefaultSharedScheduledStartMinutes = 6 * 60;
+const int kDefaultSharedScheduledEndMinutes = 18 * 60;
+const int kDefaultSharedScheduledIntervalMinutes = 20;
+const int kDefaultSharedScheduledBookingDaysAhead = 1;
+const int kDefaultSharedScheduledLatestArrivalWindowMinutes = 40;
+const int kDefaultSharedScheduledMaxDriversPerDeparture = 10;
+const int kDefaultSharedScheduledAlternativeLimit = 3;
+
+class SharedScheduledRidePolicy {
+  const SharedScheduledRidePolicy({
+    this.enabled = true,
+    this.sharedOnly = true,
+    this.timezone = 'Africa/Lagos',
+    this.utcOffsetMinutes = kDefaultSharedScheduledUtcOffsetMinutes,
+    this.startMinutes = kDefaultSharedScheduledStartMinutes,
+    this.endMinutes = kDefaultSharedScheduledEndMinutes,
+    this.intervalMinutes = kDefaultSharedScheduledIntervalMinutes,
+    this.bookingDaysAhead = kDefaultSharedScheduledBookingDaysAhead,
+    this.dispatchLeadMinutes = kDefaultSharedScheduledDispatchLeadMinutes,
+    this.bookingCutoffBufferMinutes =
+        kDefaultSharedScheduledBookingCutoffBufferMinutes,
+    this.latestArrivalWindowMinutes =
+        kDefaultSharedScheduledLatestArrivalWindowMinutes,
+    this.maxDriversPerDeparture = kDefaultSharedScheduledMaxDriversPerDeparture,
+    this.alternativeLimit = kDefaultSharedScheduledAlternativeLimit,
+  });
+
+  final bool enabled;
+  final bool sharedOnly;
+  final String timezone;
+  final int utcOffsetMinutes;
+  final int startMinutes;
+  final int endMinutes;
+  final int intervalMinutes;
+  final int bookingDaysAhead;
+  final int dispatchLeadMinutes;
+  final int bookingCutoffBufferMinutes;
+  final int latestArrivalWindowMinutes;
+  final int maxDriversPerDeparture;
+  final int alternativeLimit;
+
+  static const defaults = SharedScheduledRidePolicy();
+
+  Map<String, dynamic> toJson({required int sharedRideSeatCapacity}) => {
+    'enabled': enabled,
+    'sharedOnly': sharedOnly,
+    'timezone': timezone,
+    'utcOffsetMinutes': utcOffsetMinutes,
+    'startMinutes': startMinutes,
+    'endMinutes': endMinutes,
+    'intervalMinutes': intervalMinutes,
+    'bookingDaysAhead': bookingDaysAhead,
+    'dispatchLeadMinutes': dispatchLeadMinutes,
+    'bookingCutoffBufferMinutes': bookingCutoffBufferMinutes,
+    'latestArrivalWindowMinutes': latestArrivalWindowMinutes,
+    'maxDriversPerDeparture': maxDriversPerDeparture,
+    'maxDriversPerBatch': maxDriversPerDeparture,
+    'batchCapacity': sharedRideSeatCapacity * maxDriversPerDeparture,
+    'alternativeLimit': alternativeLimit,
+  };
+
+  factory SharedScheduledRidePolicy.fromJson(Map<dynamic, dynamic>? json) {
+    if (json == null) return defaults;
+    final start = _intInRange(
+      json['startMinutes'],
+      kDefaultSharedScheduledStartMinutes,
+      min: 0,
+      max: 23 * 60 + 59,
+    );
+    var end = _intInRange(
+      json['endMinutes'],
+      kDefaultSharedScheduledEndMinutes,
+      min: 0,
+      max: 23 * 60 + 59,
+    );
+    if (end < start) end = kDefaultSharedScheduledEndMinutes;
+    return SharedScheduledRidePolicy(
+      enabled: _boolValue(json['enabled'], true),
+      sharedOnly: _boolValue(json['sharedOnly'], true),
+      timezone: _stringValue(json['timezone']) ?? 'Africa/Lagos',
+      utcOffsetMinutes: _intInRange(
+        json['utcOffsetMinutes'],
+        kDefaultSharedScheduledUtcOffsetMinutes,
+        min: -14 * 60,
+        max: 14 * 60,
+      ),
+      startMinutes: start,
+      endMinutes: end,
+      intervalMinutes: _intInRange(
+        json['intervalMinutes'],
+        kDefaultSharedScheduledIntervalMinutes,
+        min: 1,
+        max: 240,
+      ),
+      bookingDaysAhead: _intInRange(
+        json['bookingDaysAhead'],
+        kDefaultSharedScheduledBookingDaysAhead,
+        min: 0,
+        max: 30,
+      ),
+      dispatchLeadMinutes: _intInRange(
+        json['dispatchLeadMinutes'],
+        kDefaultSharedScheduledDispatchLeadMinutes,
+        min: 1,
+        max: 24 * 60,
+      ),
+      bookingCutoffBufferMinutes: _intInRange(
+        json['bookingCutoffBufferMinutes'],
+        kDefaultSharedScheduledBookingCutoffBufferMinutes,
+        min: 0,
+        max: 24 * 60,
+      ),
+      latestArrivalWindowMinutes: _intInRange(
+        json['latestArrivalWindowMinutes'],
+        kDefaultSharedScheduledLatestArrivalWindowMinutes,
+        min: 1,
+        max: 24 * 60,
+      ),
+      maxDriversPerDeparture: _intInRange(
+        json['maxDriversPerDeparture'] ?? json['maxDriversPerBatch'],
+        kDefaultSharedScheduledMaxDriversPerDeparture,
+        min: 1,
+        max: 500,
+      ),
+      alternativeLimit: _intInRange(
+        json['alternativeLimit'],
+        kDefaultSharedScheduledAlternativeLimit,
+        min: 1,
+        max: 24,
+      ),
+    );
+  }
+
+  @override
+  bool operator ==(Object other) {
+    return other is SharedScheduledRidePolicy &&
+        enabled == other.enabled &&
+        sharedOnly == other.sharedOnly &&
+        timezone == other.timezone &&
+        utcOffsetMinutes == other.utcOffsetMinutes &&
+        startMinutes == other.startMinutes &&
+        endMinutes == other.endMinutes &&
+        intervalMinutes == other.intervalMinutes &&
+        bookingDaysAhead == other.bookingDaysAhead &&
+        dispatchLeadMinutes == other.dispatchLeadMinutes &&
+        bookingCutoffBufferMinutes == other.bookingCutoffBufferMinutes &&
+        latestArrivalWindowMinutes == other.latestArrivalWindowMinutes &&
+        maxDriversPerDeparture == other.maxDriversPerDeparture &&
+        alternativeLimit == other.alternativeLimit;
+  }
+
+  @override
+  int get hashCode => Object.hash(
+    enabled,
+    sharedOnly,
+    timezone,
+    utcOffsetMinutes,
+    startMinutes,
+    endMinutes,
+    intervalMinutes,
+    bookingDaysAhead,
+    dispatchLeadMinutes,
+    bookingCutoffBufferMinutes,
+    latestArrivalWindowMinutes,
+    maxDriversPerDeparture,
+    alternativeLimit,
+  );
+}
 
 typedef RideConfigFetcher =
     Future<Map<String, dynamic>?> Function(Uri endpoint);
@@ -34,13 +204,17 @@ class RideConfigService extends ChangeNotifier {
   final RideConfigFetcher? _fetcher;
 
   bool _initialized = false;
+  Future<void>? _refreshInFlight;
   int _sharedRideSeatCapacity = kDefaultSharedRideSeatCapacity;
-  int _sharedScheduledDispatchLeadMinutes =
-      kDefaultSharedScheduledDispatchLeadMinutes;
+  SharedScheduledRidePolicy _sharedScheduledPolicy =
+      SharedScheduledRidePolicy.defaults;
 
   int get sharedRideSeatCapacity => _sharedRideSeatCapacity;
+  SharedScheduledRidePolicy get sharedScheduledPolicy => _sharedScheduledPolicy;
   int get sharedScheduledDispatchLeadMinutes =>
-      _sharedScheduledDispatchLeadMinutes;
+      _sharedScheduledPolicy.dispatchLeadMinutes;
+  int get sharedScheduledBookingCutoffBufferMinutes =>
+      _sharedScheduledPolicy.bookingCutoffBufferMinutes;
 
   Future<void> init() async {
     if (_initialized) return;
@@ -51,7 +225,20 @@ class RideConfigService extends ChangeNotifier {
     }
   }
 
-  Future<void> refresh() async {
+  Future<void> refresh() {
+    final existing = _refreshInFlight;
+    if (existing != null) return existing;
+
+    final refresh = _refresh();
+    _refreshInFlight = refresh;
+    return refresh.whenComplete(() {
+      if (identical(_refreshInFlight, refresh)) {
+        _refreshInFlight = null;
+      }
+    });
+  }
+
+  Future<void> _refresh() async {
     final base = _apiBaseUri;
     if (base == null) return;
     try {
@@ -60,19 +247,9 @@ class RideConfigService extends ChangeNotifier {
           ? await _fetchConfig(endpoint)
           : await _fetcher(endpoint);
       if (next == null) return;
-      await _storage.setJsonMap(_cacheKey, {
-        'sharedRide': {
-          'seatCapacity':
-              _parseSharedRideSeatCapacity(next) ?? kDefaultSharedRideSeatCapacity,
-        },
-        'sharedScheduledRide': {
-          'dispatchLeadMinutes':
-              _parseSharedScheduledDispatchLeadMinutes(next) ??
-              kDefaultSharedScheduledDispatchLeadMinutes,
-        },
-        'updatedAt': DateTime.now().millisecondsSinceEpoch,
-      });
-      _applyConfig(next);
+      final normalized = _normalizeConfig(next);
+      await _storage.setJsonMap(_cacheKey, normalized);
+      _applyConfig(normalized);
     } catch (_) {
       // Keep the last cached/default config. Ride creation remains server-validated.
     }
@@ -109,31 +286,36 @@ class RideConfigService extends ChangeNotifier {
       _applyConfig(cached, notify: false);
     } catch (_) {
       _sharedRideSeatCapacity = kDefaultSharedRideSeatCapacity;
-      _sharedScheduledDispatchLeadMinutes =
-          kDefaultSharedScheduledDispatchLeadMinutes;
+      _sharedScheduledPolicy = SharedScheduledRidePolicy.defaults;
     }
   }
 
-  int? _parseSharedRideSeatCapacity(Map<dynamic, dynamic> decoded) {
-    final sharedRaw = decoded['sharedRide'];
-    if (sharedRaw is! Map) return null;
-    final raw = sharedRaw['seatCapacity'];
-    final value = raw is num
-        ? raw.toInt()
-        : int.tryParse(raw?.toString() ?? '');
-    if (value == null || value < 1) return null;
-    return value;
+  Map<String, dynamic> _normalizeConfig(Map<dynamic, dynamic> decoded) {
+    final seatCapacity = _parseSharedRideSeatCapacity(decoded);
+    final policy = SharedScheduledRidePolicy.fromJson(
+      decoded['sharedScheduledRide'] is Map
+          ? decoded['sharedScheduledRide'] as Map<dynamic, dynamic>
+          : null,
+    );
+    return {
+      'version': decoded['version'] ?? 2,
+      'sharedRide': {'seatCapacity': seatCapacity},
+      'sharedScheduledRide': policy.toJson(
+        sharedRideSeatCapacity: seatCapacity,
+      ),
+      'updatedAt': DateTime.now().millisecondsSinceEpoch,
+    };
   }
 
-  int? _parseSharedScheduledDispatchLeadMinutes(Map<dynamic, dynamic> decoded) {
-    final sharedRaw = decoded['sharedScheduledRide'];
-    if (sharedRaw is! Map) return null;
-    final raw = sharedRaw['dispatchLeadMinutes'];
-    final value = raw is num
-        ? raw.toInt()
-        : int.tryParse(raw?.toString() ?? '');
-    if (value == null || value < 1) return null;
-    return value;
+  int _parseSharedRideSeatCapacity(Map<dynamic, dynamic> decoded) {
+    final sharedRaw = decoded['sharedRide'];
+    if (sharedRaw is! Map) return kDefaultSharedRideSeatCapacity;
+    return _intInRange(
+      sharedRaw['seatCapacity'],
+      kDefaultSharedRideSeatCapacity,
+      min: 1,
+      max: 20,
+    );
   }
 
   Uri _rideConfigEndpoint(Uri base) {
@@ -144,17 +326,18 @@ class RideConfigService extends ChangeNotifier {
   }
 
   void _applyConfig(Map<dynamic, dynamic> decoded, {bool notify = true}) {
-    final nextSeatCapacity =
-        _parseSharedRideSeatCapacity(decoded) ?? kDefaultSharedRideSeatCapacity;
-    final nextDispatchLeadMinutes =
-        _parseSharedScheduledDispatchLeadMinutes(decoded) ??
-        kDefaultSharedScheduledDispatchLeadMinutes;
-    final seatChanged = nextSeatCapacity != _sharedRideSeatCapacity;
-    final dispatchLeadChanged =
-        nextDispatchLeadMinutes != _sharedScheduledDispatchLeadMinutes;
+    final nextSeatCapacity = _parseSharedRideSeatCapacity(decoded);
+    final nextPolicy = SharedScheduledRidePolicy.fromJson(
+      decoded['sharedScheduledRide'] is Map
+          ? decoded['sharedScheduledRide'] as Map<dynamic, dynamic>
+          : null,
+    );
+    final changed =
+        nextSeatCapacity != _sharedRideSeatCapacity ||
+        nextPolicy != _sharedScheduledPolicy;
     _sharedRideSeatCapacity = nextSeatCapacity;
-    _sharedScheduledDispatchLeadMinutes = nextDispatchLeadMinutes;
-    if (notify && (seatChanged || dispatchLeadChanged)) {
+    _sharedScheduledPolicy = nextPolicy;
+    if (notify && changed) {
       notifyListeners();
     }
   }
@@ -170,4 +353,33 @@ class RideConfigService extends ChangeNotifier {
     _connectivity.removeListener(_onConnectivityChanged);
     super.dispose();
   }
+}
+
+int _intInRange(
+  Object? raw,
+  int fallback, {
+  required int min,
+  required int max,
+}) {
+  final value = raw is num ? raw.toInt() : int.tryParse(raw?.toString() ?? '');
+  if (value == null || value < min || value > max) return fallback;
+  return value;
+}
+
+bool _boolValue(Object? raw, bool fallback) {
+  if (raw is bool) return raw;
+  if (raw is num) return raw != 0;
+  final normalized = raw?.toString().trim().toLowerCase();
+  if (normalized == 'true' || normalized == '1' || normalized == 'yes') {
+    return true;
+  }
+  if (normalized == 'false' || normalized == '0' || normalized == 'no') {
+    return false;
+  }
+  return fallback;
+}
+
+String? _stringValue(Object? raw) {
+  final value = raw?.toString().trim();
+  return value == null || value.isEmpty ? null : value;
 }

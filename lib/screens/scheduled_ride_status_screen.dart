@@ -668,10 +668,6 @@ class ScheduledRideViewState {
     final detail = request.resolvedStudentStatusDetail;
     final hasDriverPhone = request.driverPhone?.trim().isNotEmpty ?? false;
     final driverAssignedOrLater = _driverAssignedOrLater(detail);
-    final showDriverCard =
-        driverAssignedOrLater ||
-        (detail == RideRequest.studentStatusMissedRide &&
-            _hasAnyDriverDetails(request));
     final showFareCard =
         driverAssignedOrLater ||
         detail == RideRequest.studentStatusMissedRide ||
@@ -694,6 +690,38 @@ class ScheduledRideViewState {
       showDoneAction: showDoneAction,
     );
 
+    if (request.isScheduled && !request.synced) {
+      return const ScheduledRideViewState(
+        screenTitle: 'Confirming booking',
+        timelinePhase: ScheduledRideTimelinePhase.seatReserved,
+        lifecycle: ScheduledRideLifecycleSpec(
+          statusLabel: 'Confirmation pending',
+          headline: 'Confirming your scheduled ride',
+          message:
+              'We are checking whether the server accepted this booking. Keep this screen open or pull to refresh when your network improves.',
+          notes: [
+            'Your seat is not confirmed until the server confirms this booking.',
+            'The app will retry while you are online.',
+          ],
+          icon: Icons.sync_rounded,
+          color: Color(0xFF2563EB),
+        ),
+        showDriverCard: false,
+        showFareCard: false,
+        showGraceCard: false,
+        showCallDriverAction: false,
+        showPayAction: false,
+        isActionableState: false,
+        actionAvailabilityPending: false,
+        showCancelAction: false,
+        showInlineRecoveryCancelAction: false,
+        showDoneAction: false,
+        showSeatProgressCard: false,
+        fareCardTitle: 'Fare and payment',
+        actions: [],
+      );
+    }
+
     return switch (detail) {
       RideRequest.studentStatusSeatReserved => ScheduledRideViewState(
         screenTitle: 'Building your shared ride',
@@ -704,7 +732,7 @@ class ScheduledRideViewState {
           message:
               "We're matching students going your route at this time. Your seat is reserved.",
           notes: [
-            'Driver assignment will start once the shared ride is grouped.',
+            'Driver assignment will start 1 hour before your pickup time.',
             "We'll notify you if anything changes.",
             'Please be at your pickup point on or before your pickup time.',
           ],
@@ -806,7 +834,7 @@ class ScheduledRideViewState {
         lifecycle: const ScheduledRideLifecycleSpec(
           statusLabel: '20 minutes to pickup',
           headline: 'Pickup is almost time',
-          message: 'Please head to your pickup point now.',
+          message: 'Please start heading to your pickup point.',
           icon: Icons.access_time_filled_rounded,
           color: Color(0xFFF59E0B),
         ),
@@ -855,7 +883,7 @@ class ScheduledRideViewState {
           statusLabel: 'Departure time reached',
           headline: 'Departure time reached',
           message:
-              'Your driver will wait for 5 more minutes. Please get to the pickup point immediately to avoid missing the ride.',
+              'Your driver will wait for 5 more minutes. Please get to the pickup point immediately to avoid missing the ride. Ignore this message if you\'re already with the driver.',
           icon: Icons.timer_outlined,
           color: Color(0xFFEA580C),
         ),
@@ -929,7 +957,7 @@ class ScheduledRideViewState {
           statusLabel: 'Matching issue',
           headline: 'We could not match this ride',
           message:
-              "We couldn't find enough riders for this shared trip. Review the next steps below.",
+              "We couldn't find enough riders for this shared trip. Scroll down to review the next steps.",
           icon: Icons.group_off_outlined,
           color: Color(0xFFDC2626),
         ),
@@ -1156,7 +1184,7 @@ class ScheduledRideViewState {
   }
 
   static String _driverAssignmentFailedLifecycleMessage(RideRequest request) {
-    return "We couldn't find a driver for this scheduled ride yet. Review the next steps below.";
+    return "We couldn't find a driver for this scheduled ride yet. Scroll down to review the next possible steps.";
   }
 
   static String _driverAssignmentFailedRecoveryMessage(RideRequest request) {
@@ -1178,7 +1206,7 @@ class ScheduledRideViewState {
       if (request.suggestedAlternatives.isNotEmpty)
         'To use another time, cancel this ride and schedule one of the available times below.'
       else
-        'To use another time, cancel this ride and check the schedule again.',
+        'To use another time, cancel this ride and schedule the next available time.',
       'To ride at this pickup time, cancel this shared ride and book a private scheduled ride.',
     ];
     if (request.canCancel == true) {
@@ -1191,7 +1219,7 @@ class ScheduledRideViewState {
 
   static List<String> _driverAssignmentFailedInstructions(RideRequest request) {
     final instructions = <String>[
-      'You can keep this screen open while we continue checking for updates.',
+      'You can keep waiting while we continue checking for updates.',
       'To avoid waiting, cancel this ride and book a private scheduled ride for the same pickup time.',
     ];
     if (request.suggestedAlternatives.isNotEmpty) {
@@ -1774,14 +1802,6 @@ class _ScheduledRideDriverCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final tricycleId = request.vehicleInfo?.trim();
-    final hasFareMessage =
-        request.fareMessage != null && request.fareMessage!.trim().isNotEmpty;
-    final fareText = request.fareNaira == null
-        ? (hasFareMessage
-              ? 'Please call driver for pricing'
-              : 'Calculating fare...')
-        : formatNaira(request.fareNaira!);
-
     return _SectionCard(
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,

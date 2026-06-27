@@ -436,6 +436,14 @@ class SyncService extends ChangeNotifier {
           _setSyncMessage(UserFacingMessages.forNetworkException(e));
           rethrow;
         }
+        if (_shouldRecoverScheduledCreate(request) &&
+            _isRetryableCreateFailure(e)) {
+          final recovered = await _recoverScheduledCreateAfterRetryableFailure(
+            request,
+          );
+          if (recovered != null) return recovered;
+          _schedulePendingCreateRetry();
+        }
         _setSyncMessage(UserFacingMessages.forNetworkException(e));
       }
     }
@@ -542,6 +550,21 @@ class SyncService extends ChangeNotifier {
         continue;
       } catch (e) {
         _setSyncMessage(UserFacingMessages.forNetworkException(e));
+        if (_shouldRecoverScheduledCreate(r) && _isRetryableCreateFailure(e)) {
+          final recovered = await _recoverScheduledCreateAfterRetryableFailure(
+            r,
+          );
+          if (recovered != null) {
+            if (recovered.id != r.id) {
+              await _db.deleteById(r.id);
+              _cache.remove(r.id);
+              _forgetRideState(r.id);
+            }
+            changed = true;
+            continue;
+          }
+          _schedulePendingCreateRetry();
+        }
         if (_shouldDiscardFailedCreate(r) && !_isRetryableCreateFailure(e)) {
           await _db.deleteById(r.id);
           _cache.remove(r.id);
@@ -612,10 +635,104 @@ class SyncService extends ChangeNotifier {
         request.scheduleType == RideRequest.scheduleTypeScheduled;
   }
 
+  bool _shouldRecoverScheduledCreate(RideRequest request) {
+    return request.scheduleType == RideRequest.scheduleTypeScheduled;
+  }
+
   bool _isRetryableCreateFailure(Object error) {
     return error is TimeoutException ||
         error is SocketException ||
         error is HttpException;
+  }
+
+  Future<RideRequest?> _recoverScheduledCreateAfterRetryableFailure(
+    RideRequest request,
+  ) async {
+    final byId = await _tryRecoverScheduledCreateById(request);
+    if (byId != null) return byId;
+
+    final latest = await _tryFetchCurrentOrLatestScheduledRide();
+    if (latest == null || !_matchesScheduledCreateRequest(request, latest)) {
+      return null;
+    }
+
+    final recovered = await upsertRemoteRide(latest);
+    if (recovered != null && recovered.id != request.id) {
+      await _db.deleteById(request.id);
+      _cache.remove(request.id);
+      _forgetRideState(request.id);
+      await _refreshPendingCounts();
+    }
+    return recovered;
+  }
+
+  Future<RideRequest?> _tryRecoverScheduledCreateById(
+    RideRequest request,
+  ) async {
+    try {
+      final snapshot = await _rideService.fetchRideStatus(rideId: request.id);
+      if (!_matchesScheduledCreateRequest(request, snapshot)) return null;
+      return upsertRemoteRide(snapshot);
+    } on RideServiceException catch (e) {
+      if (e.statusCode == 404) return null;
+      return null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<RideStatusSnapshot?> _tryFetchCurrentOrLatestScheduledRide() async {
+    try {
+      return await _rideService.fetchCurrentOrLatestScheduledRide();
+    } catch (_) {
+      return null;
+    }
+  }
+
+  bool _matchesScheduledCreateRequest(
+    RideRequest request,
+    RideStatusSnapshot snapshot,
+  ) {
+    if (snapshot.scheduleType != null &&
+        snapshot.scheduleType != RideRequest.scheduleTypeScheduled) {
+      return false;
+    }
+    if (request.scheduledDepartureAt != null &&
+        snapshot.scheduledDepartureAt != null &&
+        request.scheduledDepartureAt != snapshot.scheduledDepartureAt) {
+      return false;
+    }
+    if (!_sameNonEmptyValue(request.scheduledDate, snapshot.scheduledDate)) {
+      return false;
+    }
+    if (!_sameNonEmptyValue(
+      request.scheduledTimeLabel,
+      snapshot.scheduledTimeLabel,
+    )) {
+      return false;
+    }
+    if (!_sameNonEmptyValue(request.pickupId, snapshot.pickupId)) {
+      return false;
+    }
+    if (!_sameNonEmptyValue(request.destinationId, snapshot.destinationId)) {
+      return false;
+    }
+    if (snapshot.rideType != null && snapshot.rideType != request.rideType) {
+      return false;
+    }
+    return true;
+  }
+
+  bool _sameNonEmptyValue(String? requestValue, String? snapshotValue) {
+    final expected = requestValue?.trim();
+    final actual = snapshotValue?.trim();
+    if (expected == null ||
+        expected.isEmpty ||
+        actual == null ||
+        actual.isEmpty) {
+      return true;
+    }
+    return expected == actual;
   }
 
   void _schedulePendingCreateRetry() {
@@ -1067,8 +1184,9 @@ class SyncService extends ChangeNotifier {
     int? dispatchAt,
   }) {
     if (snapshot.canChangeTime != null) return snapshot.canChangeTime;
-    if (!_isScheduledSnapshot(snapshot, existing))
+    if (!_isScheduledSnapshot(snapshot, existing)) {
       return existing?.canChangeTime;
+    }
     final status = _snapshotStatus(snapshot, existing);
     if (_isScheduledFailureDetail(studentStatusDetail)) {
       return _isScheduledCancellableStatus(status);
@@ -1089,8 +1207,9 @@ class SyncService extends ChangeNotifier {
     int? driverAssignmentFailureStartedAt,
   }) {
     if (snapshot.canKeepWaiting != null) return snapshot.canKeepWaiting;
-    if (!_isScheduledSnapshot(snapshot, existing))
+    if (!_isScheduledSnapshot(snapshot, existing)) {
       return existing?.canKeepWaiting;
+    }
     if (studentStatusDetail !=
         RideRequest.studentStatusDriverAssignmentFailed) {
       return false;

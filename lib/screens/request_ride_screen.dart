@@ -63,15 +63,26 @@ class _RequestRideScreenState extends State<RequestRideScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final controller = context.watch<AppController>();
     final pickupService = context.watch<PickupService>();
     final hasRecoverableStudentRide = context.select(
       (RideSessionService service) => service.hasRecoverableStudentRide,
     );
     final rideConfig = context.watch<RideConfigService>();
     final sharedSeatCapacity = rideConfig.sharedRideSeatCapacity;
+    final sharedScheduledPolicy = rideConfig.sharedScheduledPolicy;
+    final effectiveScheduleEnabled =
+        _scheduleEnabled && sharedScheduledPolicy.enabled;
     final sharedScheduledDispatchLead = Duration(
-      minutes: rideConfig.sharedScheduledDispatchLeadMinutes,
+      minutes: sharedScheduledPolicy.dispatchLeadMinutes,
+    );
+    final sharedScheduledBookingCutoffBuffer = Duration(
+      minutes: sharedScheduledPolicy.bookingCutoffBufferMinutes,
+    );
+    final sharedScheduledUtcOffset = Duration(
+      minutes: sharedScheduledPolicy.utcOffsetMinutes,
+    );
+    final sharedScheduledLatestArrivalWindow = Duration(
+      minutes: sharedScheduledPolicy.latestArrivalWindowMinutes,
     );
     final effectiveSeatCount = _seatCount.clamp(1, sharedSeatCapacity).toInt();
     if (_sharedRide && effectiveSeatCount != _seatCount) {
@@ -81,23 +92,38 @@ class _RequestRideScreenState extends State<RequestRideScreen> {
       });
     }
     final destinationLocations = pickupService.hubDestinationLocations;
-    final scheduleDateOptions = buildScheduleDateOptions(
-      dispatchLead: sharedScheduledDispatchLead,
-    );
+    final scheduleDateOptions = sharedScheduledPolicy.enabled
+        ? buildScheduleDateOptions(
+            dispatchLead: sharedScheduledDispatchLead,
+            bookingCutoffBuffer: sharedScheduledBookingCutoffBuffer,
+            utcOffset: sharedScheduledUtcOffset,
+            latestArrivalWindow: sharedScheduledLatestArrivalWindow,
+            startMinutes: sharedScheduledPolicy.startMinutes,
+            endMinutes: sharedScheduledPolicy.endMinutes,
+            intervalMinutes: sharedScheduledPolicy.intervalMinutes,
+            bookingDaysAhead: sharedScheduledPolicy.bookingDaysAhead,
+          )
+        : const <ScheduleDateOption>[];
     final availableScheduleDates = scheduleDateOptions
         .map((option) => option.value)
         .toSet();
     final panelScheduleDate =
-        _scheduleEnabled &&
+        effectiveScheduleEnabled &&
             _selectedScheduleDate != null &&
             availableScheduleDates.contains(_selectedScheduleDate)
         ? _selectedScheduleDate
         : null;
     final panelScheduleTimeOptions =
-        _scheduleEnabled && panelScheduleDate != null
+        effectiveScheduleEnabled && panelScheduleDate != null
         ? buildScheduleTimeOptionsForDate(
             scheduledDate: panelScheduleDate,
             dispatchLead: sharedScheduledDispatchLead,
+            bookingCutoffBuffer: sharedScheduledBookingCutoffBuffer,
+            utcOffset: sharedScheduledUtcOffset,
+            latestArrivalWindow: sharedScheduledLatestArrivalWindow,
+            startMinutes: sharedScheduledPolicy.startMinutes,
+            endMinutes: sharedScheduledPolicy.endMinutes,
+            intervalMinutes: sharedScheduledPolicy.intervalMinutes,
           )
         : const <ScheduleTimeOption>[];
     final selectedScheduleTimeOption = _findSelectedScheduleTimeOption(
@@ -165,7 +191,7 @@ class _RequestRideScreenState extends State<RequestRideScreen> {
               walletSnapshot.data ?? WalletBalanceReadModel.unavailable();
           final walletBlockMessage = rideRequestWalletBlockMessage(wallet);
           final localScheduleAdvisory =
-              _scheduleEnabled &&
+              effectiveScheduleEnabled &&
                   panelScheduleDate != null &&
                   selectedScheduleTime != null &&
                   !selectedScheduleTimeIsLocallyAvailable
@@ -183,7 +209,7 @@ class _RequestRideScreenState extends State<RequestRideScreen> {
                 availableHeight: constraints.maxHeight,
                 availableWidth: constraints.maxWidth,
                 sharedRide: _sharedRide,
-                scheduleEnabled: _scheduleEnabled,
+                scheduleEnabled: effectiveScheduleEnabled,
               );
 
               final content = Column(
@@ -226,7 +252,8 @@ class _RequestRideScreenState extends State<RequestRideScreen> {
                     selectedPickup: _selectedPickup,
                     selectedDestination: _selectedDestination,
                     destinationOptions: destinationLocations,
-                    scheduleEnabled: _scheduleEnabled,
+                    scheduleEnabled: effectiveScheduleEnabled,
+                    scheduleAvailable: sharedScheduledPolicy.enabled,
                     scheduleDateOptions: scheduleDateOptions,
                     selectedScheduleDate: panelScheduleDate,
                     scheduleTimeOptions: panelScheduleTimeOptions,
@@ -257,7 +284,7 @@ class _RequestRideScreenState extends State<RequestRideScreen> {
                           _scheduleSelectionNotice = null;
                         } else {
                           _selectNextAvailableSchedule(
-                            dispatchLead: sharedScheduledDispatchLead,
+                            policy: sharedScheduledPolicy,
                           );
                           _scheduleSelectionNotice = null;
                         }
@@ -271,6 +298,15 @@ class _RequestRideScreenState extends State<RequestRideScreen> {
                           : buildScheduleTimeOptionsForDate(
                               scheduledDate: value,
                               dispatchLead: sharedScheduledDispatchLead,
+                              bookingCutoffBuffer:
+                                  sharedScheduledBookingCutoffBuffer,
+                              utcOffset: sharedScheduledUtcOffset,
+                              latestArrivalWindow:
+                                  sharedScheduledLatestArrivalWindow,
+                              startMinutes: sharedScheduledPolicy.startMinutes,
+                              endMinutes: sharedScheduledPolicy.endMinutes,
+                              intervalMinutes:
+                                  sharedScheduledPolicy.intervalMinutes,
                             );
                       final stillSelected = _findSelectedScheduleTimeOption(
                         nextTimes,
@@ -355,8 +391,19 @@ class _RequestRideScreenState extends State<RequestRideScreen> {
     return null;
   }
 
-  void _selectNextAvailableSchedule({required Duration dispatchLead}) {
-    final schedule = defaultScheduledRideSchedule(dispatchLead: dispatchLead);
+  void _selectNextAvailableSchedule({
+    required SharedScheduledRidePolicy policy,
+  }) {
+    final schedule = defaultScheduledRideSchedule(
+      dispatchLead: Duration(minutes: policy.dispatchLeadMinutes),
+      bookingCutoffBuffer: Duration(minutes: policy.bookingCutoffBufferMinutes),
+      utcOffset: Duration(minutes: policy.utcOffsetMinutes),
+      latestArrivalWindow: Duration(minutes: policy.latestArrivalWindowMinutes),
+      startMinutes: policy.startMinutes,
+      endMinutes: policy.endMinutes,
+      intervalMinutes: policy.intervalMinutes,
+      bookingDaysAhead: policy.bookingDaysAhead,
+    );
     _selectedScheduleDate = schedule?.scheduledDate;
     _selectedScheduleTime = schedule?.scheduledTimeLabel;
   }
@@ -403,6 +450,16 @@ class _RequestRideScreenState extends State<RequestRideScreen> {
     final pickup = _selectedPickup;
     final destination = _selectedDestination;
     if (pickup == null || destination == null) return;
+    final rideConfig = context.read<RideConfigService>();
+    final sharedScheduledPolicy = rideConfig.sharedScheduledPolicy;
+    if (_scheduleEnabled && !sharedScheduledPolicy.enabled) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Scheduled shared rides are temporarily unavailable.'),
+        ),
+      );
+      return;
+    }
     final scheduledDate = _scheduleEnabled ? _selectedScheduleDate : null;
     final scheduledTimeLabel = _scheduleEnabled ? _selectedScheduleTime : null;
     if (_scheduleEnabled && !_sharedRide) {
@@ -426,19 +483,40 @@ class _RequestRideScreenState extends State<RequestRideScreen> {
       );
       return;
     }
-    final rideConfig = context.read<RideConfigService>();
     final schedule = _scheduleEnabled
         ? buildScheduledRideSchedule(
             scheduledDate: scheduledDate!,
             scheduledTimeLabel: scheduledTimeLabel!,
             dispatchLead: Duration(
-              minutes: rideConfig.sharedScheduledDispatchLeadMinutes,
+              minutes: sharedScheduledPolicy.dispatchLeadMinutes,
+            ),
+            utcOffset: Duration(
+              minutes: sharedScheduledPolicy.utcOffsetMinutes,
+            ),
+            latestArrivalWindow: Duration(
+              minutes: sharedScheduledPolicy.latestArrivalWindowMinutes,
             ),
           )
         : null;
     if (_scheduleEnabled && schedule == null) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('Choose a valid schedule day and time.')),
+      );
+      return;
+    }
+    if (_scheduleEnabled &&
+        schedule != null &&
+        !schedule.canBookSharedScheduled(
+          bookingCutoffBuffer: Duration(
+            minutes: sharedScheduledPolicy.bookingCutoffBufferMinutes,
+          ),
+        )) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            'Shared scheduled rides close ${formatDispatchLeadLabel(Duration(minutes: sharedScheduledPolicy.dispatchLeadMinutes + sharedScheduledPolicy.bookingCutoffBufferMinutes))} before pickup.',
+          ),
+        ),
       );
       return;
     }
@@ -552,6 +630,7 @@ class _RequestRideScreenState extends State<RequestRideScreen> {
         return;
       }
       if (e.isScheduledBatchFull) {
+        if (!context.mounted) return;
         final alternative = await _showScheduledBatchFullDialog(
           context,
           requestedTimeLabel: scheduledTimeLabel?.trim(),
@@ -565,6 +644,22 @@ class _RequestRideScreenState extends State<RequestRideScreen> {
           _scheduleSelectionNotice =
               'Selected ${alternative.scheduledTimeLabel}. Tap Schedule Ride to book this time.';
         });
+        return;
+      }
+      if (e.isScheduledCutoffPassed) {
+        await rideConfig.refresh();
+        if (!context.mounted) return;
+        setState(() {
+          _selectNextAvailableSchedule(
+            policy: rideConfig.sharedScheduledPolicy,
+          );
+          _scheduleEnabled = true;
+          _scheduleSelectionNotice =
+              'That time just closed. Choose another available time.';
+        });
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text(e.message)));
         return;
       }
       if (!context.mounted) return;

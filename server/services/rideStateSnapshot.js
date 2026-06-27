@@ -32,6 +32,8 @@ function buildPassengers(passengers) {
     studentPhone: passenger.studentPhone ?? null,
     seatCount: passenger.seatCount ?? 1,
     status: passenger.status ?? null,
+    noShowGraceStartedAt: passenger.noShowGraceStartedAt ?? null,
+    noShowGraceEndsAt: passenger.noShowGraceEndsAt ?? null,
   }));
 }
 

@@ -1,4 +1,8 @@
+import 'dart:convert';
+import 'dart:io';
+
 import 'package:flutter_test/flutter_test.dart';
+import 'package:uniride/services/ride_config_service.dart';
 import 'package:uniride/ui/schedule_options.dart';
 
 void main() {
@@ -75,7 +79,7 @@ void main() {
   });
 
   test(
-    'buildScheduleTimeOptionsForDate marks passed, cutoff-blocked, and exact-cutoff slots correctly',
+    'buildScheduleTimeOptionsForDate marks passed, cutoff-blocked, and buffer-cutoff slots correctly',
     () {
       final options = buildScheduleTimeOptionsForDate(
         scheduledDate: '2026-06-04',
@@ -88,35 +92,40 @@ void main() {
       final blocked = options.firstWhere(
         (option) => option.timeLabel == '10:00 AM',
       );
-      final exactCutoff = options.firstWhere(
+      final bufferCutoff = options.firstWhere(
         (option) => option.timeLabel == '10:20 AM',
+      );
+      final nextAvailable = options.firstWhere(
+        (option) => option.timeLabel == '10:40 AM',
       );
 
       expect(passed.availability, ScheduleTimeAvailability.departurePassed);
       expect(blocked.availability, ScheduleTimeAvailability.sharedCutoffPassed);
-      expect(blocked.unavailableMessage, contains('1 hour before pickup'));
-      expect(exactCutoff.availability, ScheduleTimeAvailability.available);
+      expect(blocked.unavailableMessage, contains('65 minutes before pickup'));
       expect(
-        exactCutoff.schedule.canBookSharedScheduled(
+        bufferCutoff.availability,
+        ScheduleTimeAvailability.sharedCutoffPassed,
+      );
+      expect(
+        bufferCutoff.schedule.canBookSharedScheduled(
           nowUtc: DateTime.utc(2026, 6, 4, 8, 20),
         ),
-        isTrue,
+        isFalse,
       );
+      expect(nextAvailable.availability, ScheduleTimeAvailability.available);
     },
   );
 
-  test(
-    'buildFutureScheduleTimeOptions includes the exact dispatch cutoff slot',
-    () {
-      final options = buildFutureScheduleTimeOptions(
-        scheduledDate: '2026-06-04',
-        nowUtc: DateTime.utc(2026, 6, 4, 8, 20),
-      );
+  test('buildFutureScheduleTimeOptions excludes the buffer cutoff slot', () {
+    final options = buildFutureScheduleTimeOptions(
+      scheduledDate: '2026-06-04',
+      nowUtc: DateTime.utc(2026, 6, 4, 8, 20),
+    );
 
-      expect(options.first, '10:20 AM');
-      expect(options, isNot(contains('10:00 AM')));
-    },
-  );
+    expect(options.first, '10:40 AM');
+    expect(options, isNot(contains('10:20 AM')));
+    expect(options, isNot(contains('10:00 AM')));
+  });
 
   test('defaultScheduledRideSchedule chooses the next bookable batch', () {
     final schedule = defaultScheduledRideSchedule(
@@ -222,6 +231,71 @@ void main() {
         ),
         'Not set',
       );
+    },
+  );
+
+  test(
+    'mobile-visible slots and dates follow the shared policy fixture',
+    () async {
+      final fixture =
+          jsonDecode(
+                await File(
+                  'test/fixtures/shared_scheduled_policy.json',
+                ).readAsString(),
+              )
+              as Map<String, dynamic>;
+      final policy = SharedScheduledRidePolicy.fromJson(
+        fixture['sharedScheduledRide'] as Map<String, dynamic>,
+      );
+      final options = buildScheduleTimeOptionsForDate(
+        scheduledDate: '2026-06-01',
+        nowUtc: DateTime.utc(2026, 6, 1, 6, 5),
+        dispatchLead: Duration(minutes: policy.dispatchLeadMinutes),
+        bookingCutoffBuffer: Duration(
+          minutes: policy.bookingCutoffBufferMinutes,
+        ),
+        utcOffset: Duration(minutes: policy.utcOffsetMinutes),
+        latestArrivalWindow: Duration(
+          minutes: policy.latestArrivalWindowMinutes,
+        ),
+        startMinutes: policy.startMinutes,
+        endMinutes: policy.endMinutes,
+        intervalMinutes: policy.intervalMinutes,
+      );
+
+      expect(options.map((option) => option.timeLabel), [
+        '8:00 AM',
+        '8:30 AM',
+        '9:00 AM',
+        '9:30 AM',
+        '10:00 AM',
+      ]);
+      expect(
+        options.first.availability,
+        ScheduleTimeAvailability.sharedCutoffPassed,
+      );
+      expect(options[1].availability, ScheduleTimeAvailability.available);
+
+      final dates = buildScheduleDateOptions(
+        nowUtc: DateTime.utc(2026, 6, 1, 5),
+        dispatchLead: Duration(minutes: policy.dispatchLeadMinutes),
+        bookingCutoffBuffer: Duration(
+          minutes: policy.bookingCutoffBufferMinutes,
+        ),
+        utcOffset: Duration(minutes: policy.utcOffsetMinutes),
+        latestArrivalWindow: Duration(
+          minutes: policy.latestArrivalWindowMinutes,
+        ),
+        startMinutes: policy.startMinutes,
+        endMinutes: policy.endMinutes,
+        intervalMinutes: policy.intervalMinutes,
+        bookingDaysAhead: policy.bookingDaysAhead,
+      );
+      expect(dates.map((option) => option.value), [
+        '2026-06-01',
+        '2026-06-02',
+        '2026-06-03',
+      ]);
     },
   );
 }

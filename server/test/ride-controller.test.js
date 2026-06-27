@@ -61,6 +61,40 @@ function scheduledDateInLagos(timestampMs) {
   return date.toISOString().slice(0, 10);
 }
 
+function buildFutureScheduledRide({ minimumLeadMinutes = 70 } = {}) {
+  const now = Date.now();
+  const lagosNow = new Date(now + 60 * 60 * 1000);
+  for (let dayOffset = 1; dayOffset <= 1; dayOffset += 1) {
+    for (let minutes = 6 * 60 + 20; minutes <= 18 * 60; minutes += 20) {
+      const departureAt =
+        Date.UTC(
+          lagosNow.getUTCFullYear(),
+          lagosNow.getUTCMonth(),
+          lagosNow.getUTCDate() + dayOffset,
+          0,
+          minutes
+        ) -
+        60 * 60 * 1000;
+      if (departureAt - now < minimumLeadMinutes * 60_000) continue;
+      const hour24 = Math.floor(minutes / 60);
+      const minute = minutes % 60;
+      const period = hour24 >= 12 ? "PM" : "AM";
+      const hour12 = hour24 % 12 || 12;
+      const scheduledTimeLabel = `${hour12}:${String(minute).padStart(2, "0")} ${period}`;
+      return {
+        scheduleType: "scheduled",
+        scheduledDate: scheduledDateInLagos(departureAt),
+        scheduledTimeLabel,
+        scheduledDepartureAt: departureAt,
+        latestArrivalAt: departureAt + 40 * 60_000,
+        dispatchAt: departureAt - 60 * 60_000,
+        scheduleGroupKey: `female_hostel:library:${departureAt}`,
+      };
+    }
+  }
+  throw new Error("No scheduled slot available in the configured booking horizon.");
+}
+
 function listOutboxEventTypes(dbPath, aggregateId) {
   const db = new Database(dbPath, { readonly: true });
   try {
@@ -170,22 +204,21 @@ test("getRideConfig prefers the configured departure fleet limit", async () => {
       SHARED_SCHEDULED_MAX_DRIVERS_PER_DEPARTURE: "4",
       SHARED_SCHEDULED_MAX_DRIVERS_PER_BATCH: "3",
       SHARED_SCHEDULED_DISPATCH_LEAD_MINUTES: "45",
+      SHARED_SCHEDULED_BOOKING_CUTOFF_BUFFER_MINUTES: "6",
     },
   });
 
   const response = await invokeHandler(handler);
 
   assert.equal(response.statusCode, 200);
-  assert.deepEqual(response.body, {
-    sharedRide: {
-      seatCapacity: 7,
-    },
-    sharedScheduledRide: {
-      maxDriversPerBatch: 4,
-      batchCapacity: 28,
-      dispatchLeadMinutes: 45,
-    },
-  });
+  assert.equal(response.body?.version, 2);
+  assert.equal(response.body?.sharedRide?.seatCapacity, 7);
+  assert.equal(response.body?.sharedScheduledRide?.maxDriversPerDeparture, 4);
+  assert.equal(response.body?.sharedScheduledRide?.maxDriversPerBatch, 4);
+  assert.equal(response.body?.sharedScheduledRide?.batchCapacity, 28);
+  assert.equal(response.body?.sharedScheduledRide?.dispatchLeadMinutes, 45);
+  assert.equal(response.body?.sharedScheduledRide?.bookingCutoffBufferMinutes, 6);
+  assert.equal(response.body?.sharedScheduledRide?.intervalMinutes, 20);
 });
 
 test("getRideConfig falls back to the legacy shared scheduled batch env", async () => {
@@ -204,6 +237,10 @@ test("getRideConfig falls back to the legacy shared scheduled batch env", async 
   assert.equal(response.body?.sharedScheduledRide?.maxDriversPerBatch, 3);
   assert.equal(response.body?.sharedScheduledRide?.batchCapacity, 18);
   assert.equal(response.body?.sharedScheduledRide?.dispatchLeadMinutes, 75);
+  assert.equal(
+    response.body?.sharedScheduledRide?.bookingCutoffBufferMinutes,
+    5
+  );
 });
 
 test("getRideConfig falls back to five shared ride seats", async () => {
@@ -216,6 +253,43 @@ test("getRideConfig falls back to five shared ride seats", async () => {
   assert.equal(response.body?.sharedScheduledRide?.maxDriversPerBatch, 10);
   assert.equal(response.body?.sharedScheduledRide?.batchCapacity, 50);
   assert.equal(response.body?.sharedScheduledRide?.dispatchLeadMinutes, 60);
+  assert.equal(
+    response.body?.sharedScheduledRide?.bookingCutoffBufferMinutes,
+    5
+  );
+});
+
+test("createRideRequest rejects shared scheduled rides inside booking cutoff buffer", async () => {
+  const originalNow = Date.now;
+  try {
+    Date.now = () => Date.UTC(2026, 5, 4, 8, 20);
+    const handler = rideController.createRideRequest({
+      logger: createTestLogger(),
+      notificationService: createTestNotificationService(),
+    });
+    const scheduledDepartureAt = Date.UTC(2026, 5, 4, 9, 20);
+
+    const response = await invokeHandler(handler, {
+      body: buildRideBody({
+        id: "scheduled_cutoff_buffer",
+        rideType: "shared",
+        seatCount: 1,
+        scheduleType: "scheduled",
+        scheduledDate: "2026-06-04",
+        scheduledTimeLabel: "10:20 AM",
+        scheduledDepartureAt,
+        latestArrivalAt: scheduledDepartureAt + 40 * 60 * 1000,
+        dispatchAt: scheduledDepartureAt - 60 * 60 * 1000,
+      }),
+      user: { uid: "student_cutoff_buffer" },
+    });
+
+    assert.equal(response.statusCode, 400);
+    assert.equal(response.body?.code, "SCHEDULED_CUTOFF_PASSED");
+    assert.match(response.body?.error ?? "", /65 minutes before pickup/);
+  } finally {
+    Date.now = originalNow;
+  }
 });
 
 test("createRideRequest is idempotent for the same student and ride id", async () => {
@@ -1145,14 +1219,8 @@ test("shared scheduled ride requests confirm full pools without dispatching imme
       },
     });
 
-    const schedule = {
-      scheduleType: "scheduled",
-      scheduledDate: "2100-01-01",
-      scheduledTimeLabel: "6:20 AM",
-      scheduledDepartureAt: 4_102_464_000_000,
-      latestArrivalAt: 4_102_466_400_000,
-      dispatchAt: 4_102_460_400_000,
-    };
+    const schedule = buildFutureScheduledRide();
+
 
     const first = await invokeHandler(handler, {
       body: buildRideBody({
@@ -1236,17 +1304,8 @@ test("scheduled shared rides accept only after dispatch opens waiting state", as
       updatedAt: Date.now(),
     });
 
-    const dispatchAt = Date.now() + 60_000;
-    const scheduledDepartureAt = dispatchAt + 60 * 60_000;
-    const schedule = {
-      scheduleType: "scheduled",
-      scheduledDate: scheduledDateInLagos(scheduledDepartureAt),
-      scheduledTimeLabel: "6:20 AM",
-      scheduledDepartureAt,
-      latestArrivalAt: dispatchAt + 100 * 60_000,
-      dispatchAt,
-      scheduleGroupKey: `female_hostel:library:${scheduledDepartureAt}`,
-    };
+    const schedule = buildFutureScheduledRide({ minimumLeadMinutes: 66 });
+    const { dispatchAt, scheduledDepartureAt } = schedule;
 
     const first = await invokeHandler(createHandler, {
       body: buildRideBody({
@@ -1430,14 +1489,8 @@ test("shared scheduled batches create groups up to the configured tricycle limit
         legacySideEffectsEnabled: false,
       },
     });
-    const schedule = {
-      scheduleType: "scheduled",
-      scheduledDate: "2100-01-01",
-      scheduledTimeLabel: "6:20 AM",
-      scheduledDepartureAt: 4_102_464_000_000,
-      latestArrivalAt: 4_102_466_400_000,
-      dispatchAt: 4_102_460_400_000,
-    };
+    const schedule = buildFutureScheduledRide();
+
 
     const first = await invokeHandler(handler, {
       body: buildRideBody({
@@ -1597,14 +1650,8 @@ test("shared scheduled fleet limit is enforced across different batches at one d
         legacySideEffectsEnabled: false,
       },
     });
-    const schedule = {
-      scheduleType: "scheduled",
-      scheduledDate: "2100-01-01",
-      scheduledTimeLabel: "6:20 AM",
-      scheduledDepartureAt: 4_102_464_000_000,
-      latestArrivalAt: 4_102_466_400_000,
-      dispatchAt: 4_102_460_400_000,
-    };
+    const schedule = buildFutureScheduledRide();
+
 
     const firstBatch = await invokeHandler(handler, {
       body: buildRideBody({
@@ -1797,8 +1844,10 @@ test("scheduled private ride requests are rejected without dispatch side effects
 
 test("scheduled shared ride requests are rejected after dispatch cutoff", async () => {
   const ctx = createTempSqliteStores();
+  const originalNow = Date.now;
   try {
-    const handler = rideController.createRideRequest({
+    const schedule = buildFutureScheduledRide();
+    Date.now = () => schedule.dispatchAt;    const handler = rideController.createRideRequest({
       rides: ctx.stores.rides,
       workflow: ctx.stores.workflow,
       entitlements: ctx.stores.entitlements,
@@ -1813,85 +1862,32 @@ test("scheduled shared ride requests are rejected after dispatch cutoff", async 
         legacySideEffectsEnabled: false,
       },
     });
-
-    const now = Date.now();
     const response = await invokeHandler(handler, {
       body: buildRideBody({
         id: "scheduled_dispatch_cutoff_closed",
         rideType: "shared",
-        scheduleType: "scheduled",
-        scheduledDate: "2026-06-05",
-        scheduledTimeLabel: "6:20 AM",
         seatCount: 1,
-        scheduledDepartureAt: now + 30 * 60 * 1000,
-        latestArrivalAt: now + 70 * 60 * 1000,
-        dispatchAt: 1,
+        ...schedule,
       }),
       user: { uid: "student_dispatch_cutoff_closed" },
     });
 
     assert.equal(response.statusCode, 400);
-    assert.equal(response.body?.code, "INVALID_SCHEDULED_RIDE");
+    assert.equal(response.body?.code, "SCHEDULED_CUTOFF_PASSED");
     assert.equal(countRideRows(ctx.dbPath, "scheduled_dispatch_cutoff_closed"), 0);
     assert.deepEqual(listOutboxEventTypes(ctx.dbPath, "scheduled_dispatch_cutoff_closed"), []);
-  } finally {
-    ctx.cleanup();
-  }
-});
-
-test("scheduled shared ride requests are allowed at the exact dispatch cutoff", async () => {
-  const ctx = createTempSqliteStores();
-  const originalNow = Date.now;
-  try {
-    const now = 1_780_000_000_000;
-    Date.now = () => now;
-    const handler = rideController.createRideRequest({
-      rides: ctx.stores.rides,
-      workflow: ctx.stores.workflow,
-      entitlements: ctx.stores.entitlements,
-      subscriptions: ctx.stores.subscriptions,
-      logger: createTestLogger(),
-      notificationService: createTestNotificationService(),
-      driverLocations: ctx.stores.driverLocations,
-      rideNotifications: ctx.stores.rideNotifications,
-      fcmTokens: ctx.stores.fcmTokens,
-      hybridFlags: {
-        outboxWriteEnabled: true,
-        legacySideEffectsEnabled: false,
-      },
-    });
-
-    const response = await invokeHandler(handler, {
-      body: buildRideBody({
-        id: "scheduled_dispatch_cutoff_exact",
-        rideType: "shared",
-        scheduleType: "scheduled",
-        scheduledDate: "2026-06-05",
-        scheduledTimeLabel: "6:20 AM",
-        seatCount: 1,
-        scheduledDepartureAt: now + 60 * 60 * 1000,
-        latestArrivalAt: now + 100 * 60 * 1000,
-        dispatchAt: now,
-      }),
-      user: { uid: "student_dispatch_cutoff_exact" },
-    });
-
-    assert.equal(response.statusCode, 201);
-    assert.equal(response.body?.status, "waiting_for_match");
-    assert.equal(countRideRows(ctx.dbPath, "scheduled_dispatch_cutoff_exact"), 1);
   } finally {
     Date.now = originalNow;
     ctx.cleanup();
   }
 });
 
-test("scheduled shared ride creation ignores client dispatchAt and persists the recomputed cutoff", async () => {
+test("scheduled shared ride requests are rejected at the exact booking cutoff", async () => {
   const ctx = createTempSqliteStores();
   const originalNow = Date.now;
   try {
-    const now = 1_780_000_000_000;
-    Date.now = () => now;
-    const handler = rideController.createRideRequest({
+    const schedule = buildFutureScheduledRide();
+    Date.now = () => schedule.dispatchAt - 5 * 60_000;    const handler = rideController.createRideRequest({
       rides: ctx.stores.rides,
       workflow: ctx.stores.workflow,
       entitlements: ctx.stores.entitlements,
@@ -1906,32 +1902,58 @@ test("scheduled shared ride creation ignores client dispatchAt and persists the 
         legacySideEffectsEnabled: false,
       },
     });
+    const response = await invokeHandler(handler, {
+      body: buildRideBody({
+        id: "scheduled_dispatch_cutoff_exact",
+        rideType: "shared",
+        seatCount: 1,
+        ...schedule,
+      }),
+      user: { uid: "student_dispatch_cutoff_exact" },
+    });
 
+    assert.equal(response.statusCode, 400);
+    assert.equal(response.body?.code, "SCHEDULED_CUTOFF_PASSED");
+    assert.equal(countRideRows(ctx.dbPath, "scheduled_dispatch_cutoff_exact"), 0);
+  } finally {
+    Date.now = originalNow;
+    ctx.cleanup();
+  }
+});
+
+test("scheduled shared ride creation rejects a tampered client dispatchAt", async () => {
+  const ctx = createTempSqliteStores();
+  try {
+    const schedule = buildFutureScheduledRide();    const handler = rideController.createRideRequest({
+      rides: ctx.stores.rides,
+      workflow: ctx.stores.workflow,
+      entitlements: ctx.stores.entitlements,
+      subscriptions: ctx.stores.subscriptions,
+      logger: createTestLogger(),
+      notificationService: createTestNotificationService(),
+      driverLocations: ctx.stores.driverLocations,
+      rideNotifications: ctx.stores.rideNotifications,
+      fcmTokens: ctx.stores.fcmTokens,
+      hybridFlags: {
+        outboxWriteEnabled: true,
+        legacySideEffectsEnabled: false,
+      },
+    });
     const response = await invokeHandler(handler, {
       body: buildRideBody({
         id: "scheduled_dispatch_cutoff_recomputed",
         rideType: "shared",
-        scheduleType: "scheduled",
-        scheduledDate: "2026-06-05",
-        scheduledTimeLabel: "6:20 AM",
         seatCount: 1,
-        scheduledDepartureAt: now + 60 * 60 * 1000,
-        latestArrivalAt: now + 100 * 60 * 1000,
+        ...schedule,
         dispatchAt: 1,
       }),
       user: { uid: "student_dispatch_cutoff_recomputed" },
     });
 
-    assert.equal(response.statusCode, 201);
-    assert.equal(response.body?.dispatchAt, now);
-
-    const ride = await ctx.stores.rides.getRideById(
-      "scheduled_dispatch_cutoff_recomputed"
-    );
-    assert.ok(ride);
-    assert.equal(ride.dispatchAt, now);
+    assert.equal(response.statusCode, 400);
+    assert.equal(response.body?.code, "INVALID_SCHEDULED_RIDE_POLICY");
+    assert.equal(countRideRows(ctx.dbPath, "scheduled_dispatch_cutoff_recomputed"), 0);
   } finally {
-    Date.now = originalNow;
     ctx.cleanup();
   }
 });
@@ -1964,14 +1986,8 @@ test("scheduled confirmed shared seats can be cancelled but not switched to priv
       workflow: ctx.stores.workflow,
       logger: createTestLogger(),
     });
-    const schedule = {
-      scheduleType: "scheduled",
-      scheduledDate: "2100-01-01",
-      scheduledTimeLabel: "6:20 AM",
-      scheduledDepartureAt: 4_102_464_000_000,
-      latestArrivalAt: 4_102_466_400_000,
-      dispatchAt: 4_102_460_400_000,
-    };
+    const schedule = buildFutureScheduledRide();
+
 
     assert.equal(
       (
@@ -2057,14 +2073,8 @@ test("scheduled shared seats can be cancelled after dispatch starts without canc
       workflow: ctx.stores.workflow,
       logger: createTestLogger(),
     });
-    const schedule = {
-      scheduleType: "scheduled",
-      scheduledDate: "2100-01-01",
-      scheduledTimeLabel: "6:20 AM",
-      scheduledDepartureAt: 4_102_464_000_000,
-      latestArrivalAt: 4_102_466_400_000,
-      dispatchAt: 4_102_460_400_000,
-    };
+    const schedule = buildFutureScheduledRide();
+
 
     await invokeHandler(createHandler, {
       body: buildRideBody({
@@ -2270,14 +2280,8 @@ test("accepted shared scheduled seats can be cancelled through the dedicated end
       workflow: ctx.stores.workflow,
       logger: createTestLogger(),
     });
-    const schedule = {
-      scheduleType: "scheduled",
-      scheduledDate: "2100-01-01",
-      scheduledTimeLabel: "6:20 AM",
-      scheduledDepartureAt: 4_102_464_000_000,
-      latestArrivalAt: 4_102_466_400_000,
-      dispatchAt: 4_102_460_400_000,
-    };
+    const schedule = buildFutureScheduledRide();
+
 
     await invokeHandler(createHandler, {
       body: buildRideBody({
@@ -2648,19 +2652,10 @@ test("scheduled failure switch-to-private removes only requester and starts priv
       logger: createTestLogger(),
     });
 
-    const now = Date.now();
-    const departure = now + 90 * 60_000;
-    const dispatchAt = departure - 60 * 60_000;
+    const schedule = buildFutureScheduledRide({ minimumLeadMinutes: 90 });
+    const departure = schedule.scheduledDepartureAt;
+    const dispatchAt = schedule.dispatchAt;
     const failureAt = departure - 29 * 60_000;
-    const schedule = {
-      scheduleType: "scheduled",
-      scheduledDate: scheduledDateInLagos(departure),
-      scheduledTimeLabel: "6:20 AM",
-      scheduledDepartureAt: departure,
-      latestArrivalAt: departure + 40 * 60_000,
-      dispatchAt,
-      scheduleGroupKey: `female_hostel:library:${departure}`,
-    };
 
     assert.equal(
       (

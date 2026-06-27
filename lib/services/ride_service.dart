@@ -28,6 +28,7 @@ class RideServiceException implements Exception {
   bool get isSharedRouteBusy => code == 'SHARED_ROUTE_BUSY';
   bool get isInvalidSharedSeatCount => code == 'INVALID_SHARED_SEAT_COUNT';
   bool get isScheduledBatchFull => code == 'SCHEDULED_BATCH_FULL';
+  bool get isScheduledCutoffPassed => code == 'SCHEDULED_CUTOFF_PASSED';
 
   @override
   String toString() => message;

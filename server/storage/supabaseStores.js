@@ -182,6 +182,10 @@ function rideFromDb(row) {
     passengerId: row.passenger_id ?? null,
     passengerStatus: row.passenger_status ?? null,
     passengerSeatCount: row.passenger_seat_count ?? null,
+    passengerPaymentStatus: row.passenger_payment_status ?? null,
+    passengerPayableAmountNaira: row.passenger_payable_amount_naira ?? null,
+    passengerNoShowGraceStartedAt: row.passenger_no_show_grace_started_at ?? null,
+    passengerNoShowGraceEndsAt: row.passenger_no_show_grace_ends_at ?? null,
     passengerStudentName: row.passenger_student_name ?? null,
     passengerStudentPhone: row.passenger_student_phone ?? null,
     passengerCreatedAt: row.passenger_created_at ?? null,
@@ -395,7 +399,11 @@ function ridePassengerFromDb(row) {
     studentName: row.student_name ?? null,
     studentPhone: row.student_phone ?? null,
     seatCount: row.seat_count ?? 1,
+    paymentStatus: row.payment_status ?? null,
+    payableAmountNaira: row.payable_amount_naira ?? null,
     status: row.status,
+    noShowGraceStartedAt: row.no_show_grace_started_at ?? null,
+    noShowGraceEndsAt: row.no_show_grace_ends_at ?? null,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
@@ -689,7 +697,22 @@ async function createSupabaseStores({ supabaseUrl, serviceKey, logger } = {}) {
 
       const { data: passengerRows, error: passengerError } = await supabase
         .from("ride_passengers")
-        .select("ride_id")
+        .select(
+          [
+            "id",
+            "ride_id",
+            "status",
+            "seat_count",
+            "payment_status",
+            "payable_amount_naira",
+            "student_name",
+            "student_phone",
+            "no_show_grace_started_at",
+            "no_show_grace_ends_at",
+            "created_at",
+            "updated_at",
+          ].join(",")
+        )
         .eq("student_id", id)
         .eq("status", "active")
         .limit(20);
@@ -699,6 +722,11 @@ async function createSupabaseStores({ supabaseUrl, serviceKey, logger } = {}) {
         .map((row) => asNonEmptyString(row?.ride_id))
         .filter(Boolean);
       if (rideIds.length === 0) return direct;
+      const passengerByRideId = new Map(
+        (passengerRows ?? [])
+          .map((row) => [asNonEmptyString(row?.ride_id), row])
+          .filter(([rideId]) => Boolean(rideId))
+      );
 
       const { data: passengerRides, error: ridesError } = await supabase
         .from("rides")
@@ -709,7 +737,25 @@ async function createSupabaseStores({ supabaseUrl, serviceKey, logger } = {}) {
         .order("created_at", { ascending: false })
         .limit(1);
       if (ridesError) throw ridesError;
-      return rideFromDb((passengerRides ?? [])[0] ?? null);
+      const passengerRide = (passengerRides ?? [])[0] ?? null;
+      const mappedRide = rideFromDb(passengerRide);
+      if (!mappedRide) return null;
+      const passenger = passengerByRideId.get(mappedRide.id);
+      if (!passenger) return mappedRide;
+        return {
+          ...mappedRide,
+          passengerId: passenger.id ?? null,
+          passengerStatus: passenger.status ?? null,
+          passengerSeatCount: passenger.seat_count ?? null,
+          passengerPaymentStatus: passenger.payment_status ?? null,
+          passengerPayableAmountNaira: passenger.payable_amount_naira ?? null,
+          passengerStudentName: passenger.student_name ?? null,
+          passengerStudentPhone: passenger.student_phone ?? null,
+          passengerNoShowGraceStartedAt: passenger.no_show_grace_started_at ?? null,
+          passengerNoShowGraceEndsAt: passenger.no_show_grace_ends_at ?? null,
+          passengerCreatedAt: passenger.created_at ?? null,
+        passengerUpdatedAt: passenger.updated_at ?? null,
+      };
     },
     async getCurrentOrLatestScheduledRideByStudent(studentId, activeStatuses) {
       const id = asNonEmptyString(studentId);
@@ -851,6 +897,47 @@ async function createSupabaseStores({ supabaseUrl, serviceKey, logger } = {}) {
         .order("created_at", { ascending: true });
       if (error) throw error;
       return (data ?? []).map(ridePassengerFromDb).filter(Boolean);
+    },
+    async getByRideAndId({ rideId, passengerId }) {
+      const safeRideId = asNonEmptyString(rideId);
+      const safePassengerId = asNonEmptyString(passengerId);
+      if (!safeRideId || !safePassengerId) return null;
+      const { data, error } = await supabase
+        .from("ride_passengers")
+        .select("*")
+        .eq("ride_id", safeRideId)
+        .eq("id", safePassengerId)
+        .maybeSingle();
+      if (error) throw error;
+      return ridePassengerFromDb(data);
+    },
+    async startNoShowGrace({ rideId, passengerId, driverId, updatedAt, graceWindowEndsAt }) {
+      const result = await callApiRpc("start_passenger_no_show_grace", {
+        p_ride_id: rideId,
+        p_passenger_id: passengerId,
+        p_driver_id: driverId,
+        p_updated_at: updatedAt,
+        p_grace_window_ends_at: graceWindowEndsAt,
+      });
+      return {
+        ok: result?.ok === true,
+        reason: result?.reason ?? null,
+        graceWindowEndsAt: result?.graceWindowEndsAt ?? null,
+        alreadyStarted: result?.alreadyStarted === true,
+      };
+    },
+    async markNoShow({ rideId, passengerId, driverId, updatedAt }) {
+      const result = await callApiRpc("mark_passenger_no_show", {
+        p_ride_id: rideId,
+        p_passenger_id: passengerId,
+        p_driver_id: driverId,
+        p_updated_at: updatedAt,
+      });
+      return {
+        ok: result?.ok === true,
+        reason: result?.reason ?? null,
+        terminalRide: result?.terminalRide === true,
+      };
     },
   };
 
@@ -1051,6 +1138,24 @@ async function createSupabaseStores({ supabaseUrl, serviceKey, logger } = {}) {
         valueInt: data.value_int ?? null,
         updatedAt: data.updated_at ?? null,
       };
+    },
+    async getConfigs(keys) {
+      const configKeys = [...new Set(Array.isArray(keys) ? keys : [])]
+        .map(asNonEmptyString)
+        .filter(Boolean);
+      if (configKeys.length === 0) return [];
+
+      const { data, error } = await supabase
+        .from("app_config")
+        .select("key,value_text,value_int,updated_at")
+        .in("key", configKeys);
+      if (error) throw error;
+      return (data ?? []).map((row) => ({
+        key: row.key,
+        valueText: row.value_text ?? null,
+        valueInt: row.value_int ?? null,
+        updatedAt: row.updated_at ?? null,
+      }));
     },
     async getUserEntitlement(userId) {
       const id = asNonEmptyString(userId);

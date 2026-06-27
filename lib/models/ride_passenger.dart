@@ -7,6 +7,8 @@ class RidePassenger {
     this.studentPhone,
     required this.seatCount,
     this.status,
+    this.noShowGraceStartedAtMs,
+    this.noShowGraceEndsAtMs,
   });
 
   final String? id;
@@ -16,6 +18,8 @@ class RidePassenger {
   final String? studentPhone;
   final int seatCount;
   final String? status;
+  final int? noShowGraceStartedAtMs;
+  final int? noShowGraceEndsAtMs;
 
   factory RidePassenger.fromJson(Map<Object?, Object?> json) {
     return RidePassenger(
@@ -26,6 +30,8 @@ class RidePassenger {
       studentPhone: _asTrimmedString(json['studentPhone']),
       seatCount: _asInt(json['seatCount']) ?? 1,
       status: _asTrimmedString(json['status']),
+      noShowGraceStartedAtMs: _asInt(json['noShowGraceStartedAt']),
+      noShowGraceEndsAtMs: _asInt(json['noShowGraceEndsAt']),
     );
   }
 
@@ -37,7 +43,34 @@ class RidePassenger {
     'studentPhone': studentPhone,
     'seatCount': seatCount,
     'status': status,
+    'noShowGraceStartedAt': noShowGraceStartedAtMs,
+    'noShowGraceEndsAt': noShowGraceEndsAtMs,
   };
+
+  RidePassenger copyWith({
+    String? id,
+    String? rideId,
+    String? studentId,
+    String? studentName,
+    String? studentPhone,
+    int? seatCount,
+    String? status,
+    int? noShowGraceStartedAtMs,
+    int? noShowGraceEndsAtMs,
+  }) {
+    return RidePassenger(
+      id: id ?? this.id,
+      rideId: rideId ?? this.rideId,
+      studentId: studentId ?? this.studentId,
+      studentName: studentName ?? this.studentName,
+      studentPhone: studentPhone ?? this.studentPhone,
+      seatCount: seatCount ?? this.seatCount,
+      status: status ?? this.status,
+      noShowGraceStartedAtMs:
+          noShowGraceStartedAtMs ?? this.noShowGraceStartedAtMs,
+      noShowGraceEndsAtMs: noShowGraceEndsAtMs ?? this.noShowGraceEndsAtMs,
+    );
+  }
 
   static int? _asInt(Object? value) {
     if (value is int) return value;

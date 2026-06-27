@@ -13,6 +13,7 @@ class RideRequestPanel extends StatelessWidget {
     required this.selectedDestination,
     required this.destinationOptions,
     required this.scheduleEnabled,
+    this.scheduleAvailable = true,
     required this.scheduleDateOptions,
     required this.selectedScheduleDate,
     required this.scheduleTimeOptions,
@@ -39,6 +40,7 @@ class RideRequestPanel extends StatelessWidget {
   final MapLocation? selectedDestination;
   final List<MapLocation> destinationOptions;
   final bool scheduleEnabled;
+  final bool scheduleAvailable;
   final List<ScheduleDateOption> scheduleDateOptions;
   final String? selectedScheduleDate;
   final List<ScheduleTimeOption> scheduleTimeOptions;
@@ -210,20 +212,33 @@ class RideRequestPanel extends StatelessWidget {
                     ),
                     const SizedBox(width: 16),
                     Expanded(
-                      child: Text(
-                        'Schedule ride',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          color: const Color(0xFF172033),
-                          fontSize: veryCompactLayout ? 14 : 16,
-                          fontWeight: FontWeight.w700,
-                        ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            'Schedule ride',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              color: const Color(0xFF172033),
+                              fontSize: veryCompactLayout ? 14 : 16,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                          if (!scheduleAvailable)
+                            Text(
+                              'Temporarily unavailable',
+                              style: Theme.of(context).textTheme.bodySmall
+                                  ?.copyWith(color: const Color(0xFF64748B)),
+                            ),
+                        ],
                       ),
                     ),
                     Switch(
                       value: scheduleEnabled,
-                      onChanged: onScheduleEnabledChanged,
+                      onChanged: scheduleAvailable
+                          ? onScheduleEnabledChanged
+                          : null,
                       materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
                     ),
                   ],

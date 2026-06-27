@@ -4,6 +4,9 @@ const path = require("path");
 const Database = require("better-sqlite3");
 const { normalizeMatchingConfig } = require("../matchingService");
 const {
+  allocateLockedPassengerFareShares,
+} = require("../services/sharedScheduledFareAllocation");
+const {
   SCHEDULED_RIDE_NOTIFICATION_EVENTS,
   scheduledRideNotificationDedupeKey,
 } = require("../services/scheduledRideNotificationContract");
@@ -13,6 +16,7 @@ const {
 const SHARED_SCHEDULED_BATCH_INTERVAL_MS = 20 * 60 * 1000;
 const SHARED_SCHEDULED_ALTERNATIVE_LIMIT = 3;
 const SHARED_SCHEDULED_DISPATCH_LEAD_MINUTES_DEFAULT = 60;
+const SHARED_SCHEDULED_BOOKING_CUTOFF_BUFFER_MINUTES_DEFAULT = 5;
 const SHARED_SCHEDULED_LATEST_ARRIVAL_WINDOW_MS = 40 * 60 * 1000;
 const SCHEDULED_MATCHING_FAILURE_OFFSET_MS = 30 * 60 * 1000;
 const SCHEDULED_DRIVER_ASSIGNMENT_FAILURE_OFFSET_MS = 30 * 60 * 1000;
@@ -75,6 +79,9 @@ function buildSharedScheduledAlternatives({
   departureGroupCountForDeparture,
   joinableGroupForBatch,
   dispatchLeadMs = readSharedScheduledDispatchLeadMinutes() * 60 * 1000,
+  bookingCutoffBufferMs = SHARED_SCHEDULED_BOOKING_CUTOFF_BUFFER_MINUTES_DEFAULT * 60 * 1000,
+  latestArrivalWindowMs = SHARED_SCHEDULED_LATEST_ARRIVAL_WINDOW_MS,
+  alternativeLimit = SHARED_SCHEDULED_ALTERNATIVE_LIMIT,
   nowMs = Date.now(),
 }) {
   if (!pickupId || !destinationId || !scheduledDate || scheduledDepartureAt == null) {
@@ -90,7 +97,7 @@ function buildSharedScheduledAlternatives({
     if (
       !Number.isFinite(candidateDepartureAt) ||
       candidateDepartureAt <= nowMs ||
-      candidateDispatchAt <= nowMs
+      candidateDispatchAt - bookingCutoffBufferMs <= nowMs
     ) {
       continue;
     }
@@ -128,13 +135,13 @@ function buildSharedScheduledAlternatives({
       scheduledDate,
       scheduledTimeLabel: scheduledTimeLabelInLagos(candidateDepartureAt),
       scheduledDepartureAt: candidateDepartureAt,
-      latestArrivalAt: candidateDepartureAt + SHARED_SCHEDULED_LATEST_ARRIVAL_WINDOW_MS,
+      latestArrivalAt: candidateDepartureAt + latestArrivalWindowMs,
       dispatchAt: candidateDispatchAt,
       batchCapacity,
       bookedSeats,
       availableSeats,
     });
-    if (alternatives.length >= SHARED_SCHEDULED_ALTERNATIVE_LIMIT) {
+    if (alternatives.length >= alternativeLimit) {
       break;
     }
   }
@@ -272,7 +279,11 @@ function ridePassengerFromDb(row) {
     studentName: row.studentName ?? null,
     studentPhone: row.studentPhone ?? null,
     seatCount: row.seatCount ?? 1,
+    paymentStatus: row.paymentStatus ?? null,
+    payableAmountNaira: row.payableAmountNaira ?? null,
     status: row.status,
+    noShowGraceStartedAt: row.noShowGraceStartedAt ?? null,
+    noShowGraceEndsAt: row.noShowGraceEndsAt ?? null,
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,
   };
@@ -679,7 +690,11 @@ function createDb() {
       studentName TEXT,
       studentPhone TEXT,
       seatCount INTEGER NOT NULL,
+      paymentStatus TEXT,
+      payableAmountNaira INTEGER,
       status TEXT NOT NULL,
+      noShowGraceStartedAt INTEGER,
+      noShowGraceEndsAt INTEGER,
       createdAt INTEGER NOT NULL,
       updatedAt INTEGER NOT NULL,
       FOREIGN KEY (rideId) REFERENCES rides(id) ON DELETE CASCADE
@@ -1010,6 +1025,10 @@ function createDb() {
   );
   alterIfMissing("ALTER TABLE rides ADD COLUMN keepWaitingClosedAt INTEGER;");
   alterIfMissing("ALTER TABLE rides ADD COLUMN suggestedAlternatives TEXT;");
+  alterIfMissing("ALTER TABLE ride_passengers ADD COLUMN noShowGraceStartedAt INTEGER;");
+  alterIfMissing("ALTER TABLE ride_passengers ADD COLUMN noShowGraceEndsAt INTEGER;");
+  alterIfMissing("ALTER TABLE ride_passengers ADD COLUMN paymentStatus TEXT;");
+  alterIfMissing("ALTER TABLE ride_passengers ADD COLUMN payableAmountNaira INTEGER;");
   alterIfMissing("ALTER TABLE driver_offers ADD COLUMN rideType TEXT NOT NULL DEFAULT 'private';");
   alterIfMissing("ALTER TABLE driver_offers ADD COLUMN seatCount INTEGER NOT NULL DEFAULT 1;");
   alterIfMissing("ALTER TABLE driver_offers ADD COLUMN passengerCount INTEGER NOT NULL DEFAULT 1;");
@@ -1203,7 +1222,18 @@ function createSqliteStores({ logger } = {}) {
     LIMIT 1
   `);
   const activePassengerByStudent = db.prepare(`
-    SELECT rides.*
+    SELECT rides.*,
+           passengers.id AS passengerId,
+           passengers.status AS passengerStatus,
+           passengers.seatCount AS passengerSeatCount,
+           passengers.paymentStatus AS passengerPaymentStatus,
+           passengers.payableAmountNaira AS passengerPayableAmountNaira,
+           passengers.studentName AS passengerStudentName,
+           passengers.studentPhone AS passengerStudentPhone,
+           passengers.noShowGraceStartedAt AS passengerNoShowGraceStartedAt,
+           passengers.noShowGraceEndsAt AS passengerNoShowGraceEndsAt,
+           passengers.createdAt AS passengerCreatedAt,
+           passengers.updatedAt AS passengerUpdatedAt
     FROM ride_passengers AS passengers
     JOIN rides ON rides.id = passengers.rideId
     WHERE passengers.studentId = ?
@@ -1262,8 +1292,12 @@ function createSqliteStores({ logger } = {}) {
            passengers.id AS passengerId,
            passengers.status AS passengerStatus,
            passengers.seatCount AS passengerSeatCount,
+           passengers.paymentStatus AS passengerPaymentStatus,
+           passengers.payableAmountNaira AS passengerPayableAmountNaira,
            passengers.studentName AS passengerStudentName,
            passengers.studentPhone AS passengerStudentPhone,
+           passengers.noShowGraceStartedAt AS passengerNoShowGraceStartedAt,
+           passengers.noShowGraceEndsAt AS passengerNoShowGraceEndsAt,
            passengers.createdAt AS passengerCreatedAt,
            passengers.updatedAt AS passengerUpdatedAt
     FROM ride_passengers AS passengers
@@ -1281,22 +1315,26 @@ function createSqliteStores({ logger } = {}) {
       studentName,
       studentPhone,
       seatCount,
+      paymentStatus,
+      payableAmountNaira,
       status,
+      noShowGraceStartedAt,
+      noShowGraceEndsAt,
       createdAt,
       updatedAt
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `);
   const ridePassengersActiveByRide = db.prepare(`
     SELECT *
     FROM ride_passengers
     WHERE rideId = ? AND status = 'active'
-    ORDER BY createdAt ASC
+    ORDER BY createdAt ASC, id ASC
   `);
   const ridePassengersByRide = db.prepare(`
     SELECT *
     FROM ride_passengers
     WHERE rideId = ?
-    ORDER BY createdAt ASC
+    ORDER BY createdAt ASC, id ASC
   `);
   const ridePassengerActiveByRideStudent = db.prepare(`
     SELECT *
@@ -1312,6 +1350,83 @@ function createSqliteStores({ logger } = {}) {
         updatedAt = ?
     WHERE id = ?
       AND status = 'active'
+  `);
+  const ridePassengerByRideId = db.prepare(`
+    SELECT *
+    FROM ride_passengers
+    WHERE rideId = ?
+      AND id = ?
+    LIMIT 1
+  `);
+  const ridePassengerPaymentAllocationUpdate = db.prepare(`
+    UPDATE ride_passengers
+    SET payableAmountNaira = ?,
+        paymentStatus = CASE
+          WHEN ? IS NULL THEN NULL
+          WHEN paymentStatus IS NULL OR TRIM(paymentStatus) = '' THEN 'pending'
+          ELSE paymentStatus
+        END,
+        updatedAt = ?
+    WHERE rideId = ?
+      AND id = ?
+  `);
+  const ridePassengerOpenNoShowGrace = db.prepare(`
+    UPDATE ride_passengers
+    SET noShowGraceStartedAt = ?,
+        noShowGraceEndsAt = ?,
+        updatedAt = ?
+    WHERE rideId = ?
+      AND id = ?
+      AND status = 'active'
+      AND noShowGraceEndsAt IS NULL
+  `);
+  const ridePassengerMarkNoShow = db.prepare(`
+    UPDATE ride_passengers
+    SET status = 'missed',
+        updatedAt = ?
+    WHERE rideId = ?
+      AND id = ?
+      AND status = 'active'
+      AND noShowGraceEndsAt IS NOT NULL
+      AND noShowGraceEndsAt <= ?
+  `);
+  const rideActivePassengerCount = db.prepare(`
+    SELECT COUNT(*) AS count
+    FROM ride_passengers
+    WHERE rideId = ?
+      AND status = 'active'
+  `);
+  const rideActivePassengerTotals = db.prepare(`
+    SELECT COALESCE(SUM(seatCount), 0) AS totalSeats,
+           COUNT(*) AS passengerCount
+    FROM ride_passengers
+    WHERE rideId = ?
+      AND status = 'active'
+  `);
+  const rideActivePassengerPrimary = db.prepare(`
+    SELECT *
+    FROM ride_passengers
+    WHERE rideId = ?
+      AND status = 'active'
+    ORDER BY createdAt ASC
+    LIMIT 1
+  `);
+  const rideSharedActivePassengerSummaryUpdate = db.prepare(`
+    UPDATE rides
+    SET seatCount = ?,
+        passengerCount = ?,
+        studentId = ?,
+        studentName = ?,
+        studentPhone = ?,
+        rideStateVersion = rideStateVersion + 1,
+        updatedAt = ?
+    WHERE id = ?
+  `);
+  const rideTouchStateVersion = db.prepare(`
+    UPDATE rides
+    SET rideStateVersion = rideStateVersion + 1,
+        updatedAt = ?
+    WHERE id = ?
   `);
   const ridePassengersMarkActiveByRideStatus = db.prepare(`
     UPDATE ride_passengers
@@ -3485,33 +3600,86 @@ function createSqliteStores({ logger } = {}) {
       fareCalculatedAt,
     }) {
       const now = Date.now();
-      const result = ridesSetFareDetails.run(
-        driverToPickupMeters,
-        routeBaseFareNaira ?? null,
-        driverPickupSurchargeNaira ?? null,
-        fareNaira,
-        fareMessage ?? null,
-        fareCalculatedAt,
-        now,
-        rideId
-      );
-      if (result.changes < 1) return false;
-      const updatedRide = ridesById.get(rideId);
-      enqueueOutboxEvent({
-        aggregateType: "ride",
-        aggregateId: rideId,
-        eventType: "ride.status_changed",
-        payloadJson: {
-          rideId,
-          status: updatedRide?.status ?? "accepted",
-          updatedAt: updatedRide?.updatedAt ?? now,
+      const result = db.transaction(() => {
+        const update = ridesSetFareDetails.run(
+          driverToPickupMeters,
+          routeBaseFareNaira ?? null,
+          driverPickupSurchargeNaira ?? null,
+          fareNaira,
+          fareMessage ?? null,
           fareCalculatedAt,
-        },
-        dedupeKey: `ride.fare_finalized:${rideId}:${fareCalculatedAt ?? now}`,
-        availableAt: updatedRide?.updatedAt ?? now,
-        createdAt: updatedRide?.updatedAt ?? now,
-      });
-      return true;
+          now,
+          rideId
+        );
+        if (update.changes < 1) return { ok: false };
+
+        const updatedRide = ridesById.get(rideId) ?? null;
+        if (
+          updatedRide &&
+          updatedRide.rideType === "shared" &&
+          updatedRide.scheduleType === "scheduled"
+        ) {
+          const passengers = ridePassengersByRide
+            .all(rideId)
+            .map(ridePassengerFromDb)
+            .filter(Boolean);
+          const activePassengers = passengers.filter(
+            (passenger) =>
+              (passenger.status ?? "").toString().trim().toLowerCase() === "active"
+          );
+          const hasLockedPassengerFare = activePassengers.some(
+            (passenger) => passenger.payableAmountNaira != null
+          );
+
+          if (!hasLockedPassengerFare) {
+            const fareShares = allocateLockedPassengerFareShares({
+              fareNaira,
+              seatCapacity: updatedRide.seatCapacity,
+              passengers: activePassengers,
+            });
+            const fareShareByPassengerId = new Map(
+              fareShares
+                .filter((share) => share?.passengerId)
+                .map((share) => [share.passengerId, share.payableAmountNaira])
+            );
+            for (const passenger of passengers) {
+              const passengerStatus = (passenger.status ?? "")
+                .toString()
+                .trim()
+                .toLowerCase();
+              const payableAmountNaira =
+                passengerStatus === "active"
+                  ? fareShareByPassengerId.get(passenger.id) ?? null
+                  : null;
+              ridePassengerPaymentAllocationUpdate.run(
+                payableAmountNaira,
+                payableAmountNaira,
+                now,
+                rideId,
+                passenger.id
+              );
+            }
+          }
+        }
+
+        const finalRide = ridesById.get(rideId) ?? updatedRide;
+        enqueueOutboxEvent({
+          aggregateType: "ride",
+          aggregateId: rideId,
+          eventType: "ride.status_changed",
+          payloadJson: {
+            rideId,
+            status: finalRide?.status ?? "accepted",
+            updatedAt: finalRide?.updatedAt ?? now,
+            fareCalculatedAt,
+          },
+          dedupeKey: `ride.fare_finalized:${rideId}:${fareCalculatedAt ?? now}`,
+          availableAt: finalRide?.updatedAt ?? now,
+          createdAt: finalRide?.updatedAt ?? now,
+        });
+        return { ok: true };
+      })();
+      return result.ok === true;
     },
     async revertAcceptedToWaiting({ rideId, driverId, updatedAt }) {
       const result = ridesRevertToWaiting.run(updatedAt, rideId, driverId);
@@ -3554,6 +3722,12 @@ function createSqliteStores({ logger } = {}) {
     async getConfig(key) {
       if (!key) return null;
       return appConfigByKey.get(key) ?? null;
+    },
+    async getConfigs(keys) {
+      if (!Array.isArray(keys)) return [];
+      return [...new Set(keys)]
+        .map((key) => (key ? appConfigByKey.get(key) ?? null : null))
+        .filter(Boolean);
     },
     async getUserEntitlement(userId) {
       if (!userId) return null;
@@ -3821,6 +3995,9 @@ function createSqliteStores({ logger } = {}) {
         scheduleGroupKey = null,
         scheduledBatchCapacity = null,
         scheduledDispatchLeadMinutes = SHARED_SCHEDULED_DISPATCH_LEAD_MINUTES_DEFAULT,
+        scheduledBookingCutoffBufferMinutes = SHARED_SCHEDULED_BOOKING_CUTOFF_BUFFER_MINUTES_DEFAULT,
+        scheduledLatestArrivalWindowMinutes = SHARED_SCHEDULED_LATEST_ARRIVAL_WINDOW_MS / 60000,
+        scheduledAlternativeLimit = SHARED_SCHEDULED_ALTERNATIVE_LIMIT,
         createdAt,
         updatedAt,
         stepMeters,
@@ -3842,6 +4019,16 @@ function createSqliteStores({ logger } = {}) {
         const requestNow = Math.trunc(Number(createdAt) || Date.now());
         const dispatchLeadMs =
           Math.max(1, Math.trunc(Number(scheduledDispatchLeadMinutes) || 0)) * 60 * 1000;
+        const bookingCutoffBufferMs =
+          Math.max(0, Math.trunc(Number(scheduledBookingCutoffBufferMinutes) || 0)) *
+          60 * 1000;
+        const latestArrivalWindowMs =
+          Math.max(1, Math.trunc(Number(scheduledLatestArrivalWindowMinutes) || 0)) *
+          60 * 1000;
+        const alternativeLimit = Math.max(
+          1,
+          Math.trunc(Number(scheduledAlternativeLimit) || SHARED_SCHEDULED_ALTERNATIVE_LIMIT)
+        );
         const effectiveDispatchAt =
           normalizedScheduleType === "scheduled" && scheduledDepartureAt != null
             ? Number(scheduledDepartureAt) - dispatchLeadMs
@@ -3878,7 +4065,10 @@ function createSqliteStores({ logger } = {}) {
             rideId,
           };
         }
-        if (normalizedScheduleType === "scheduled" && Number(effectiveDispatchAt) < requestNow) {
+        if (
+          normalizedScheduleType === "scheduled" &&
+          Number(effectiveDispatchAt) - bookingCutoffBufferMs <= requestNow
+        ) {
           return {
             ok: false,
             reason: "scheduled_dispatch_window_closed",
@@ -3988,6 +4178,9 @@ function createSqliteStores({ logger } = {}) {
                   departureGroupCountForDeparture: sharedScheduledDepartureGroupCount,
                   joinableGroupForBatch: sharedScheduledJoinableGroupByBatch,
                   dispatchLeadMs,
+                  bookingCutoffBufferMs,
+                  latestArrivalWindowMs,
+                  alternativeLimit,
                 });
                 db.exec("ROLLBACK");
                 return {
@@ -4054,7 +4247,11 @@ function createSqliteStores({ logger } = {}) {
               studentName ?? null,
               studentPhone ?? null,
               requestedSeats,
+              null,
+              null,
               "active",
+              null,
+              null,
               createdAt,
               updatedAt
             );
@@ -4351,6 +4548,13 @@ function createSqliteStores({ logger } = {}) {
           if (!passenger) {
             db.exec("ROLLBACK");
             return { ok: false, reason: "passenger_not_found", rideId };
+          }
+          if (
+            passenger.noShowGraceStartedAt != null ||
+            passenger.noShowGraceEndsAt != null
+          ) {
+            db.exec("ROLLBACK");
+            return { ok: false, reason: "grace_window", rideId };
           }
           ridePassengerMarkStatus.run("cancelled", updatedAt, passenger.id);
           const activePassengers = ridePassengersActiveByRide.all(rideId);
@@ -5221,6 +5425,103 @@ function createSqliteStores({ logger } = {}) {
     async listActiveByRideId(rideId) {
       if (!rideId) return [];
       return ridePassengersActiveByRide.all(rideId).map(ridePassengerFromDb).filter(Boolean);
+    },
+    async getByRideAndId({ rideId, passengerId }) {
+      if (!rideId || !passengerId) return null;
+      return ridePassengerFromDb(ridePassengerByRideId.get(rideId, passengerId) ?? null);
+    },
+    async startNoShowGrace({ rideId, passengerId, updatedAt, graceWindowEndsAt }) {
+      if (!rideId || !passengerId) return { ok: false, reason: "invalid_passenger" };
+      const passenger = ridePassengerByRideId.get(rideId, passengerId);
+      if (!passenger) return { ok: false, reason: "passenger_not_found" };
+      if (passenger.status !== "active") return { ok: false, reason: "passenger_not_active" };
+      if (passenger.noShowGraceEndsAt != null) {
+        return {
+          ok: true,
+          passenger: ridePassengerFromDb(passenger),
+          graceWindowEndsAt: passenger.noShowGraceEndsAt,
+          alreadyStarted: true,
+        };
+      }
+
+      const result = db.transaction(() => {
+        const update = ridePassengerOpenNoShowGrace.run(
+          updatedAt,
+          graceWindowEndsAt,
+          updatedAt,
+          rideId,
+          passengerId
+        );
+        if (update.changes < 1) return null;
+        rideTouchStateVersion.run(updatedAt, rideId);
+        return ridePassengerByRideId.get(rideId, passengerId) ?? null;
+      })();
+
+      if (!result) return { ok: false, reason: "grace_not_started" };
+      return {
+        ok: true,
+        passenger: ridePassengerFromDb(result),
+        graceWindowEndsAt: result.noShowGraceEndsAt,
+        alreadyStarted: false,
+      };
+    },
+    async markNoShow({ rideId, passengerId, updatedAt }) {
+      if (!rideId || !passengerId) return { ok: false, reason: "invalid_passenger" };
+      const result = db.transaction(() => {
+        const update = ridePassengerMarkNoShow.run(
+          updatedAt,
+          rideId,
+          passengerId,
+          updatedAt
+        );
+        if (update.changes < 1) {
+          const passenger = ridePassengerByRideId.get(rideId, passengerId) ?? null;
+          return { passenger, terminalRide: false, updated: false };
+        }
+
+        const activeCount = Number(rideActivePassengerCount.get(rideId)?.count ?? 0);
+        if (activeCount === 0) {
+          ridesUpdateStatus.run(
+            "missed",
+            "missed",
+            "missed",
+            null,
+            null,
+            updatedAt,
+            rideId
+          );
+        } else {
+          const totals = rideActivePassengerTotals.get(rideId) ?? {};
+          const primary = rideActivePassengerPrimary.get(rideId) ?? {};
+          rideSharedActivePassengerSummaryUpdate.run(
+            Number(totals.totalSeats ?? 0),
+            Number(totals.passengerCount ?? activeCount),
+            primary.studentId ?? null,
+            primary.studentName ?? null,
+            primary.studentPhone ?? null,
+            updatedAt,
+            rideId
+          );
+        }
+        return {
+          passenger: ridePassengerByRideId.get(rideId, passengerId) ?? null,
+          terminalRide: activeCount === 0,
+          updated: true,
+        };
+      })();
+
+      if (!result?.updated) {
+        return {
+          ok: false,
+          reason: "no_show_not_eligible",
+          passenger: ridePassengerFromDb(result?.passenger ?? null),
+        };
+      }
+      return {
+        ok: true,
+        passenger: ridePassengerFromDb(result.passenger),
+        terminalRide: result.terminalRide,
+      };
     },
   };
 

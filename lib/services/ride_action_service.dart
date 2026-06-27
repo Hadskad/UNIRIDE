@@ -120,6 +120,80 @@ class RideActionService {
     }
   }
 
+  Future<PassengerNoShowActionResult> startPassengerNoShowGrace({
+    required String rideId,
+    required String passengerId,
+  }) {
+    final base = _apiBaseUri;
+    if (base == null) {
+      return Future.value(const PassengerNoShowActionResult(ok: false));
+    }
+    return _postPassengerNoShowAction(
+      _passengerNoShowGraceEndpoint(
+        base,
+        rideId: rideId,
+        passengerId: passengerId,
+      ),
+    );
+  }
+
+  Future<PassengerNoShowActionResult> markPassengerNoShow({
+    required String rideId,
+    required String passengerId,
+  }) {
+    final base = _apiBaseUri;
+    if (base == null) {
+      return Future.value(const PassengerNoShowActionResult(ok: false));
+    }
+    return _postPassengerNoShowAction(
+      _passengerNoShowEndpoint(base, rideId: rideId, passengerId: passengerId),
+    );
+  }
+
+  Future<PassengerNoShowActionResult> _postPassengerNoShowAction(
+    Uri endpoint,
+  ) async {
+    final client = HttpClient();
+    try {
+      final request = await client
+          .postUrl(endpoint)
+          .timeout(const Duration(seconds: 8));
+      request.headers.contentType = ContentType.json;
+      await _attachAuth(request);
+      request.add(utf8.encode('{}'));
+
+      final response = await request.close().timeout(
+        const Duration(seconds: 12),
+      );
+      final bodyBytes = await response.fold<List<int>>(
+        <int>[],
+        (acc, e) => acc..addAll(e),
+      );
+      if (response.statusCode < 200 || response.statusCode >= 300) {
+        String? message;
+        try {
+          final decoded = jsonDecode(
+            utf8.decode(bodyBytes, allowMalformed: true),
+          );
+          if (decoded is Map) message = decoded['error']?.toString();
+        } catch (_) {}
+        return PassengerNoShowActionResult(ok: false, message: message);
+      }
+
+      final decoded = jsonDecode(utf8.decode(bodyBytes, allowMalformed: true));
+      if (decoded is! Map) {
+        return const PassengerNoShowActionResult(ok: false);
+      }
+      return PassengerNoShowActionResult.fromJson(
+        decoded.cast<Object?, Object?>(),
+      );
+    } catch (_) {
+      return const PassengerNoShowActionResult(ok: false);
+    } finally {
+      client.close(force: true);
+    }
+  }
+
   Future<void> _attachAuth(HttpClientRequest request) async {
     final auth = _auth;
     if (auth == null) return;
@@ -143,6 +217,67 @@ class RideActionService {
         ? '${base.path}ride-status-update'
         : '${base.path}/ride-status-update';
     return base.replace(path: path);
+  }
+
+  Uri _passengerNoShowGraceEndpoint(
+    Uri base, {
+    required String rideId,
+    required String passengerId,
+  }) {
+    final encodedRideId = Uri.encodeComponent(rideId);
+    final encodedPassengerId = Uri.encodeComponent(passengerId);
+    final path = base.path.endsWith('/')
+        ? '${base.path}rides/$encodedRideId/passengers/$encodedPassengerId/no-show-grace'
+        : '${base.path}/rides/$encodedRideId/passengers/$encodedPassengerId/no-show-grace';
+    return base.replace(path: path);
+  }
+
+  Uri _passengerNoShowEndpoint(
+    Uri base, {
+    required String rideId,
+    required String passengerId,
+  }) {
+    final encodedRideId = Uri.encodeComponent(rideId);
+    final encodedPassengerId = Uri.encodeComponent(passengerId);
+    final path = base.path.endsWith('/')
+        ? '${base.path}rides/$encodedRideId/passengers/$encodedPassengerId/no-show'
+        : '${base.path}/rides/$encodedRideId/passengers/$encodedPassengerId/no-show';
+    return base.replace(path: path);
+  }
+}
+
+int? _asPassengerNoShowInt(Object? value) {
+  if (value is int) return value;
+  if (value is num) return value.toInt();
+  return int.tryParse((value ?? '').toString());
+}
+
+class PassengerNoShowActionResult {
+  const PassengerNoShowActionResult({
+    required this.ok,
+    this.message,
+    this.graceWindowEndsAt,
+    this.passenger,
+  });
+
+  final bool ok;
+  final String? message;
+  final int? graceWindowEndsAt;
+  final RidePassenger? passenger;
+
+  factory PassengerNoShowActionResult.fromJson(Map<Object?, Object?> json) {
+    RidePassenger? passenger;
+    final rawPassenger = json['passenger'];
+    if (rawPassenger is Map) {
+      passenger = RidePassenger.fromJson(rawPassenger.cast<Object?, Object?>());
+    }
+
+    return PassengerNoShowActionResult(
+      ok: json['ok'] == true,
+      message: json['error']?.toString(),
+      graceWindowEndsAt: _asPassengerNoShowInt(json['graceWindowEndsAt']),
+      passenger: passenger,
+    );
   }
 }
 
