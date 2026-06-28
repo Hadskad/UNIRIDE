@@ -260,20 +260,20 @@ select extensions.is(
       4102461600000::bigint,
       null::text,
       10::integer
-    )->>'status'
+    )->>'reason'
   ),
-  'waiting_for_match',
-  'scheduled RPC allows requests at the exact dispatch cutoff'
+  'scheduled_dispatch_window_closed',
+  'scheduled RPC rejects requests at the exact dispatch cutoff once the booking buffer closes'
 );
 
 select extensions.is(
   (
-    select dispatch_at
+    select count(*)::integer
       from public.rides
      where id = 'scheduled_dispatch_cutoff_exact_rpc'
   ),
-  4102461600000::bigint,
-  'scheduled RPC stores the recomputed dispatch cutoff for exact-cutoff bookings'
+  0,
+  'exact-cutoff rejection does not create a ride'
 );
 
 select extensions.is(
@@ -307,51 +307,20 @@ select extensions.is(
       1::bigint,
       null::text,
       10::integer
-    )->>'status'
+    )->>'reason'
   ),
-  'waiting_for_match',
-  'scheduled RPC ignores stale client dispatchAt when the recomputed cutoff is still valid'
+  'scheduled_dispatch_window_closed',
+  'scheduled RPC ignores stale client dispatchAt and still rejects once the recomputed booking buffer is closed'
 );
 
 select extensions.is(
   (
-    select dispatch_at
+    select count(*)::integer
       from public.rides
-     where id = (
-       api.create_ride_request(
-         'scheduled_dispatch_cutoff_exact_stale_client_dispatch'::text,
-         'gate_8'::text,
-         'Gate 8'::text,
-         11.855::double precision,
-         13.152::double precision,
-         'library_phase4'::text,
-         11.86::double precision,
-         13.16::double precision,
-         'Library'::text,
-         'scheduled_capacity_student_exact_stale_dispatch'::text,
-         'Student Exact Stale Dispatch'::text,
-         '+2348000001998'::text,
-         '6:40 AM'::text,
-         'shared'::text,
-         1::integer,
-         5::integer,
-         4102461600000::bigint,
-         4102461600000::bigint,
-         1000::integer,
-         5000::integer,
-         10000::integer,
-         'scheduled'::text,
-         '2100-01-01'::text,
-         4102465200000::bigint,
-         4102467600000::bigint,
-         1::bigint,
-         null::text,
-         10::integer
-       )->>'rideId'
-     )
+     where id = 'scheduled_dispatch_cutoff_exact_stale_client_dispatch'
   ),
-  4102461600000::bigint,
-  'scheduled RPC persists the recomputed dispatch cutoff instead of stale client dispatchAt'
+  0,
+  'stale client dispatchAt rejection also does not create a ride'
 );
 
 select extensions.is(

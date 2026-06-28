@@ -289,6 +289,40 @@ function ridePassengerFromDb(row) {
   };
 }
 
+function isSharedScheduledRideRecord(ride) {
+  return (
+    !!ride &&
+    (ride.rideType ?? "private") === "shared" &&
+    (ride.scheduleType ?? "on_demand") === "scheduled"
+  );
+}
+
+function rideWithPassengerScope(ride, passenger) {
+  if (!isSharedScheduledRideRecord(ride) || !passenger) {
+    return ride;
+  }
+  return {
+    ...ride,
+    passengerId: passenger.id ?? ride.passengerId ?? null,
+    passengerStatus: passenger.status ?? ride.passengerStatus ?? null,
+    passengerSeatCount: passenger.seatCount ?? ride.passengerSeatCount ?? null,
+    passengerPaymentStatus:
+      passenger.paymentStatus ?? ride.passengerPaymentStatus ?? null,
+    passengerPayableAmountNaira:
+      passenger.payableAmountNaira ?? ride.passengerPayableAmountNaira ?? null,
+    passengerStudentName:
+      passenger.studentName ?? ride.passengerStudentName ?? ride.studentName ?? null,
+    passengerStudentPhone:
+      passenger.studentPhone ?? ride.passengerStudentPhone ?? ride.studentPhone ?? null,
+    passengerNoShowGraceStartedAt:
+      passenger.noShowGraceStartedAt ?? ride.passengerNoShowGraceStartedAt ?? null,
+    passengerNoShowGraceEndsAt:
+      passenger.noShowGraceEndsAt ?? ride.passengerNoShowGraceEndsAt ?? null,
+    passengerCreatedAt: passenger.createdAt ?? ride.passengerCreatedAt ?? null,
+    passengerUpdatedAt: passenger.updatedAt ?? ride.passengerUpdatedAt ?? null,
+  };
+}
+
 function rideSearchStateFromDb(row) {
   if (!row) return null;
   return {
@@ -1342,6 +1376,14 @@ function createSqliteStores({ logger } = {}) {
     WHERE rideId = ?
       AND studentId = ?
       AND status = 'active'
+    LIMIT 1
+  `);
+  const ridePassengerByRideStudent = db.prepare(`
+    SELECT *
+    FROM ride_passengers
+    WHERE rideId = ?
+      AND studentId = ?
+    ORDER BY createdAt DESC, id DESC
     LIMIT 1
   `);
   const ridePassengerMarkStatus = db.prepare(`
@@ -3549,7 +3591,13 @@ function createSqliteStores({ logger } = {}) {
       const params = [studentId, ...statuses];
       while (params.length < 8) params.push("__unmatched_status__");
       const direct = ridesLatestActiveByStudent.get(...params) ?? null;
-      if (direct) return direct;
+      if (direct) {
+        if (!isSharedScheduledRideRecord(direct)) return direct;
+        return rideWithPassengerScope(
+          direct,
+          ridePassengerFromDb(ridePassengerByRideStudent.get(direct.id, studentId) ?? null)
+        );
+      }
       return activePassengerByStudent.get(studentId) ?? null;
     },
     async getCurrentOrLatestScheduledRideByStudent(studentId, activeStatuses) {
@@ -3558,10 +3606,18 @@ function createSqliteStores({ logger } = {}) {
       const activeRide = await this.getLatestActiveRideByStudent(studentId, activeStatuses);
       if (activeRide) return activeRide;
 
-      return pickMoreRecentRide(
-        scheduledRideByStudent.get(studentId) ?? null,
-        scheduledPassengerRideByStudent.get(studentId) ?? null
-      );
+      const directScheduledRide = scheduledRideByStudent.get(studentId) ?? null;
+      const passengerScopedRide = scheduledPassengerRideByStudent.get(studentId) ?? null;
+      if (
+        directScheduledRide &&
+        passengerScopedRide &&
+        directScheduledRide.id === passengerScopedRide.id &&
+        isSharedScheduledRideRecord(directScheduledRide)
+      ) {
+        return passengerScopedRide;
+      }
+
+      return pickMoreRecentRide(directScheduledRide, passengerScopedRide);
     },
     async getLatestActiveRideByDriver(driverId, statuses) {
       if (!driverId || !Array.isArray(statuses) || statuses.length === 0 || statuses.length > 7) {
@@ -5429,6 +5485,10 @@ function createSqliteStores({ logger } = {}) {
     async getByRideAndId({ rideId, passengerId }) {
       if (!rideId || !passengerId) return null;
       return ridePassengerFromDb(ridePassengerByRideId.get(rideId, passengerId) ?? null);
+    },
+    async getByRideAndStudent({ rideId, studentId }) {
+      if (!rideId || !studentId) return null;
+      return ridePassengerFromDb(ridePassengerByRideStudent.get(rideId, studentId) ?? null);
     },
     async startNoShowGrace({ rideId, passengerId, updatedAt, graceWindowEndsAt }) {
       if (!rideId || !passengerId) return { ok: false, reason: "invalid_passenger" };

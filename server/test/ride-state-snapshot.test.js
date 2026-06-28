@@ -169,6 +169,33 @@ test("buildRideStateSnapshot derives scheduled student detail fields for assigne
   assert.equal(missed.canCancel, false);
 });
 
+test("buildRideStateSnapshot prefers passenger-scoped fields for shared scheduled student views", () => {
+  const snapshot = buildRideStateSnapshot(
+    buildRide({
+      status: "accepted",
+      rideType: "shared",
+      scheduleType: "scheduled",
+      seatCount: 5,
+      passengerCount: 2,
+      paymentStatus: "group_pending",
+      payableAmountNaira: 1802,
+      graceWindowEndsAt: 1_780_547_700_000,
+      passengerId: "passenger_1",
+      passengerStatus: "active",
+      passengerSeatCount: 2,
+      passengerPaymentStatus: "pending",
+      passengerPayableAmountNaira: 722,
+      passengerNoShowGraceEndsAt: 1_780_547_800_000,
+    })
+  );
+
+  assert.equal(snapshot.seatCount, 2);
+  assert.equal(snapshot.passengerCount, 2);
+  assert.equal(snapshot.paymentStatus, "pending");
+  assert.equal(snapshot.payableAmountNaira, 722);
+  assert.equal(snapshot.graceWindowEndsAt, 1_780_547_800_000);
+});
+
 test("buildRideStateSnapshot overrides stale scheduled details after pickup and completion", () => {
   const acceptedReminder = buildRideStateSnapshot(
     buildRide({

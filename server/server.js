@@ -552,6 +552,7 @@ async function main() {
     requireStudent,
     rideController.cancelSharedSeat({
       rides: stores.rides,
+      ridePassengers: stores.ridePassengers,
       workflow: stores.workflow,
       logger,
     })

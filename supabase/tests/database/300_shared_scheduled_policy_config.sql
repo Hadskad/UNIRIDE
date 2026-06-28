@@ -1,6 +1,6 @@
 begin;
 
-select extensions.plan(7);
+select extensions.plan(8);
 
 update public.app_config as config
    set value_int = values.value_int,

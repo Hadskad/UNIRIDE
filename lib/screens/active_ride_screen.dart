@@ -27,6 +27,10 @@ import '../ui/user_facing_messages.dart';
 import '../widgets/driver_tracking_panel.dart';
 import '../widgets/ride_realtime_diagnostics_banner.dart';
 
+// Temporary rollback: keep the unfinished passenger no-show flow unreachable
+// from the driver UI without changing surrounding ride contracts.
+const bool _scheduledPassengerNoShowUiEnabled = false;
+
 class ActiveRideScreen extends StatefulWidget {
   const ActiveRideScreen({
     super.key,
@@ -179,6 +183,7 @@ class _ActiveRideScreenState extends State<ActiveRideScreen> {
       fallbackPhone: studentPhone,
     );
     final pickupDueForNoShow =
+        _scheduledPassengerNoShowUiEnabled &&
         offer.scheduleType == RideRequest.scheduleTypeScheduled &&
         offer.scheduledDepartureAt != null &&
         DateTime.now().millisecondsSinceEpoch >= offer.scheduledDepartureAt!;
@@ -1427,3 +1432,4 @@ class _PickupCard extends StatelessWidget {
     );
   }
 }
+

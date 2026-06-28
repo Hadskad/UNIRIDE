@@ -768,41 +768,75 @@ async function loadRidePassengers({ ride, ridePassengers }) {
   }
 }
 
+function isSharedScheduledRide(ride) {
+  return (
+    !!ride &&
+    (ride.rideType ?? "private") === "shared" &&
+    (ride.scheduleType ?? "on_demand") === "scheduled"
+  );
+}
+
 function passengerScopedScheduledRide(ride, passenger) {
-  if (
-    !ride ||
-    (ride.rideType ?? "private") !== "shared" ||
-    (ride.scheduleType ?? "on_demand") !== "scheduled" ||
-    !passenger ||
-    passenger.status === "active"
-  ) {
+  if (!isSharedScheduledRide(ride) || !passenger) {
     return ride;
   }
 
-  const passengerStatus = (passenger.status ?? "").toString().trim().toLowerCase();
+  const passengerStatus = (passenger.status ?? ride.passengerStatus ?? "")
+    .toString()
+    .trim()
+    .toLowerCase();
+  const scopedRide = {
+    ...ride,
+    passengerId: passenger.id ?? ride.passengerId ?? null,
+    passengerStatus: passenger.status ?? ride.passengerStatus ?? null,
+    passengerSeatCount: passenger.seatCount ?? ride.passengerSeatCount ?? null,
+    passengerPaymentStatus:
+      passenger.paymentStatus ?? ride.passengerPaymentStatus ?? null,
+    passengerPayableAmountNaira:
+      passenger.payableAmountNaira ?? ride.passengerPayableAmountNaira ?? null,
+    passengerStudentName:
+      passenger.studentName ?? ride.passengerStudentName ?? ride.studentName ?? null,
+    passengerStudentPhone:
+      passenger.studentPhone ?? ride.passengerStudentPhone ?? ride.studentPhone ?? null,
+    passengerNoShowGraceStartedAt:
+      passenger.noShowGraceStartedAt ?? ride.passengerNoShowGraceStartedAt ?? null,
+    passengerNoShowGraceEndsAt:
+      passenger.noShowGraceEndsAt ?? ride.passengerNoShowGraceEndsAt ?? null,
+    passengerCreatedAt: passenger.createdAt ?? ride.passengerCreatedAt ?? null,
+    passengerUpdatedAt: passenger.updatedAt ?? ride.passengerUpdatedAt ?? null,
+  };
+
   if (passengerStatus !== "cancelled" && passengerStatus !== "missed") {
-    return ride;
+    return scopedRide;
   }
 
   const terminalStatus = passengerStatus === "missed" ? "missed" : "cancelled";
   return {
-    ...ride,
+    ...scopedRide,
     status: terminalStatus,
     studentStatusDetail: passengerStatus === "missed" ? "missed_ride" : "cancelled",
-    seatCount: passenger.seatCount ?? 1,
+    seatCount: passenger.seatCount ?? scopedRide.seatCount ?? 1,
     passengerCount: 1,
-    studentId: passenger.studentId ?? null,
-    studentName: passenger.studentName ?? ride.studentName ?? null,
-    studentPhone: passenger.studentPhone ?? ride.studentPhone ?? null,
-    driverId: passengerStatus === "cancelled" ? null : (ride.driverId ?? null),
-    driverName: passengerStatus === "cancelled" ? null : (ride.driverName ?? null),
-    driverPhone: passengerStatus === "cancelled" ? null : (ride.driverPhone ?? null),
-    vehicleInfo: passengerStatus === "cancelled" ? null : (ride.vehicleInfo ?? null),
+    studentId: passenger.studentId ?? scopedRide.studentId ?? null,
+    studentName: passenger.studentName ?? scopedRide.studentName ?? null,
+    studentPhone: passenger.studentPhone ?? scopedRide.studentPhone ?? null,
+    paymentStatus: passenger.paymentStatus ?? scopedRide.paymentStatus ?? null,
+    payableAmountNaira:
+      passenger.payableAmountNaira ?? scopedRide.payableAmountNaira ?? null,
+    graceWindowEndsAt:
+      passenger.noShowGraceEndsAt ?? scopedRide.graceWindowEndsAt ?? null,
+    driverId: passengerStatus === "cancelled" ? null : (scopedRide.driverId ?? null),
+    driverName:
+      passengerStatus === "cancelled" ? null : (scopedRide.driverName ?? null),
+    driverPhone:
+      passengerStatus === "cancelled" ? null : (scopedRide.driverPhone ?? null),
+    vehicleInfo:
+      passengerStatus === "cancelled" ? null : (scopedRide.vehicleInfo ?? null),
     cancelledAt:
       passengerStatus === "cancelled"
-        ? (passenger.updatedAt ?? ride.cancelledAt ?? ride.updatedAt ?? null)
-        : (ride.cancelledAt ?? null),
-    updatedAt: passenger.updatedAt ?? ride.updatedAt ?? null,
+        ? (passenger.updatedAt ?? scopedRide.cancelledAt ?? scopedRide.updatedAt ?? null)
+        : (scopedRide.cancelledAt ?? null),
+    updatedAt: passenger.updatedAt ?? scopedRide.updatedAt ?? null,
   };
 }
 
@@ -816,7 +850,11 @@ function passengerFromRideMetadata(ride, studentId) {
     studentName: ride.passengerStudentName ?? ride.studentName ?? null,
     studentPhone: ride.passengerStudentPhone ?? ride.studentPhone ?? null,
     seatCount: ride.passengerSeatCount ?? 1,
+    paymentStatus: ride.passengerPaymentStatus ?? null,
+    payableAmountNaira: ride.passengerPayableAmountNaira ?? null,
     status: passengerStatus,
+    noShowGraceStartedAt: ride.passengerNoShowGraceStartedAt ?? null,
+    noShowGraceEndsAt: ride.passengerNoShowGraceEndsAt ?? null,
     createdAt: ride.passengerCreatedAt ?? null,
     updatedAt: ride.passengerUpdatedAt ?? null,
   };
@@ -824,12 +862,15 @@ function passengerFromRideMetadata(ride, studentId) {
 
 async function resolveRideReadAccess({ ride, userId, ridePassengers }) {
   if (!ride || !userId) return { allowed: false, passengers: null, passenger: null };
-  if (ride.studentId === userId || ride.driverId === userId) {
+  if (ride.driverId === userId) {
     return { allowed: true, passengers: null, passenger: null };
   }
   if (ride.rideType !== "shared") {
-    return { allowed: false, passengers: null, passenger: null };
+    return ride.studentId === userId
+      ? { allowed: true, passengers: null, passenger: null }
+      : { allowed: false, passengers: null, passenger: null };
   }
+
   const passengers = await loadActiveRidePassengers({ ride, ridePassengers });
   const activePassenger = passengers.find((passenger) => passenger.studentId === userId);
   if (activePassenger) {
@@ -840,17 +881,25 @@ async function resolveRideReadAccess({ ride, userId, ridePassengers }) {
     };
   }
 
-  if ((ride.scheduleType ?? "on_demand") !== "scheduled") {
-    return { allowed: false, passengers, passenger: null };
+  if (!isSharedScheduledRide(ride)) {
+    return ride.studentId === userId
+      ? { allowed: true, passengers, passenger: null }
+      : { allowed: false, passengers, passenger: null };
   }
 
   const allPassengers = await loadRidePassengers({ ride, ridePassengers });
   const passenger = allPassengers.find((item) => item.studentId === userId) ?? null;
-  return {
-    allowed: passenger != null,
-    passengers,
-    passenger,
-  };
+  if (passenger) {
+    return {
+      allowed: true,
+      passengers,
+      passenger,
+    };
+  }
+
+  return ride.studentId === userId
+    ? { allowed: true, passengers, passenger: null }
+    : { allowed: false, passengers, passenger: null };
 }
 
 function getRideStatus({ rides, ridePassengers, rideNotifications, workflow, hybridFlags, driverLocations }) {
@@ -900,7 +949,7 @@ function getRideStatus({ rides, ridePassengers, rideNotifications, workflow, hyb
     return res.status(200).json(
       toRideStatusResponse(scopedRide, {
         searchProgress,
-        driverLocation: scopedRide === ride ? driverLocation : null,
+        driverLocation,
         passengers,
         includePassengers,
       })
@@ -934,7 +983,7 @@ function getCurrentRide({ rides, driverLocations }) {
     return res.status(200).json({
       ride: scopedRide
         ? toRideStatusResponse(scopedRide, {
-            driverLocation: scopedRide === ride ? driverLocation : null,
+            driverLocation,
           })
         : null,
     });
@@ -970,7 +1019,7 @@ function getCurrentOrLatestScheduledRide({ rides, driverLocations }) {
     return res.status(200).json({
       ride: scopedRide
         ? toRideStatusResponse(scopedRide, {
-            driverLocation: scopedRide === ride ? driverLocation : null,
+            driverLocation,
           })
         : null,
     });
@@ -1009,7 +1058,7 @@ function getCurrentDriverRide({ rides, ridePassengers, driverLocations }) {
   };
 }
 
-function cancelSharedSeat({ rides, workflow, logger }) {
+function cancelSharedSeat({ rides, ridePassengers, workflow, logger }) {
   return async (req, res) => {
     const rideId = asNonEmptyString(req.params.rideId);
     const studentId = req.user?.uid ?? null;
@@ -1032,19 +1081,29 @@ function cancelSharedSeat({ rides, workflow, logger }) {
         });
       }
       const groupRide = await rides.getRideById(rideId);
-      const cancelledPassenger = {
-        rideId,
-        studentId,
-        studentName: result.studentName ?? null,
-        studentPhone: result.studentPhone ?? null,
-        seatCount: result.seatCount ?? 1,
-        status: "cancelled",
-        updatedAt: now,
-      };
       const responseSourceRide = groupRide ?? originalRide;
-      const isScheduledShared =
-        (responseSourceRide?.rideType ?? "private") === "shared" &&
-        (responseSourceRide?.scheduleType ?? "on_demand") === "scheduled";
+      const isScheduledShared = isSharedScheduledRide(responseSourceRide ?? originalRide);
+      let cancelledPassenger = null;
+      if (isScheduledShared) {
+        if (typeof ridePassengers?.getByRideAndStudent === "function") {
+          cancelledPassenger = await ridePassengers.getByRideAndStudent({ rideId, studentId });
+        } else if (typeof ridePassengers?.listByRideId === "function") {
+          const passengers = await ridePassengers.listByRideId(rideId);
+          cancelledPassenger =
+            passengers.find((passenger) => passenger.studentId === studentId) ?? null;
+        }
+        cancelledPassenger ??= {
+          rideId,
+          studentId,
+          studentName: result.studentName ?? null,
+          studentPhone: result.studentPhone ?? null,
+          seatCount: result.seatCount ?? 1,
+          paymentStatus: result.paymentStatus ?? null,
+          payableAmountNaira: result.payableAmountNaira ?? null,
+          status: "cancelled",
+          updatedAt: now,
+        };
+      }
       const responseRide = isScheduledShared
         ? passengerScopedScheduledRide(originalRide ?? groupRide, cancelledPassenger)
         : responseSourceRide;

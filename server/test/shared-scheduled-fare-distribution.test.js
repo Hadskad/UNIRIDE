@@ -140,6 +140,10 @@ test("shared scheduled fare lock allocates passenger payables by reserved seats 
       },
       driverLocations: ctx.stores.driverLocations,
     });
+    const currentHandler = rideController.getCurrentRide({
+      rides: ctx.stores.rides,
+      driverLocations: ctx.stores.driverLocations,
+    });
     const recoveryHandler = rideController.getCurrentOrLatestScheduledRide({
       rides: ctx.stores.rides,
       driverLocations: ctx.stores.driverLocations,
@@ -151,6 +155,12 @@ test("shared scheduled fare lock allocates passenger payables by reserved seats 
     });
     const secondStatus = await invokeHandler(statusHandler, {
       params: { rideId },
+      user: { uid: "student_b" },
+    });
+    const currentFirst = await invokeHandler(currentHandler, {
+      user: { uid: "student_a" },
+    });
+    const currentSecond = await invokeHandler(currentHandler, {
       user: { uid: "student_b" },
     });
     const recovered = await invokeHandler(recoveryHandler, {
@@ -165,6 +175,14 @@ test("shared scheduled fare lock allocates passenger payables by reserved seats 
     assert.equal(secondStatus.body?.seatCount, 3);
     assert.equal(secondStatus.body?.payableAmountNaira, 1080);
     assert.equal(secondStatus.body?.paymentStatus, "pending");
+    assert.equal(currentFirst.statusCode, 200);
+    assert.equal(currentFirst.body?.ride?.seatCount, 2);
+    assert.equal(currentFirst.body?.ride?.payableAmountNaira, 722);
+    assert.equal(currentFirst.body?.ride?.paymentStatus, "pending");
+    assert.equal(currentSecond.statusCode, 200);
+    assert.equal(currentSecond.body?.ride?.seatCount, 3);
+    assert.equal(currentSecond.body?.ride?.payableAmountNaira, 1080);
+    assert.equal(currentSecond.body?.ride?.paymentStatus, "pending");
     assert.equal(recovered.statusCode, 200);
     assert.equal(recovered.body?.ride?.payableAmountNaira, 722);
     assert.equal(recovered.body?.ride?.paymentStatus, "pending");
@@ -219,6 +237,14 @@ test("shared scheduled fare lock keeps remaining passengers' payable amounts fix
       },
       driverLocations: ctx.stores.driverLocations,
     });
+    const currentHandler = rideController.getCurrentRide({
+      rides: ctx.stores.rides,
+      driverLocations: ctx.stores.driverLocations,
+    });
+    const recoveryHandler = rideController.getCurrentOrLatestScheduledRide({
+      rides: ctx.stores.rides,
+      driverLocations: ctx.stores.driverLocations,
+    });
 
     const cancelledStatus = await invokeHandler(statusHandler, {
       params: { rideId },
@@ -228,15 +254,31 @@ test("shared scheduled fare lock keeps remaining passengers' payable amounts fix
       params: { rideId },
       user: { uid: "student_b" },
     });
+    const cancelledRecovery = await invokeHandler(recoveryHandler, {
+      user: { uid: "student_a" },
+    });
+    const remainingCurrent = await invokeHandler(currentHandler, {
+      user: { uid: "student_b" },
+    });
 
     assert.equal(cancelledStatus.statusCode, 200);
     assert.equal(cancelledStatus.body?.status, "cancelled");
-    assert.equal(cancelledStatus.body?.payableAmountNaira, null);
-    assert.equal(cancelledStatus.body?.paymentStatus, null);
+    assert.equal(cancelledStatus.body?.seatCount, 2);
+    assert.equal(cancelledStatus.body?.payableAmountNaira, 720);
+    assert.equal(cancelledStatus.body?.paymentStatus, "pending");
+    assert.equal(cancelledRecovery.statusCode, 200);
+    assert.equal(cancelledRecovery.body?.ride?.status, "cancelled");
+    assert.equal(cancelledRecovery.body?.ride?.seatCount, 2);
+    assert.equal(cancelledRecovery.body?.ride?.payableAmountNaira, 720);
+    assert.equal(cancelledRecovery.body?.ride?.paymentStatus, "pending");
     assert.equal(remainingStatus.statusCode, 200);
     assert.equal(remainingStatus.body?.status, "accepted");
     assert.equal(remainingStatus.body?.payableAmountNaira, 1080);
     assert.equal(remainingStatus.body?.paymentStatus, "pending");
+    assert.equal(remainingCurrent.statusCode, 200);
+    assert.equal(remainingCurrent.body?.ride?.seatCount, 3);
+    assert.equal(remainingCurrent.body?.ride?.payableAmountNaira, 1080);
+    assert.equal(remainingCurrent.body?.ride?.paymentStatus, "pending");
   } finally {
     ctx.cleanup();
   }

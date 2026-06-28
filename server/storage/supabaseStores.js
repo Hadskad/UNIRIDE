@@ -409,6 +409,77 @@ function ridePassengerFromDb(row) {
   };
 }
 
+function isSharedScheduledRideRecord(ride) {
+  return (
+    !!ride &&
+    (ride.rideType ?? "private") === "shared" &&
+    (ride.scheduleType ?? "on_demand") === "scheduled"
+  );
+}
+
+function mergeRidePassengerScope(ride, passenger) {
+  if (!isSharedScheduledRideRecord(ride) || !passenger) {
+    return ride;
+  }
+  return {
+    ...ride,
+    passengerId: passenger.id ?? ride.passengerId ?? null,
+    passengerStatus: passenger.status ?? ride.passengerStatus ?? null,
+    passengerSeatCount: passenger.seatCount ?? ride.passengerSeatCount ?? null,
+    passengerPaymentStatus:
+      passenger.paymentStatus ?? ride.passengerPaymentStatus ?? null,
+    passengerPayableAmountNaira:
+      passenger.payableAmountNaira ?? ride.passengerPayableAmountNaira ?? null,
+    passengerStudentName:
+      passenger.studentName ?? ride.passengerStudentName ?? ride.studentName ?? null,
+    passengerStudentPhone:
+      passenger.studentPhone ?? ride.passengerStudentPhone ?? ride.studentPhone ?? null,
+    passengerNoShowGraceStartedAt:
+      passenger.noShowGraceStartedAt ?? ride.passengerNoShowGraceStartedAt ?? null,
+    passengerNoShowGraceEndsAt:
+      passenger.noShowGraceEndsAt ?? ride.passengerNoShowGraceEndsAt ?? null,
+    passengerCreatedAt: passenger.createdAt ?? ride.passengerCreatedAt ?? null,
+    passengerUpdatedAt: passenger.updatedAt ?? ride.passengerUpdatedAt ?? null,
+  };
+}
+
+async function loadPassengerScopeForRide({ supabase, rideId, studentId, activeOnly = false }) {
+  const safeRideId = asNonEmptyString(rideId);
+  const safeStudentId = asNonEmptyString(studentId);
+  if (!safeRideId || !safeStudentId) return null;
+
+  let query = supabase
+    .from("ride_passengers")
+    .select(
+      [
+        "id",
+        "ride_id",
+        "student_id",
+        "student_name",
+        "student_phone",
+        "seat_count",
+        "payment_status",
+        "payable_amount_naira",
+        "status",
+        "no_show_grace_started_at",
+        "no_show_grace_ends_at",
+        "created_at",
+        "updated_at",
+      ].join(",")
+    )
+    .eq("ride_id", safeRideId)
+    .eq("student_id", safeStudentId)
+    .order("created_at", { ascending: false })
+    .limit(1);
+  if (activeOnly) {
+    query = query.eq("status", "active");
+  }
+
+  const { data, error } = await query.maybeSingle();
+  if (error) throw error;
+  return ridePassengerFromDb(data);
+}
+
 function driverOfferDraftToRpcJson(offer) {
   if (!offer || typeof offer !== "object") return {};
   return {
@@ -693,7 +764,18 @@ async function createSupabaseStores({ supabaseUrl, serviceKey, logger } = {}) {
         .maybeSingle();
       if (error) throw error;
       const direct = rideFromDb(data);
-      if (direct) return direct;
+      if (direct) {
+        if (!isSharedScheduledRideRecord(direct)) return direct;
+        return mergeRidePassengerScope(
+          direct,
+          await loadPassengerScopeForRide({
+            supabase,
+            rideId: direct.id,
+            studentId: id,
+            activeOnly: true,
+          })
+        );
+      }
 
       const { data: passengerRows, error: passengerError } = await supabase
         .from("ride_passengers")
@@ -742,20 +824,7 @@ async function createSupabaseStores({ supabaseUrl, serviceKey, logger } = {}) {
       if (!mappedRide) return null;
       const passenger = passengerByRideId.get(mappedRide.id);
       if (!passenger) return mappedRide;
-        return {
-          ...mappedRide,
-          passengerId: passenger.id ?? null,
-          passengerStatus: passenger.status ?? null,
-          passengerSeatCount: passenger.seat_count ?? null,
-          passengerPaymentStatus: passenger.payment_status ?? null,
-          passengerPayableAmountNaira: passenger.payable_amount_naira ?? null,
-          passengerStudentName: passenger.student_name ?? null,
-          passengerStudentPhone: passenger.student_phone ?? null,
-          passengerNoShowGraceStartedAt: passenger.no_show_grace_started_at ?? null,
-          passengerNoShowGraceEndsAt: passenger.no_show_grace_ends_at ?? null,
-          passengerCreatedAt: passenger.created_at ?? null,
-        passengerUpdatedAt: passenger.updated_at ?? null,
-      };
+      return mergeRidePassengerScope(mappedRide, ridePassengerFromDb(passenger));
     },
     async getCurrentOrLatestScheduledRideByStudent(studentId, activeStatuses) {
       const id = asNonEmptyString(studentId);
@@ -764,10 +833,23 @@ async function createSupabaseStores({ supabaseUrl, serviceKey, logger } = {}) {
       const activeRide = await this.getLatestActiveRideByStudent(id, activeStatuses);
       if (activeRide) return activeRide;
 
-      const scheduledRide = await callApiRpc("get_current_or_latest_scheduled_ride", {
-        p_student_id: id,
-      });
-      return rideFromDb(scheduledRide);
+      const scheduledRide = rideFromDb(
+        await callApiRpc("get_current_or_latest_scheduled_ride", {
+          p_student_id: id,
+        })
+      );
+      if (!scheduledRide) return null;
+      if (!isSharedScheduledRideRecord(scheduledRide) || scheduledRide.passengerId) {
+        return scheduledRide;
+      }
+      return mergeRidePassengerScope(
+        scheduledRide,
+        await loadPassengerScopeForRide({
+          supabase,
+          rideId: scheduledRide.id,
+          studentId: id,
+        })
+      );
     },
     async getLatestActiveRideByDriver(driverId, statuses) {
       const id = asNonEmptyString(driverId);
@@ -910,6 +992,9 @@ async function createSupabaseStores({ supabaseUrl, serviceKey, logger } = {}) {
         .maybeSingle();
       if (error) throw error;
       return ridePassengerFromDb(data);
+    },
+    async getByRideAndStudent({ rideId, studentId }) {
+      return loadPassengerScopeForRide({ supabase, rideId, studentId });
     },
     async startNoShowGrace({ rideId, passengerId, driverId, updatedAt, graceWindowEndsAt }) {
       const result = await callApiRpc("start_passenger_no_show_grace", {

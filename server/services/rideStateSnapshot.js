@@ -115,6 +115,22 @@ function isScheduledRide(ride) {
   return (ride?.scheduleType ?? "on_demand") === "scheduled";
 }
 
+function isSharedScheduledRide(ride) {
+  return isScheduledRide(ride) && (ride?.rideType ?? "private") === "shared";
+}
+
+function hasPassengerScopedSharedScheduledView(ride) {
+  return isSharedScheduledRide(ride) && (
+    ride?.passengerId != null ||
+    ride?.passengerStatus != null ||
+    ride?.passengerSeatCount != null ||
+    ride?.passengerPaymentStatus != null ||
+    ride?.passengerPayableAmountNaira != null ||
+    ride?.passengerNoShowGraceStartedAt != null ||
+    ride?.passengerNoShowGraceEndsAt != null
+  );
+}
+
 function fallbackStudentStatusDetailForStatus(status) {
   switch (status) {
     case "waiting_for_match":
@@ -336,7 +352,9 @@ function buildRideStateSnapshot(
     destinationName: ride.destinationName,
     status: ride.status,
     rideType: ride.rideType ?? "private",
-    seatCount: ride.seatCount ?? 1,
+    seatCount: hasPassengerScopedSharedScheduledView(ride)
+      ? (ride.passengerSeatCount ?? ride.seatCount ?? 1)
+      : (ride.seatCount ?? 1),
     seatCapacity: ride.seatCapacity ?? 1,
     passengerCount: ride.passengerCount ?? 1,
     matchingStatus: isMatchingStatus || isScheduledWaiting ? ride.status : null,
@@ -366,7 +384,9 @@ function buildRideStateSnapshot(
     fareNaira: revealFare ? (ride.fareNaira ?? null) : null,
     fareMessage: revealFare ? (ride.fareMessage ?? null) : null,
     fareCalculatedAt: revealFare ? (ride.fareCalculatedAt ?? null) : null,
-    graceWindowEndsAt: ride.graceWindowEndsAt ?? null,
+    graceWindowEndsAt: hasPassengerScopedSharedScheduledView(ride)
+      ? (ride.passengerNoShowGraceEndsAt ?? ride.graceWindowEndsAt ?? null)
+      : (ride.graceWindowEndsAt ?? null),
     canCancel: deriveCanCancel(ride, studentStatusDetail),
     canChangeTime: deriveCanChangeTime(ride, studentStatusDetail, { nowMs }),
     canKeepWaiting: deriveCanKeepWaiting(ride, studentStatusDetail, { nowMs }),
@@ -379,8 +399,12 @@ function buildRideStateSnapshot(
     suggestedAlternatives: buildSuggestedAlternatives(
       ride.suggestedAlternatives
     ),
-    paymentStatus: ride.paymentStatus ?? null,
-    payableAmountNaira: ride.payableAmountNaira ?? null,
+    paymentStatus: hasPassengerScopedSharedScheduledView(ride)
+      ? (ride.passengerPaymentStatus ?? ride.paymentStatus ?? null)
+      : (ride.paymentStatus ?? null),
+    payableAmountNaira: hasPassengerScopedSharedScheduledView(ride)
+      ? (ride.passengerPayableAmountNaira ?? ride.payableAmountNaira ?? null)
+      : (ride.payableAmountNaira ?? null),
     completedAt: ride.completedAt ?? null,
     cancelledAt: ride.cancelledAt ?? null,
     createdAt: ride.createdAt ?? null,
