@@ -1416,10 +1416,7 @@ function acceptRide({
         driverToPickupMeters == null
           ? null
           : calculateDriverPickupSurchargeNaira({ driverToPickupMeters });
-      const fareNaira =
-        routeBaseFareNaira == null || driverPickupSurchargeNaira == null
-          ? null
-          : routeBaseFareNaira + driverPickupSurchargeNaira;
+      const fareNaira = routeBaseFareNaira == null ? null : routeBaseFareNaira;
 
       fareDetails = {
         driverToPickupMeters,

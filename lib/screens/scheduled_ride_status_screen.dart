@@ -432,11 +432,6 @@ class ScheduledRideStatusContent extends StatelessWidget {
       _ScheduledRideSummaryCard(request: request),
     ];
 
-    if (viewState.showSeatProgressCard) {
-      sections.add(const SizedBox(height: 12));
-      sections.add(_ScheduledRideSeatProgressCard(request: request));
-    }
-
     if (viewState.showDriverCard) {
       sections.add(const SizedBox(height: 12));
       sections.add(
@@ -490,6 +485,13 @@ class ScheduledRideStatusContent extends StatelessWidget {
       physics: const AlwaysScrollableScrollPhysics(),
       padding: const EdgeInsets.fromLTRB(16, 14, 16, 24),
       children: [
+        Text(
+          'Pull down to refresh status',
+          style: Theme.of(context).textTheme.titleSmall?.copyWith(
+            fontWeight: FontWeight.w800,
+          ),
+        ),
+        const SizedBox(height: 12),
         ConstrainedBox(
           constraints: const BoxConstraints(maxWidth: 560),
           child: Column(
@@ -760,7 +762,7 @@ class ScheduledRideViewState {
           statusLabel: 'Driver assignment pending',
           headline: 'Driver assignment pending',
           message:
-              "Your seat is confirmed. Driver assignment will start 30 minutes to 1 hour before pickup. We'll notify you once a driver accepts.",
+              "Your seat is confirmed. Driver assignment will start 1 hour before pickup. We'll notify you once a driver is assigned.",
           icon: Icons.hourglass_top_rounded,
           color: Color(0xFF2563EB),
         ),
