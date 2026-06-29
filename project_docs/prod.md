@@ -1,20 +1,93 @@
                                      Shared Scheduled Ride
+                                    
 
 
-Database
--Fix passenger fare/payment metadata in scheduled recovery RPCs.
--Verify fare locks remain correct after cancellation and no-show.
--Revalidate capacity, unique-active-passenger, cancellation, grace, and transition constraints.
--Run concurrent booking, acceptance, cancellation, replacement-join, and no-show race tests.
-
-Worker And Notifications
-
--Trigger authenticated snapshot polling when realtime delivery becomes stale.
--Increase worker batch size and reconciliation frequency from the current low-throughput production settings.
 
 
-Flutter And UI/UX
--Display payableAmountNaira on the shared passenger fare card instead of the group fareNaira.
+Plan
+Build the test around the real user paths already in the repo.Use server/scripts/shared-scheduled-mobile-audit.js for correctness on the exact student phone flow and push/tap recovery path.
+Use a dedicated shared-scheduled load harness for concurrency and service stability. The existing ride-lifecycle-soak.js is useful for traffic patterns and health checks, but it is not precise enough for the scheduled-state matrix you listed.
+
+Split verification into two layers.Path correctness layer: one real phone user on the actual app, real FCM delivery, real /ride-status/{rideId} recovery, real worker transitions.
+Service stability layer: many synthetic students/drivers hitting the same public API endpoints real users hit, with metrics around API latency, worker lag, outbox age, FCM attempts, and Supabase query health.
+
+Cover the listed states with explicit scenario groups.Request creation
+Batch full
+Grouping
+Grouping failed at T-30
+Dispatch open
+Driver assigned
+Driver assignment failed at T-30
+Driver later accepts after failure
+Driver completes ride
+User pays from Pay button path
+
+Run the correctness layer first.walkthrough_happy_path
+matching_failed
+driver_assignment_failed
+observer_cancel_before_dispatch
+observer_cancel_after_dispatch
+grace_missed
+This proves the frontend, FCM, worker, API, and recovery path all behave correctly for a single real user before we add concurrency.
+
+Add a dedicated shared-scheduled load harness.Students create shared scheduled rides through POST /ride-requests
+Helper students fill groups on the same route/time
+Driver identities post availability and accept through the same public driver endpoints
+Admin/test-only phase forcing is used only for the exact time-based cutoffs that would otherwise take too long, and only in non-prod
+Payment path is exercised through the same user-side pay endpoint/path the app triggers, not by writing DB rows directly
+
+Define the load matrix.Low steady: 25 to 40 concurrent students, 6 to 10 drivers
+Peak burst: 80 to 120 student requests in a 10 to 15 minute window targeting overlapping departure slots
+Failure burst: concentrated rides that intentionally stay ungrouped to trigger matching_failed
+Dispatch burst: many grouped rides crossing dispatch open at nearly the same time
+Driver shortage burst: enough grouped rides at dispatch with too few drivers to trigger driver_assignment_failed
+Recovery burst: delayed acceptance after failure for a subset
+Completion + payment burst: drivers complete many rides within a short window, then users pay
+
+Verify exact correctness invariants during load.Every created scheduled request either groups, becomes matching_failed, or is cancelled cleanly
+Batch-full responses return alternatives and do not create ghost rides
+Grouping failure occurs only at the intended T-30 condition
+Dispatch opens at T-60, not later
+Driver assignment failure occurs only at T-30 while still unaccepted
+Later driver acceptance moves failed rides back onto the normal path
+Completed rides recover as completed
+Shared passenger fare remains passenger-scoped
+One passenger cancelling does not corrupt remaining passengers’ snapshots
+Pay uses the same path the app uses and reflects the correct passenger payable amount
+
+Measure service stability explicitly.API: p50/p95/p99 latency by endpoint, 4xx/5xx rates, timeout rate
+Worker: outbox backlog count, oldest ready event age, event processing latency, reconcile cycle duration
+Firebase/FCM: enqueue-to-send latency, send success rate, duplicate suppression, delivery confirmation in phone-audit checkpoints
+Supabase: query latency, connection pressure, slow query logs, RPC duration for scheduled lifecycle scans
+
+Gate pass/fail with hard thresholds.No 500 spikes on core ride endpoints
+No stuck ready outbox events older than 2 minutes
+No scheduled rides stuck in impossible states
+No duplicate notifications for one event type on one ride
+No mismatch between phone UI state and /ride-status/{rideId} in correctness runs
+Payment path succeeds end to end for completed rides in the sampled set
+
+Execution order.Stage A: one-device correctness runs
+Stage B: small scheduled-load dry run
+Stage C: peak scheduled-load run
+Stage D: failure-path stress run
+Stage E: recovery and payment run
+Stage F: rerun one-device audit after load to catch stale-state regressions
+
+What needs to be built or adapted
+A scheduled-specific load harness, likely alongside server/scripts/ride-lifecycle-soak.js
+Metrics capture for API latency, worker backlog, FCM attempts, and Supabase slow operations
+A result report that maps each tested ride to expected lifecycle milestones and final outcome
+Environment prerequisites
+Non-production backend only
+Real staging Firebase config and device push delivery
+Admin secret for non-prod phase control
+Seed student and driver identities for load
+Supabase access for monitoring query behavior during the run
+
+
+
+
 
 
 

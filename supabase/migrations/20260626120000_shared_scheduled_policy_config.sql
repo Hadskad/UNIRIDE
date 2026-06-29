@@ -1,5 +1,5 @@
 insert into public.app_config (key, value_text, value_int, updated_at) values
-  ('shared_ride_seat_capacity', null, 5, (extract(epoch from now()) * 1000)::bigint),
+  ('shared_ride_seat_capacity', null, 6, (extract(epoch from now()) * 1000)::bigint),
   ('shared_scheduled_enabled', null, 1, (extract(epoch from now()) * 1000)::bigint),
   ('shared_scheduled_timezone', 'Africa/Lagos', null, (extract(epoch from now()) * 1000)::bigint),
   ('shared_scheduled_utc_offset_minutes', null, 60, (extract(epoch from now()) * 1000)::bigint),
@@ -390,7 +390,13 @@ begin
 
   if v_ride_type = 'shared' then
     if p_pickup_id is null or p_destination_id is null or v_seat_count > v_seat_capacity then
-      return pg_catalog.jsonb_build_object('ok', false, 'reason', 'invalid_shared_request', 'rideId', p_ride_id);
+      return pg_catalog.jsonb_build_object(
+        'ok', false,
+        'reason', 'invalid_shared_request',
+        'rideId', p_ride_id,
+        'seatCapacity', v_seat_capacity,
+        'requestedSeats', v_seat_count
+      );
     end if;
 
     perform pg_catalog.set_config('lock_timeout', '5s', true);

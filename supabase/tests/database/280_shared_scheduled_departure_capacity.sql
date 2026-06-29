@@ -23,8 +23,8 @@ select api.create_ride_request(
   'shared'::text,
   4::integer,
   5::integer,
-  4102460399000::bigint,
-  4102460399000::bigint,
+  4102459799000::bigint,
+  4102459799000::bigint,
   1000::integer,
   5000::integer,
   10000::integer,
@@ -65,8 +65,8 @@ select api.create_ride_request(
   'shared'::text,
   4::integer,
   5::integer,
-  4102460399001::bigint,
-  4102460399001::bigint,
+  4102459799001::bigint,
+  4102459799001::bigint,
   1000::integer,
   5000::integer,
   10000::integer,
@@ -109,8 +109,8 @@ select extensions.is(
       'shared'::text,
       1::integer,
       5::integer,
-      4102460399002::bigint,
-      4102460399002::bigint,
+      4102459799002::bigint,
+      4102459799002::bigint,
       1000::integer,
       5000::integer,
       10000::integer,
@@ -143,8 +143,8 @@ select extensions.is(
     api.cancel_shared_seat(
       'scheduled_departure_capacity_route_b'::text,
       'scheduled_departure_capacity_student_b'::text,
-      4102460399003::bigint,
-      4102460399003::bigint
+      4102459799003::bigint,
+      4102459799003::bigint
     )->>'status'
   ),
   'cancelled',
@@ -180,8 +180,8 @@ select extensions.is(
       'shared'::text,
       2::integer,
       5::integer,
-      4102460399004::bigint,
-      4102460399004::bigint,
+      4102459799004::bigint,
+      4102459799004::bigint,
       1000::integer,
       5000::integer,
       10000::integer,
@@ -211,7 +211,7 @@ select extensions.is(
 
 update internal.scheduled_departure_capacity
    set active_group_count = 0,
-       updated_at = 4102460399010
+       updated_at = 4102459799010
  where scheduled_departure_at = 4102464000000;
 
 select extensions.is(

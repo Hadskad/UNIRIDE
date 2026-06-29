@@ -289,3 +289,37 @@ test("scheduled lifecycle does not emit pickup reminders before driver assignmen
     ctx.cleanup();
   }
 });
+
+test("scheduled lifecycle uses the shared policy reader", async () => {
+  let payload;
+  const reconciler = createScheduledRideLifecycleReconciler({
+    limit: 12,
+    policyReader: async () => ({
+      sharedRideSeatCapacity: 6,
+      maxDriversPerDeparture: 8,
+      dispatchLeadMinutes: 45,
+    }),
+  });
+  const result = await reconciler({
+    stores: {
+      workflow: {
+        scheduledRideLifecycle: {
+          async advanceDue(next) {
+            payload = next;
+            return { claimedCount: 0, enqueuedCount: 0 };
+          },
+        },
+      },
+    },
+    logger: createTestLogger(),
+    now: () => 1234,
+  });
+
+  assert.equal(result.claimedCount, 0);
+  assert.deepEqual(payload, {
+    now: 1234,
+    limit: 12,
+    scheduledBatchCapacity: 48,
+    scheduledDispatchLeadMinutes: 45,
+  });
+});

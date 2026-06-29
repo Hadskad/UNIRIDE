@@ -173,3 +173,47 @@ test("policy reader keeps a stale policy when a refresh fails", async () => {
   assert.equal(initial.intervalMinutes, 30);
   assert.equal(stale, initial);
 });
+
+test("database capacity drift returns a clear seat-count rejection", async () => {
+  const originalNow = Date.now;
+  try {
+    Date.now = () => Date.UTC(2026, 5, 1, 5, 0);
+    const stalePolicy = normalizedFixturePolicy({
+      sharedRideSeatCapacity: 7,
+    });
+    const handler = rideController.createRideRequest({
+      rides: {},
+      workflow: {
+        rides: {
+          async createRideRequest() {
+            return {
+              ok: false,
+              reason: "invalid_shared_request",
+              seatCapacity: 6,
+              requestedSeats: 7,
+            };
+          },
+        },
+      },
+      logger: createTestLogger(),
+      notificationService: createTestNotificationService(),
+      policyReader: async () => stalePolicy,
+      hybridFlags: {
+        outboxWriteEnabled: true,
+        legacySideEffectsEnabled: false,
+      },
+    });
+
+    const response = await invokeHandler(handler, {
+      body: scheduledBody({ seatCount: 7 }),
+      user: { uid: "fixture_capacity_drift_student" },
+    });
+
+    assert.equal(response.statusCode, 400);
+    assert.equal(response.body?.code, "INVALID_SHARED_SEAT_COUNT");
+    assert.equal(response.body?.seatCapacity, 6);
+    assert.match(response.body?.error ?? "", /between 1 and 6/);
+  } finally {
+    Date.now = originalNow;
+  }
+});

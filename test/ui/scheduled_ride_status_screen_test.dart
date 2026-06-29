@@ -115,7 +115,7 @@ void main() {
         driverName: 'Abubakar',
         driverPhone: '08012345678',
         vehicleInfo: 'Tricycle',
-        fareNaira: 2400,
+        fareNaira: 6000,
         paymentStatus: 'pending',
         payableAmountNaira: 2400,
         canCancel: true,
@@ -150,6 +150,7 @@ void main() {
       expect(find.text('Pay'), findsOneWidget);
       expect(find.text('Fare'), findsOneWidget);
       expect(find.text(formatNaira(2400)), findsOneWidget);
+      expect(find.text(formatNaira(6000)), findsNothing);
       expect(find.text('Tricycle ID'), findsOneWidget);
       expect(find.text('Tricycle'), findsOneWidget);
       expect(find.text('Plate Number'), findsNothing);
@@ -191,14 +192,28 @@ void main() {
           studentStatusDetail: RideRequest.studentStatusDriverAssigned,
           driverId: 'driver-1',
           fareNaira: 2600,
+          payableAmountNaira: 1800,
         ),
       );
 
-      expect(find.text(formatNaira(2600)), findsOneWidget);
+      expect(find.text(formatNaira(1800)), findsOneWidget);
+      expect(find.text(formatNaira(2600)), findsNothing);
       expect(find.text('Calculating fare...'), findsNothing);
       expect(find.text('Please call driver for pricing'), findsNothing);
       expect(find.textContaining('Route fare:'), findsNothing);
       expect(find.textContaining('Driver pickup charge:'), findsNothing);
+
+      await pumpFor(
+        _buildRequest(
+          studentStatusDetail: RideRequest.studentStatusDriverAssigned,
+          driverId: 'driver-1',
+          fareNaira: 2600,
+        ),
+      );
+
+      expect(find.text('Calculating fare...'), findsOneWidget);
+      expect(find.text(formatNaira(2600)), findsNothing);
+      expect(find.text('Please call driver for pricing'), findsNothing);
 
       await pumpFor(
         _buildRequest(

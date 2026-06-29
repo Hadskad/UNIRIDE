@@ -1,17 +1,16 @@
-function createScheduledRideLifecycleReconciler({ limit = 100 } = {}) {
+const {
+  normalizeSharedScheduledPolicy,
+} = require("./sharedScheduledPolicy");
+
+function createScheduledRideLifecycleReconciler({ limit = 100, policyReader } = {}) {
+  const readPolicy =
+    policyReader ?? (() => Promise.resolve(normalizeSharedScheduledPolicy()));
+
   return async function reconcile({ stores, logger, now } = {}) {
     const currentNow = typeof now === "function" ? now() : Date.now();
-    const seatCapacity = Number(process.env.SHARED_RIDE_SEAT_CAPACITY || 5);
-    const maxDriversPerBatch = Number(
-      process.env.SHARED_SCHEDULED_MAX_DRIVERS_PER_BATCH || 10
-    );
+    const policy = await readPolicy();
     const scheduledBatchCapacity =
-      Math.max(1, Math.trunc(seatCapacity || 5)) *
-      Math.max(1, Math.trunc(maxDriversPerBatch || 10));
-    const scheduledDispatchLeadMinutes = Math.max(
-      1,
-      Math.trunc(Number(process.env.SHARED_SCHEDULED_DISPATCH_LEAD_MINUTES) || 60)
-    );
+      policy.sharedRideSeatCapacity * policy.maxDriversPerDeparture;
 
     if (typeof stores?.workflow?.scheduledRideLifecycle?.advanceDue !== "function") {
       logger?.debug?.({
@@ -28,7 +27,7 @@ function createScheduledRideLifecycleReconciler({ limit = 100 } = {}) {
       now: currentNow,
       limit,
       scheduledBatchCapacity,
-      scheduledDispatchLeadMinutes,
+      scheduledDispatchLeadMinutes: policy.dispatchLeadMinutes,
     });
 
     const claimedCount = Number(result?.claimedCount ?? 0);

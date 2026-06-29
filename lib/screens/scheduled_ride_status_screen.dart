@@ -1886,11 +1886,17 @@ class _ScheduledRideFareCard extends StatelessWidget {
     final theme = Theme.of(context);
     final hasFareMessage =
         request.fareMessage != null && request.fareMessage!.trim().isNotEmpty;
-    final fareText = request.fareNaira == null
+    final isSharedScheduledRide =
+        request.rideType == RideRequest.rideTypeShared &&
+        request.scheduleType == RideRequest.scheduleTypeScheduled;
+    final fareAmountNaira = isSharedScheduledRide
+        ? request.payableAmountNaira
+        : request.fareNaira;
+    final fareText = fareAmountNaira == null
         ? (hasFareMessage
               ? 'Please call driver for pricing'
               : 'Calculating fare...')
-        : formatNaira(request.fareNaira!);
+        : formatNaira(fareAmountNaira);
 
     return _SectionCard(
       child: Column(

@@ -585,6 +585,19 @@ function createRideRequest({
             });
           }
 
+          if (result?.reason === "invalid_shared_request") {
+            const refreshedPolicy = await readPolicy({ force: true });
+            const effectiveSeatCapacity =
+              asPositiveInt(result.seatCapacity) ??
+              refreshedPolicy.sharedRideSeatCapacity;
+            return res.status(400).json({
+              error: `Shared ride seatCount must be between 1 and ${effectiveSeatCapacity}.`,
+              code: "INVALID_SHARED_SEAT_COUNT",
+              seatCapacity: effectiveSeatCapacity,
+              requestedSeats: result.requestedSeats ?? seatCount ?? null,
+            });
+          }
+
           if (result?.reason === "invalid_scheduled_private_ride") {
             return res.status(400).json({
               error: "Scheduled rides are currently supported only for shared rides.",

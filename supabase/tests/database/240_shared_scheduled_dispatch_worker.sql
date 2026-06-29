@@ -19,17 +19,19 @@ select api.create_ride_request(
   'shared'::text,
   3::integer,
   5::integer,
-  900000::bigint,
-  900000::bigint,
+  4102459799000::bigint,
+  4102459799000::bigint,
   1000::integer,
   5000::integer,
   10000::integer,
   'scheduled'::text,
-  '2026-06-04'::text,
-  4600000::bigint,
-  7000000::bigint,
-  1000000::bigint,
-  null::text
+  '2100-01-01'::text,
+  4102464000000::bigint,
+  4102466400000::bigint,
+  4102460400000::bigint,
+  null::text,
+  10::integer,
+  60::integer
 );
 
 select api.create_ride_request(
@@ -49,17 +51,19 @@ select api.create_ride_request(
   'shared'::text,
   2::integer,
   5::integer,
-  900001::bigint,
-  900001::bigint,
+  4102459799001::bigint,
+  4102459799001::bigint,
   1000::integer,
   5000::integer,
   10000::integer,
   'scheduled'::text,
-  '2026-06-04'::text,
-  4600000::bigint,
-  7000000::bigint,
-  1000000::bigint,
-  null::text
+  '2100-01-01'::text,
+  4102464000000::bigint,
+  4102466400000::bigint,
+  4102460400000::bigint,
+  null::text,
+  10::integer,
+  60::integer
 );
 
 select extensions.is(
@@ -84,7 +88,7 @@ select extensions.is(
 select extensions.is(
   (
     api.dispatch_due_scheduled_rides(
-      999999::bigint,
+      4102460399999::bigint,
       10::integer,
       1000::integer,
       5000::integer,
@@ -98,7 +102,7 @@ select extensions.is(
 select extensions.is(
   (
     api.dispatch_due_scheduled_rides(
-      1000000::bigint,
+      4102460400000::bigint,
       10::integer,
       1000::integer,
       5000::integer,
@@ -123,7 +127,7 @@ select extensions.is(
        and status = 'searching'
        and current_step = 1
        and current_radius_meters = 1000
-       and created_at = 1000000
+       and created_at = 4102460400000
   ),
   1,
   'scheduled dispatch creates a first-step search state at dispatch time'
@@ -165,13 +169,13 @@ insert into internal.driver_offers (
     13.16,
     '6:20 AM',
     'scheduled',
-    '2026-06-04',
-    4600000,
-    7000000,
-    1000000,
-    'gate_6:library:2026-06-04:4600000',
-    1000000,
-    1000000
+    '2100-01-01',
+    4102464000000,
+    4102466400000,
+    4102460400000,
+    'gate_6:library:2100-01-01:4102464000000',
+    4102460400000,
+    4102460400000
   ),
   (
     'scheduled_dispatch_due',
@@ -187,13 +191,13 @@ insert into internal.driver_offers (
     13.16,
     '6:20 AM',
     'scheduled',
-    '2026-06-04',
-    4600000,
-    7000000,
-    1000000,
-    'gate_6:library:2026-06-04:4600000',
-    1000000,
-    1000000
+    '2100-01-01',
+    4102464000000,
+    4102466400000,
+    4102460400000,
+    'gate_6:library:2100-01-01:4102464000000',
+    4102460400000,
+    4102460400000
   );
 
 select extensions.ok(
@@ -231,7 +235,7 @@ select extensions.is(
      where ride_id = 'scheduled_dispatch_due'
        and driver_id = 'driver_scheduled_winner'
   ),
-  'scheduled:2026-06-04:4600000',
+  'scheduled:2100-01-01:4102464000000',
   'scheduled acceptance preserves winning offer schedule metadata'
 );
 
@@ -258,7 +262,7 @@ select extensions.is(
 );
 
 select api.dispatch_due_scheduled_rides(
-  1060000::bigint,
+  4102460460000::bigint,
   10::integer,
   1000::integer,
   5000::integer,

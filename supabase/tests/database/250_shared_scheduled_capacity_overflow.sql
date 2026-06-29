@@ -61,7 +61,8 @@ select api.create_ride_request(
   4102466400000::bigint,
   4102463100000::bigint,
   null::text,
-  10::integer
+  10::integer,
+  45::integer
 );
 
 select api.create_ride_request(
@@ -92,7 +93,8 @@ select api.create_ride_request(
   4102466400000::bigint,
   4102463100000::bigint,
   null::text,
-  10::integer
+  10::integer,
+  45::integer
 );
 
 select extensions.is(
@@ -138,7 +140,8 @@ select extensions.is(
       4102466400000::bigint,
       4102463100000::bigint,
       null::text,
-      10::integer
+      10::integer,
+      45::integer
     )->>'reason'
   ),
   'scheduled_batch_full',
@@ -185,7 +188,8 @@ select extensions.is(
       4102466400000::bigint,
       4102463100000::bigint,
       null::text,
-      10::integer
+      10::integer,
+      45::integer
     )->>'rideId'
   ),
   'scheduled_capacity_pool_a',
@@ -222,7 +226,8 @@ select extensions.is(
       4102466400000::bigint,
       4102463100000::bigint,
       null::text,
-      10::integer
+      10::integer,
+      45::integer
     )->'alternatives'->0->>'scheduledTimeLabel'
   ),
   '6:40 AM',
@@ -259,7 +264,8 @@ select extensions.is(
       4102467600000::bigint,
       4102461600000::bigint,
       null::text,
-      10::integer
+      10::integer,
+      45::integer
     )->>'reason'
   ),
   'scheduled_dispatch_window_closed',
@@ -306,7 +312,8 @@ select extensions.is(
       4102467600000::bigint,
       1::bigint,
       null::text,
-      10::integer
+      10::integer,
+      45::integer
     )->>'reason'
   ),
   'scheduled_dispatch_window_closed',
@@ -353,7 +360,8 @@ select extensions.is(
       4102467600000::bigint,
       1::bigint,
       null::text,
-      10::integer
+      10::integer,
+      45::integer
     )->>'reason'
   ),
   'scheduled_dispatch_window_closed',
@@ -390,7 +398,8 @@ select extensions.is(
       4102467600000::bigint,
       4102465200000::bigint,
       null::text,
-      10::integer
+      10::integer,
+      45::integer
     )->>'reason'
   ),
   'scheduled_dispatch_window_closed',

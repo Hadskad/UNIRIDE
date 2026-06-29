@@ -4,6 +4,9 @@ const logger = require("./logger");
 const { isWorkerFcmEnabled, readHybridFlags } = require("./hybridFlags");
 const { createCombinedReconciler } = require("./services/combinedReconciler");
 const { createRealtimePublisher } = require("./services/realtimePublisher");
+const {
+  createSharedScheduledPolicyReader,
+} = require("./services/sharedScheduledPolicy");
 const { createScheduledDispatchReconciler } = require("./services/scheduledDispatchReconciler");
 const { createScheduledGraceWindowReconciler } = require("./services/scheduledGraceWindowReconciler");
 const {
@@ -388,8 +391,13 @@ async function main() {
     logger,
     enabled: hybridFlags.broadcastPublishEnabled,
   });
+  const sharedScheduledPolicyReader = createSharedScheduledPolicyReader({
+    configStore: stores.entitlements,
+  });
   const scheduledDispatchReconcile = createScheduledDispatchReconciler();
-  const scheduledLifecycleReconcile = createScheduledRideLifecycleReconciler();
+  const scheduledLifecycleReconcile = createScheduledRideLifecycleReconciler({
+    policyReader: sharedScheduledPolicyReader,
+  });
   const scheduledGraceReconcile = createScheduledGraceWindowReconciler();
   const searchReconcile = createSearchReconciler();
   const effectiveFcmEnabled = isWorkerFcmEnabled(hybridFlags);
