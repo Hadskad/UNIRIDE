@@ -22,6 +22,7 @@ This runner lets the phone stay the real student surface while the script drives
 - `matching_failed`
 - `driver_assignment_failed`
 - `grace_missed`
+- `batch_full`
 - `observer_cancel_before_dispatch`
 - `observer_cancel_after_dispatch`
 - `inspect_current`
@@ -34,6 +35,7 @@ This runner lets the phone stay the real student surface while the script drives
 - `matching_failed`: interactive unmatched-ride failure walkthrough. It verifies the initial seat-reserved UI, then the matching-failed notification and recovery surface.
 - `driver_assignment_failed`: interactive no-driver-found failure walkthrough. It verifies the pre-dispatch states, then the failure notification and recovery surface.
 - `grace_missed`: interactive grace-window and missed-ride walkthrough. It verifies the entire lead-up, then the grace notification, countdown UI, missed notification, and terminal UI.
+- `batch_full`: pre-occupies one departure time at live backend capacity, prints the exact route and departure to try on the phone, then pauses so you can verify the batch-full alternatives dialog instead of a scheduled status screen.
 - `observer_cancel_before_dispatch`: interactive student self-cancel before dispatch. No push is expected; the script verifies that the scheduled flow closes on the phone after cancellation.
 - `observer_cancel_after_dispatch`: interactive student self-cancel after dispatch/search opens but before driver acceptance. No push is expected; the script verifies that the scheduled flow closes on the phone after cancellation.
 - `inspect_current`: prints the observer student's latest scheduled ride snapshot, including terminal rides, then pauses so you can compare that backend truth with the phone.
@@ -56,6 +58,8 @@ This runner lets the phone stay the real student surface while the script drives
 3. Book a fresh shared scheduled ride on the phone with the observer student account.
 4. Keep the phone on the scheduled status screen until the script tells you to background the app for a push-delivery step.
 5. Press Enter only after the phone matches the checkpoint or behavior printed by the script.
+
+For `batch_full`, the script prints the route and departure after creating helper rides to fully occupy that departure. At that point, book the same route and time on the phone and verify that the app shows the full-time dialog instead of opening the scheduled status flow.
 
 ## Example
 
@@ -95,4 +99,5 @@ The script also opens the internal driver-search state before driver acceptance.
 - The script refuses non-local and non-staging targets unless you explicitly override the safety guard.
 - Start `walkthrough_happy_path` with a fresh non-terminal ride. If the latest scheduled ride is already completed, cancelled, or missed, run `inspect_current` to verify backend state, then book a new ride.
 - For cancellation scenarios, leave `AUTO_OBSERVER_ACTIONS` unset if you want to press the cancel action on the phone yourself.
+- `batch_full` needs at least as many helper student identities as the live `maxDriversPerDeparture` value returned by `/ride-config`, because it fills each departure slot with one full shared batch.
 - The script does not replace real device validation. It is meant to make repeated lifecycle audits faster and more consistent.

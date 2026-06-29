@@ -30,6 +30,8 @@ const SCENARIO_DEFINITIONS = {
     "Interactive walkthrough for the student's own cancellation flow before dispatch opens.",
   observer_cancel_after_dispatch:
     "Interactive walkthrough for the student's own cancellation flow after dispatch opens but before a driver accepts.",
+  batch_full:
+    "Pre-occupies one scheduled departure time, then pauses so the phone can verify the batch-full booking dialog for that same route and time.",
   inspect_current:
     "Attach to the observer's latest scheduled ride, print the backend snapshot, and pause for a phone-vs-backend comparison.",
 };
@@ -37,6 +39,16 @@ const SCENARIO_DEFINITIONS = {
 const SUPPORTED_SCENARIOS = new Set(Object.keys(SCENARIO_DEFINITIONS));
 
 const TERMINAL_STATUSES = new Set(["completed", "cancelled", "missed"]);
+const BATCH_FULL_TARGET_ROUTE = {
+  pickupId: "female_hostel",
+  pickupLat: 11.85,
+  pickupLng: 13.16,
+  pickupName: "Female Hostel",
+  destinationId: "library",
+  destLat: 11.86,
+  destLng: 13.17,
+  destinationName: "Library",
+};
 
 function defaultRunId() {
   return new Date().toISOString().replace(/[-:.TZ]/g, "").slice(0, 14);
@@ -607,6 +619,185 @@ function buildHelperSharedRidePayload({ runId, helper, observerRide, index }) {
   };
 }
 
+async function fetchRideConfig(config) {
+  const response = await fetchJson({
+    baseUrl: config.apiBaseUrl,
+    requestTimeoutMs: config.requestTimeoutMs,
+    path: "/ride-config",
+  });
+  if (!response.ok || !response.body || typeof response.body !== "object") {
+    abort(`Failed to fetch ride config: ${JSON.stringify(response.body)}`);
+  }
+  return response.body;
+}
+
+function formatScheduleTimeLabel(hour24, minute) {
+  const normalizedHour = ((hour24 % 24) + 24) % 24;
+  const period = normalizedHour >= 12 ? "PM" : "AM";
+  const hour12 = normalizedHour % 12 || 12;
+  return `${hour12}:${String(minute).padStart(2, "0")} ${period}`;
+}
+
+function buildBatchFullPolicy(configBody) {
+  const sharedScheduledRide =
+    configBody?.sharedScheduledRide && typeof configBody.sharedScheduledRide === "object"
+      ? configBody.sharedScheduledRide
+      : {};
+  return {
+    seatCapacity: positiveInteger(
+      configBody?.sharedRideSeatCapacity ?? configBody?.sharedRide?.seatCapacity,
+      5
+    ),
+    utcOffsetMinutes: Number.isFinite(Number(sharedScheduledRide.utcOffsetMinutes))
+      ? Number(sharedScheduledRide.utcOffsetMinutes)
+      : 60,
+    startMinutes: positiveInteger(sharedScheduledRide.startMinutes, 6 * 60, 0),
+    endMinutes: positiveInteger(sharedScheduledRide.endMinutes, 18 * 60, 0),
+    intervalMinutes: positiveInteger(sharedScheduledRide.intervalMinutes, 20),
+    bookingDaysAhead: positiveInteger(sharedScheduledRide.bookingDaysAhead, 1, 0),
+    dispatchLeadMinutes: positiveInteger(sharedScheduledRide.dispatchLeadMinutes, 60),
+    bookingCutoffBufferMinutes: positiveInteger(
+      sharedScheduledRide.bookingCutoffBufferMinutes,
+      5,
+      0
+    ),
+    latestArrivalWindowMinutes: positiveInteger(
+      sharedScheduledRide.latestArrivalWindowMinutes,
+      40
+    ),
+    maxDriversPerDeparture: positiveInteger(
+      sharedScheduledRide.maxDriversPerDeparture ?? sharedScheduledRide.maxDriversPerBatch,
+      6
+    ),
+  };
+}
+
+function buildBatchFullScheduledSlot(policy) {
+  const intervalMinutes = Math.max(1, policy.intervalMinutes);
+  const offsetMs = policy.utcOffsetMinutes * 60_000;
+  const now = Date.now();
+  const earliest = new Date(
+    now +
+      (policy.dispatchLeadMinutes + policy.bookingCutoffBufferMinutes + 10) * 60_000 +
+      offsetMs
+  );
+  const minutesNow = earliest.getUTCHours() * 60 + earliest.getUTCMinutes();
+  const dayAnchorUtc = Date.UTC(
+    earliest.getUTCFullYear(),
+    earliest.getUTCMonth(),
+    earliest.getUTCDate()
+  );
+
+  for (let dayOffset = 0; dayOffset <= policy.bookingDaysAhead; dayOffset += 1) {
+    const startMinutes =
+      dayOffset === 0 ? Math.max(policy.startMinutes, minutesNow) : policy.startMinutes;
+    const slotMinutes = Math.ceil(startMinutes / intervalMinutes) * intervalMinutes;
+    if (slotMinutes > policy.endMinutes) {
+      continue;
+    }
+    const departureLocalMs = dayAnchorUtc + dayOffset * 86_400_000 + slotMinutes * 60_000;
+    const departureUtcMs = departureLocalMs - offsetMs;
+    const scheduledDate = new Date(departureLocalMs).toISOString().slice(0, 10);
+    const hour24 = Math.floor(slotMinutes / 60);
+    const minute = slotMinutes % 60;
+    return {
+      scheduledDate,
+      scheduledTimeLabel: formatScheduleTimeLabel(hour24, minute),
+      scheduledDepartureAt: departureUtcMs,
+      dispatchAt: departureUtcMs - policy.dispatchLeadMinutes * 60_000,
+      latestArrivalAt: departureUtcMs + policy.latestArrivalWindowMinutes * 60_000,
+    };
+  }
+
+  abort("Could not find a valid future shared scheduled departure slot from live ride config.");
+}
+
+function buildBatchFullSyntheticRoute(index) {
+  const baseLat = 11.82 + index * 0.001;
+  const baseLng = 13.12 + index * 0.001;
+  return {
+    pickupId: `mobile_audit_batch_full_pickup_${index}`,
+    pickupLat: baseLat,
+    pickupLng: baseLng,
+    pickupName: `Batch Full Pickup ${index}`,
+    destinationId: `mobile_audit_batch_full_destination_${index}`,
+    destLat: baseLat + 0.01,
+    destLng: baseLng + 0.01,
+    destinationName: `Batch Full Destination ${index}`,
+  };
+}
+
+function buildBatchFullRidePayload({
+  runId,
+  helper,
+  route,
+  schedule,
+  seatCount,
+  index,
+}) {
+  return {
+    id: `mobile_audit_batch_full_${runId}_${index}_${randomUUID().slice(0, 8)}`,
+    pickupId: route.pickupId,
+    pickupLat: route.pickupLat,
+    pickupLng: route.pickupLng,
+    pickupName: route.pickupName,
+    destinationId: route.destinationId,
+    destLat: route.destLat,
+    destLng: route.destLng,
+    destinationName: route.destinationName,
+    studentName: `Mobile Audit ${helper.uid}`,
+    studentPhone: `+234818${String(index).padStart(7, "0")}`,
+    scheduledTimeLabel: schedule.scheduledTimeLabel,
+    scheduleType: "scheduled",
+    scheduledDate: schedule.scheduledDate,
+    scheduledDepartureAt: schedule.scheduledDepartureAt,
+    latestArrivalAt: schedule.latestArrivalAt,
+    dispatchAt: schedule.dispatchAt,
+    rideType: "shared",
+    seatCount,
+  };
+}
+
+async function createBatchFullOccupancy(ctx) {
+  const configBody = await fetchRideConfig(ctx.config);
+  const policy = buildBatchFullPolicy(configBody);
+  const schedule = buildBatchFullScheduledSlot(policy);
+  const requiredHelpers = policy.maxDriversPerDeparture;
+
+  if (ctx.helpers.length < requiredHelpers) {
+    abort(
+      `batch_full needs ${requiredHelpers} helper student identity/identities because maxDriversPerDeparture=${policy.maxDriversPerDeparture}, but only ${ctx.helpers.length} were loaded.`
+    );
+  }
+
+  logStep(
+    `Creating ${requiredHelpers} full helper batch(es) for ${schedule.scheduledDate} ${schedule.scheduledTimeLabel}.`
+  );
+  for (let index = 0; index < requiredHelpers; index += 1) {
+    const helper = ctx.helpers[index];
+    const route =
+      index === 0 ? BATCH_FULL_TARGET_ROUTE : buildBatchFullSyntheticRoute(index);
+    const payload = buildBatchFullRidePayload({
+      runId: ctx.config.runId,
+      helper,
+      route,
+      schedule,
+      seatCount: policy.seatCapacity,
+      index,
+    });
+    const response = await createHelperSharedRide(ctx.config, helper, payload);
+    if (!response.ok) {
+      abort(`Failed to create batch_full occupancy ride: ${JSON.stringify(response.body)}`);
+    }
+  }
+
+  return {
+    policy,
+    schedule,
+    route: BATCH_FULL_TARGET_ROUTE,
+  };
+}
+
 async function createHelperSharedRide(config, helper, payload) {
   return fetchJson({
     baseUrl: config.apiBaseUrl,
@@ -1131,6 +1322,14 @@ const WALKTHROUGH_UI = {
     "Cancel Ride is visible if cancellation is still allowed.",
     "Other available times appear if the backend returned alternatives.",
   ],
+  batchFull: [
+    "A dialog title says the requested time is full.",
+    "The dialog message says Choose another available time.",
+    "Alternative departure times are listed when the backend returned them.",
+    "Each alternative row has a Use this time action.",
+    "A Keep Current Time action is visible.",
+    "The scheduled ride status screen does not open for this rejected booking attempt.",
+  ],
   missedRide: [
     "App bar says Ride missed.",
     "Lifecycle status says Ride missed.",
@@ -1530,6 +1729,35 @@ async function runGraceMissed(ctx) {
   logStep(`Grace-and-missed walkthrough finished. ${formatSnapshotSummary(ride)}`);
 }
 
+async function runBatchFull(ctx) {
+  const occupancy = await createBatchFullOccupancy(ctx);
+  logBlock("BATCH FULL READY", [
+    `target route=${occupancy.route.pickupName} -> ${occupancy.route.destinationName}`,
+    `departure=${occupancy.schedule.scheduledDate} ${occupancy.schedule.scheduledTimeLabel}`,
+    `seatCapacity=${occupancy.policy.seatCapacity}`,
+    `departureFleetLimit=${occupancy.policy.maxDriversPerDeparture}`,
+    "On the phone, try to schedule the same route and departure time now.",
+  ]);
+  await confirmUiCheckpoint(ctx, {
+    title: "Batch Full Booking Attempt",
+    backend: {
+      id: "not_created",
+      status: "scheduled_batch_full_expected",
+      studentStatusDetail: "booking_rejected_before_ride_creation",
+      scheduledDate: occupancy.schedule.scheduledDate,
+      scheduledTimeLabel: occupancy.schedule.scheduledTimeLabel,
+      pickupName: occupancy.route.pickupName,
+      destinationName: occupancy.route.destinationName,
+      seatCount: occupancy.policy.seatCapacity,
+      seatCapacity: occupancy.policy.seatCapacity,
+      driverName: null,
+    },
+    expectationLabel: "Expected phone UI after you tap Schedule Ride:",
+    expectedUi: WALKTHROUGH_UI.batchFull,
+  });
+  logStep("batch_full scenario finished after pre-occupying the target departure.");
+}
+
 async function runObserverCancelBeforeDispatch(ctx) {
   const ride = await waitForObserverRide(ctx.config, ctx.observer);
   logStep(`Attached observer ride. ${formatSnapshotSummary(ride)}`);
@@ -1694,7 +1922,6 @@ async function main() {
   assertSafeConfig(config);
 
   logStep(`Scenario=${config.scenario} api=${config.apiBaseUrl} runId=${config.runId}`);
-  const observer = await loadObserverIdentity(config);
   const helpers = await loadIdentityPool({
     role: "helper_student",
     count: config.helperStudentCount,
@@ -1703,14 +1930,19 @@ async function main() {
     appRole: "student",
     firebaseWebApiKey: config.firebaseWebApiKey,
   });
-  const drivers = await loadIdentityPool({
-    role: "driver",
-    count: config.driverCount,
-    tokenFile: config.driverTokenFile,
-    uidPrefix: `mobile_audit_${config.runId}_driver`,
-    appRole: "rider",
-    firebaseWebApiKey: config.firebaseWebApiKey,
-  });
+  const observer =
+    config.scenario === "batch_full" ? null : await loadObserverIdentity(config);
+  const drivers =
+    config.scenario === "batch_full"
+      ? []
+      : await loadIdentityPool({
+          role: "driver",
+          count: config.driverCount,
+          tokenFile: config.driverTokenFile,
+          uidPrefix: `mobile_audit_${config.runId}_driver`,
+          appRole: "rider",
+          firebaseWebApiKey: config.firebaseWebApiKey,
+        });
 
   const ctx = { config, observer, helpers, drivers };
 
@@ -1732,6 +1964,9 @@ async function main() {
       break;
     case "grace_missed":
       await runGraceMissed(ctx);
+      break;
+    case "batch_full":
+      await runBatchFull(ctx);
       break;
     case "observer_cancel_before_dispatch":
       await runObserverCancelBeforeDispatch(ctx);

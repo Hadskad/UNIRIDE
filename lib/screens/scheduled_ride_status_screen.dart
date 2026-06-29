@@ -1209,7 +1209,7 @@ class ScheduledRideViewState {
         'To use another time, cancel this ride and schedule one of the available times below.'
       else
         'To use another time, cancel this ride and schedule the next available time.',
-      'To ride at this pickup time, cancel this shared ride and book a private scheduled ride.',
+      'For a guaranteed ride, cancel this shared ride and book a private scheduled ride.',
     ];
     if (request.canCancel == true) {
       instructions.add(
@@ -1231,7 +1231,7 @@ class ScheduledRideViewState {
     }
     if (request.canCancel == true) {
       instructions.add(
-        'If you no longer need the trip, use Cancel Ride below.',
+        '',
       );
     }
     return instructions;
