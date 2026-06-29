@@ -580,34 +580,7 @@ async function main() {
       hybridFlags,
     })
   );
-  app.post(
-    "/rides/:rideId/passengers/:passengerId/no-show-grace",
-    authWriteLimiter,
-    requireRider,
-    rideController.startPassengerNoShowGrace({
-      rides: stores.rides,
-      ridePassengers: stores.ridePassengers,
-      workflow: stores.workflow,
-      logger,
-      notificationService,
-      fcmTokens: stores.fcmTokens,
-      hybridFlags,
-    })
-  );
-  app.post(
-    "/rides/:rideId/passengers/:passengerId/no-show",
-    authWriteLimiter,
-    requireRider,
-    rideController.markPassengerNoShow({
-      rides: stores.rides,
-      ridePassengers: stores.ridePassengers,
-      workflow: stores.workflow,
-      logger,
-      notificationService,
-      fcmTokens: stores.fcmTokens,
-      hybridFlags,
-    })
-  );
+
   app.post(
     "/accept-ride",
     authWriteLimiter,
