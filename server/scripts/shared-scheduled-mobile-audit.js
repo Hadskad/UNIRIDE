@@ -667,7 +667,7 @@ function buildBatchFullPolicy(configBody) {
     ),
     maxDriversPerDeparture: positiveInteger(
       sharedScheduledRide.maxDriversPerDeparture ?? sharedScheduledRide.maxDriversPerBatch,
-      6
+      10
     ),
   };
 }
@@ -758,11 +758,27 @@ function buildBatchFullRidePayload({
   };
 }
 
+function parseBatchFullAlternatives(body) {
+  if (!body || typeof body !== "object" || !Array.isArray(body.alternatives)) {
+    return [];
+  }
+  return body.alternatives.filter(
+    (item) =>
+      item &&
+      typeof item === "object" &&
+      asNonEmptyString(item.scheduledDate) &&
+      asNonEmptyString(item.scheduledTimeLabel) &&
+      Number.isFinite(Number(item.scheduledDepartureAt)) &&
+      Number.isFinite(Number(item.latestArrivalAt)) &&
+      Number.isFinite(Number(item.dispatchAt))
+  );
+}
+
 async function createBatchFullOccupancy(ctx) {
   const configBody = await fetchRideConfig(ctx.config);
   const policy = buildBatchFullPolicy(configBody);
-  const schedule = buildBatchFullScheduledSlot(policy);
   const requiredHelpers = policy.maxDriversPerDeparture;
+  const attemptedSchedules = new Set();
 
   if (ctx.helpers.length < requiredHelpers) {
     abort(
@@ -770,32 +786,80 @@ async function createBatchFullOccupancy(ctx) {
     );
   }
 
-  logStep(
-    `Creating ${requiredHelpers} full helper batch(es) for ${schedule.scheduledDate} ${schedule.scheduledTimeLabel}.`
-  );
-  for (let index = 0; index < requiredHelpers; index += 1) {
-    const helper = ctx.helpers[index];
-    const route =
-      index === 0 ? BATCH_FULL_TARGET_ROUTE : buildBatchFullSyntheticRoute(index);
-    const payload = buildBatchFullRidePayload({
-      runId: ctx.config.runId,
-      helper,
-      route,
-      schedule,
-      seatCount: policy.seatCapacity,
-      index,
-    });
-    const response = await createHelperSharedRide(ctx.config, helper, payload);
-    if (!response.ok) {
+  let schedule = buildBatchFullScheduledSlot(policy);
+  while (true) {
+    const scheduleKey = `${schedule.scheduledDate} ${schedule.scheduledTimeLabel}`;
+    if (attemptedSchedules.has(scheduleKey)) {
+      abort(`batch_full got stuck retrying the same departure slot (${scheduleKey}).`);
+    }
+    attemptedSchedules.add(scheduleKey);
+
+    logStep(
+      `Creating ${requiredHelpers} full helper batch(es) for ${schedule.scheduledDate} ${schedule.scheduledTimeLabel}.`
+    );
+
+    let switchedSchedule = false;
+    for (let index = 0; index < requiredHelpers; index += 1) {
+      const helper = ctx.helpers[index];
+      const route =
+        index === 0 ? BATCH_FULL_TARGET_ROUTE : buildBatchFullSyntheticRoute(index);
+      const payload = buildBatchFullRidePayload({
+        runId: ctx.config.runId,
+        helper,
+        route,
+        schedule,
+        seatCount: policy.seatCapacity,
+        index,
+      });
+      const response = await createHelperSharedRide(ctx.config, helper, payload);
+      if (response.ok) {
+        continue;
+      }
+
+      const alternatives = parseBatchFullAlternatives(response.body);
+      const nextAlternative = alternatives.find((item) => {
+        const key = `${item.scheduledDate} ${item.scheduledTimeLabel}`;
+        return !attemptedSchedules.has(key);
+      });
+      if (index === 0 && response.body?.code === "SCHEDULED_BATCH_FULL" && nextAlternative) {
+        logStep(
+          `Initial batch_full slot ${scheduleKey} was rejected by the backend; retrying with ${nextAlternative.scheduledDate} ${nextAlternative.scheduledTimeLabel}.`
+        );
+        schedule = {
+          scheduledDate: nextAlternative.scheduledDate,
+          scheduledTimeLabel: nextAlternative.scheduledTimeLabel,
+          scheduledDepartureAt: Number(nextAlternative.scheduledDepartureAt),
+          latestArrivalAt: Number(nextAlternative.latestArrivalAt),
+          dispatchAt: Number(nextAlternative.dispatchAt),
+        };
+        switchedSchedule = true;
+        break;
+      }
+
+      if (response.body?.code === "SCHEDULED_BATCH_FULL") {
+        logStep(
+          `Departure ${scheduleKey} became full after creating ${index} helper batch(es); using this slot for the phone batch_full check.`
+        );
+        return {
+          policy,
+          schedule,
+          route: BATCH_FULL_TARGET_ROUTE,
+        };
+      }
+
       abort(`Failed to create batch_full occupancy ride: ${JSON.stringify(response.body)}`);
     }
-  }
 
-  return {
-    policy,
-    schedule,
-    route: BATCH_FULL_TARGET_ROUTE,
-  };
+    if (switchedSchedule) {
+      continue;
+    }
+
+    return {
+      policy,
+      schedule,
+      route: BATCH_FULL_TARGET_ROUTE,
+    };
+  }
 }
 
 async function createHelperSharedRide(config, helper, payload) {

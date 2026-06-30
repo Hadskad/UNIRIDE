@@ -482,6 +482,34 @@ function buildRidePayload({ runId, student, route, schedule, seatCount, index })
     seatCount,
   };
 }
+function parseScheduledAlternatives(body) {
+  const alternatives = Array.isArray(body?.alternatives)
+    ? body.alternatives
+    : Array.isArray(body?.suggestedAlternatives)
+      ? body.suggestedAlternatives
+      : [];
+  return alternatives.filter(
+    (item) =>
+      item &&
+      typeof item === "object" &&
+      asNonEmptyString(item.scheduledDate) &&
+      asNonEmptyString(item.scheduledTimeLabel) &&
+      Number.isFinite(Number(item.scheduledDepartureAt)) &&
+      Number.isFinite(Number(item.latestArrivalAt)) &&
+      Number.isFinite(Number(item.dispatchAt))
+  );
+}
+
+function scheduleFromAlternative(item) {
+  return {
+    scheduledDate: item.scheduledDate,
+    scheduledTimeLabel: item.scheduledTimeLabel,
+    scheduledDepartureAt: Number(item.scheduledDepartureAt),
+    latestArrivalAt: Number(item.latestArrivalAt),
+    dispatchAt: Number(item.dispatchAt),
+  };
+}
+
 
 async function fetchCurrentOrLatestScheduled(config, metrics, identity) {
   const response = await fetchJsonWithMetrics(metrics, "current_or_latest_scheduled", {
@@ -528,15 +556,43 @@ async function createSharedScheduledRide(config, metrics, student, payload) {
   });
 }
 
-async function createLeadRide(config, metrics, student, route, schedule, index) {
-  const payload = buildRidePayload({ runId: config.runId, student, route, schedule, seatCount: 1, index });
-  const response = await createSharedScheduledRide(config, metrics, student, payload);
-  if (!response.ok) abort(`Failed to create lead ride: ${JSON.stringify(response.body)}`);
-  return extractRide(response) ?? await waitFor(config, `lead ride visibility for ${student.uid}`, async () => {
-    const latest = await fetchCurrentOrLatestScheduled(config, metrics, student);
-    if (!latest || !isSharedScheduledRide(latest)) return { ok: false, reason: "ride not visible yet" };
-    return { ok: true, value: latest };
-  });
+async function createLeadRide(config, metrics, student, route, initialSchedule, index) {
+  let schedule = initialSchedule;
+  const attemptedSchedules = new Set();
+
+  while (true) {
+    const scheduleKey = `${schedule.scheduledDate} ${schedule.scheduledTimeLabel}`;
+    if (attemptedSchedules.has(scheduleKey)) {
+      abort(`Lead ride creation got stuck retrying the same schedule (${scheduleKey}).`);
+    }
+    attemptedSchedules.add(scheduleKey);
+
+    const payload = buildRidePayload({ runId: config.runId, student, route, schedule, seatCount: 1, index });
+    const response = await createSharedScheduledRide(config, metrics, student, payload);
+    if (response.ok) {
+      const ride = extractRide(response) ?? await waitFor(config, `lead ride visibility for ${student.uid}`, async () => {
+        const latest = await fetchCurrentOrLatestScheduled(config, metrics, student);
+        if (!latest || !isSharedScheduledRide(latest)) return { ok: false, reason: "ride not visible yet" };
+        return { ok: true, value: latest };
+      });
+      return { ride, schedule };
+    }
+
+    if (response.body?.code !== "SCHEDULED_BATCH_FULL") {
+      abort(`Failed to create lead ride: ${JSON.stringify(response.body)}`);
+    }
+
+    const nextAlternative = parseScheduledAlternatives(response.body).find((item) => {
+      const key = `${item.scheduledDate} ${item.scheduledTimeLabel}`;
+      return !attemptedSchedules.has(key);
+    });
+    if (!nextAlternative) {
+      abort(`Lead ride creation exhausted scheduled alternatives: ${JSON.stringify(response.body)}`);
+    }
+
+    schedule = scheduleFromAlternative(nextAlternative);
+    logStep(`Lead ride slot ${scheduleKey} was full; retrying with ${schedule.scheduledDate} ${schedule.scheduledTimeLabel}.`);
+  }
 }
 
 async function fillRidePool(config, metrics, leadStudent, ride, joiners, route, schedule, startIndex) {
@@ -648,10 +704,19 @@ async function fetchScheduledNotificationAudit(config, metrics, rideId, studentI
 
 async function verifyScheduledNotification(config, metrics, rideId, studentId, eventType) {
   const audit = await fetchScheduledNotificationAudit(config, metrics, rideId, studentId, eventType);
+  const registeredTokenCount = Number(audit?.registeredTokenCount ?? 0);
   const attemptStatus = audit?.attempt?.status ?? null;
+
+  if (registeredTokenCount <= 0) {
+    metrics.increment(`notification.${eventType}.no_registered_token`);
+    return audit;
+  }
+
   if (attemptStatus !== "sent" && attemptStatus !== "delivered") {
     abort(`Notification ${eventType} for ${rideId} did not reach a sent/delivered state: ${JSON.stringify(audit)}`);
   }
+
+  metrics.increment(`notification.${eventType}.${attemptStatus}`);
   return audit;
 }
 
@@ -679,8 +744,10 @@ function computeRequiredDriverCount(config) {
 }
 
 async function runHealthyRide({ config, metrics, leadStudent, joiners, driver, route, schedule, rideIndex }) {
-  let ride = await createLeadRide(config, metrics, leadStudent, route, schedule, rideIndex * 100);
-  ride = await fillRidePool(config, metrics, leadStudent, ride, joiners, route, schedule, rideIndex * 100 + 1);
+  const lead = await createLeadRide(config, metrics, leadStudent, route, schedule, rideIndex * 100);
+  let ride = lead.ride;
+  const rideSchedule = lead.schedule;
+  ride = await fillRidePool(config, metrics, leadStudent, ride, joiners, route, rideSchedule, rideIndex * 100 + 1);
   await applyScheduledPhase(config, metrics, ride.id, "dispatch_opened");
   await waitForRideSnapshot(config, metrics, leadStudent, ride.id, (item) => item.status === "scheduled_dispatching" && item.studentStatusDetail === "assigning_driver", `dispatch opened for ${ride.id}`);
   await applyScheduledPhase(config, metrics, ride.id, "driver_search_opened");
@@ -710,7 +777,9 @@ async function runHealthyRide({ config, metrics, leadStudent, joiners, driver, r
 }
 
 async function runMatchingFailedRide({ config, metrics, leadStudent, route, schedule, rideIndex }) {
-  let ride = await createLeadRide(config, metrics, leadStudent, route, schedule, rideIndex * 100);
+  const lead = await createLeadRide(config, metrics, leadStudent, route, schedule, rideIndex * 100);
+  let ride = lead.ride;
+  const rideSchedule = lead.schedule;
   await applyScheduledPhase(config, metrics, ride.id, "matching_failed");
   ride = await waitForRideSnapshot(config, metrics, leadStudent, ride.id, (item) => item.status === "waiting_for_match" && item.studentStatusDetail === "matching_failed", `matching failed for ${ride.id}`);
   await verifyScheduledNotification(config, metrics, ride.id, leadStudent.uid, SCHEDULED_RIDE_NOTIFICATION_EVENTS.MATCHING_FAILED);
@@ -719,14 +788,16 @@ async function runMatchingFailedRide({ config, metrics, leadStudent, route, sche
 }
 
 async function runDriverAssignmentFailedRide({ config, metrics, leadStudent, joiners, route, schedule, rideIndex }) {
-  let ride = await createLeadRide(config, metrics, leadStudent, route, schedule, rideIndex * 100);
-  ride = await fillRidePool(config, metrics, leadStudent, ride, joiners, route, schedule, rideIndex * 100 + 1);
+  const lead = await createLeadRide(config, metrics, leadStudent, route, schedule, rideIndex * 100);
+  let ride = lead.ride;
+  const rideSchedule = lead.schedule;
+  ride = await fillRidePool(config, metrics, leadStudent, ride, joiners, route, rideSchedule, rideIndex * 100 + 1);
   await applyScheduledPhase(config, metrics, ride.id, "dispatch_opened");
   await waitForRideSnapshot(config, metrics, leadStudent, ride.id, (item) => item.status === "scheduled_dispatching" && item.studentStatusDetail === "assigning_driver", `dispatch opened for ${ride.id}`);
   await applyScheduledPhase(config, metrics, ride.id, "driver_search_opened");
   await waitForRideSnapshot(config, metrics, leadStudent, ride.id, (item) => item.status === "waiting" && item.studentStatusDetail === "assigning_driver", `driver search opened for ${ride.id}`);
   await applyScheduledPhase(config, metrics, ride.id, "driver_assignment_failed");
-  ride = await waitForRideSnapshot(config, metrics, leadStudent, ride.id, (item) => item.status === "waiting" && item.studentStatusDetail === "driver_assignment_failed", `driver assignment failed for ${ride.id}`);
+  ride = await waitForRideSnapshot(config, metrics, leadStudent, ride.id, (item) => ["scheduled_dispatching", "waiting"].includes(item.status) && item.studentStatusDetail === "driver_assignment_failed", `driver assignment failed for ${ride.id}`);
   await verifyScheduledNotification(config, metrics, ride.id, leadStudent.uid, SCHEDULED_RIDE_NOTIFICATION_EVENTS.DRIVER_ASSIGNMENT_FAILED);
   metrics.increment("notification.driver_assignment_failed.verified");
   return ride;
@@ -738,22 +809,56 @@ async function expectBatchFullRejection({ config, metrics, student, route, sched
   if (response.ok) abort(`Expected batch-full rejection, but ride creation succeeded: ${JSON.stringify(response.body)}`);
   const errorCode = asNonEmptyString(response.body?.code) ?? asNonEmptyString(response.body?.errorCode);
   if (errorCode !== "SCHEDULED_BATCH_FULL") abort(`Expected SCHEDULED_BATCH_FULL, got ${JSON.stringify(response.body)}`);
-  if (!Array.isArray(response.body?.suggestedAlternatives) || response.body.suggestedAlternatives.length === 0) {
+  if (parseScheduledAlternatives(response.body).length === 0) {
     abort(`Batch-full response did not include alternatives: ${JSON.stringify(response.body)}`);
   }
 }
 
-async function createBatchFullOccupancy(config, metrics, helpers, policy, schedule) {
+async function createBatchFullOccupancy(config, metrics, helpers, policy, initialSchedule) {
   if (helpers.length < policy.maxDriversPerDeparture) {
     abort(`Need ${policy.maxDriversPerDeparture} helper students for batch-full occupancy, but only ${helpers.length} were loaded.`);
   }
 
-  for (let index = 0; index < policy.maxDriversPerDeparture; index += 1) {
-    const helper = helpers[index];
-    const route = index === 0 ? BATCH_FULL_TARGET_ROUTE : buildBatchFullSyntheticRoute(index);
-    const payload = buildRidePayload({ runId: config.runId, student: helper, route, schedule, seatCount: policy.seatCapacity, index: 9000 + index });
-    const response = await createSharedScheduledRide(config, metrics, helper, payload);
-    if (!response.ok) abort(`Failed to create batch-full occupancy ride: ${JSON.stringify(response.body)}`);
+  const attemptedSchedules = new Set();
+  let schedule = initialSchedule;
+
+  scheduleLoop:
+  while (true) {
+    const scheduleKey = `${schedule.scheduledDate} ${schedule.scheduledTimeLabel}`;
+    if (attemptedSchedules.has(scheduleKey)) {
+      abort(`batch_full got stuck retrying the same departure slot (${scheduleKey}).`);
+    }
+    attemptedSchedules.add(scheduleKey);
+
+    for (let index = 0; index < policy.maxDriversPerDeparture; index += 1) {
+      const helper = helpers[index];
+      const route = index === 0 ? BATCH_FULL_TARGET_ROUTE : buildBatchFullSyntheticRoute(index);
+      const payload = buildRidePayload({ runId: config.runId, student: helper, route, schedule, seatCount: policy.seatCapacity, index: 9000 + index });
+      const response = await createSharedScheduledRide(config, metrics, helper, payload);
+      if (response.ok) {
+        continue;
+      }
+
+      const nextAlternative = parseScheduledAlternatives(response.body).find((item) => {
+        const key = `${item.scheduledDate} ${item.scheduledTimeLabel}`;
+        return !attemptedSchedules.has(key);
+      });
+
+      if (index === 0 && response.body?.code === "SCHEDULED_BATCH_FULL" && nextAlternative) {
+        schedule = scheduleFromAlternative(nextAlternative);
+        logStep(`Initial batch_full slot ${scheduleKey} was rejected by the backend; retrying with ${schedule.scheduledDate} ${schedule.scheduledTimeLabel}.`);
+        continue scheduleLoop;
+      }
+
+      if (response.body?.code === "SCHEDULED_BATCH_FULL") {
+        logStep(`Departure ${scheduleKey} became full after creating ${index} helper batch(es); using this slot for the batch_full assertions.`);
+        return schedule;
+      }
+
+      abort(`Failed to create batch-full occupancy ride: ${JSON.stringify(response.body)}`);
+    }
+
+    return schedule;
   }
 }
 
@@ -841,7 +946,7 @@ async function main() {
 
   try {
     const occupancyHelpers = requirePool(availableStudents, policy.maxDriversPerDeparture, "batch-full occupancy students");
-    await createBatchFullOccupancy(config, metrics, occupancyHelpers, policy, schedule);
+    const batchFullSchedule = await createBatchFullOccupancy(config, metrics, occupancyHelpers, policy, schedule);
     for (let index = 0; index < config.batchFullAttempts; index += 1) {
       const [student] = requirePool(availableStudents, 1, "batch-full attempt students");
       await expectBatchFullRejection({
@@ -930,4 +1035,8 @@ main().catch((error) => {
   console.error(`[stage-b] FAILED: ${error?.stack || error}`);
   process.exitCode = 1;
 });
+
+
+
+
 

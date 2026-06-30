@@ -64,7 +64,7 @@ For `batch_full`, the script prints the route and departure after creating helpe
 ## Example
 
 ```powershell
-$env:API_BASE_URL="https://uniride-api-staging.onrender.com"
+$env:API_BASE_URL="https://uniride-api-staging-production.up.railway.app"
 $env:MOBILE_AUDIT_ADMIN_SECRET="unirideadmin@2026"
 $env:MOBILE_OBSERVER_UID="3bEsKuYRzMaKO6Owuc5cenyeqQs1"
 $env:FIREBASE_WEB_API_KEY="AIzaSyBdJkp2z5DS6FWkHATrSTZMKAwGmWlcoq4"
