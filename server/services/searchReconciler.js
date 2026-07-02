@@ -11,22 +11,18 @@ function createSearchReconciler({ limit = 100 } = {}) {
 
     let enqueuedCount = 0;
     for (const state of dueStates ?? []) {
-      const expectedStep = dispatchPolicy.enableIterativeRadiusDispatch
-        ? Math.min(state.maxStep, state.currentStep + 1)
-        : 1;
       const result = await stores.workflow.outbox.enqueueEvent({
         aggregateType: "ride",
         aggregateId: state.rideId,
         eventType: "search.expansion_due",
         payloadJson: {
           rideId: state.rideId,
-          expectedStep,
+          expectedStep: 1,
           nowMs: currentNow,
-          fallbackOnly: !dispatchPolicy.enableIterativeRadiusDispatch,
+          fallbackOnly: true,
         },
-        dedupeKey: dispatchPolicy.enableIterativeRadiusDispatch
-          ? `search.expansion_due:${state.rideId}:${expectedStep}`
-          : `search.expansion_due:${state.rideId}:fallback`,
+        dedupeKey: 
+          "search.expansion_due:" + state.rideId + ":fallback",
         availableAt: currentNow,
         createdAt: currentNow,
       });
@@ -49,6 +45,7 @@ function createSearchReconciler({ limit = 100 } = {}) {
       enqueuedCount,
       offerDeliveryDueCount,
       offerDeliveryEnqueuedCount,
+      dispatchMode: dispatchPolicy.enableIterativeRadiusDispatch ? "iterative" : "single_pass",
     });
 
     return {

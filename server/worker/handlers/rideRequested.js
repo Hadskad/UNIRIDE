@@ -1,11 +1,9 @@
 const {
   buildDispatchPolicyConfig,
   listAvailableDriversForDispatch,
-  buildNotificationSweepConfig,
-  listAvailableDriversWithinRadius,
 } = require("../../services/matchingPlanner");
 const { readMatchingConfigFromEnv } = require("../../matchingService");
-const { deriveRideSearchWindow, dispatchSearchOffers } = require("./shared");
+const { dispatchSearchOffers } = require("./shared");
 
 async function rideRequestedHandler(event, context) {
   const rideId = event?.aggregateId ?? event?.payloadJson?.rideId;
@@ -33,38 +31,6 @@ async function rideRequestedHandler(event, context) {
 
   const nowMs = context.now();
   const dispatchPolicy = buildDispatchPolicyConfig();
-
-  if (dispatchPolicy.enableIterativeRadiusDispatch) {
-    const sweepConfig = buildNotificationSweepConfig();
-    const searchWindow = deriveRideSearchWindow(ride, nowMs, searchState);
-    const candidates = await listAvailableDriversWithinRadius({
-      driverLocations: context.stores.driverLocations,
-      pickupLat: ride.pickupLat,
-      pickupLng: ride.pickupLng,
-      radiusMeters: searchWindow.currentRadiusMeters,
-      nowMs,
-      staleDriverMs: sweepConfig.staleDriverMs,
-      limit: sweepConfig.maxDriversPerRide,
-    });
-
-    await dispatchSearchOffers({
-      ride,
-      searchState,
-      candidates,
-      currentStep: searchWindow.currentStep,
-      currentRadiusMeters: searchWindow.currentRadiusMeters,
-      nextExpansionAt: searchWindow.nextExpansionAt,
-      updatedAt: nowMs,
-      stores: context.stores,
-      logger: context.logger,
-      fcmService: context.fcmService,
-      fcmTokens: context.fcmTokens,
-      realtimePublisher: context.realtimePublisher,
-      fcmConcurrency: context.fcmConcurrency,
-    });
-    return;
-  }
-
   const matchingConfig = readMatchingConfigFromEnv();
   const currentStep = 1;
   const currentRadiusMeters = Number.isFinite(Number(searchState.maxRadiusMeters))

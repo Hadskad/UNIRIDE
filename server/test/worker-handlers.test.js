@@ -521,80 +521,87 @@ test("ride.requested creates first-step offers, compatibility marks, and remains
     assert.equal(realtimeRecorder.driverOffers.length, 0);
     assert.equal(
       countOutboxEvents(ctx.dbPath, "driver_offer.created"),
-      1
+      2
     );
     assert.equal(realtimeRecorder.rideStates.length, 1);
     assert.equal(realtimeRecorder.rideStates[0].event, "ride.search_progress");
     assert.equal(realtimeRecorder.rideStates[0].payload.stateVersion, 1);
 
     const offers = await ctx.stores.workflow.driverOffers.listByRideId("ride_requested_stage5");
-    assert.equal(offers.length, 1);
-    assert.equal(offers[0].driverId, "driver_near");
-    assert.equal(offers[0].status, "pending");
+    assert.equal(offers.length, 2);
+    assert.deepEqual(
+      offers.map((offer) => offer.driverId).sort(),
+      ["driver_far", "driver_near"]
+    );
+    assert.ok(offers.every((offer) => offer.status === "pending"));
 
     const notifications = await ctx.stores.rideNotifications.listByRideId("ride_requested_stage5");
     assert.equal(notifications.length, 0);
 
     const searchState = await ctx.stores.workflow.rideSearchState.getByRideId("ride_requested_stage5");
     assert.equal(searchState?.currentStep, 1);
-    assert.equal(searchState?.notifiedDriversCount, 1);
+    assert.equal(searchState?.notifiedDriversCount, 2);
 
-    const deliveryEvent = listOutboxEvents(ctx.dbPath, "driver_offer.created")[0];
-    await driverOfferCreatedHandler(
-      {
-        id: deliveryEvent.id,
-        aggregateId: deliveryEvent.aggregateId,
-        payloadJson: deliveryEvent.payloadJson,
-      },
-      handlerContext
-    );
+    const deliveryEvents = listOutboxEvents(ctx.dbPath, "driver_offer.created");
+    for (const deliveryEvent of deliveryEvents) {
+      await driverOfferCreatedHandler(
+        {
+          id: deliveryEvent.id,
+          aggregateId: deliveryEvent.aggregateId,
+          payloadJson: deliveryEvent.payloadJson,
+        },
+        handlerContext
+      );
+    }
 
     assert.deepEqual(
-      fcmRecorder.rideRequestNotifications.map((item) => item.driverId),
-      ["driver_near"]
+      fcmRecorder.rideRequestNotifications.map((item) => item.driverId).sort(),
+      ["driver_far", "driver_near"]
     );
-    assert.equal(realtimeRecorder.driverOffers.length, 1);
-    assert.equal(realtimeRecorder.driverOffers[0].event, "offer.created");
-    assert.equal(
-      realtimeRecorder.driverOffers[0].payload.rideId,
-      "ride_requested_stage5"
+    assert.equal(realtimeRecorder.driverOffers.length, 2);
+    assert.ok(realtimeRecorder.driverOffers.every((item) => item.event === "offer.created"));
+    assert.ok(
+      realtimeRecorder.driverOffers.every(
+        (item) => item.payload.rideId === "ride_requested_stage5"
+      )
     );
-    assert.equal(
-      realtimeRecorder.driverOffers[0].payload.driverId,
-      "driver_near"
+    assert.deepEqual(
+      realtimeRecorder.driverOffers.map((item) => item.payload.driverId).sort(),
+      ["driver_far", "driver_near"]
     );
-    assert.ok(realtimeRecorder.driverOffers[0].payload.offerId);
-    assert.equal(
-      realtimeRecorder.driverOffers[0].payload.eventId,
-      `offer.created:${realtimeRecorder.driverOffers[0].payload.offerId}`
+    assert.ok(
+      realtimeRecorder.driverOffers.every((item) => item.payload.offerId)
     );
-    assert.equal(
-      fcmRecorder.rideRequestNotifications[0].offerId,
-      realtimeRecorder.driverOffers[0].payload.offerId
+    assert.ok(
+      realtimeRecorder.driverOffers.every(
+        (item) => item.payload.eventId === `offer.created:${item.payload.offerId}`
+      )
     );
-    assert.equal(
-      fcmRecorder.rideRequestNotifications[0].eventId,
-      realtimeRecorder.driverOffers[0].payload.eventId
+    assert.ok(
+      realtimeRecorder.driverOffers.every(
+        (item) => item.payload.notificationIdentity === item.payload.offerId
+      )
     );
-    assert.equal(
-      realtimeRecorder.driverOffers[0].payload.notificationIdentity,
-      realtimeRecorder.driverOffers[0].payload.offerId
+    assert.ok(
+      fcmRecorder.rideRequestNotifications.every((item) => item.createdAt === nowMs)
     );
-    assert.equal(fcmRecorder.rideRequestNotifications[0].createdAt, nowMs);
 
     const deliveredNotifications =
       await ctx.stores.rideNotifications.listByRideId("ride_requested_stage5");
-    assert.equal(deliveredNotifications.length, 1);
-    assert.equal(deliveredNotifications[0].driverId, "driver_near");
+    assert.equal(deliveredNotifications.length, 2);
+    assert.deepEqual(
+      deliveredNotifications.map((item) => item.driverId).sort(),
+      ["driver_far", "driver_near"]
+    );
 
     await rideRequestedHandler(event, handlerContext);
 
     const replayedOffers = await ctx.stores.workflow.driverOffers.listByRideId("ride_requested_stage5");
-    assert.equal(replayedOffers.length, 1);
-    assert.equal(countOutboxEvents(ctx.dbPath, "driver_offer.created"), 1);
+    assert.equal(replayedOffers.length, 2);
+    assert.equal(countOutboxEvents(ctx.dbPath, "driver_offer.created"), 2);
     assert.deepEqual(
-      fcmRecorder.rideRequestNotifications.map((item) => item.driverId),
-      ["driver_near"]
+      fcmRecorder.rideRequestNotifications.map((item) => item.driverId).sort(),
+      ["driver_far", "driver_near"]
     );
   } finally {
     ctx.cleanup();
@@ -786,156 +793,6 @@ test("driver_offer.created skips stale offers without notifying drivers", async 
       "ride_offer_delivery_stale_offer"
     );
     assert.equal(notifications.length, 0);
-  } finally {
-    ctx.cleanup();
-  }
-});
-
-test("search.expansion_due widens the radius without re-notifying earlier drivers", async () => {
-  setMatchingEnv();
-  const ctx = createTempSqliteStores();
-  const createdAt = Date.now();
-  const fcmRecorder = createFcmRecorder();
-  const realtimeRecorder = createRealtimeRecorder();
-
-  try {
-    await createRideRequest(ctx.stores, {
-      rideId: "ride_expand_stage5",
-      createdAt,
-    });
-    await upsertDriver(ctx.stores, {
-      driverId: "driver_near",
-      metersFromPickup: 500,
-      updatedAt: createdAt,
-    });
-    await upsertDriver(ctx.stores, {
-      driverId: "driver_far",
-      metersFromPickup: 1500,
-      updatedAt: createdAt,
-    });
-
-    await rideRequestedHandler(
-      {
-        aggregateId: "ride_expand_stage5",
-        payloadJson: { rideId: "ride_expand_stage5" },
-      },
-      createHandlerContext(ctx.stores, {
-        nowMs: createdAt,
-        fcmRecorder,
-        realtimeRecorder,
-      })
-    );
-
-    fcmRecorder.rideRequestNotifications.length = 0;
-    realtimeRecorder.driverOffers.length = 0;
-    realtimeRecorder.rideStates.length = 0;
-
-    const expansionNow = createdAt + 26000;
-    const expansionEvent = {
-      aggregateId: "ride_expand_stage5",
-      payloadJson: {
-        rideId: "ride_expand_stage5",
-        expectedStep: 2,
-      },
-    };
-    const handlerContext = createHandlerContext(ctx.stores, {
-      nowMs: expansionNow,
-      fcmRecorder,
-      realtimeRecorder,
-    });
-
-    await searchExpansionDueHandler(expansionEvent, handlerContext);
-
-    assert.deepEqual(fcmRecorder.rideRequestNotifications, []);
-    const offers = await ctx.stores.workflow.driverOffers.listByRideId("ride_expand_stage5");
-    assert.equal(offers.length, 2);
-    assert.deepEqual(
-      offers.map((offer) => offer.driverId),
-      ["driver_near", "driver_far"]
-    );
-
-    const searchState = await ctx.stores.workflow.rideSearchState.getByRideId("ride_expand_stage5");
-    assert.equal(searchState?.currentStep, 2);
-    assert.equal(searchState?.notifiedDriversCount, 2);
-    assert.equal(countOutboxEvents(ctx.dbPath, "driver_offer.created"), 2);
-
-    await searchExpansionDueHandler(expansionEvent, handlerContext);
-
-    assert.deepEqual(fcmRecorder.rideRequestNotifications, []);
-    assert.equal(countOutboxEvents(ctx.dbPath, "driver_offer.created"), 2);
-  } finally {
-    ctx.cleanup();
-  }
-});
-
-test("search.expansion_due advances only one step when processed late", async () => {
-  setMatchingEnv();
-  const ctx = createTempSqliteStores();
-  const createdAt = Date.now();
-  const fcmRecorder = createFcmRecorder();
-  const realtimeRecorder = createRealtimeRecorder();
-
-  try {
-    await createRideRequest(ctx.stores, {
-      rideId: "ride_expand_late_stage5",
-      createdAt,
-    });
-    await upsertDriver(ctx.stores, {
-      driverId: "driver_step1",
-      metersFromPickup: 500,
-      updatedAt: createdAt,
-    });
-    await upsertDriver(ctx.stores, {
-      driverId: "driver_step2",
-      metersFromPickup: 1500,
-      updatedAt: createdAt,
-    });
-    await upsertDriver(ctx.stores, {
-      driverId: "driver_step3",
-      metersFromPickup: 2500,
-      updatedAt: createdAt,
-    });
-
-    await rideRequestedHandler(
-      {
-        aggregateId: "ride_expand_late_stage5",
-        payloadJson: { rideId: "ride_expand_late_stage5" },
-      },
-      createHandlerContext(ctx.stores, {
-        nowMs: createdAt,
-        fcmRecorder,
-        realtimeRecorder,
-      })
-    );
-
-    fcmRecorder.rideRequestNotifications.length = 0;
-    realtimeRecorder.driverOffers.length = 0;
-    realtimeRecorder.rideStates.length = 0;
-
-    await searchExpansionDueHandler(
-      {
-        aggregateId: "ride_expand_late_stage5",
-        payloadJson: {
-          rideId: "ride_expand_late_stage5",
-          expectedStep: 2,
-        },
-      },
-      createHandlerContext(ctx.stores, {
-        nowMs: createdAt + 60_000,
-        fcmRecorder,
-        realtimeRecorder,
-      })
-    );
-
-    const searchState = await ctx.stores.workflow.rideSearchState.getByRideId(
-      "ride_expand_late_stage5"
-    );
-    assert.equal(searchState?.currentStep, 2);
-    assert.deepEqual(fcmRecorder.rideRequestNotifications, []);
-    const offers = await ctx.stores.workflow.driverOffers.listByRideId("ride_expand_late_stage5");
-    assert.ok(offers.some((offer) => offer.driverId === "driver_step2" && offer.status === "pending"));
-    assert.ok(!offers.some((offer) => offer.driverId === "driver_step3"));
-    assert.equal(countOutboxEvents(ctx.dbPath, "driver_offer.created"), 2);
   } finally {
     ctx.cleanup();
   }
@@ -1770,7 +1627,7 @@ test("ride.requeued republishes waiting and creates fresh offers after earlier o
     assert.equal(driverBOffers.length, 2);
     assert.ok(driverBOffers.some((offer) => offer.status === "withdrawn"));
     assert.ok(driverBOffers.some((offer) => offer.status === "pending"));
-    assert.equal(countOutboxEvents(ctx.dbPath, "driver_offer.created"), 3);
+    assert.equal(countOutboxEvents(ctx.dbPath, "driver_offer.created"), 4);
   } finally {
     ctx.cleanup();
   }

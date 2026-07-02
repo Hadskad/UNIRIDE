@@ -63,18 +63,17 @@ test("buildDispatchPolicyConfig reads the simplified dispatch env policy", () =>
   });
 });
 
-test("listAvailableDriversForDispatch returns fresh eligible drivers nearest first up to the cap", async () => {
+test("listAvailableDriversForDispatch loads all drivers and caps in source order", async () => {
   const calls = [];
   const result = await listAvailableDriversForDispatch({
     driverLocations: {
       async listAvailableForDispatch(args) {
         calls.push(args);
         return [
-          { driverId: "driver-far", lat: 11.86, lng: 13.18, updatedAt: 100050, available: true },
-          { driverId: "driver-near", lat: 11.8502, lng: 13.1602, updatedAt: 100040, available: true },
-          { driverId: "driver-stale", lat: 11.8501, lng: 13.1601, updatedAt: 5000, available: true },
-          { driverId: "driver-mid", lat: 11.852, lng: 13.162, updatedAt: 100030, available: true },
-          { driverId: "driver-near", lat: 11.8502, lng: 13.1602, updatedAt: 100040, available: true },
+          { driverId: "driver-first", lat: 11.86, lng: 13.18, updatedAt: 100050, available: false },
+          { driverId: "driver-second", lat: 11.8502, lng: 13.1602, updatedAt: 100040, available: true },
+          { driverId: "driver-third", lat: 11.8501, lng: 13.1601, updatedAt: 5000, available: false },
+          { driverId: "driver-second", lat: 11.8502, lng: 13.1602, updatedAt: 100040, available: true },
         ];
       },
     },
@@ -85,10 +84,11 @@ test("listAvailableDriversForDispatch returns fresh eligible drivers nearest fir
     maxDrivers: 2,
   });
 
-  assert.deepEqual(calls, [{ sinceMs: 10000, limit: 2 }]);
+  assert.deepEqual(calls, [{}]);
   assert.deepEqual(result, [
-    { driverId: "driver-near", distanceMeters: result[0].distanceMeters },
-    { driverId: "driver-mid", distanceMeters: result[1].distanceMeters },
+    { driverId: "driver-first", distanceMeters: result[0].distanceMeters },
+    { driverId: "driver-second", distanceMeters: result[1].distanceMeters },
   ]);
-  assert.ok(result[0].distanceMeters < result[1].distanceMeters);
+  assert.equal(typeof result[0].distanceMeters, "number");
+  assert.equal(typeof result[1].distanceMeters, "number");
 });

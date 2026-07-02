@@ -2066,10 +2066,7 @@ function createSqliteStores({ logger } = {}) {
   const driversAvailableSince = db.prepare(`
     SELECT driverId, lat, lng, sampledAt, updatedAt, available
     FROM driver_locations
-    WHERE available = 1
-      AND updatedAt >= ?
     ORDER BY updatedAt DESC, driverId ASC
-    LIMIT ?
   `);
   const driverById = db.prepare(`
     SELECT driverId, lat, lng, sampledAt, updatedAt, available
@@ -3951,11 +3948,8 @@ function createSqliteStores({ logger } = {}) {
         typeof limit === "number" && Number.isFinite(limit) ? limit : 5000
       );
     },
-    async listAvailableForDispatch({ sinceMs, limit }) {
-      return driversAvailableSince.all(
-        typeof sinceMs === "number" && Number.isFinite(sinceMs) ? sinceMs : 0,
-        typeof limit === "number" && Number.isFinite(limit) ? limit : 5000
-      );
+    async listAvailableForDispatch() {
+      return driversAvailableSince.all();
     },
   };
 

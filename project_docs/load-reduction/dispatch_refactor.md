@@ -107,30 +107,7 @@ acceptance still works normally after initial or fallback pass
 
 --------------------------------------------------------------------
 Currently implemented.
-In simplified mode, it:loads all currently eligible drivers with fresh locations
-sorts them nearest-first
-caps them at MAX_DRIVER_OFFERS_PER_RIDE
-creates offers in one shot
-sets one fallback timer at now + DRIVER_OFFER_FALLBACK_DELAY_MS
-see [rideRequested.js (line 73)](C:/Users/HP/flutter_projects/uniride/server/worker/handlers/rideRequested.js:73) and [server/services/matchingPlanner.js (line 162)](C:/Users/HP/flutter_projects/uniride/server/services/matchingPlanner.js:162)
-
-The fallback pass is handled by search.expansion_due:
-if no acceptance yet and fallback is still pending, it:gathers already-offered driver IDs
-reloads eligible drivers
-filters out previously offered drivers
-sends one more capped batch
-then sets nextExpansionAt = null, so it stops there
-
-that is in [server/worker/handlers/searchExpansionDue.js (line 10)](C:/Users/HP/flutter_projects/uniride/server/worker/handlers/searchExpansionDue.js:10)
-A few important details:
-Eligible drivers come from driver_locations
-only available=true and fresh enough by DRIVER_STALE_MS
-nearest drivers are chosen first
-Supabase and SQLite both have a dedicated listAvailableForDispatch path:[server/storage/supabaseStores.js (line 1120)](C:/Users/HP/flutter_projects/uniride/server/storage/supabaseStores.js:1120)
-[server/storage/sqliteStores.js (line 3954)](C:/Users/HP/flutter_projects/uniride/server/storage/sqliteStores.js:3954)
-
-Also important: I do not see a current worker path that re-dispatches existing rides whenever a driver merely comes online again. So in the simplified flow, dispatch is basically:
-initial send
-one fallback send
-stop
-If you want, I can next tell you the exact end-to-end dispatch flow for a shared scheduled ride, from booking -> pool full -> dispatch open -> driver assigned/failure.
+1. Load all drivers
+2. Cap them at MAX_DRIVER_OFFERS_PER_RIDE
+3. create offers in one shot
+4. set one fallback timer at now + DRIVER_OFFER_FALLBACK_DELAY_MS.

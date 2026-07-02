@@ -1117,18 +1117,12 @@ async function createSupabaseStores({ supabaseUrl, serviceKey, logger } = {}) {
       if (error) throw error;
       return (data ?? []).map(driverLocationFromDb).filter(Boolean);
     },
-    async listAvailableForDispatch({ sinceMs, limit }) {
-      const safeSince = typeof sinceMs === "number" && Number.isFinite(sinceMs) ? sinceMs : 0;
-      const safeLimit = typeof limit === "number" && Number.isFinite(limit) ? limit : 5000;
-
+    async listAvailableForDispatch() {
       const { data, error } = await supabase
         .from("driver_locations")
         .select("driver_id,lat,lng,sampled_at,updated_at,available")
-        .eq("available", true)
-        .gte("updated_at", safeSince)
         .order("updated_at", { ascending: false })
-        .order("driver_id", { ascending: true })
-        .limit(safeLimit);
+        .order("driver_id", { ascending: true });
       if (error) throw error;
       return (data ?? []).map(driverLocationFromDb).filter(Boolean);
     },

@@ -4,7 +4,6 @@ const MATCH_MAX_METERS_DEFAULT = 20000;
 const MATCH_STEP_INTERVAL_MS_DEFAULT = 10000;
 const DISPATCH_MAX_DRIVER_OFFERS_PER_RIDE_DEFAULT = 50;
 const DISPATCH_FALLBACK_DELAY_MS_DEFAULT = 15000;
-const ENABLE_ITERATIVE_RADIUS_DISPATCH_DEFAULT = true;
 
 function toRadians(degrees) {
   return (degrees * Math.PI) / 180;
@@ -54,17 +53,6 @@ function readMatchingConfigFromEnv(env = process.env) {
   });
 }
 
-function asBoolean(value, fallback) {
-  if (typeof value === "boolean") return value;
-  if (typeof value === "string") {
-    const normalized = value.trim().toLowerCase();
-    if (["1", "true", "yes", "y", "on"].includes(normalized)) return true;
-    if (["0", "false", "no", "n", "off"].includes(normalized)) return false;
-  }
-  if (typeof value === "number") return value !== 0;
-  return fallback;
-}
-
 function readDispatchPolicyFromEnv(env = process.env) {
   return {
     maxDriverOffersPerRide: Math.max(
@@ -85,10 +73,9 @@ function readDispatchPolicyFromEnv(env = process.env) {
         )
       )
     ),
-    enableIterativeRadiusDispatch: asBoolean(
-      env?.ENABLE_ITERATIVE_RADIUS_DISPATCH,
-      ENABLE_ITERATIVE_RADIUS_DISPATCH_DEFAULT
-    ),
+    // Iterative radius expansion has been retired. Keep the field for
+    // compatibility with existing search-state and payload shapes.
+    enableIterativeRadiusDispatch: false,
   };
 }
 

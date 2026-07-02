@@ -163,65 +163,42 @@ async function listAvailableDriversForDispatch({
   driverLocations,
   pickupLat,
   pickupLng,
-  nowMs,
-  staleDriverMs,
   maxDrivers,
 }) {
   if (!driverLocations) return [];
 
-  const now = Number.isFinite(nowMs) ? nowMs : Date.now();
-  const safeStaleDriverMs =
-    Number.isFinite(staleDriverMs) && staleDriverMs > 0
-      ? staleDriverMs
-      : STALE_DRIVER_MS_DEFAULT;
   const policy = buildDispatchPolicyConfig();
   const safeLimit = Math.max(
     1,
-    Math.trunc(
-      asPositiveNumber(maxDrivers, policy.maxDriverOffersPerRide)
-    )
+    Math.trunc(asPositiveNumber(maxDrivers, policy.maxDriverOffersPerRide))
   );
-  const sinceMs = now - safeStaleDriverMs;
 
   let candidates = [];
   if (typeof driverLocations.listAvailableForDispatch === "function") {
-    candidates = await driverLocations.listAvailableForDispatch({
-      sinceMs,
-      limit: safeLimit,
-    });
+    candidates = await driverLocations.listAvailableForDispatch({});
   } else if (typeof driverLocations.listAll === "function") {
-    candidates = (await driverLocations.listAll()).filter((candidate) => {
-      const updatedAt = asNumber(candidate?.updatedAt);
-      return candidate?.available === true && updatedAt != null && updatedAt >= sinceMs;
-    });
+    candidates = await driverLocations.listAll();
   }
 
-  const matches = [];
+  const cappedMatches = [];
+  const seenDriverIds = new Set();
   for (const candidate of candidates ?? []) {
     const driverId = (candidate?.driverId ?? "").toString().trim();
+    if (!driverId || seenDriverIds.has(driverId)) continue;
+    seenDriverIds.add(driverId);
+
     const lat = asNumber(candidate?.lat);
     const lng = asNumber(candidate?.lng);
-    const updatedAt = asNumber(candidate?.updatedAt);
-    if (!driverId || lat == null || lng == null) continue;
-    if (updatedAt != null && updatedAt < sinceMs) continue;
-
-    matches.push({
+    cappedMatches.push({
       driverId,
-      distanceMeters: haversineMeters(pickupLat, pickupLng, lat, lng),
+      distanceMeters:
+        lat == null || lng == null ? null : haversineMeters(pickupLat, pickupLng, lat, lng),
     });
+
+    if (cappedMatches.length >= safeLimit) break;
   }
 
-  matches.sort((left, right) => left.distanceMeters - right.distanceMeters);
-  const uniqueMatches = [];
-  const seenDriverIds = new Set();
-  for (const item of matches) {
-    if (seenDriverIds.has(item.driverId)) continue;
-    seenDriverIds.add(item.driverId);
-    uniqueMatches.push(item);
-    if (uniqueMatches.length >= safeLimit) break;
-  }
-
-  return uniqueMatches;
+  return cappedMatches;
 }
 
 function summarizeRideNotificationStep({ ride, nowMs }) {
