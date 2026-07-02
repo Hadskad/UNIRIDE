@@ -356,7 +356,7 @@ async function notifyStudentRideStatus({ logger, studentId, rideId, status, fcmT
   });
 }
 
-async function processHighUrgencyScheduledAttemptImmediately({
+async function processHighUrgencyAttemptImmediately({
   notificationAttempts,
   fcmTokens,
   logger,
@@ -408,6 +408,114 @@ async function processHighUrgencyScheduledAttemptImmediately({
     claimed: true,
     ...summary,
   };
+}
+
+async function notifyDriverRideRequest({
+  logger,
+  driverId,
+  rideId,
+  offerId,
+  eventId,
+  pickupName,
+  destinationName,
+  createdAt,
+  fcmTokens,
+  notificationAttempts,
+  nowMs,
+  sendToUserForImmediateAttempt = sendToUser,
+  immediateAttemptRandom,
+}) {
+  if (!driverId) return { ok: false, sent: 0 };
+
+  const notificationIdentity = offerNotificationIdentity({
+    rideId,
+    offerId,
+    driverId,
+  });
+  const notificationKey = androidSafeNotificationKey(
+    "driver_offer",
+    notificationIdentity
+  );
+  const notification = buildRideRequestNotification({ pickupName, destinationName });
+  const data = buildRideRequestData({
+    rideId,
+    offerId,
+    driverId,
+    eventId,
+    pickupName,
+    destinationName,
+    createdAt,
+  });
+  const android = buildAndroidNotificationConfig({
+    channelId: "ride_requests_v2",
+    collapseKey: notificationKey,
+    notificationPriority: "high",
+    ticker: "New ride request",
+    sound: "ride_request_alert",
+    useDefaultSound: false,
+    tag: notificationKey,
+    useDefaultVibration: true,
+  });
+
+  if (notificationAttempts?.enqueueAttempt) {
+    const attemptCreatedAt =
+      typeof nowMs === "number" && Number.isFinite(nowMs)
+        ? Math.trunc(nowMs)
+        : Date.now();
+    const dedupeKey = `driver_ride_request:${notificationIdentity}`;
+    const result = await notificationAttempts.enqueueAttempt({
+      recipientId: driverId,
+      notificationType: "driver_ride_request",
+      rideId,
+      eventType: "offer.created",
+      dedupeKey,
+      notification,
+      data,
+      android,
+      availableAt: attemptCreatedAt,
+      createdAt: attemptCreatedAt,
+      maxAttempts: 5,
+    });
+    let immediate = null;
+    if (result?.ok === true && result?.duplicate !== true) {
+      immediate = await processHighUrgencyAttemptImmediately({
+        notificationAttempts,
+        fcmTokens,
+        logger,
+        dedupeKey,
+        nowMs: attemptCreatedAt,
+        sendToUserForAttempt: sendToUserForImmediateAttempt,
+        random: immediateAttemptRandom,
+      });
+    }
+    logger?.info?.({
+      event: "driver_ride_request_notification_attempt_enqueued",
+      rideId: rideId?.toString?.() ?? null,
+      driverId,
+      offerId: offerId?.toString?.() ?? null,
+      attemptId: result?.attemptId ?? null,
+      duplicate: result?.duplicate === true,
+      status: result?.status ?? null,
+      immediate,
+    });
+    return {
+      ok: result?.ok === true,
+      enqueued: result?.ok === true,
+      duplicate: result?.duplicate === true,
+      sent: Number(immediate?.sent ?? 0),
+      immediate,
+      attemptId: result?.attemptId ?? null,
+    };
+  }
+
+  return sendToUser({
+    uid: driverId,
+    notification,
+    data,
+    logger,
+    fcmTokens,
+    android,
+  });
 }
 
 async function notifyStudentScheduledRideEvent({
@@ -477,7 +585,7 @@ async function notifyStudentScheduledRideEvent({
       result?.duplicate !== true &&
       isHighUrgencyScheduledRideNotification(normalizedEvent)
     ) {
-      immediate = await processHighUrgencyScheduledAttemptImmediately({
+      immediate = await processHighUrgencyAttemptImmediately({
         notificationAttempts,
         fcmTokens,
         logger,
@@ -521,6 +629,7 @@ module.exports = {
   buildAndroidNotificationConfig,
   buildRideRequestData,
   buildRideRequestNotification,
+  notifyDriverRideRequest,
   offerNotificationIdentity,
   notifyStudentScheduledRideEvent,
   notifyStudentRideAccepted,

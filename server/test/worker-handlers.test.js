@@ -202,6 +202,23 @@ function createFcmRecorder({
         rideRequestNotifications.push(payload);
         return { ok: true, sent: 1 };
       },
+      async notifyDriverRideRequest(payload) {
+        if (failRideRequest) {
+          throw new Error("forced ride-request FCM failure");
+        }
+        rideRequestNotifications.push(payload);
+        return {
+          ok: true,
+          sent: 1,
+          enqueued: true,
+          immediate: {
+            claimed: true,
+            sent: 1,
+            retried: 0,
+            failed: 0,
+          },
+        };
+      },
       async notifyStudentRideAccepted(payload) {
         if (failAccepted) {
           throw new Error("forced accepted FCM failure");

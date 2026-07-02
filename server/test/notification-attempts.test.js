@@ -7,6 +7,7 @@ const {
   retryDelayMs,
 } = require("../services/notificationAttemptReconciler");
 const {
+  notifyDriverRideRequest,
   notifyStudentScheduledRideEvent,
 } = require("../services/fcmService");
 const {
@@ -176,6 +177,122 @@ test("high-urgency scheduled notification remains retryable when immediate send 
       studentId,
       rideId,
       eventType,
+      notificationAttempts: ctx.stores.workflow.notificationAttempts,
+      fcmTokens: ctx.stores.fcmTokens,
+      nowMs,
+      immediateAttemptRandom: () => 0,
+      async sendToUserForImmediateAttempt() {
+        return {
+          ok: false,
+          sent: 0,
+          errorCode: "messaging/unavailable",
+          errorMessage: "FCM temporarily unavailable",
+          transient: true,
+        };
+      },
+    });
+
+    const attempt = await ctx.stores.workflow.notificationAttempts.getByDedupeKey(
+      dedupeKey
+    );
+
+    assert.equal(result.enqueued, true);
+    assert.equal(result.sent, 0);
+    assert.equal(result.immediate.claimed, true);
+    assert.equal(result.immediate.retried, 1);
+    assert.equal(attempt.status, "pending");
+    assert.equal(attempt.attemptCount, 1);
+    assert.equal(attempt.availableAt, nowMs + 60_000);
+    assert.equal(attempt.lastErrorCode, "messaging/unavailable");
+  } finally {
+    ctx.cleanup();
+  }
+});
+
+test("driver ride request notification enqueues one durable attempt and sends immediately", async () => {
+  const ctx = createTempSqliteStores();
+  const nowMs = 1_780_900_000_000;
+  const rideId = "driver_attempt_ride";
+  const driverId = "driver_attempt_1";
+  const offerId = "offer_attempt_1";
+  const dedupeKey = `driver_ride_request:${offerId}`;
+  const sent = [];
+
+  try {
+    await ctx.stores.fcmTokens.upsertToken({
+      uid: driverId,
+      token: "driver_token_immediate",
+      platform: "android",
+      updatedAt: nowMs,
+    });
+
+    const result = await notifyDriverRideRequest({
+      logger: createTestLogger(),
+      driverId,
+      rideId,
+      offerId,
+      eventId: `offer.created:${offerId}`,
+      pickupName: "Female Hostel",
+      destinationName: "Library",
+      createdAt: nowMs,
+      notificationAttempts: ctx.stores.workflow.notificationAttempts,
+      fcmTokens: ctx.stores.fcmTokens,
+      nowMs,
+      async sendToUserForImmediateAttempt(payload) {
+        sent.push(payload);
+        return { ok: true, sent: 1, failureCount: 0, failures: [] };
+      },
+    });
+
+    const attempt = await ctx.stores.workflow.notificationAttempts.getByDedupeKey(
+      dedupeKey
+    );
+
+    assert.equal(result.enqueued, true);
+    assert.equal(result.duplicate, false);
+    assert.equal(result.sent, 1);
+    assert.equal(result.immediate.claimed, true);
+    assert.equal(sent.length, 1);
+    assert.equal(sent[0].uid, driverId);
+    assert.equal(sent[0].data.type, "new_ride_request");
+    assert.equal(sent[0].android.notification.channelId, "ride_requests_v2");
+    assert.equal(attempt.recipientId, driverId);
+    assert.equal(attempt.notificationType, "driver_ride_request");
+    assert.equal(attempt.rideId, rideId);
+    assert.equal(attempt.eventType, "offer.created");
+    assert.equal(attempt.status, "sent");
+    assert.equal(attempt.attemptCount, 1);
+    assert.equal(attempt.sentAt, nowMs);
+  } finally {
+    ctx.cleanup();
+  }
+});
+
+test("driver ride request notification remains retryable when the immediate send is transient", async () => {
+  const ctx = createTempSqliteStores();
+  const nowMs = 1_780_900_000_000;
+  const rideId = "driver_attempt_retry_ride";
+  const driverId = "driver_attempt_retry";
+  const offerId = "offer_attempt_retry";
+  const dedupeKey = `driver_ride_request:${offerId}`;
+
+  try {
+    await ctx.stores.fcmTokens.upsertToken({
+      uid: driverId,
+      token: "driver_token_retry",
+      platform: "android",
+      updatedAt: nowMs,
+    });
+
+    const result = await notifyDriverRideRequest({
+      logger: createTestLogger(),
+      driverId,
+      rideId,
+      offerId,
+      eventId: `offer.created:${offerId}`,
+      pickupName: "Female Hostel",
+      destinationName: "Library",
+      createdAt: nowMs,
       notificationAttempts: ctx.stores.workflow.notificationAttempts,
       fcmTokens: ctx.stores.fcmTokens,
       nowMs,

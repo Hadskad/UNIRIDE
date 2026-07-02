@@ -79,7 +79,8 @@ async function driverOfferCreatedHandler(event, context) {
       eventId: offerPayload.eventId,
     },
     fn: () =>
-      context.fcmService.sendRideRequestNotificationToDriver({
+      context.fcmService.notifyDriverRideRequest({
+        logger: context.logger,
         driverId: offer.driverId,
         rideId: offer.rideId,
         offerId: offer.id,
@@ -87,8 +88,9 @@ async function driverOfferCreatedHandler(event, context) {
         pickupName: offer.pickupName,
         destinationName: offer.destinationName,
         createdAt: offer.createdAt,
-        logger: context.logger,
         fcmTokens: context.fcmTokens,
+        notificationAttempts: context.stores.workflow.notificationAttempts,
+        nowMs: context.now?.() ?? Date.now(),
       }),
   });
 }
