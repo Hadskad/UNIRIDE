@@ -17,7 +17,7 @@ select api.create_ride_request(
   '+2348000000001'::text,
   '6:20 AM'::text,
   'shared'::text,
-  3::integer,
+  4::integer,
   5::integer,
   4102459799000::bigint,
   4102459799000::bigint,
@@ -126,7 +126,9 @@ select extensions.is(
      where ride_id = 'scheduled_dispatch_due'
        and status = 'searching'
        and current_step = 1
-       and current_radius_meters = 1000
+       and max_step = 1
+       and current_radius_meters = 5000
+       and max_radius_meters = 5000
        and created_at = 4102460400000
   ),
   1,

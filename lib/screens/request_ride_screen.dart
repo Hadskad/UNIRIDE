@@ -38,7 +38,7 @@ class _RequestRideScreenState extends State<RequestRideScreen> {
   MapLocation? _selectedPickup;
   MapLocation? _selectedDestination;
   LatLng? _draftPickupPoint;
-  bool _scheduleEnabled = false;
+  bool _scheduleEnabled = true;
   String? _selectedScheduleDate;
   String? _selectedScheduleTime;
   bool _sharedRide = true;
@@ -57,6 +57,14 @@ class _RequestRideScreenState extends State<RequestRideScreen> {
     if (!identical(_walletService, walletService)) {
       _walletService = walletService;
       _walletStream = walletService.watchCurrentUserWallet();
+    }
+    final sharedScheduledPolicy =
+        context.read<RideConfigService>().sharedScheduledPolicy;
+    if (_scheduleEnabled &&
+        sharedScheduledPolicy.enabled &&
+        _selectedScheduleDate == null &&
+        _selectedScheduleTime == null) {
+      _selectNextAvailableSchedule(policy: sharedScheduledPolicy);
     }
     _scheduleStartupRecoveryProbe();
   }
@@ -420,6 +428,22 @@ class _RequestRideScreenState extends State<RequestRideScreen> {
       return;
     }
 
+    if (!_scheduleEnabled) {
+      await _showRideRequestNotice(
+        context,
+        'On-demand rides are coming soon, for now, you can only schedule/book a ride ',
+      );
+      return;
+    }
+
+    if (!_sharedRide) {
+      await _showRideRequestNotice(
+        context,
+        'If you want a private ride, simply select shared ride with 6 seats, which is the total number of seats available.',
+      );
+      return;
+    }
+
     if (_isSharedScheduledRide) {
       final onboarding = context.read<SharedScheduledRideOnboardingService>();
       if (!onboarding.hasCompleted) {
@@ -433,6 +457,26 @@ class _RequestRideScreenState extends State<RequestRideScreen> {
     }
 
     await _requestRide(context, wallet);
+  }
+
+  Future<void> _showRideRequestNotice(
+    BuildContext context,
+    String message,
+  ) {
+    return showDialog<void>(
+      context: context,
+      builder: (dialogContext) {
+        return AlertDialog(
+          content: Text(message),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(dialogContext).pop(),
+              child: const Text('OK'),
+            ),
+          ],
+        );
+      },
+    );
   }
 
   Future<void> _requestRide(

@@ -430,7 +430,7 @@ class _TransactionsCard extends StatelessWidget {
             Padding(
               padding: const EdgeInsets.symmetric(vertical: 18),
               child: Text(
-                'No wallet transactions yet.',
+                'This section is coming soon...',
                 style: Theme.of(context).textTheme.bodyLarge?.copyWith(
                   color: const Color(0xFF4B5563),
                   fontWeight: FontWeight.w500,

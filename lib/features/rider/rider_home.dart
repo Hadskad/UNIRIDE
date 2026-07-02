@@ -1,6 +1,5 @@
 import 'package:flutter/material.dart';
 
-import '../../app/uniride_theme.dart';
 import '../../screens/driver_home_screen.dart';
 import '../pay-receive/receive_payment/rider_receive_payment_screen.dart';
 import '../settings/settings_screen.dart';
@@ -21,24 +20,7 @@ class _RiderHomeState extends State<RiderHome> {
   Widget build(BuildContext context) {
     return Scaffold(
       extendBody: true,
-      appBar: _currentDestination == RiderNavDestination.home
-          ? AppBar(
-              backgroundColor: UnirideTheme.splashBlueTop,
-              foregroundColor: Colors.white,
-              title: const Text(
-                'Uniride',
-                style: TextStyle(fontWeight: FontWeight.w800),
-              ),
-              actions: [
-                IconButton(
-                  tooltip: 'Settings',
-                  onPressed: () =>
-                      _selectDestination(RiderNavDestination.settings),
-                  icon: const Icon(Icons.settings),
-                ),
-              ],
-            )
-          : null,
+      appBar: null,
       body: IndexedStack(
         index: _currentIndex,
         children: const [
@@ -88,14 +70,8 @@ class _RiderDriverHomeTab extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return const DecoratedBox(
-      decoration: BoxDecoration(
-        gradient: LinearGradient(
-          begin: Alignment.topCenter,
-          end: Alignment.bottomCenter,
-          colors: [UnirideTheme.splashBlueTop, UnirideTheme.splashBlueBottom],
-        ),
-      ),
+    return const ColoredBox(
+      color: Colors.white,
       child: Padding(
         padding: EdgeInsets.only(bottom: RiderBottomNavBar.reservedBodyHeight),
         child: DriverHomeScreen(),

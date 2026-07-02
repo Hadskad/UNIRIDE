@@ -69,7 +69,23 @@ Payment path succeeds end to end for completed rides in the sampled set
 
 Execution order.Stage A: one-device correctness runs
 Stage B: small scheduled-load dry run
-Stage C: peak scheduled-load run
+Stage C: peak scheduled-load run:
+$env:MOBILE_AUDIT_STAGE_B_HEALTHY_RIDES="50"
+$env:MOBILE_AUDIT_STAGE_B_BATCH_FULL_ATTEMPTS="20"
+$env:MOBILE_AUDIT_STAGE_B_MATCHING_FAILED_RIDES="10"
+$env:MOBILE_AUDIT_STAGE_B_DRIVER_ASSIGNMENT_FAILED_RIDES="10"
+$env:MOBILE_AUDIT_STAGE_B_RECOVERY_RIDES="0"
+
+$env:MOBILE_AUDIT_STAGE_HEALTHY_CONCURRENCY="10"
+$env:MOBILE_AUDIT_STAGE_BATCH_FULL_CONCURRENCY="10"
+$env:MOBILE_AUDIT_STAGE_MATCHING_FAILED_CONCURRENCY="10"
+$env:MOBILE_AUDIT_STAGE_DRIVER_ASSIGNMENT_FAILED_CONCURRENCY="4"
+$env:MOBILE_AUDIT_STAGE_RECOVERY_CONCURRENCY="1"
+$env:MOBILE_AUDIT_STAGE_WAVE_PAUSE_MS="2000"
+$env:MOBILE_AUDIT_STAGE_SAMPLE_HEALTH_EACH_WAVE="true"
+
+node server/scripts/shared-scheduled-stage-b-dry-run.js
+
 Stage D: failure-path stress run
 Stage E: recovery and payment run
 Stage F: rerun one-device audit after load to catch stale-state regressions

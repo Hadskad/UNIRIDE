@@ -168,10 +168,11 @@ begin
     'search.expansion_due',
     jsonb_build_object(
       'rideId', 'ride_stage5_a',
-      'expectedStep', 2,
-      'nowMs', 5000
+      'expectedStep', 1,
+      'nowMs', 5000,
+      'fallbackOnly', true
     ),
-    'search.expansion_due:ride_stage5_a:2',
+    'search.expansion_due:ride_stage5_a:fallback',
     5000,
     5000
   );
@@ -195,17 +196,17 @@ begin
   v_result := api.apply_search_dispatch(
     'ride_stage5_a',
     'searching',
-    2,
-    2000,
-    12000,
+    1,
+    5000,
+    null,
     7000,
     7000,
-    2,
+    1,
     7000,
     jsonb_build_array(
       jsonb_build_object(
         'driver_id', 'driver_stage5_a',
-        'search_step', 2,
+        'search_step', 1,
         'distance_meters', 650,
         'pickup_name', 'Female Hostel',
         'pickup_lat', 11.85,

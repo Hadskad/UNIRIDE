@@ -61,7 +61,7 @@ select api.create_ride_request(
   '+2348000000102'::text,
   null::text,
   'shared'::text,
-  1::integer,
+  2::integer,
   5::integer,
   1100::bigint,
   1100::bigint,
@@ -78,8 +78,8 @@ select extensions.is(
 
 select extensions.is(
   (select seat_count from public.rides where id = 'shared_lock_simple_a'),
-  5,
-  'filled simple shared group has five booked seats'
+  6,
+  'filled simple shared group has six booked seats'
 );
 
 select api.create_ride_request(
@@ -97,7 +97,7 @@ select api.create_ride_request(
   '+2348000000201'::text,
   null::text,
   'shared'::text,
-  4::integer,
+  5::integer,
   5::integer,
   2000::bigint,
   2000::bigint,
@@ -132,8 +132,8 @@ select api.create_ride_request(
 
 select extensions.is(
   (select seat_count from public.rides where id = 'shared_lock_scattered_a'),
-  4,
-  '2-seat request does not overfill oldest 4-seat group'
+  5,
+  '2-seat request does not overfill oldest 5-seat group'
 );
 
 select extensions.is(
@@ -187,7 +187,7 @@ select api.create_ride_request(
   '+2348000000204'::text,
   null::text,
   'shared'::text,
-  3::integer,
+  4::integer,
   5::integer,
   2300::bigint,
   2300::bigint,
@@ -222,7 +222,7 @@ select extensions.is(
        and destination_id = 'ict'
        and ride_type = 'shared'
   ),
-  5,
+  6,
   'scattered shared groups never exceed seat capacity'
 );
 

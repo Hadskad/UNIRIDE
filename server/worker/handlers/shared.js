@@ -1,6 +1,7 @@
 const {
   summarizeRideNotificationStep,
   asNumber,
+  buildDispatchPolicyConfig,
 } = require("../../services/matchingPlanner");
 const { readMatchingConfigFromEnv } = require("../../matchingService");
 const { buildRideStateSnapshot } = require("../../services/rideStateSnapshot");
@@ -280,9 +281,21 @@ async function dispatchSearchOffers({
 
 function deriveRideSearchWindow(ride, nowMs, searchState = null) {
   const matching = readMatchingConfigFromEnv();
+  const dispatchPolicy = buildDispatchPolicyConfig();
   const searchStartedAt = asNumber(searchState?.createdAt);
   const rideCreatedAt = asNumber(ride?.createdAt);
   const createdAt = searchStartedAt ?? rideCreatedAt ?? nowMs;
+
+  if (!dispatchPolicy.enableIterativeRadiusDispatch) {
+    return {
+      currentStep: 1,
+      currentRadiusMeters: matching.maxMeters,
+      maxStep: 1,
+      nextExpansionAt:
+        asNumber(searchState?.nextExpansionAt) ?? (createdAt + dispatchPolicy.fallbackDelayMs),
+    };
+  }
+
   const summary = summarizeRideNotificationStep({
     ride: {
       ...ride,
@@ -306,7 +319,18 @@ function deriveRideSearchWindow(ride, nowMs, searchState = null) {
 
 function deriveRideSearchWindowForStep(ride, step, maxStepOverride = null, searchState = null) {
   const matching = readMatchingConfigFromEnv();
+  const dispatchPolicy = buildDispatchPolicyConfig();
   const createdAt = asNumber(searchState?.createdAt) ?? asNumber(ride?.createdAt) ?? Date.now();
+
+  if (!dispatchPolicy.enableIterativeRadiusDispatch) {
+    return {
+      currentStep: 1,
+      currentRadiusMeters: matching.maxMeters,
+      maxStep: 1,
+      nextExpansionAt: null,
+    };
+  }
+
   const configuredMaxStep = Math.max(1, Math.ceil(matching.maxMeters / matching.stepMeters));
   const maxStep =
     Number.isFinite(Number(maxStepOverride)) && Number(maxStepOverride) > 0

@@ -134,8 +134,8 @@ begin
      where ride_id = 'ride_stage3_a'
        and status = 'searching'
        and current_step = 1
-       and max_step = 5
-       and current_radius_meters = 1000
+       and max_step = 1
+       and current_radius_meters = 5000
        and max_radius_meters = 5000
        and next_expansion_at = 11000
   ), 'ride_stage3_a must initialize search state';
@@ -260,10 +260,12 @@ begin
       from internal.ride_search_state
      where ride_id = 'ride_stage3_a'
        and status = 'searching'
-       and current_step = 5
+       and current_step = 1
+       and max_step = 1
        and current_radius_meters = 5000
-       and next_expansion_at is null
-  ), 'requeued ride must resume age-based search progression';
+       and max_radius_meters = 5000
+       and next_expansion_at = 60000
+  ), 'requeued ride must restart with a single fallback search window';
 
   v_result := api.cancel_waiting_or_accepted_ride(
     'ride_stage3_a',

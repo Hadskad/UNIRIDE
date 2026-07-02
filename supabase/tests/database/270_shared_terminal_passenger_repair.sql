@@ -17,7 +17,7 @@ select api.create_ride_request(
   '+2348000000101'::text,
   null::text,
   'shared'::text,
-  3::integer,
+  4::integer,
   5::integer,
   3000::bigint,
   3000::bigint,

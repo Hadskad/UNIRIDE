@@ -13,6 +13,8 @@ const DEFAULT_BATCH_FULL_ATTEMPTS = 3;
 const DEFAULT_MATCHING_FAILED_RIDES = 2;
 const DEFAULT_DRIVER_ASSIGNMENT_FAILED_RIDES = 2;
 const DEFAULT_RECOVERY_RIDES = 2;
+const DEFAULT_BUCKET_CONCURRENCY = 1;
+const DEFAULT_WAVE_PAUSE_MS = 0;
 
 const BATCH_FULL_TARGET_ROUTE = {
   pickupId: "female_hostel",
@@ -77,7 +79,7 @@ function abort(message) {
 }
 
 function printUsage() {
-  console.log(`Shared scheduled Stage B dry-run\n\nUsage:\n  node server/scripts/shared-scheduled-stage-b-dry-run.js\n\nRequired environment:\n  API_BASE_URL\n  MOBILE_AUDIT_ADMIN_SECRET or UNIRIDE_ADMIN_API_SECRET\n\nIdentity loading:\n  HELPER_STUDENT_ID_TOKENS_FILE or FIREBASE_WEB_API_KEY + GOOGLE_APPLICATION_CREDENTIALS\n  DRIVER_ID_TOKENS_FILE or FIREBASE_WEB_API_KEY + GOOGLE_APPLICATION_CREDENTIALS\n\nOptional sizing:\n  MOBILE_AUDIT_STAGE_B_HEALTHY_RIDES\n  MOBILE_AUDIT_STAGE_B_BATCH_FULL_ATTEMPTS\n  MOBILE_AUDIT_STAGE_B_MATCHING_FAILED_RIDES\n  MOBILE_AUDIT_STAGE_B_DRIVER_ASSIGNMENT_FAILED_RIDES\n  MOBILE_AUDIT_STAGE_B_RECOVERY_RIDES\n\nSafety:\n  Refuses non-local/non-staging targets unless:\n    SOAK_ALLOW_NON_STAGING=true\n    SOAK_CONFIRM=RUN_SHARED_SCHEDULED_STAGE_B`);
+  console.log(`Shared scheduled Stage B/C dry-run\n\nUsage:\n  node server/scripts/shared-scheduled-stage-b-dry-run.js\n\nRequired environment:\n  API_BASE_URL\n  MOBILE_AUDIT_ADMIN_SECRET or UNIRIDE_ADMIN_API_SECRET\n\nIdentity loading:\n  HELPER_STUDENT_ID_TOKENS_FILE or FIREBASE_WEB_API_KEY + GOOGLE_APPLICATION_CREDENTIALS\n  DRIVER_ID_TOKENS_FILE or FIREBASE_WEB_API_KEY + GOOGLE_APPLICATION_CREDENTIALS\n\nOptional sizing:\n  MOBILE_AUDIT_STAGE_B_HEALTHY_RIDES\n  MOBILE_AUDIT_STAGE_B_BATCH_FULL_ATTEMPTS\n  MOBILE_AUDIT_STAGE_B_MATCHING_FAILED_RIDES\n  MOBILE_AUDIT_STAGE_B_DRIVER_ASSIGNMENT_FAILED_RIDES\n  MOBILE_AUDIT_STAGE_B_RECOVERY_RIDES\n\nOptional peak-load controls:\n  MOBILE_AUDIT_STAGE_HEALTHY_CONCURRENCY\n  MOBILE_AUDIT_STAGE_BATCH_FULL_CONCURRENCY\n  MOBILE_AUDIT_STAGE_MATCHING_FAILED_CONCURRENCY\n  MOBILE_AUDIT_STAGE_DRIVER_ASSIGNMENT_FAILED_CONCURRENCY\n  MOBILE_AUDIT_STAGE_RECOVERY_CONCURRENCY\n  MOBILE_AUDIT_STAGE_WAVE_PAUSE_MS\n  MOBILE_AUDIT_STAGE_SAMPLE_HEALTH_EACH_WAVE=true|false\n\nSafety:\n  Refuses non-local/non-staging targets unless:\n    SOAK_ALLOW_NON_STAGING=true\n    SOAK_CONFIRM=RUN_SHARED_SCHEDULED_STAGE_B`);
 }
 
 function buildConfig() {
@@ -103,6 +105,13 @@ function buildConfig() {
     matchingFailedRides: positiveInteger(process.env.MOBILE_AUDIT_STAGE_B_MATCHING_FAILED_RIDES, DEFAULT_MATCHING_FAILED_RIDES, 1),
     driverAssignmentFailedRides: positiveInteger(process.env.MOBILE_AUDIT_STAGE_B_DRIVER_ASSIGNMENT_FAILED_RIDES, DEFAULT_DRIVER_ASSIGNMENT_FAILED_RIDES, 1),
     recoveryRides: positiveInteger(process.env.MOBILE_AUDIT_STAGE_B_RECOVERY_RIDES, DEFAULT_RECOVERY_RIDES, 1),
+    healthyConcurrency: positiveInteger(process.env.MOBILE_AUDIT_STAGE_HEALTHY_CONCURRENCY, DEFAULT_BUCKET_CONCURRENCY, 1),
+    batchFullConcurrency: positiveInteger(process.env.MOBILE_AUDIT_STAGE_BATCH_FULL_CONCURRENCY, DEFAULT_BUCKET_CONCURRENCY, 1),
+    matchingFailedConcurrency: positiveInteger(process.env.MOBILE_AUDIT_STAGE_MATCHING_FAILED_CONCURRENCY, DEFAULT_BUCKET_CONCURRENCY, 1),
+    driverAssignmentFailedConcurrency: positiveInteger(process.env.MOBILE_AUDIT_STAGE_DRIVER_ASSIGNMENT_FAILED_CONCURRENCY, DEFAULT_BUCKET_CONCURRENCY, 1),
+    recoveryConcurrency: positiveInteger(process.env.MOBILE_AUDIT_STAGE_RECOVERY_CONCURRENCY, DEFAULT_BUCKET_CONCURRENCY, 1),
+    wavePauseMs: positiveInteger(process.env.MOBILE_AUDIT_STAGE_WAVE_PAUSE_MS, DEFAULT_WAVE_PAUSE_MS, 0),
+    sampleHealthEachWave: booleanEnv(process.env.MOBILE_AUDIT_STAGE_SAMPLE_HEALTH_EACH_WAVE, false),
   };
 }
 
@@ -730,6 +739,16 @@ async function fetchHealthDeep(config, metrics) {
   return response.body;
 }
 
+async function maybeRecordWaveHealth(config, metrics, label) {
+  if (!config.sampleHealthEachWave) return;
+  try {
+    const sample = await fetchHealthDeep(config, metrics);
+    metrics.recordHealth(label, sample);
+  } catch (error) {
+    metrics.recordFailure(`health sample failed at ${label}`, String(error));
+  }
+}
+
 function requirePool(pool, count, label) {
   if (pool.length < count) abort(`Need ${count} ${label}, but only ${pool.length} were loaded.`);
   return pool.splice(0, count);
@@ -741,6 +760,58 @@ function computeRequiredStudentCount(config, policy) {
 
 function computeRequiredDriverCount(config) {
   return config.healthyRides + config.recoveryRides;
+}
+
+async function runConcurrentBucket({
+  config,
+  metrics,
+  label,
+  items,
+  concurrency,
+  task,
+}) {
+  const normalizedConcurrency = Math.max(1, concurrency);
+  const totalWaves = Math.max(1, Math.ceil(items.length / normalizedConcurrency));
+  const successes = [];
+  const errors = [];
+
+  for (let start = 0; start < items.length; start += normalizedConcurrency) {
+    const waveItems = items.slice(start, start + normalizedConcurrency);
+    const waveNumber = Math.floor(start / normalizedConcurrency) + 1;
+    logStep(`${label}: wave ${waveNumber}/${totalWaves} starting (${waveItems.length} item(s), concurrency=${normalizedConcurrency})`);
+
+    const settled = await Promise.allSettled(
+      waveItems.map((item, localIndex) => task(item, start + localIndex))
+    );
+
+    settled.forEach((result, localIndex) => {
+      const itemIndex = start + localIndex;
+      if (result.status === "fulfilled") {
+        successes.push({
+          index: itemIndex,
+          item: waveItems[localIndex],
+          value: result.value,
+        });
+        return;
+      }
+
+      const reason = result.reason?.stack || result.reason?.message || String(result.reason);
+      errors.push({
+        index: itemIndex,
+        item: waveItems[localIndex],
+        waveNumber,
+        reason,
+      });
+    });
+
+    await maybeRecordWaveHealth(config, metrics, `${label}_wave_${waveNumber}`);
+
+    if (config.wavePauseMs > 0 && start + normalizedConcurrency < items.length) {
+      await sleep(config.wavePauseMs);
+    }
+  }
+
+  return { successes, errors };
 }
 
 async function runHealthyRide({ config, metrics, leadStudent, joiners, driver, route, schedule, rideIndex }) {
@@ -910,6 +981,13 @@ async function main() {
     `matchingFailedRides=${config.matchingFailedRides}`,
     `driverAssignmentFailedRides=${config.driverAssignmentFailedRides}`,
     `recoveryRides=${config.recoveryRides}`,
+    `healthyConcurrency=${config.healthyConcurrency}`,
+    `batchFullConcurrency=${config.batchFullConcurrency}`,
+    `matchingFailedConcurrency=${config.matchingFailedConcurrency}`,
+    `driverAssignmentFailedConcurrency=${config.driverAssignmentFailedConcurrency}`,
+    `recoveryConcurrency=${config.recoveryConcurrency}`,
+    `wavePauseMs=${config.wavePauseMs}`,
+    `sampleHealthEachWave=${config.sampleHealthEachWave}`,
     `seatCapacity=${policy.seatCapacity}`,
     `maxDriversPerDeparture=${policy.maxDriversPerDeparture}`,
     `requiredStudents=${requiredStudents}`,
@@ -922,13 +1000,12 @@ async function main() {
   const recoveryCandidates = [];
 
   try {
+    const healthyRuns = [];
     for (let index = 0; index < config.healthyRides; index += 1) {
       const [leadStudent] = requirePool(availableStudents, 1, "healthy lead students");
       const joiners = requirePool(availableStudents, Math.max(0, policy.seatCapacity - 1), "healthy joiners");
       const [driver] = requirePool(availableDrivers, 1, "healthy drivers");
-      const ride = await runHealthyRide({
-        config,
-        metrics,
+      healthyRuns.push({
         leadStudent,
         joiners,
         driver,
@@ -936,8 +1013,30 @@ async function main() {
         schedule,
         rideIndex: index + 1,
       });
+    }
+    const healthyResults = await runConcurrentBucket({
+      config,
+      metrics,
+      label: "healthy_grouped",
+      items: healthyRuns,
+      concurrency: config.healthyConcurrency,
+      task: (item) => runHealthyRide({
+        config,
+        metrics,
+        ...item,
+      }),
+    });
+    for (const result of healthyResults.successes) {
+      const ride = result.value;
       metrics.increment("healthy_rides.completed");
       metrics.addBucketResult("healthy_grouped", "passed", formatSnapshotSummary(ride));
+    }
+    if (healthyResults.errors.length > 0) {
+      throw new Error(
+        healthyResults.errors
+          .map((item) => `wave=${item.waveNumber} index=${item.index} ${item.reason}`)
+          .join(" | ")
+      );
     }
   } catch (error) {
     metrics.recordFailure("healthy_grouped bucket failed", String(error));
@@ -947,37 +1046,78 @@ async function main() {
   try {
     const occupancyHelpers = requirePool(availableStudents, policy.maxDriversPerDeparture, "batch-full occupancy students");
     const batchFullSchedule = await createBatchFullOccupancy(config, metrics, occupancyHelpers, policy, schedule);
+    const batchFullAttempts = [];
     for (let index = 0; index < config.batchFullAttempts; index += 1) {
       const [student] = requirePool(availableStudents, 1, "batch-full attempt students");
-      await expectBatchFullRejection({
-        config,
-        metrics,
+      batchFullAttempts.push({
         student,
         route: BATCH_FULL_TARGET_ROUTE,
-        schedule,
+        schedule: batchFullSchedule,
         rideIndex: 10000 + index,
       });
+    }
+    const batchFullResults = await runConcurrentBucket({
+      config,
+      metrics,
+      label: "batch_full",
+      items: batchFullAttempts,
+      concurrency: config.batchFullConcurrency,
+      task: (item) => expectBatchFullRejection({
+        config,
+        metrics,
+        ...item,
+      }),
+    });
+    for (const _result of batchFullResults.successes) {
       metrics.increment("batch_full.rejected");
     }
     metrics.addBucketResult("batch_full", "passed", `attempts=${config.batchFullAttempts}`);
+    if (batchFullResults.errors.length > 0) {
+      throw new Error(
+        batchFullResults.errors
+          .map((item) => `wave=${item.waveNumber} index=${item.index} ${item.reason}`)
+          .join(" | ")
+      );
+    }
   } catch (error) {
     metrics.recordFailure("batch_full bucket failed", String(error));
     metrics.addBucketResult("batch_full", "failed", String(error));
   }
 
   try {
+    const matchingFailedRuns = [];
     for (let index = 0; index < config.matchingFailedRides; index += 1) {
       const [leadStudent] = requirePool(availableStudents, 1, "matching-failed students");
-      const ride = await runMatchingFailedRide({
-        config,
-        metrics,
+      matchingFailedRuns.push({
         leadStudent,
         route: buildSyntheticRoute(100 + index),
         schedule,
         rideIndex: 100 + index,
       });
+    }
+    const matchingFailedResults = await runConcurrentBucket({
+      config,
+      metrics,
+      label: "matching_failed",
+      items: matchingFailedRuns,
+      concurrency: config.matchingFailedConcurrency,
+      task: (item) => runMatchingFailedRide({
+        config,
+        metrics,
+        ...item,
+      }),
+    });
+    for (const result of matchingFailedResults.successes) {
+      const ride = result.value;
       metrics.increment("matching_failed.completed");
       metrics.addBucketResult("matching_failed", "passed", formatSnapshotSummary(ride));
+    }
+    if (matchingFailedResults.errors.length > 0) {
+      throw new Error(
+        matchingFailedResults.errors
+          .map((item) => `wave=${item.waveNumber} index=${item.index} ${item.reason}`)
+          .join(" | ")
+      );
     }
   } catch (error) {
     metrics.recordFailure("matching_failed bucket failed", String(error));
@@ -985,21 +1125,42 @@ async function main() {
   }
 
   try {
+    const driverAssignmentFailedRuns = [];
     for (let index = 0; index < config.driverAssignmentFailedRides; index += 1) {
       const [leadStudent] = requirePool(availableStudents, 1, "driver-assignment-failed lead students");
       const joiners = requirePool(availableStudents, Math.max(0, policy.seatCapacity - 1), "driver-assignment-failed joiners");
-      const ride = await runDriverAssignmentFailedRide({
-        config,
-        metrics,
+      driverAssignmentFailedRuns.push({
         leadStudent,
         joiners,
         route: buildSyntheticRoute(200 + index),
         schedule,
         rideIndex: 200 + index,
       });
-      recoveryCandidates.push({ ride, leadStudent });
+    }
+    const driverAssignmentFailedResults = await runConcurrentBucket({
+      config,
+      metrics,
+      label: "driver_assignment_failed",
+      items: driverAssignmentFailedRuns,
+      concurrency: config.driverAssignmentFailedConcurrency,
+      task: (item) => runDriverAssignmentFailedRide({
+        config,
+        metrics,
+        ...item,
+      }),
+    });
+    for (const result of driverAssignmentFailedResults.successes) {
+      const ride = result.value;
+      recoveryCandidates.push({ ride, leadStudent: result.item.leadStudent });
       metrics.increment("driver_assignment_failed.completed");
       metrics.addBucketResult("driver_assignment_failed", "passed", formatSnapshotSummary(ride));
+    }
+    if (driverAssignmentFailedResults.errors.length > 0) {
+      throw new Error(
+        driverAssignmentFailedResults.errors
+          .map((item) => `wave=${item.waveNumber} index=${item.index} ${item.reason}`)
+          .join(" | ")
+      );
     }
   } catch (error) {
     metrics.recordFailure("driver_assignment_failed bucket failed", String(error));
@@ -1008,15 +1169,54 @@ async function main() {
 
   try {
     const recoveryCount = Math.min(config.recoveryRides, recoveryCandidates.length);
+    const recoveryRuns = [];
     for (let index = 0; index < recoveryCount; index += 1) {
       const candidate = recoveryCandidates[index];
       const [driver] = requirePool(availableDrivers, 1, "recovery drivers");
-      await postDriverLocation(config, metrics, driver, 500 + index);
-      await acceptRideAsDriver(config, metrics, driver, candidate.ride.id, 500 + index);
-      const accepted = await waitForRideSnapshot(config, metrics, candidate.leadStudent, candidate.ride.id, (item) => item.status === "accepted" && item.studentStatusDetail === "driver_assigned", `recovered acceptance for ${candidate.ride.id}`);
-      await verifyScheduledNotification(config, metrics, candidate.ride.id, candidate.leadStudent.uid, SCHEDULED_RIDE_NOTIFICATION_EVENTS.DRIVER_ASSIGNED);
+      recoveryRuns.push({
+        candidate,
+        driver,
+        rideIndex: 500 + index,
+      });
+    }
+    const recoveryResults = await runConcurrentBucket({
+      config,
+      metrics,
+      label: "failure_recovery",
+      items: recoveryRuns,
+      concurrency: config.recoveryConcurrency,
+      task: async (item) => {
+        await postDriverLocation(config, metrics, item.driver, item.rideIndex);
+        await acceptRideAsDriver(config, metrics, item.driver, item.candidate.ride.id, item.rideIndex);
+        const accepted = await waitForRideSnapshot(
+          config,
+          metrics,
+          item.candidate.leadStudent,
+          item.candidate.ride.id,
+          (ride) => ride.status === "accepted" && ride.studentStatusDetail === "driver_assigned",
+          `recovered acceptance for ${item.candidate.ride.id}`
+        );
+        await verifyScheduledNotification(
+          config,
+          metrics,
+          item.candidate.ride.id,
+          item.candidate.leadStudent.uid,
+          SCHEDULED_RIDE_NOTIFICATION_EVENTS.DRIVER_ASSIGNED
+        );
+        return accepted;
+      },
+    });
+    for (const result of recoveryResults.successes) {
+      const accepted = result.value;
       metrics.increment("driver_assignment_failed.recovered");
       metrics.addBucketResult("failure_recovery", "passed", formatSnapshotSummary(accepted));
+    }
+    if (recoveryResults.errors.length > 0) {
+      throw new Error(
+        recoveryResults.errors
+          .map((item) => `wave=${item.waveNumber} index=${item.index} ${item.reason}`)
+          .join(" | ")
+      );
     }
   } catch (error) {
     metrics.recordFailure("failure_recovery bucket failed", String(error));

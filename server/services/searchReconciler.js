@@ -1,6 +1,9 @@
+const { readDispatchPolicyFromEnv } = require("../matchingService");
+
 function createSearchReconciler({ limit = 100 } = {}) {
   return async function reconcile({ stores, logger, now }) {
     const currentNow = typeof now === "function" ? now() : Date.now();
+    const dispatchPolicy = readDispatchPolicyFromEnv();
     const dueStates = await stores.workflow?.rideSearchState?.listDue?.({
       now: currentNow,
       limit,
@@ -8,7 +11,9 @@ function createSearchReconciler({ limit = 100 } = {}) {
 
     let enqueuedCount = 0;
     for (const state of dueStates ?? []) {
-      const expectedStep = Math.min(state.maxStep, state.currentStep + 1);
+      const expectedStep = dispatchPolicy.enableIterativeRadiusDispatch
+        ? Math.min(state.maxStep, state.currentStep + 1)
+        : 1;
       const result = await stores.workflow.outbox.enqueueEvent({
         aggregateType: "ride",
         aggregateId: state.rideId,
@@ -17,8 +22,11 @@ function createSearchReconciler({ limit = 100 } = {}) {
           rideId: state.rideId,
           expectedStep,
           nowMs: currentNow,
+          fallbackOnly: !dispatchPolicy.enableIterativeRadiusDispatch,
         },
-        dedupeKey: `search.expansion_due:${state.rideId}:${expectedStep}`,
+        dedupeKey: dispatchPolicy.enableIterativeRadiusDispatch
+          ? `search.expansion_due:${state.rideId}:${expectedStep}`
+          : `search.expansion_due:${state.rideId}:fallback`,
         availableAt: currentNow,
         createdAt: currentNow,
       });

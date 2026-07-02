@@ -223,9 +223,9 @@ test("worker loop passes hybridFlags into handleEvent context", async () => {
             ? [
                 {
                   id: "evt_flags",
-                  aggregateType: "driver",
-                  aggregateId: "driver_1",
-                  eventType: "driver.availability.refreshed",
+                  aggregateType: "ride",
+                  aggregateId: "ride_1",
+                  eventType: "ride.requested",
                   payloadJson: {},
                   attemptCount: 1,
                   availableAt: 1_000,

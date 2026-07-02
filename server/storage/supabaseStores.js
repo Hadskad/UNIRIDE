@@ -1117,6 +1117,21 @@ async function createSupabaseStores({ supabaseUrl, serviceKey, logger } = {}) {
       if (error) throw error;
       return (data ?? []).map(driverLocationFromDb).filter(Boolean);
     },
+    async listAvailableForDispatch({ sinceMs, limit }) {
+      const safeSince = typeof sinceMs === "number" && Number.isFinite(sinceMs) ? sinceMs : 0;
+      const safeLimit = typeof limit === "number" && Number.isFinite(limit) ? limit : 5000;
+
+      const { data, error } = await supabase
+        .from("driver_locations")
+        .select("driver_id,lat,lng,sampled_at,updated_at,available")
+        .eq("available", true)
+        .gte("updated_at", safeSince)
+        .order("updated_at", { ascending: false })
+        .order("driver_id", { ascending: true })
+        .limit(safeLimit);
+      if (error) throw error;
+      return (data ?? []).map(driverLocationFromDb).filter(Boolean);
+    },
     async listAvailableWithinRadius({ pickupLat, pickupLng, radiusMeters, sinceMs, limit }) {
       const data = await callApiRpc("list_available_drivers_within_radius", {
         p_pickup_lat: pickupLat,

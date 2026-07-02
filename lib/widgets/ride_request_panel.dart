@@ -149,6 +149,7 @@ class RideRequestPanel extends StatelessWidget {
                   fieldLabelFontSize: labelFontSize,
                   fieldValueFontSize: valueFontSize,
                 ),
+                Text('Ride Type:', style:TextStyle(fontWeight: FontWeight.bold), ),
                 SizedBox(height: segmentTopGap),
                 _RideTypePicker(
                   sharedRide: sharedRide,
@@ -162,7 +163,7 @@ class RideRequestPanel extends StatelessWidget {
                     initialValue: selectedSeatCount,
                     decoration: InputDecoration(
                       isDense: true,
-                      labelText: 'Seats',
+                      labelText: 'How many seats do you want?',
                       fillColor: const Color(0xFFF7F8FA),
                       border: OutlineInputBorder(
                         borderRadius: BorderRadius.circular(14),
@@ -620,7 +621,7 @@ class _RideTypeSegment extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final color = selected
-        ? UnirideTheme.splashBlueTop
+        ? const Color.fromARGB(255, 5, 56, 114)
         : const Color(0xFF5D636F);
 
     return Expanded(

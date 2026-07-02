@@ -1,17 +1,11 @@
 const {
   findNearbyRidesExpanding,
-  haversineMeters,
   readMatchingConfigFromEnv,
 } = require("./matchingService");
 const {
   readHybridFlags,
-  shouldUseHybridWorkflow,
-  shouldRunLegacySideEffects,
 } = require("./hybridFlags");
 
-const DRIVER_AVAILABILITY_REFRESH_MIN_INTERVAL_MS_DEFAULT = 30_000;
-const DRIVER_AVAILABILITY_REFRESH_MOVEMENT_METERS_DEFAULT = 150;
-const DRIVER_STALE_MS_DEFAULT = 90_000;
 const AVAILABLE_RIDES_SNAPSHOT_LIMIT_DEFAULT = 100;
 const AVAILABLE_RIDES_SNAPSHOT_LIMIT_MAX = 500;
 
@@ -41,85 +35,8 @@ function asBooleanOrDefault(value, fallback) {
   return fallback;
 }
 
-function readDriverAvailabilityRefreshConfig(env = process.env) {
-  const movementMeters = asNumber(env.DRIVER_AVAILABILITY_REFRESH_MOVEMENT_METERS);
-  return {
-    minIntervalMs:
-      asPositiveInt(env.DRIVER_AVAILABILITY_REFRESH_MIN_INTERVAL_MS) ??
-      DRIVER_AVAILABILITY_REFRESH_MIN_INTERVAL_MS_DEFAULT,
-    movementMeters:
-      movementMeters != null && movementMeters > 0
-        ? movementMeters
-        : DRIVER_AVAILABILITY_REFRESH_MOVEMENT_METERS_DEFAULT,
-    staleDriverMs: asPositiveInt(env.DRIVER_STALE_MS) ?? DRIVER_STALE_MS_DEFAULT,
-  };
-}
-
 function resolveHybridFlags(overrides) {
   return overrides ?? readHybridFlags();
-}
-
-function buildDriverAvailabilityRefreshDecision({
-  existingAvailable,
-  existingLat,
-  existingLng,
-  existingReceivedAt,
-  effectiveAvailable,
-  effectiveLat,
-  effectiveLng,
-  receivedAt,
-  config,
-}) {
-  if (!effectiveAvailable || effectiveLat == null || effectiveLng == null) {
-    return { shouldEnqueue: false, reason: "not_available" };
-  }
-
-  if (existingLat == null || existingLng == null || existingReceivedAt == null) {
-    return { shouldEnqueue: true, reason: "first_valid_location" };
-  }
-
-  if (existingAvailable !== true && effectiveAvailable === true) {
-    return { shouldEnqueue: true, reason: "went_online" };
-  }
-
-  if (existingReceivedAt < receivedAt - config.staleDriverMs) {
-    return { shouldEnqueue: true, reason: "recovered_after_stale" };
-  }
-
-  const distanceMeters = haversineMeters(
-    existingLat,
-    existingLng,
-    effectiveLat,
-    effectiveLng
-  );
-  if (
-    Number.isFinite(distanceMeters) &&
-    distanceMeters >= config.movementMeters
-  ) {
-    return {
-      shouldEnqueue: true,
-      reason: "significant_movement",
-      distanceMeters,
-    };
-  }
-
-  const previousBucket = Math.floor(existingReceivedAt / config.minIntervalMs);
-  const currentBucket = Math.floor(receivedAt / config.minIntervalMs);
-  if (currentBucket > previousBucket) {
-    return { shouldEnqueue: true, reason: "periodic_catchup" };
-  }
-
-  return { shouldEnqueue: false, reason: "throttled" };
-}
-
-function buildDriverAvailabilityRefreshDedupeKey({
-  driverId,
-  reason,
-  receivedAt,
-  minIntervalMs,
-}) {
-  const bucket = Math.floor(receivedAt / minIntervalMs);
-  return `driver.availability.refreshed:${driverId}:${reason}:${bucket}`;
 }
 
 function postDriverLocation({
@@ -254,104 +171,6 @@ function postDriverLocation({
         : keepaliveAccepted
           ? persistedSampledAt
           : (existingSampledAt ?? effectiveSampledAtMs);
-    const catchUpLat = effectiveLat;
-    const catchUpLng = effectiveLng;
-    const availabilityRefreshConfig = readDriverAvailabilityRefreshConfig();
-    const availabilityRefreshDecision = buildDriverAvailabilityRefreshDecision({
-      existingAvailable,
-      existingLat,
-      existingLng,
-      existingReceivedAt,
-      effectiveAvailable,
-      effectiveLat: catchUpLat,
-      effectiveLng: catchUpLng,
-      receivedAt,
-      config: availabilityRefreshConfig,
-    });
-
-    if (
-      effectiveAvailable &&
-      catchUpLat != null &&
-      catchUpLng != null &&
-      freshnessUpdated &&
-      availabilityRefreshDecision.shouldEnqueue
-    ) {
-      if (shouldUseHybridWorkflow(flags) && workflow?.outbox?.enqueueEvent) {
-        try {
-          const result = await workflow.outbox.enqueueEvent({
-            aggregateType: "driver",
-            aggregateId: driverId,
-            eventType: "driver.availability.refreshed",
-            payloadJson: {
-              driverId,
-              lat: catchUpLat,
-              lng: catchUpLng,
-              sampledAt: effectiveSampledAt,
-              updatedAt: effectiveReceivedAt ?? receivedAt,
-              available: true,
-              refreshReason: availabilityRefreshDecision.reason,
-              movementMeters:
-                availabilityRefreshDecision.distanceMeters != null
-                  ? Math.round(availabilityRefreshDecision.distanceMeters)
-                  : null,
-            },
-            dedupeKey: buildDriverAvailabilityRefreshDedupeKey({
-              driverId,
-              reason: availabilityRefreshDecision.reason,
-              receivedAt,
-              minIntervalMs: availabilityRefreshConfig.minIntervalMs,
-            }),
-            availableAt: receivedAt,
-            createdAt: receivedAt,
-          });
-          if (result?.ok !== true) {
-            throw new Error(`driver_availability_enqueue_failed:${result?.reason ?? "unknown"}`);
-          }
-        } catch (err) {
-          logger?.error?.({
-            event: "driver_availability_enqueue_failed",
-            driverId,
-            err: String(err),
-          });
-          return res.status(500).json({ error: "Failed to queue driver availability refresh." });
-        }
-      }
-
-      if (shouldRunLegacySideEffects(flags)) {
-        Promise.resolve(
-          notificationService?.notifyDriverAvailabilityCatchUp?.({
-            logger,
-            rides,
-            rideNotifications,
-            fcmTokens,
-            driverId,
-            lat: catchUpLat,
-            lng: catchUpLng,
-          })
-        ).catch((err) => {
-          logger?.error?.({
-            event: "driver_availability_catchup_failed",
-            driverId,
-            err: String(err),
-          });
-        });
-      }
-    } else if (
-      effectiveAvailable &&
-      catchUpLat != null &&
-      catchUpLng != null &&
-      freshnessUpdated
-    ) {
-      logger?.debug?.({
-        event: "driver_availability_refresh_throttled",
-        driverId,
-        reason: availabilityRefreshDecision.reason,
-        minIntervalMs: availabilityRefreshConfig.minIntervalMs,
-        movementMeters: availabilityRefreshConfig.movementMeters,
-        staleDriverMs: availabilityRefreshConfig.staleDriverMs,
-      });
-    }
-
     if (
       flags?.broadcastPublishEnabled === true &&
       flags?.rideStateRealtimeServerEnabled === true &&

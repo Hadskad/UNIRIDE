@@ -2,7 +2,10 @@ const { randomUUID } = require("crypto");
 const fs = require("fs");
 const path = require("path");
 const Database = require("better-sqlite3");
-const { normalizeMatchingConfig } = require("../matchingService");
+const {
+  normalizeMatchingConfig,
+  readDispatchPolicyFromEnv,
+} = require("../matchingService");
 const {
   allocateLockedPassengerFareShares,
 } = require("../services/sharedScheduledFareAllocation");
@@ -380,8 +383,21 @@ function computeSearchWindow({ createdAt, now, stepMeters, maxMeters, stepInterv
     maxMeters,
     stepIntervalMs,
   });
-  const safeCreatedAt = Number.isFinite(createdAt) ? createdAt : now;
-  const safeNow = Number.isFinite(now) ? now : Date.now();
+  const safeNowBase = Number.isFinite(now) ? now : Date.now();
+  const safeCreatedAt = Number.isFinite(createdAt) ? createdAt : safeNowBase;
+  const safeNow = Math.max(safeCreatedAt, safeNowBase);
+  const dispatchPolicy = readDispatchPolicyFromEnv();
+
+  if (!dispatchPolicy.enableIterativeRadiusDispatch) {
+    return {
+      currentStep: 1,
+      maxStep: 1,
+      currentRadiusMeters: matching.maxMeters,
+      maxRadiusMeters: matching.maxMeters,
+      nextExpansionAt: safeNow + dispatchPolicy.fallbackDelayMs,
+    };
+  }
+
   const elapsedMs = Math.max(0, safeNow - safeCreatedAt);
   const maxStep = Math.max(1, Math.ceil(matching.maxMeters / matching.stepMeters));
   const currentStep = Math.min(maxStep, 1 + Math.floor(elapsedMs / matching.stepIntervalMs));
@@ -2045,6 +2061,14 @@ function createSqliteStores({ logger } = {}) {
       AND updatedAt >= ?
       AND lat BETWEEN ? AND ?
       AND lng BETWEEN ? AND ?
+    LIMIT ?
+  `);
+  const driversAvailableSince = db.prepare(`
+    SELECT driverId, lat, lng, sampledAt, updatedAt, available
+    FROM driver_locations
+    WHERE available = 1
+      AND updatedAt >= ?
+    ORDER BY updatedAt DESC, driverId ASC
     LIMIT ?
   `);
   const driverById = db.prepare(`
@@ -3924,6 +3948,12 @@ function createSqliteStores({ logger } = {}) {
         maxLat,
         minLng,
         maxLng,
+        typeof limit === "number" && Number.isFinite(limit) ? limit : 5000
+      );
+    },
+    async listAvailableForDispatch({ sinceMs, limit }) {
+      return driversAvailableSince.all(
+        typeof sinceMs === "number" && Number.isFinite(sinceMs) ? sinceMs : 0,
         typeof limit === "number" && Number.isFinite(limit) ? limit : 5000
       );
     },

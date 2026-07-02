@@ -1,7 +1,10 @@
 const {
+  buildDispatchPolicyConfig,
   buildNotificationSweepConfig,
+  listAvailableDriversForDispatch,
   listAvailableDriversWithinRadius,
 } = require("../../services/matchingPlanner");
+const { readMatchingConfigFromEnv } = require("../../matchingService");
 const {
   buildRideWaitingPayload,
   dispatchSearchOffers,
@@ -27,24 +30,51 @@ async function rideRequeuedHandler(event, context) {
   });
 
   const nowMs = context.now();
-  const sweepConfig = buildNotificationSweepConfig();
-  const candidates = await listAvailableDriversWithinRadius({
-    driverLocations: context.stores.driverLocations,
-    pickupLat: ride.pickupLat,
-    pickupLng: ride.pickupLng,
-    radiusMeters: searchState.currentRadiusMeters,
-    nowMs,
-    staleDriverMs: sweepConfig.staleDriverMs,
-    limit: sweepConfig.maxDriversPerRide,
-  });
+  const dispatchPolicy = buildDispatchPolicyConfig();
+
+  let candidates;
+  let currentStep;
+  let currentRadiusMeters;
+  let nextExpansionAt;
+
+  if (dispatchPolicy.enableIterativeRadiusDispatch) {
+    const sweepConfig = buildNotificationSweepConfig();
+    candidates = await listAvailableDriversWithinRadius({
+      driverLocations: context.stores.driverLocations,
+      pickupLat: ride.pickupLat,
+      pickupLng: ride.pickupLng,
+      radiusMeters: searchState.currentRadiusMeters,
+      nowMs,
+      staleDriverMs: sweepConfig.staleDriverMs,
+      limit: sweepConfig.maxDriversPerRide,
+    });
+    currentStep = searchState.currentStep;
+    currentRadiusMeters = searchState.currentRadiusMeters;
+    nextExpansionAt = searchState.nextExpansionAt;
+  } else {
+    const matchingConfig = readMatchingConfigFromEnv();
+    currentStep = 1;
+    currentRadiusMeters = Number.isFinite(Number(searchState.maxRadiusMeters))
+      ? Number(searchState.maxRadiusMeters)
+      : matchingConfig.maxMeters;
+    candidates = await listAvailableDriversForDispatch({
+      driverLocations: context.stores.driverLocations,
+      pickupLat: ride.pickupLat,
+      pickupLng: ride.pickupLng,
+      nowMs,
+      staleDriverMs: dispatchPolicy.staleDriverMs,
+      maxDrivers: dispatchPolicy.maxDriverOffersPerRide,
+    });
+    nextExpansionAt = nowMs + dispatchPolicy.fallbackDelayMs;
+  }
 
   await dispatchSearchOffers({
     ride,
     searchState,
     candidates,
-    currentStep: searchState.currentStep,
-    currentRadiusMeters: searchState.currentRadiusMeters,
-    nextExpansionAt: searchState.nextExpansionAt,
+    currentStep,
+    currentRadiusMeters,
+    nextExpansionAt,
     updatedAt: nowMs,
     stores: context.stores,
     logger: context.logger,

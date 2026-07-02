@@ -9,7 +9,6 @@ const rideAcceptedHandler = require("../worker/handlers/rideAccepted");
 const rideCancelledHandler = require("../worker/handlers/rideCancelled");
 const rideCompletedHandler = require("../worker/handlers/rideCompleted");
 const rideGraceWindowStartedHandler = require("../worker/handlers/rideGraceWindowStarted");
-const driverAvailabilityRefreshedHandler = require("../worker/handlers/driverAvailabilityRefreshed");
 const driverOfferCreatedHandler = require("../worker/handlers/driverOfferCreated");
 const rideRequestedHandler = require("../worker/handlers/rideRequested");
 const rideRequeuedHandler = require("../worker/handlers/rideRequeued");
@@ -25,9 +24,16 @@ const ORIGINAL_ENV = {
   NOTIFICATION_SWEEP_DRIVER_LIMIT: process.env.NOTIFICATION_SWEEP_DRIVER_LIMIT,
   NOTIFICATION_SWEEP_RIDE_LIMIT: process.env.NOTIFICATION_SWEEP_RIDE_LIMIT,
   NOTIFICATION_SEND_CONCURRENCY: process.env.NOTIFICATION_SEND_CONCURRENCY,
+  MAX_DRIVER_OFFERS_PER_RIDE: process.env.MAX_DRIVER_OFFERS_PER_RIDE,
+  DRIVER_OFFER_FALLBACK_DELAY_MS: process.env.DRIVER_OFFER_FALLBACK_DELAY_MS,
+  ENABLE_ITERATIVE_RADIUS_DISPATCH: process.env.ENABLE_ITERATIVE_RADIUS_DISPATCH,
 };
 
-function setMatchingEnv() {
+function setMatchingEnv({
+  enableIterativeRadiusDispatch = true,
+  maxDriverOffersPerRide = 100,
+  fallbackDelayMs = 15000,
+} = {}) {
   process.env.DRIVER_STALE_MS = "90000";
   process.env.MATCH_STEP_METERS = "1000";
   process.env.MATCH_MAX_METERS = "13000";
@@ -35,6 +41,9 @@ function setMatchingEnv() {
   process.env.NOTIFICATION_SWEEP_DRIVER_LIMIT = "100";
   process.env.NOTIFICATION_SWEEP_RIDE_LIMIT = "100";
   process.env.NOTIFICATION_SEND_CONCURRENCY = "1";
+  process.env.MAX_DRIVER_OFFERS_PER_RIDE = String(maxDriverOffersPerRide);
+  process.env.DRIVER_OFFER_FALLBACK_DELAY_MS = String(fallbackDelayMs);
+  process.env.ENABLE_ITERATIVE_RADIUS_DISPATCH = enableIterativeRadiusDispatch ? "true" : "false";
 }
 
 function restoreMatchingEnv() {
@@ -1021,8 +1030,12 @@ test("search reconciler backfills missing driver-offer delivery events", async (
   }
 });
 
-test("driver.availability.refreshed catches up newly available drivers without duplicate offers", async () => {
-  setMatchingEnv();
+test("ride.requested in simplified dispatch mode caps offers and schedules a single fallback", async () => {
+  setMatchingEnv({
+    enableIterativeRadiusDispatch: false,
+    maxDriverOffersPerRide: 2,
+    fallbackDelayMs: 15000,
+  });
   const ctx = createTempSqliteStores();
   const nowMs = Date.now();
   const fcmRecorder = createFcmRecorder();
@@ -1030,46 +1043,196 @@ test("driver.availability.refreshed catches up newly available drivers without d
 
   try {
     await createRideRequest(ctx.stores, {
-      rideId: "ride_catchup_stage5",
-      createdAt: nowMs - (9 * 25000),
+      rideId: "ride_simple_dispatch_stage5",
+      createdAt: nowMs,
     });
     await upsertDriver(ctx.stores, {
-      driverId: "driver_late",
-      metersFromPickup: 3000,
+      driverId: "driver_a",
+      metersFromPickup: 400,
       updatedAt: nowMs,
-      available: true,
+    });
+    await upsertDriver(ctx.stores, {
+      driverId: "driver_b",
+      metersFromPickup: 800,
+      updatedAt: nowMs,
+    });
+    await upsertDriver(ctx.stores, {
+      driverId: "driver_c",
+      metersFromPickup: 1200,
+      updatedAt: nowMs,
     });
 
-    const event = {
-      aggregateId: "driver_late",
+    await rideRequestedHandler(
+      {
+        aggregateId: "ride_simple_dispatch_stage5",
+        payloadJson: { rideId: "ride_simple_dispatch_stage5" },
+      },
+      createHandlerContext(ctx.stores, {
+        nowMs,
+        fcmRecorder,
+        realtimeRecorder,
+      })
+    );
+
+    const offers = await ctx.stores.workflow.driverOffers.listByRideId("ride_simple_dispatch_stage5");
+    assert.deepEqual(
+      offers.map((offer) => offer.driverId).sort(),
+      ["driver_a", "driver_b"]
+    );
+
+    const searchState = await ctx.stores.workflow.rideSearchState.getByRideId(
+      "ride_simple_dispatch_stage5"
+    );
+    assert.equal(searchState?.currentStep, 1);
+    assert.equal(searchState?.maxStep, 1);
+    assert.equal(searchState?.currentRadiusMeters, 13000);
+    assert.equal(searchState?.maxRadiusMeters, 13000);
+    assert.equal(searchState?.nextExpansionAt, nowMs + 15000);
+    assert.equal(countOutboxEvents(ctx.dbPath, "driver_offer.created"), 2);
+    assert.equal(countOutboxEvents(ctx.dbPath, "search.expansion_due"), 0);
+  } finally {
+    ctx.cleanup();
+  }
+});
+
+test("search.expansion_due runs one fallback once in simplified dispatch mode", async () => {
+  setMatchingEnv({
+    enableIterativeRadiusDispatch: false,
+    maxDriverOffersPerRide: 2,
+    fallbackDelayMs: 15000,
+  });
+  const ctx = createTempSqliteStores();
+  const createdAt = Date.now();
+  const fcmRecorder = createFcmRecorder();
+  const realtimeRecorder = createRealtimeRecorder();
+
+  try {
+    await createRideRequest(ctx.stores, {
+      rideId: "ride_simple_fallback_stage5",
+      createdAt,
+    });
+    await upsertDriver(ctx.stores, {
+      driverId: "driver_a",
+      metersFromPickup: 400,
+      updatedAt: createdAt,
+    });
+    await upsertDriver(ctx.stores, {
+      driverId: "driver_b",
+      metersFromPickup: 800,
+      updatedAt: createdAt,
+    });
+    await upsertDriver(ctx.stores, {
+      driverId: "driver_c",
+      metersFromPickup: 1200,
+      updatedAt: createdAt,
+    });
+    await upsertDriver(ctx.stores, {
+      driverId: "driver_d",
+      metersFromPickup: 1600,
+      updatedAt: createdAt,
+    });
+
+    await rideRequestedHandler(
+      {
+        aggregateId: "ride_simple_fallback_stage5",
+        payloadJson: { rideId: "ride_simple_fallback_stage5" },
+      },
+      createHandlerContext(ctx.stores, {
+        nowMs: createdAt,
+        fcmRecorder,
+        realtimeRecorder,
+      })
+    );
+
+    fcmRecorder.rideRequestNotifications.length = 0;
+    realtimeRecorder.driverOffers.length = 0;
+    realtimeRecorder.rideStates.length = 0;
+
+    const expansionEvent = {
+      aggregateId: "ride_simple_fallback_stage5",
       payloadJson: {
-        driverId: "driver_late",
-        available: true,
-        updatedAt: nowMs,
-        lat: 11.85 + metersToLatDegrees(3000),
-        lng: 13.16,
+        rideId: "ride_simple_fallback_stage5",
+        expectedStep: 1,
+        fallbackOnly: true,
       },
     };
     const handlerContext = createHandlerContext(ctx.stores, {
-      nowMs,
+      nowMs: createdAt + 15000,
       fcmRecorder,
       realtimeRecorder,
     });
 
-    await driverAvailabilityRefreshedHandler(event, handlerContext);
+    await searchExpansionDueHandler(expansionEvent, handlerContext);
 
-    assert.deepEqual(fcmRecorder.rideRequestNotifications, []);
-    let offers = await ctx.stores.workflow.driverOffers.listByRideId("ride_catchup_stage5");
-    assert.equal(offers.length, 1);
-    assert.equal(offers[0].driverId, "driver_late");
-    assert.equal(countOutboxEvents(ctx.dbPath, "driver_offer.created"), 1);
+    let offers = await ctx.stores.workflow.driverOffers.listByRideId("ride_simple_fallback_stage5");
+    assert.deepEqual(
+      offers
+        .filter((offer) => offer.status === "pending")
+        .map((offer) => offer.driverId)
+        .sort(),
+      ["driver_a", "driver_b", "driver_c", "driver_d"]
+    );
 
-    await driverAvailabilityRefreshedHandler(event, handlerContext);
+    let searchState = await ctx.stores.workflow.rideSearchState.getByRideId(
+      "ride_simple_fallback_stage5"
+    );
+    assert.equal(searchState?.currentStep, 1);
+    assert.equal(searchState?.nextExpansionAt, null);
+    assert.equal(countOutboxEvents(ctx.dbPath, "driver_offer.created"), 4);
 
-    offers = await ctx.stores.workflow.driverOffers.listByRideId("ride_catchup_stage5");
-    assert.equal(offers.length, 1);
-    assert.deepEqual(fcmRecorder.rideRequestNotifications, []);
-    assert.equal(countOutboxEvents(ctx.dbPath, "driver_offer.created"), 1);
+    await searchExpansionDueHandler(expansionEvent, handlerContext);
+
+    offers = await ctx.stores.workflow.driverOffers.listByRideId("ride_simple_fallback_stage5");
+    assert.equal(offers.length, 4);
+    searchState = await ctx.stores.workflow.rideSearchState.getByRideId(
+      "ride_simple_fallback_stage5"
+    );
+    assert.equal(searchState?.nextExpansionAt, null);
+    assert.equal(countOutboxEvents(ctx.dbPath, "driver_offer.created"), 4);
+  } finally {
+    ctx.cleanup();
+  }
+});
+
+test("search reconciler enqueues one fallback event in simplified dispatch mode", async () => {
+  setMatchingEnv({
+    enableIterativeRadiusDispatch: false,
+    fallbackDelayMs: 15000,
+  });
+  const ctx = createTempSqliteStores();
+  const createdAt = Date.now() - 20000;
+
+  try {
+    await createRideRequest(ctx.stores, {
+      rideId: "ride_simple_reconcile_stage5",
+      createdAt,
+    });
+
+    const reconcile = createSearchReconciler();
+    await reconcile({
+      stores: ctx.stores,
+      logger: createTestLogger(),
+      now: () => createdAt + 20000,
+    });
+    await reconcile({
+      stores: ctx.stores,
+      logger: createTestLogger(),
+      now: () => createdAt + 20000,
+    });
+
+    assert.equal(countOutboxEvents(ctx.dbPath, "search.expansion_due"), 1);
+    const db = new Database(ctx.dbPath);
+    try {
+      const row = db.prepare(
+        "SELECT dedupeKey, payloadJson FROM outbox_events WHERE eventType = 'search.expansion_due'"
+      ).get();
+      const payload = JSON.parse(row.payloadJson);
+      assert.equal(row.dedupeKey, "search.expansion_due:ride_simple_reconcile_stage5:fallback");
+      assert.equal(payload.fallbackOnly, true);
+      assert.equal(payload.expectedStep, 1);
+    } finally {
+      db.close();
+    }
   } finally {
     ctx.cleanup();
   }

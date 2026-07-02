@@ -1,6 +1,5 @@
 const rideRequestedHandler = require("./handlers/rideRequested");
 const searchExpansionDueHandler = require("./handlers/searchExpansionDue");
-const driverAvailabilityRefreshedHandler = require("./handlers/driverAvailabilityRefreshed");
 const driverOfferCreatedHandler = require("./handlers/driverOfferCreated");
 const rideAcceptedHandler = require("./handlers/rideAccepted");
 const rideRequeuedHandler = require("./handlers/rideRequeued");
@@ -16,7 +15,6 @@ function createWorkerDispatcher(services = {}) {
   const handlers = {
     "ride.requested": rideRequestedHandler,
     "search.expansion_due": searchExpansionDueHandler,
-    "driver.availability.refreshed": driverAvailabilityRefreshedHandler,
     "driver_offer.created": driverOfferCreatedHandler,
     "ride.accepted": rideAcceptedHandler,
     "ride.requeued": rideRequeuedHandler,

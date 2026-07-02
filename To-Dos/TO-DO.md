@@ -50,7 +50,7 @@ flutter run --release --dart-define=APP_ENV=staging --dart-define=UNIRIDE_API_BA
 flutter build appbundle --release --dart-define=UNIRIDE_API_BASE_URL=
 
 
-flutter run --flavor staging --dart-define=APP_ENV=staging --dart-define=UNIRIDE_API_BASE_URL=https://uniride-api-staging.onrender.com
+flutter run --flavor staging --dart-define=APP_ENV=staging --dart-define=UNIRIDE_API_BASE_URL=https://uniride-api-staging-production.up.railway.app
 
 set SHARED_RIDE_SEAT_CAPACITY
 
