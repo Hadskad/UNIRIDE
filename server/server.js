@@ -338,6 +338,17 @@ async function main() {
       logger,
     })
   );
+  app.post(
+    "/admin/test/rides/:rideId/real-dispatch",
+    publicWriteLimiter,
+    adminController.openAdminScheduledRealDispatch({
+      rides: stores.rides,
+      workflow: stores.workflow,
+      driverLocations: stores.driverLocations,
+      logger,
+      realtimePublisher,
+    })
+  );
   app.get(
     "/admin/test/notifications/scheduled",
     publicReadLimiter,

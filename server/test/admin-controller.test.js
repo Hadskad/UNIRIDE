@@ -444,6 +444,106 @@ test("advanceAdminScheduledRidePhase opens scheduled driver search and keeps acc
   }
 });
 
+test("openAdminScheduledRealDispatch opens real scheduled search and creates a pending offer", async () => {
+  const ctx = createTempSqliteStores();
+  const snapshotSecret = process.env.UNIRIDE_ADMIN_API_SECRET;
+  const snapshotReleaseEnv = process.env.RELEASE_ENV;
+
+  process.env.UNIRIDE_ADMIN_API_SECRET = "test-admin-secret";
+  process.env.RELEASE_ENV = "staging";
+
+  try {
+    await ctx.stores.rides.insertRide({
+      id: "ride_admin_real_dispatch",
+      pickupId: "female_hostel",
+      pickupName: "Female Hostel",
+      pickupLat: 11.85,
+      pickupLng: 13.16,
+      destinationId: "library",
+      destLat: 11.86,
+      destLng: 13.17,
+      destinationName: "Library",
+      status: "scheduled_confirmed",
+      rideType: "shared",
+      seatCount: 6,
+      seatCapacity: 6,
+      passengerCount: 4,
+      scheduleType: "scheduled",
+      scheduledDate: "2026-06-04",
+      scheduledDepartureAt: 1_780_548_000_000,
+      latestArrivalAt: 1_780_550_400_000,
+      dispatchAt: 1_780_544_400_000,
+      scheduleGroupKey: "female_hostel:library:2026-06-04:1780548000000",
+      studentStatusDetail: "driver_assignment_pending",
+      studentId: "student_1",
+      studentName: "Ada",
+      studentPhone: "+2348000000000",
+      scheduledTimeLabel: "6:20 AM",
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+    });
+
+    await ctx.stores.driverLocations.upsertLocation({
+      driverId: "driver_real_dispatch_1",
+      lat: 11.8503,
+      lng: 13.1603,
+      sampledAt: 1_780_544_401_000,
+      updatedAt: 1_780_544_401_000,
+      available: true,
+    });
+
+    const handler = adminController.openAdminScheduledRealDispatch({
+      rides: ctx.stores.rides,
+      workflow: ctx.stores.workflow,
+      driverLocations: ctx.stores.driverLocations,
+      logger: createTestLogger(),
+      realtimePublisher: {
+        async publishRideState() {
+          return { ok: true };
+        },
+      },
+    });
+
+    const response = await invokeHandler(handler, {
+      params: { rideId: "ride_admin_real_dispatch" },
+      body: {
+        targetDriverId: "driver_real_dispatch_1",
+        now: 1_780_544_401_000,
+        offerWaitTimeoutMs: 2_000,
+      },
+      headers: {
+        "x-uniride-admin-secret": "test-admin-secret",
+      },
+    });
+
+    assert.equal(response.statusCode, 200);
+    assert.equal(response.body?.ok, true);
+    assert.equal(response.body?.ride?.status, "waiting");
+    assert.equal(response.body?.targetDriverOffered, true);
+    assert.equal(response.body?.pendingOfferCount, 1);
+    assert.deepEqual(response.body?.pendingDriverIds, ["driver_real_dispatch_1"]);
+    assert.equal(countOutboxEvents(ctx.dbPath, "ride.requested", "ride_admin_real_dispatch"), 1);
+
+    const offers = await ctx.stores.workflow.driverOffers.listByRideId("ride_admin_real_dispatch");
+    assert.equal(countOutboxEvents(ctx.dbPath, "driver_offer.created", offers[0].id), 1);
+    assert.equal(offers.length, 1);
+    assert.equal(offers[0].driverId, "driver_real_dispatch_1");
+    assert.equal(offers[0].status, "pending");
+  } finally {
+    if (snapshotSecret == null) {
+      delete process.env.UNIRIDE_ADMIN_API_SECRET;
+    } else {
+      process.env.UNIRIDE_ADMIN_API_SECRET = snapshotSecret;
+    }
+    if (snapshotReleaseEnv == null) {
+      delete process.env.RELEASE_ENV;
+    } else {
+      process.env.RELEASE_ENV = snapshotReleaseEnv;
+    }
+    ctx.cleanup();
+  }
+});
+
 test("advanceAdminScheduledRidePhase is unavailable in production release env", async () => {
   const ctx = createTempSqliteStores();
   const snapshotSecret = process.env.UNIRIDE_ADMIN_API_SECRET;

@@ -16,6 +16,8 @@ const {
 const {
   notifyRideStatusStudents,
 } = require("./services/studentRideNotificationFanout");
+const { readMatchingConfigFromEnv } = require("./matchingService");
+const rideRequestedHandler = require("./worker/handlers/rideRequested");
 
 const ADMIN_SECRET_HEADER = "x-uniride-admin-secret";
 const DRIVER_ONLINE_WINDOW_MS = 90 * 1000;
@@ -165,6 +167,10 @@ function resolveScheduledSnapshot(ride) {
     dispatchAt: ride?.dispatchAt ?? null,
     scheduleGroupKey: ride?.scheduleGroupKey ?? null,
   };
+}
+
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
 function buildScheduledPhaseTransition({ ride, phase, now }) {
@@ -969,8 +975,184 @@ function advanceAdminScheduledRidePhase({
   };
 }
 
+function openAdminScheduledRealDispatch({
+  rides,
+  workflow,
+  driverLocations,
+  logger,
+  realtimePublisher,
+}) {
+  return async (req, res) => {
+    const authError = requireNonProductionAdminAccess(req, res);
+    if (authError) return authError;
+
+    const rideId = asNonEmptyString(req.params.rideId);
+    const targetDriverId = asNonEmptyString(req.body?.targetDriverId);
+    const rawNow = asPositiveInt(req.body?.now);
+    const offerWaitTimeoutMs = Math.min(
+      Math.max(asPositiveInt(req.body?.offerWaitTimeoutMs) ?? 5_000, 1_000),
+      15_000
+    );
+
+    if (!rideId) {
+      return res.status(400).json({ error: "Expected rideId." });
+    }
+
+    if (typeof workflow?.scheduledDispatch?.claimDue !== "function") {
+      return res.status(503).json({
+        error: "Scheduled dispatch audit controls are unavailable.",
+      });
+    }
+    if (typeof workflow?.driverOffers?.listByRideId !== "function") {
+      return res.status(503).json({
+        error: "Driver offer audit controls are unavailable.",
+      });
+    }
+
+    let ride;
+    try {
+      ride = await rides.getRideById(rideId);
+    } catch (error) {
+      logger?.error?.({
+        event: "admin_test_real_dispatch_lookup_failed",
+        rideId,
+        err: String(error),
+      });
+      return res.status(500).json({ error: "Failed to load ride." });
+    }
+
+    if (!ride) {
+      return res.status(404).json({ error: "Ride not found." });
+    }
+
+    if (ride.scheduleType !== "scheduled" || ride.rideType !== "shared") {
+      return res.status(409).json({
+        error: "Ride is not a shared scheduled ride.",
+      });
+    }
+
+    const currentStatus = asNonEmptyString(ride.status)?.toLowerCase() ?? "";
+    if (currentStatus !== "scheduled_confirmed" && currentStatus !== "waiting") {
+      return res.status(409).json({
+        error: "Ride must be scheduled_confirmed or waiting to open real dispatch.",
+        status: currentStatus,
+      });
+    }
+
+    const matching = readMatchingConfigFromEnv();
+    const currentNow = rawNow ?? Date.now();
+    const dispatchNow = Math.max(
+      currentNow,
+      asPositiveInt(ride.dispatchAt) ?? currentNow
+    );
+
+    try {
+      if (currentStatus === "scheduled_confirmed") {
+        await workflow.scheduledDispatch.claimDue({
+          now: dispatchNow,
+          limit: 1,
+          stepMeters: matching.stepMeters,
+          maxMeters: matching.maxMeters,
+          stepIntervalMs: matching.stepIntervalMs,
+        });
+      }
+
+      ride = await rides.getRideById(rideId);
+      if (!ride || ride.status !== "waiting") {
+        return res.status(409).json({
+          error: "Ride did not enter waiting/searching after real dispatch.",
+          status: ride?.status ?? null,
+        });
+      }
+
+      await rideRequestedHandler(
+        {
+          aggregateId: rideId,
+          payloadJson: { rideId },
+        },
+        {
+          stores: {
+            rides,
+            workflow,
+            driverLocations,
+          },
+          logger,
+          workerId: "admin_real_dispatch_hook",
+          now: () => dispatchNow,
+          realtimePublisher: realtimePublisher ?? {
+            async publishRideState() {
+              return { ok: true, skipped: true };
+            },
+          },
+        }
+      );
+    } catch (error) {
+      logger?.error?.({
+        event: "admin_test_real_dispatch_open_failed",
+        rideId,
+        err: String(error),
+      });
+      return res.status(500).json({ error: "Failed to open real scheduled dispatch." });
+    }
+
+    const deadline = Date.now() + offerWaitTimeoutMs;
+    let offers = [];
+    while (Date.now() <= deadline) {
+      try {
+        offers = await workflow.driverOffers.listByRideId(rideId);
+      } catch (error) {
+        logger?.error?.({
+          event: "admin_test_real_dispatch_offer_list_failed",
+          rideId,
+          err: String(error),
+        });
+        return res.status(500).json({ error: "Failed to inspect driver offers." });
+      }
+
+      const pendingOffers = (offers ?? []).filter((offer) => offer?.status === "pending");
+      const targetFound =
+        targetDriverId == null
+          ? pendingOffers.length > 0
+          : pendingOffers.some((offer) => offer?.driverId === targetDriverId);
+      if (targetFound) break;
+
+      await sleep(250);
+    }
+
+    try {
+      ride = await rides.getRideById(rideId);
+    } catch (_) {}
+
+    const pendingOffers = (offers ?? []).filter((offer) => offer?.status === "pending");
+    const targetDriverOffered =
+      targetDriverId == null
+        ? pendingOffers.length > 0
+        : pendingOffers.some((offer) => offer?.driverId === targetDriverId);
+
+    logger?.info?.({
+      event: "admin_test_real_dispatch_opened",
+      rideId,
+      targetDriverId,
+      pendingOfferCount: pendingOffers.length,
+      targetDriverOffered,
+    });
+
+    return res.status(200).json({
+      ok: true,
+      ride: ride ? toAdminRideResponse(ride) : null,
+      targetDriverId,
+      targetDriverOffered,
+      pendingOfferCount: pendingOffers.length,
+      pendingDriverIds: pendingOffers
+        .map((offer) => asNonEmptyString(offer?.driverId))
+        .filter(Boolean),
+    });
+  };
+}
+
 module.exports = {
   advanceAdminScheduledRidePhase,
+  openAdminScheduledRealDispatch,
   inspectAdminScheduledNotification,
   listAdminDrivers,
   listAdminRides,

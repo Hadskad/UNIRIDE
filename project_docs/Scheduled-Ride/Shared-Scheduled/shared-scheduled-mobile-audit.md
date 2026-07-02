@@ -101,3 +101,15 @@ The script also opens the internal driver-search state before driver acceptance.
 - For cancellation scenarios, leave `AUTO_OBSERVER_ACTIONS` unset if you want to press the cancel action on the phone yourself.
 - `batch_full` needs at least as many helper student identities as the live `maxDriversPerDeparture` value returned by `/ride-config`, because it fills each departure slot with one full shared batch.
 - The script does not replace real device validation. It is meant to make repeated lifecycle audits faster and more consistent.
+
+
+
+
+$env:API_BASE_URL="https://uniride-api-staging-production.up.railway.app"
+$env:MOBILE_AUDIT_ADMIN_SECRET="unirideadmin@2026"
+$env:DRIVER_AUDIT_PRIMARY_STUDENT_UID="3bEsKuYRzMaKO6Owuc5cenyeqQs1"
+$env:DRIVER_AUDIT_REAL_DRIVER_UID="UIoEah2hWMOmsxLQKjlR8LVz6DU2"
+$env:FIREBASE_WEB_API_KEY="AIzaSyBdJkp2z5DS6FWkHATrSTZMKAwGmWlcoq4"
+$env:GOOGLE_APPLICATION_CREDENTIALS="C:\Users\HP\Downloads\uniride-staging.json"
+
+node server/scripts/driver-shared-scheduled-dispatch-audit.js
