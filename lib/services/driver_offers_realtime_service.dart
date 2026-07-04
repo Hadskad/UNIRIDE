@@ -1208,7 +1208,7 @@ class DriverOffersRealtimeService extends ChangeNotifier {
   }
 
   Future<void> _refreshInitialFallbackSnapshotIfNeeded() {
-    if (_initialFallbackSnapshotAttempted) {
+    if (_initialFallbackSnapshotAttempted || !_shouldExposeOffers) {
       return Future<void>.value();
     }
     _initialFallbackSnapshotAttempted = true;

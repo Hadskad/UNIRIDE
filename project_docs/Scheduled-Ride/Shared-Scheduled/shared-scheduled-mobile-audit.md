@@ -111,5 +111,6 @@ $env:DRIVER_AUDIT_PRIMARY_STUDENT_UID="3bEsKuYRzMaKO6Owuc5cenyeqQs1"
 $env:DRIVER_AUDIT_REAL_DRIVER_UID="UIoEah2hWMOmsxLQKjlR8LVz6DU2"
 $env:FIREBASE_WEB_API_KEY="AIzaSyBdJkp2z5DS6FWkHATrSTZMKAwGmWlcoq4"
 $env:GOOGLE_APPLICATION_CREDENTIALS="C:\Users\HP\Downloads\uniride-staging.json"
+$env:REQUEST_TIMEOUT_MS="45000"
 
 node server/scripts/driver-shared-scheduled-dispatch-audit.js

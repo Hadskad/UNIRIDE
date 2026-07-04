@@ -171,6 +171,16 @@ async function sendToUser({ uid, notification, data, logger, fcmTokens, android 
   return sendToTokens({ tokens, notification, data, logger, fcmTokens, android });
 }
 
+function normalizeTargetTokens(tokens) {
+  if (!Array.isArray(tokens)) return [];
+  return [...new Set(tokens.map((token) => (token ?? "").toString().trim()).filter(Boolean))];
+}
+
+async function resolveUserTargetTokens({ uid, fcmTokens }) {
+  if (!uid || typeof fcmTokens?.tokensForUid !== "function") return [];
+  return normalizeTargetTokens(await fcmTokens.tokensForUid(uid));
+}
+
 function buildRideRequestNotification({ pickupName, destinationName }) {
   const pickup = (pickupName ?? "").toString().trim() || "Pickup";
   const destination = (destinationName ?? "").toString().trim() || "Destination";
@@ -363,11 +373,11 @@ async function processHighUrgencyAttemptImmediately({
   dedupeKey,
   nowMs,
   sendToUserForAttempt = sendToUser,
+  sendToTokensForAttempt = sendToTokens,
   random,
 }) {
   if (
     !notificationAttempts?.claimByDedupeKey ||
-    !fcmTokens?.tokensForUid ||
     !dedupeKey
   ) {
     return null;
@@ -396,7 +406,10 @@ async function processHighUrgencyAttemptImmediately({
   const summary = await processNotificationAttempt({
     attempt: claimed,
     attemptsStore: notificationAttempts,
-    fcmService: { sendToUser: sendToUserForAttempt },
+    fcmService: {
+      sendToUser: sendToUserForAttempt,
+      sendToTokens: sendToTokensForAttempt,
+    },
     fcmTokens,
     logger,
     workerId,
@@ -423,6 +436,7 @@ async function notifyDriverRideRequest({
   notificationAttempts,
   nowMs,
   sendToUserForImmediateAttempt = sendToUser,
+  sendToTokensForImmediateAttempt = sendToTokens,
   immediateAttemptRandom,
 }) {
   if (!driverId) return { ok: false, sent: 0 };
@@ -437,6 +451,7 @@ async function notifyDriverRideRequest({
     notificationIdentity
   );
   const notification = buildRideRequestNotification({ pickupName, destinationName });
+  const targetTokens = await resolveUserTargetTokens({ uid: driverId, fcmTokens });
   const data = buildRideRequestData({
     rideId,
     offerId,
@@ -472,12 +487,13 @@ async function notifyDriverRideRequest({
       notification,
       data,
       android,
+      targetTokens,
       availableAt: attemptCreatedAt,
       createdAt: attemptCreatedAt,
       maxAttempts: 5,
     });
     let immediate = null;
-    if (result?.ok === true && result?.duplicate !== true) {
+    if (result?.ok === true && result?.duplicate !== true && targetTokens.length > 0) {
       immediate = await processHighUrgencyAttemptImmediately({
         notificationAttempts,
         fcmTokens,
@@ -485,6 +501,7 @@ async function notifyDriverRideRequest({
         dedupeKey,
         nowMs: attemptCreatedAt,
         sendToUserForAttempt: sendToUserForImmediateAttempt,
+        sendToTokensForAttempt: sendToTokensForImmediateAttempt,
         random: immediateAttemptRandom,
       });
     }
@@ -508,6 +525,17 @@ async function notifyDriverRideRequest({
     };
   }
 
+  if (targetTokens.length > 0) {
+    return sendToTokens({
+      tokens: targetTokens,
+      notification,
+      data,
+      logger,
+      fcmTokens,
+      android,
+    });
+  }
+
   return sendToUser({
     uid: driverId,
     notification,
@@ -529,6 +557,7 @@ async function notifyStudentScheduledRideEvent({
   notificationAttempts,
   nowMs,
   sendToUserForImmediateAttempt = sendToUser,
+  sendToTokensForImmediateAttempt = sendToTokens,
   immediateAttemptRandom,
 }) {
   if (!studentId) return { ok: false, sent: 0 };
@@ -541,6 +570,7 @@ async function notifyStudentScheduledRideEvent({
     graceWindowEndsAt,
     scheduledDepartureAt,
   });
+  const targetTokens = await resolveUserTargetTokens({ uid: studentId, fcmTokens });
 
   if (!spec || !data) return { ok: false, sent: 0 };
 
@@ -575,6 +605,7 @@ async function notifyStudentScheduledRideEvent({
       notification,
       data,
       android,
+      targetTokens,
       availableAt: createdAt,
       createdAt,
       maxAttempts: 5,
@@ -583,7 +614,8 @@ async function notifyStudentScheduledRideEvent({
     if (
       result?.ok === true &&
       result?.duplicate !== true &&
-      isHighUrgencyScheduledRideNotification(normalizedEvent)
+      isHighUrgencyScheduledRideNotification(normalizedEvent) &&
+      targetTokens.length > 0
     ) {
       immediate = await processHighUrgencyAttemptImmediately({
         notificationAttempts,
@@ -592,6 +624,7 @@ async function notifyStudentScheduledRideEvent({
         dedupeKey,
         nowMs: createdAt,
         sendToUserForAttempt: sendToUserForImmediateAttempt,
+        sendToTokensForAttempt: sendToTokensForImmediateAttempt,
         random: immediateAttemptRandom,
       });
     }
@@ -613,6 +646,17 @@ async function notifyStudentScheduledRideEvent({
       immediate,
       attemptId: result?.attemptId ?? null,
     };
+  }
+
+  if (targetTokens.length > 0) {
+    return sendToTokens({
+      tokens: targetTokens,
+      notification,
+      data,
+      logger,
+      fcmTokens,
+      android,
+    });
   }
 
   return sendToUser({

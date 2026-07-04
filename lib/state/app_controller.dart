@@ -10,8 +10,8 @@ class AppController extends ChangeNotifier {
   AppController({
     required LocalStorage storage,
     required ConnectivityService connectivity,
-  })  : _storage = storage,
-        _connectivity = connectivity {
+  }) : _storage = storage,
+       _connectivity = connectivity {
     _connectivity.addListener(_onConnectivityChanged);
   }
 
@@ -29,7 +29,7 @@ class AppController extends ChangeNotifier {
   UserType? get userType => _userType;
   UserProfile? get profile => _profile;
   bool get isOnline => _connectivity.isOnline;
-  bool get driverAvailable => _driverAvailable;
+  bool get driverAvailable => true;
 
   Future<void> init() async {
     final storedType = _storage.getString(_keyUserType);
@@ -42,6 +42,10 @@ class AppController extends ChangeNotifier {
 
     final storedAvailability = _storage.getString(_keyDriverAvailability);
     _driverAvailable = storedAvailability != 'false';
+    if (!_driverAvailable) {
+      _driverAvailable = true;
+      await _storage.setString(_keyDriverAvailability, 'true');
+    }
 
     notifyListeners();
   }
@@ -53,9 +57,9 @@ class AppController extends ChangeNotifier {
   }
 
   Future<void> setDriverAvailable(bool available) async {
-    if (_driverAvailable == available) return;
-    _driverAvailable = available;
-    await _storage.setString(_keyDriverAvailability, available ? 'true' : 'false');
+    if (_driverAvailable && available) return;
+    _driverAvailable = true;
+    await _storage.setString(_keyDriverAvailability, 'true');
     notifyListeners();
   }
 
@@ -67,10 +71,15 @@ class AppController extends ChangeNotifier {
   }) async {
     final trimmedPlate = plateNumber?.trim();
     final next = UserProfile(
-      id: id ?? _profile?.id ?? DateTime.now().microsecondsSinceEpoch.toString(),
+      id:
+          id ??
+          _profile?.id ??
+          DateTime.now().microsecondsSinceEpoch.toString(),
       name: name.trim(),
       phone: phone.trim(),
-      plateNumber: trimmedPlate == null || trimmedPlate.isEmpty ? null : trimmedPlate,
+      plateNumber: trimmedPlate == null || trimmedPlate.isEmpty
+          ? null
+          : trimmedPlate,
     );
     _profile = next;
     await _storage.setJsonMap(_keyProfile, next.toJson());
@@ -92,7 +101,8 @@ class AppController extends ChangeNotifier {
     required UserProfile profile,
   }) async {
     final sameType = _userType == type;
-    final sameProfile = _profile?.id == profile.id &&
+    final sameProfile =
+        _profile?.id == profile.id &&
         _profile?.name == profile.name &&
         _profile?.phone == profile.phone &&
         _profile?.plateNumber == profile.plateNumber;

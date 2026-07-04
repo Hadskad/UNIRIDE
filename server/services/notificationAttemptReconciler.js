@@ -36,6 +36,11 @@ function retryDelayMs({ attemptCount, baseBackoffMs, maxBackoffMs, random = Math
   return Math.min(maxBackoffMs, exponential + jitter);
 }
 
+function normalizeAttemptTargetTokens(targetTokens) {
+  if (!Array.isArray(targetTokens)) return [];
+  return [...new Set(targetTokens.map((token) => (token ?? "").toString().trim()).filter(Boolean))];
+}
+
 function summarizeSendFailure(result) {
   if (result?.noTokens) {
     return {
@@ -77,14 +82,25 @@ async function processAttempt({
 }) {
   const currentNow = now();
   try {
-    const result = await fcmService.sendToUser({
-      uid: attempt.recipientId,
-      notification: attempt.notification,
-      data: attempt.data,
-      android: attempt.android,
-      logger,
-      fcmTokens,
-    });
+    const targetTokens = normalizeAttemptTargetTokens(attempt.targetTokens);
+    const result =
+      targetTokens.length > 0 && typeof fcmService.sendToTokens === "function"
+        ? await fcmService.sendToTokens({
+            tokens: targetTokens,
+            notification: attempt.notification,
+            data: attempt.data,
+            android: attempt.android,
+            logger,
+            fcmTokens,
+          })
+        : await fcmService.sendToUser({
+            uid: attempt.recipientId,
+            notification: attempt.notification,
+            data: attempt.data,
+            android: attempt.android,
+            logger,
+            fcmTokens,
+          });
 
     if (Number(result?.sent ?? 0) > 0) {
       await attemptsStore.markSent({
@@ -201,7 +217,7 @@ async function processNotificationAttempt({
     failed: 0,
   };
 
-  if (!attempt || !attemptsStore || !fcmService?.sendToUser) {
+  if (!attempt || !attemptsStore || (!fcmService?.sendToUser && !fcmService?.sendToTokens)) {
     return summary;
   }
 
@@ -260,7 +276,7 @@ function createNotificationAttemptReconciler({
     if (!attemptsStore?.claimDue) {
       return summary;
     }
-    if (!fcmService?.sendToUser) {
+    if (!fcmService?.sendToUser && !fcmService?.sendToTokens) {
       logger?.warn?.({
         event: "notification_attempt_reconcile_skipped",
         reason: "fcm_service_missing",

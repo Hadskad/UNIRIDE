@@ -96,7 +96,7 @@ class RideRealtimeService extends ChangeNotifier {
   static const Duration _retryMaxDelay = Duration(seconds: 30);
   static const Duration _retryJitterMaxDelay = Duration(seconds: 3);
   static const int _maxRetryBackoffExponent = 5;
-  static const Duration _riderActiveRecoveryInterval = Duration(seconds: 10);
+  static const Duration _riderActiveRecoveryInterval = Duration(seconds: 30);
   static const Duration _studentFallbackPollInterval = Duration(seconds: 10);
   static const Duration _studentFallbackPollJitterMax = Duration(seconds: 5);
   static const bool _snapshotFallbackEnabled = bool.fromEnvironment(

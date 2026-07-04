@@ -202,6 +202,7 @@ function notificationAttemptFromDb(row) {
     notification: parseJsonText(row.notificationJson, {}),
     data: parseJsonText(row.dataJson, {}),
     android: parseJsonText(row.androidJson, null),
+    targetTokens: parseJsonText(row.targetTokensJson, []),
     status: row.status,
     attemptCount: row.attemptCount ?? 0,
     maxAttempts: row.maxAttempts ?? 5,
@@ -983,6 +984,7 @@ function createDb() {
       notificationJson TEXT NOT NULL,
       dataJson TEXT NOT NULL,
       androidJson TEXT NOT NULL,
+      targetTokensJson TEXT NOT NULL DEFAULT '[]',
       status TEXT NOT NULL,
       attemptCount INTEGER NOT NULL DEFAULT 0,
       maxAttempts INTEGER NOT NULL DEFAULT 5,
@@ -1091,6 +1093,7 @@ function createDb() {
   alterIfMissing("ALTER TABLE driver_offers ADD COLUMN scheduleGroupKey TEXT;");
   alterIfMissing("ALTER TABLE driver_locations ADD COLUMN sampledAt INTEGER;");
   alterIfMissing("ALTER TABLE outbox_events ADD COLUMN lockToken TEXT;");
+  alterIfMissing("ALTER TABLE notification_attempts ADD COLUMN targetTokensJson TEXT NOT NULL DEFAULT '[]';");
 
   const managedLocationsCount =
     db.prepare("SELECT COUNT(*) AS c FROM managed_locations").get()?.c ?? 0;
@@ -2322,6 +2325,7 @@ function createSqliteStores({ logger } = {}) {
       notificationJson,
       dataJson,
       androidJson,
+      targetTokensJson,
       status,
       attemptCount,
       maxAttempts,
@@ -2335,7 +2339,7 @@ function createSqliteStores({ logger } = {}) {
       sentAt,
       createdAt,
       updatedAt
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `);
   const notificationAttemptByDedupeKey = db.prepare(`
     SELECT *
@@ -2538,6 +2542,7 @@ function createSqliteStores({ logger } = {}) {
     notification,
     data,
     android,
+    targetTokens,
     availableAt,
     createdAt,
     maxAttempts,
@@ -2557,6 +2562,9 @@ function createSqliteStores({ logger } = {}) {
       typeof maxAttempts === "number" && Number.isFinite(maxAttempts) && maxAttempts > 0
         ? Math.trunc(maxAttempts)
         : 5;
+    const safeTargetTokens = Array.isArray(targetTokens)
+      ? [...new Set(targetTokens.map((token) => (token ?? "").toString().trim()).filter(Boolean))]
+      : [];
     if (!safeRecipientId || !safeNotificationType || !safeDedupeKey) {
       return { ok: false, reason: "invalid_notification_attempt" };
     }
@@ -2573,6 +2581,7 @@ function createSqliteStores({ logger } = {}) {
         JSON.stringify(notification ?? {}),
         JSON.stringify(data ?? {}),
         JSON.stringify(android ?? null),
+        JSON.stringify(safeTargetTokens),
         "pending",
         0,
         safeMaxAttempts,

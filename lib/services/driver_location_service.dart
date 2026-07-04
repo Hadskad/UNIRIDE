@@ -58,11 +58,13 @@ class DriverLocationService extends ChangeNotifier {
     FirebaseAuth? auth,
     AndroidDriverTrackingBridge? androidBridge,
     AndroidDriverTrackingSnapshotService? androidSnapshotService,
+    bool driverLocationPostingEnabled = true,
   }) : _apiBaseUri = apiBaseUri,
        _storage = storage,
        _auth = auth,
        _androidBridge = androidBridge,
-       _androidSnapshotService = androidSnapshotService;
+       _androidSnapshotService = androidSnapshotService,
+       _driverLocationPostingEnabled = driverLocationPostingEnabled;
 
   static const _pendingPostKey = 'driver.location.pendingPost';
   static const _uiWarningThresholdMs = 45 * 1000;
@@ -78,6 +80,7 @@ class DriverLocationService extends ChangeNotifier {
   final FirebaseAuth? _auth;
   final AndroidDriverTrackingBridge? _androidBridge;
   final AndroidDriverTrackingSnapshotService? _androidSnapshotService;
+  final bool _driverLocationPostingEnabled;
 
   DriverLocation? _location;
   DriverLocation? _lastAckedLocation;
@@ -110,6 +113,7 @@ class DriverLocationService extends ChangeNotifier {
   DriverLocation? get lastAckedLocation => _lastAckedLocation;
   bool get isRunning => _running;
   bool get isConfigured => _apiBaseUri != null;
+  bool get isPostingEnabled => _driverLocationPostingEnabled;
   bool get usesNativeAndroidTracking => _useNativeAndroidTracking;
   DriverTrackingMode get trackingMode => _trackingMode;
   DriverLocationPermissionState get permissionState => _permissionState;
@@ -119,10 +123,12 @@ class DriverLocationService extends ChangeNotifier {
   int? get lastSuccessfulPostAtMs => _lastSuccessfulPostAtMs;
   int get consecutiveFailureCount => _consecutiveFailureCount;
   bool get isDiscoverable =>
+      _driverLocationPostingEnabled &&
       _onlineDesired &&
       _lastAckedLocation?.available == true &&
       _isAckFreshForMatching;
   bool get hasStaleLocationWarning =>
+      _driverLocationPostingEnabled &&
       _onlineDesired &&
       _lastAckedLocation?.available == true &&
       _ackAgeMs != null &&
@@ -260,7 +266,9 @@ class DriverLocationService extends ChangeNotifier {
 
   bool get _useNativeAndroidTracking {
     final bridge = _androidBridge;
-    return bridge != null && bridge.isAvailable;
+    return _driverLocationPostingEnabled &&
+        bridge != null &&
+        bridge.isAvailable;
   }
 
   String? get error {
@@ -285,6 +293,7 @@ class DriverLocationService extends ChangeNotifier {
   }
 
   String? get freshnessWarningMessage {
+    if (!_driverLocationPostingEnabled) return null;
     final ackAgeMs = _ackAgeMs;
     if (!_onlineDesired || ackAgeMs == null) return null;
     if (ackAgeMs > _matchingCutoffMs) {
@@ -304,6 +313,10 @@ class DriverLocationService extends ChangeNotifier {
     } catch (_) {
       await _storage.remove(_pendingPostKey);
       _pendingPost = null;
+    }
+
+    if (!_driverLocationPostingEnabled) {
+      await _clearPendingPostingWork();
     }
 
     if (_useNativeAndroidTracking) {
@@ -361,6 +374,13 @@ class DriverLocationService extends ChangeNotifier {
         ? UserFacingMessages.locationBackgroundLimited
         : null;
 
+    if (!_driverLocationPostingEnabled) {
+      await _clearPendingPostingWork();
+      await _startOrRestartPositionStreamIfNeeded();
+      _ensureFreshnessTimer();
+      notifyListeners();
+      return;
+    }
     await _startOrRestartPositionStreamIfNeeded();
     _ensureFreshnessTimer();
     _ensureKeepAliveTimer();
@@ -379,7 +399,11 @@ class DriverLocationService extends ChangeNotifier {
     }
     if (_running) {
       await _startOrRestartPositionStreamIfNeeded(forceRestart: true);
-      _restartKeepAliveTimer();
+      if (_driverLocationPostingEnabled) {
+        _restartKeepAliveTimer();
+      } else {
+        await _clearPendingPostingWork();
+      }
     }
     notifyListeners();
   }
@@ -402,12 +426,23 @@ class DriverLocationService extends ChangeNotifier {
       notifyListeners();
       return;
     }
+    if (!_driverLocationPostingEnabled) {
+      await _clearPendingPostingWork();
+      await _startOrRestartPositionStreamIfNeeded();
+      notifyListeners();
+      return;
+    }
     await _startOrRestartPositionStreamIfNeeded();
     _ensureKeepAliveTimer();
     await _recoverDiscoverability();
   }
 
   Future<void> retryPendingPost() async {
+    if (!_driverLocationPostingEnabled) {
+      await _clearPendingPostingWork();
+      notifyListeners();
+      return;
+    }
     if (_useNativeAndroidTracking) {
       await _androidSnapshotService?.refreshSnapshot();
       _applyNativeSnapshot(_androidSnapshotService?.snapshot);
@@ -541,6 +576,10 @@ class DriverLocationService extends ChangeNotifier {
     DriverLocation location, {
     bool force = false,
   }) async {
+    if (!_driverLocationPostingEnabled) {
+      return;
+    }
+
     final base = _apiBaseUri;
     if (base == null) {
       _postingState = DriverLocationPostingState.unavailable;
@@ -1023,6 +1062,23 @@ class DriverLocationService extends ChangeNotifier {
 
   Future<void> _clearPersistedPendingPost() async {
     await _storage.remove(_pendingPostKey);
+  }
+
+  Future<void> _clearPendingPostingWork() async {
+    _retryTimer?.cancel();
+    _retryTimer = null;
+    _recoveryTimer?.cancel();
+    _recoveryTimer = null;
+    _keepAliveTimer?.cancel();
+    _keepAliveTimer = null;
+    _pendingPost = null;
+    _lastAckedLocation = null;
+    _lastPostAttemptAtMs = null;
+    _lastSuccessfulPostAtMs = null;
+    _consecutiveFailureCount = 0;
+    _postingState = DriverLocationPostingState.idle;
+    _postingMessage = null;
+    await _clearPersistedPendingPost();
   }
 
   Future<void> _recoverDiscoverability() async {

@@ -109,12 +109,17 @@ class _UnirideBootstrapState extends State<UnirideBootstrap> {
         AndroidDriverTrackingSnapshotService(
           bridge: androidDriverTrackingBridge,
         );
+    const driverLocationPostingEnabled = bool.fromEnvironment(
+      'UNIRIDE_DRIVER_LOCATION_POSTING_ENABLED',
+      defaultValue: false,
+    );
     final driverLocationService = DriverLocationService(
       apiBaseUri: apiBaseUri,
       storage: storage,
       auth: firebase?.auth,
       androidBridge: androidDriverTrackingBridge,
       androidSnapshotService: androidDriverTrackingSnapshotService,
+      driverLocationPostingEnabled: driverLocationPostingEnabled,
     );
     final driverRequestService = DriverRequestService(
       apiBaseUri: apiBaseUri,

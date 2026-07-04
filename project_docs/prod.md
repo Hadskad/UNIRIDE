@@ -166,8 +166,4 @@ Keep SQL idempotent so multiple workers are safe.
 Scale workers horizontally with SKIP LOCKED.
 Alert if queue lag exceeds a small threshold near scheduled departure windows.
 
- $env:API_BASE_URL="https://uniride-api-staging.onrender.com"                                                       
->> $env:MOBILE_AUDIT_ADMIN_SECRET="unirideadmin@2026"
->> $env:MOBILE_OBSERVER_UID="UhU1coM6tzdB2YBlgYiM5COmdTf2"
->> $env:FIREBASE_WEB_API_KEY="AIzaSyBdJkp2z5DS6FWkHATrSTZMKAwGmWlcoq4"
->> $env:GOOGLE_APPLICATION_CREDENTIALS="C:\Users\HP\Downloads\uniride-staging.json"
+ 

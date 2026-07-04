@@ -127,7 +127,7 @@ test("high-urgency scheduled notification sends immediately after durable enqueu
       notificationAttempts: ctx.stores.workflow.notificationAttempts,
       fcmTokens: ctx.stores.fcmTokens,
       nowMs,
-      async sendToUserForImmediateAttempt(payload) {
+      async sendToTokensForImmediateAttempt(payload) {
         sent.push(payload);
         return { ok: true, sent: 1, failureCount: 0, failures: [] };
       },
@@ -141,10 +141,11 @@ test("high-urgency scheduled notification sends immediately after durable enqueu
     assert.equal(result.sent, 1);
     assert.equal(result.immediate.claimed, true);
     assert.equal(sent.length, 1);
-    assert.equal(sent[0].uid, studentId);
+    assert.deepEqual(sent[0].tokens, ["token_immediate"]);
     assert.equal(sent[0].notification.title, "Shared ride update");
     assert.equal(sent[0].data.scheduledEvent, eventType);
     assert.equal(sent[0].android.notification.channelId, "ride_requests_v2");
+    assert.deepEqual(attempt.targetTokens, ["token_immediate"]);
     assert.equal(attempt.status, "sent");
     assert.equal(attempt.attemptCount, 1);
     assert.equal(attempt.sentAt, nowMs);
@@ -181,7 +182,7 @@ test("high-urgency scheduled notification remains retryable when immediate send 
       fcmTokens: ctx.stores.fcmTokens,
       nowMs,
       immediateAttemptRandom: () => 0,
-      async sendToUserForImmediateAttempt() {
+      async sendToTokensForImmediateAttempt() {
         return {
           ok: false,
           sent: 0,
@@ -238,7 +239,7 @@ test("driver ride request notification enqueues one durable attempt and sends im
       notificationAttempts: ctx.stores.workflow.notificationAttempts,
       fcmTokens: ctx.stores.fcmTokens,
       nowMs,
-      async sendToUserForImmediateAttempt(payload) {
+      async sendToTokensForImmediateAttempt(payload) {
         sent.push(payload);
         return { ok: true, sent: 1, failureCount: 0, failures: [] };
       },
@@ -253,13 +254,14 @@ test("driver ride request notification enqueues one durable attempt and sends im
     assert.equal(result.sent, 1);
     assert.equal(result.immediate.claimed, true);
     assert.equal(sent.length, 1);
-    assert.equal(sent[0].uid, driverId);
+    assert.deepEqual(sent[0].tokens, ["driver_token_immediate"]);
     assert.equal(sent[0].data.type, "new_ride_request");
     assert.equal(sent[0].android.notification.channelId, "ride_requests_v2");
     assert.equal(attempt.recipientId, driverId);
     assert.equal(attempt.notificationType, "driver_ride_request");
     assert.equal(attempt.rideId, rideId);
     assert.equal(attempt.eventType, "offer.created");
+    assert.deepEqual(attempt.targetTokens, ["driver_token_immediate"]);
     assert.equal(attempt.status, "sent");
     assert.equal(attempt.attemptCount, 1);
     assert.equal(attempt.sentAt, nowMs);
@@ -297,7 +299,7 @@ test("driver ride request notification remains retryable when the immediate send
       fcmTokens: ctx.stores.fcmTokens,
       nowMs,
       immediateAttemptRandom: () => 0,
-      async sendToUserForImmediateAttempt() {
+      async sendToTokensForImmediateAttempt() {
         return {
           ok: false,
           sent: 0,
@@ -341,6 +343,7 @@ test("notification attempt reconciler marks successful sends as sent", async () 
       notification: { title: "Ride completed", body: "Done" },
       data: { rideId: "ride_success", type: "scheduled_ride_status" },
       android: { priority: "high" },
+      targetTokens: ["student_success_token"],
       availableAt: nowMs,
       createdAt: nowMs,
       maxAttempts: 3,
@@ -348,7 +351,7 @@ test("notification attempt reconciler marks successful sends as sent", async () 
 
     const reconcile = createNotificationAttemptReconciler({
       fcmService: {
-        async sendToUser(payload) {
+        async sendToTokens(payload) {
           sent.push(payload);
           return { ok: true, sent: 1, failureCount: 0, failures: [] };
         },
@@ -373,6 +376,8 @@ test("notification attempt reconciler marks successful sends as sent", async () 
     assert.equal(summary.claimed, 1);
     assert.equal(summary.sent, 1);
     assert.equal(sent.length, 1);
+    assert.deepEqual(sent[0].tokens, ["student_success_token"]);
+    assert.deepEqual(attempt.targetTokens, ["student_success_token"]);
     assert.equal(attempt.status, "sent");
     assert.equal(attempt.sentAt, nowMs + 100);
     assert.equal(attempt.attemptCount, 1);
@@ -396,6 +401,7 @@ test("notification attempt reconciler retries transient FCM failures with backof
       notification: { title: "Pickup soon", body: "Move now" },
       data: { rideId: "ride_retry", type: "scheduled_ride_status" },
       android: { priority: "high" },
+      targetTokens: ["student_retry_token"],
       availableAt: nowMs,
       createdAt: nowMs,
       maxAttempts: 3,
@@ -403,7 +409,7 @@ test("notification attempt reconciler retries transient FCM failures with backof
 
     const reconcile = createNotificationAttemptReconciler({
       fcmService: {
-        async sendToUser() {
+        async sendToTokens() {
           return {
             ok: false,
             sent: 0,

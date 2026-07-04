@@ -212,6 +212,11 @@ class _ActiveRideScreenState extends State<ActiveRideScreen> {
           foregroundColor: Colors.white,
           surfaceTintColor: Colors.transparent,
           elevation: 0,
+          leading: IconButton(
+            tooltip: 'Back to Home',
+            onPressed: _navigateToHomeScreen,
+            icon: const Icon(Icons.arrow_back_rounded),
+          ),
           title: const Text(
             'ACTIVE RIDE',
             style: TextStyle(fontWeight: FontWeight.w900, letterSpacing: 0.6),
@@ -261,14 +266,19 @@ class _ActiveRideScreenState extends State<ActiveRideScreen> {
                               ? () => unawaited(_manualRefreshSnapshot())
                               : null,
                         ),
-                        const SizedBox(height: 10),
-                        const RideRealtimeDiagnosticsBanner(),
-                        const SizedBox(height: 10),
-                        DriverTrackingPanel(
-                          summary: trackingSummary,
-                          compact: true,
+                        // const SizedBox(height: 10),
+                        // const RideRealtimeDiagnosticsBanner(),
+                        // const SizedBox(height: 10),
+                        // DriverTrackingPanel(
+                        //   summary: trackingSummary,
+                        //   compact: true,
+                        // ),
+                        // const SizedBox(height: 10),
+                        _PickupCard(
+                          pickupName: offer.pickupName,
+                          pickupDetail: pickupDetail,
                         ),
-                        const SizedBox(height: 10),
+                        const SizedBox(height: 14),
                         _FareCard(
                           fareNaira: activeData?.fareNaira ?? _fareNaira,
                           driverToPickupMeters:
@@ -297,11 +307,7 @@ class _ActiveRideScreenState extends State<ActiveRideScreen> {
                           onMarkNoShow: _markPassengerNoShow,
                         ),
                         const SizedBox(height: 12),
-                        _PickupCard(
-                          pickupName: offer.pickupName,
-                          pickupDetail: pickupDetail,
-                        ),
-                        const SizedBox(height: 14),
+                        
                         SizedBox(
                           height: 56,
                           child: FilledButton.icon(
@@ -489,6 +495,18 @@ class _ActiveRideScreenState extends State<ActiveRideScreen> {
     }
     if (!mounted) return;
     navigator.pop();
+  }
+
+  Future<void> _navigateToHomeScreen() async {
+    final navigator = Navigator.of(context);
+    if (mounted) {
+      setState(() => _allowExit = true);
+      await Future<void>.delayed(Duration.zero);
+    } else {
+      _allowExit = true;
+    }
+    if (!mounted) return;
+    navigator.popUntil((route) => route.isFirst);
   }
 
   Future<void> _callPhone(String phone) async {

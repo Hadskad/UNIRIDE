@@ -80,10 +80,7 @@ class _DriverRequestsListState extends State<DriverRequestsList> {
             ),
           ),
           TextButton.icon(
-            onPressed:
-                (offersRealtime.loading ||
-                    !controller.driverAvailable ||
-                    !_manualRefreshRetry.canRun)
+            onPressed: (offersRealtime.loading || !_manualRefreshRetry.canRun)
                 ? null
                 : () => unawaited(_manualRefreshOffers(offersRealtime)),
             icon: const Icon(Icons.refresh),
@@ -140,22 +137,6 @@ class _DriverRequestsListState extends State<DriverRequestsList> {
               icon: Icons.wifi_off,
               title: 'No internet connection',
               message: UserFacingMessages.noInternet,
-            ),
-          ),
-        ],
-      );
-    }
-
-    if (!controller.driverAvailable) {
-      return Column(
-        children: [
-          header,
-          trackingPanel,
-          const Expanded(
-            child: StatePanel(
-              icon: Icons.wifi_off,
-              title: 'Driver mode is OFFLINE',
-              message: 'Turn ONLINE to view and accept nearby requests.',
             ),
           ),
         ],
@@ -402,8 +383,6 @@ class _RideOfferCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final toPickupText = _kmText(driverToPickupMeters);
-    final tripText = _kmText(tripMeters);
     final scheduledTimeLabel = scheduleDateTimeLabel(
       scheduledDate: offer.scheduledDate,
       scheduledTimeLabel: offer.scheduledTimeLabel,
@@ -438,7 +417,6 @@ class _RideOfferCard extends StatelessWidget {
                 runSpacing: 6,
                 crossAxisAlignment: WrapCrossAlignment.center,
                 children: [
-                  Text('To pickup: $toPickupText | Trip: $tripText'),
                   if (scheduledTimeLabel.isNotEmpty)
                     _OfferMetaChip(
                       icon: Icons.event_available,
@@ -455,10 +433,7 @@ class _RideOfferCard extends StatelessWidget {
                   ).textTheme.bodyMedium?.copyWith(fontWeight: FontWeight.w800),
                 ),
               ],
-              if (deliveryMetadata != null) ...[
-                const SizedBox(height: 8),
-                _OfferDeliveryDiagnostics(metadata: deliveryMetadata!),
-              ],
+
               const SizedBox(height: 10),
               SizedBox(
                 height: 44,

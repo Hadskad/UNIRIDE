@@ -5,7 +5,6 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
 import '../app/uniride_theme.dart';
-import '../services/driver_location_service.dart';
 import '../services/driver_offers_realtime_service.dart';
 import '../services/ride_recovery_service.dart';
 import '../state/app_controller.dart';
@@ -161,12 +160,6 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
   }
 
   Future<void> _handleAcceptRidesPressed() async {
-    final controller = context.read<AppController>();
-    if (!controller.driverAvailable) {
-      await _handleAvailabilityToggle(true);
-      if (!mounted || !context.read<AppController>().driverAvailable) return;
-    }
-
     if (!mounted) return;
     await showDriverRequestsBottomSheet(context);
   }
@@ -200,43 +193,6 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
         _openingAcceptedRide = false;
       }
     }
-  }
-
-  Future<void> _handleAvailabilityToggle(bool next) async {
-    if (next) {
-      final locationService = context.read<DriverLocationService>();
-      final approved =
-          locationService.permissionState ==
-              DriverLocationPermissionState.always
-          ? true
-          : await _confirmBackgroundLocationRationale();
-      if (!approved) return;
-      if (!mounted) return;
-    }
-    await context.read<AppController>().setDriverAvailable(next);
-  }
-
-  Future<bool> _confirmBackgroundLocationRationale() async {
-    return await showDialog<bool>(
-          context: context,
-          builder: (context) => AlertDialog(
-            title: const Text('Keep driver mode live in background?'),
-            content: const Text(
-              'When you go ONLINE, Uniride keeps sharing your location while the app is minimized or the screen is locked. Android will show an ongoing notification while driver tracking is active.',
-            ),
-            actions: [
-              TextButton(
-                onPressed: () => Navigator.of(context).pop(false),
-                child: const Text('Cancel'),
-              ),
-              FilledButton(
-                onPressed: () => Navigator.of(context).pop(true),
-                child: const Text('Continue'),
-              ),
-            ],
-          ),
-        ) ??
-        false;
   }
 }
 

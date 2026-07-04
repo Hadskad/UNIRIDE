@@ -67,6 +67,9 @@ function createFlaggedFcmService(baseService, enabled) {
     async sendToUser() {
       return { ok: true, skipped: true, sent: 0 };
     },
+    async sendToTokens() {
+      return { ok: true, skipped: true, sent: 0 };
+    },
   };
 }
 
