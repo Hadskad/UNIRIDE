@@ -1120,16 +1120,16 @@ function openAdminScheduledRealDispatch({
     }
 
     const matching = readMatchingConfigFromEnv();
-    const currentNow = rawNow ?? Date.now();
-    const dispatchNow = Math.max(
-      currentNow,
-      asPositiveInt(ride.dispatchAt) ?? currentNow
+    const deliveryNow = rawNow ?? Date.now();
+    const simulatedDispatchNow = Math.max(
+      deliveryNow,
+      asPositiveInt(ride.dispatchAt) ?? deliveryNow
     );
 
     try {
       if (currentStatus === "scheduled_confirmed") {
         await workflow.scheduledDispatch.claimDue({
-          now: dispatchNow,
+          now: simulatedDispatchNow,
           limit: 1,
           stepMeters: matching.stepMeters,
           maxMeters: matching.maxMeters,
@@ -1158,7 +1158,7 @@ function openAdminScheduledRealDispatch({
           },
           logger,
           workerId: "admin_real_dispatch_hook",
-          now: () => dispatchNow,
+          now: () => deliveryNow,
           realtimePublisher: realtimePublisher ?? {
             async publishRideState() {
               return { ok: true, skipped: true };

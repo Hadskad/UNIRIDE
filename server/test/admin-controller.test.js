@@ -28,6 +28,19 @@ function countOutboxEvents(dbPath, eventType, aggregateId) {
   }
 }
 
+function getOutboxEvent(dbPath, eventType, aggregateId) {
+  const db = new Database(dbPath, { readonly: true });
+  try {
+    return db
+      .prepare(
+        "SELECT id, status, attemptCount, availableAt, createdAt FROM outbox_events WHERE eventType = ? AND aggregateId = ? LIMIT 1"
+      )
+      .get(eventType, aggregateId);
+  } finally {
+    db.close();
+  }
+}
+
 test("updateAdminRideStatus in worker-primary mode suppresses legacy student push and enqueues ride.cancelled", async () => {
   const ctx = createTempSqliteStores();
   const snapshotSecret = process.env.UNIRIDE_ADMIN_API_SECRET;
@@ -453,6 +466,7 @@ test("openAdminScheduledRealDispatch opens real scheduled search and creates a p
   process.env.RELEASE_ENV = "staging";
 
   try {
+    const deliveryNow = 1_780_544_000_000;
     await ctx.stores.rides.insertRide({
       id: "ride_admin_real_dispatch",
       pickupId: "female_hostel",
@@ -487,8 +501,8 @@ test("openAdminScheduledRealDispatch opens real scheduled search and creates a p
       driverId: "driver_real_dispatch_1",
       lat: 11.8503,
       lng: 13.1603,
-      sampledAt: 1_780_544_401_000,
-      updatedAt: 1_780_544_401_000,
+      sampledAt: deliveryNow,
+      updatedAt: deliveryNow,
       available: true,
     });
 
@@ -508,7 +522,7 @@ test("openAdminScheduledRealDispatch opens real scheduled search and creates a p
       params: { rideId: "ride_admin_real_dispatch" },
       body: {
         targetDriverId: "driver_real_dispatch_1",
-        now: 1_780_544_401_000,
+        now: deliveryNow,
         offerWaitTimeoutMs: 2_000,
       },
       headers: {
@@ -526,6 +540,15 @@ test("openAdminScheduledRealDispatch opens real scheduled search and creates a p
 
     const offers = await ctx.stores.workflow.driverOffers.listByRideId("ride_admin_real_dispatch");
     assert.equal(countOutboxEvents(ctx.dbPath, "driver_offer.created", offers[0].id), 1);
+    const deliveryEvent = getOutboxEvent(
+      ctx.dbPath,
+      "driver_offer.created",
+      offers[0].id
+    );
+    assert.equal(deliveryEvent?.status, "pending");
+    assert.equal(deliveryEvent?.attemptCount, 0);
+    assert.equal(deliveryEvent?.availableAt, deliveryNow);
+    assert.equal(deliveryEvent?.createdAt, deliveryNow);
     assert.equal(offers.length, 1);
     assert.equal(offers[0].driverId, "driver_real_dispatch_1");
     assert.equal(offers[0].status, "pending");
