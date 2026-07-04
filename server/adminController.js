@@ -17,6 +17,7 @@ const {
   notifyRideStatusStudents,
 } = require("./services/studentRideNotificationFanout");
 const { readMatchingConfigFromEnv } = require("./matchingService");
+const { offerNotificationIdentity } = require("./services/fcmService");
 const rideRequestedHandler = require("./worker/handlers/rideRequested");
 
 const ADMIN_SECRET_HEADER = "x-uniride-admin-secret";
@@ -804,24 +805,7 @@ function inspectAdminScheduledNotification({
         expectedChannelId: scheduledRideNotificationAndroidChannelId(eventType),
         notificationSpec: getScheduledRideNotificationSpec(eventType),
         registeredTokenCount: Array.isArray(tokens) ? tokens.length : 0,
-        attempt:
-          attempt == null
-            ? null
-            : {
-                id: attempt.id,
-                status: attempt.status,
-                attemptCount: attempt.attemptCount ?? null,
-                maxAttempts: attempt.maxAttempts ?? null,
-                availableAt: attempt.availableAt ?? null,
-                sentAt: attempt.sentAt ?? null,
-                lastErrorCode: attempt.lastErrorCode ?? null,
-                lastError: attempt.lastError ?? null,
-                createdAt: attempt.createdAt ?? null,
-                updatedAt: attempt.updatedAt ?? null,
-                notificationType: attempt.notificationType ?? null,
-                rideId: attempt.rideId ?? null,
-                eventType: attempt.eventType ?? null,
-              },
+        attempt: toAdminNotificationAttempt(attempt),
       });
     } catch (error) {
       logger?.error?.({
@@ -833,6 +817,102 @@ function inspectAdminScheduledNotification({
       });
       return res.status(500).json({
         error: "Failed to inspect scheduled notification state.",
+      });
+    }
+  };
+}
+
+function toAdminNotificationAttempt(attempt) {
+  if (attempt == null) return null;
+  return {
+    id: attempt.id,
+    status: attempt.status,
+    attemptCount: attempt.attemptCount ?? null,
+    maxAttempts: attempt.maxAttempts ?? null,
+    availableAt: attempt.availableAt ?? null,
+    sentAt: attempt.sentAt ?? null,
+    lastErrorCode: attempt.lastErrorCode ?? null,
+    lastError: attempt.lastError ?? null,
+    createdAt: attempt.createdAt ?? null,
+    updatedAt: attempt.updatedAt ?? null,
+    notificationType: attempt.notificationType ?? null,
+    rideId: attempt.rideId ?? null,
+    eventType: attempt.eventType ?? null,
+  };
+}
+
+function inspectAdminDriverOfferNotification({ workflow, fcmTokens, logger }) {
+  return async (req, res) => {
+    const authError = requireNonProductionAdminAccess(req, res);
+    if (authError) return authError;
+
+    const rideId = asNonEmptyString(req.query.rideId);
+    const driverId = asNonEmptyString(req.query.driverId);
+    if (rideId == null || driverId == null) {
+      return res.status(400).json({ error: "Expected rideId and driverId." });
+    }
+    if (
+      typeof workflow?.driverOffers?.listByRideId !== "function" ||
+      typeof workflow?.notificationAttempts?.getByDedupeKey !== "function"
+    ) {
+      return res.status(503).json({
+        error: "Driver notification audit inspection is unavailable.",
+      });
+    }
+
+    try {
+      const offers = await workflow.driverOffers.listByRideId(rideId);
+      const offer =
+        (offers ?? [])
+          .filter((item) => item?.driverId === driverId)
+          .sort(
+            (left, right) =>
+              Number(right?.createdAt ?? 0) - Number(left?.createdAt ?? 0)
+          )[0] ?? null;
+      const notificationIdentity =
+        offer == null
+          ? null
+          : offerNotificationIdentity({ rideId, offerId: offer.id, driverId });
+      const dedupeKey =
+        notificationIdentity == null
+          ? null
+          : `driver_ride_request:${notificationIdentity}`;
+      const [attempt, tokens] = await Promise.all([
+        dedupeKey == null
+          ? null
+          : workflow.notificationAttempts.getByDedupeKey(dedupeKey),
+        typeof fcmTokens?.tokensForUid === "function"
+          ? fcmTokens.tokensForUid(driverId)
+          : [],
+      ]);
+
+      return res.status(200).json({
+        rideId,
+        driverId,
+        offerCreated: offer != null,
+        offer:
+          offer == null
+            ? null
+            : {
+                id: offer.id,
+                status: offer.status,
+                createdAt: offer.createdAt ?? null,
+                updatedAt: offer.updatedAt ?? null,
+              },
+        dedupeKey,
+        expectedChannelId: "ride_requests_v2",
+        registeredTokenCount: Array.isArray(tokens) ? tokens.length : 0,
+        attempt: toAdminNotificationAttempt(attempt),
+      });
+    } catch (error) {
+      logger?.error?.({
+        event: "admin_driver_offer_notification_inspect_failed",
+        rideId,
+        driverId,
+        err: String(error),
+      });
+      return res.status(500).json({
+        error: "Failed to inspect driver notification state.",
       });
     }
   };
@@ -1152,6 +1232,7 @@ function openAdminScheduledRealDispatch({
 
 module.exports = {
   advanceAdminScheduledRidePhase,
+  inspectAdminDriverOfferNotification,
   openAdminScheduledRealDispatch,
   inspectAdminScheduledNotification,
   listAdminDrivers,

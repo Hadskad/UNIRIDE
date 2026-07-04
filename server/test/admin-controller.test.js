@@ -698,3 +698,81 @@ test("inspectAdminScheduledNotification reports token presence and durable attem
     ctx.cleanup();
   }
 });
+
+test("inspectAdminDriverOfferNotification reports offer and sent FCM attempt", async () => {
+  const snapshotSecret = process.env.UNIRIDE_ADMIN_API_SECRET;
+  const snapshotReleaseEnv = process.env.RELEASE_ENV;
+  process.env.UNIRIDE_ADMIN_API_SECRET = "test-admin-secret";
+  process.env.RELEASE_ENV = "staging";
+
+  try {
+    const rideId = "ride_driver_notification_inspect";
+    const driverId = "driver_notification_inspect";
+    const offerId = "offer_driver_notification_inspect";
+    const handler = adminController.inspectAdminDriverOfferNotification({
+      workflow: {
+        driverOffers: {
+          async listByRideId(requestedRideId) {
+            assert.equal(requestedRideId, rideId);
+            return [
+              {
+                id: offerId,
+                rideId,
+                driverId,
+                status: "pending",
+                createdAt: 1_780_900_000_000,
+                updatedAt: 1_780_900_000_000,
+              },
+            ];
+          },
+        },
+        notificationAttempts: {
+          async getByDedupeKey(dedupeKey) {
+            assert.equal(dedupeKey, `driver_ride_request:${offerId}`);
+            return {
+              id: "attempt_driver_notification_inspect",
+              status: "sent",
+              attemptCount: 1,
+              maxAttempts: 5,
+              sentAt: 1_780_900_001_000,
+              notificationType: "driver_ride_request",
+              rideId,
+              eventType: "offer.created",
+            };
+          },
+        },
+      },
+      fcmTokens: {
+        async tokensForUid(uid) {
+          assert.equal(uid, driverId);
+          return ["fcm_driver_notification_inspect"];
+        },
+      },
+      logger: createTestLogger(),
+    });
+
+    const response = await invokeHandler(handler, {
+      query: { rideId, driverId },
+      headers: { "x-uniride-admin-secret": "test-admin-secret" },
+    });
+
+    assert.equal(response.statusCode, 200);
+    assert.equal(response.body?.offerCreated, true);
+    assert.equal(response.body?.offer?.id, offerId);
+    assert.equal(response.body?.registeredTokenCount, 1);
+    assert.equal(response.body?.expectedChannelId, "ride_requests_v2");
+    assert.equal(response.body?.attempt?.status, "sent");
+    assert.equal(response.body?.attempt?.notificationType, "driver_ride_request");
+  } finally {
+    if (snapshotSecret == null) {
+      delete process.env.UNIRIDE_ADMIN_API_SECRET;
+    } else {
+      process.env.UNIRIDE_ADMIN_API_SECRET = snapshotSecret;
+    }
+    if (snapshotReleaseEnv == null) {
+      delete process.env.RELEASE_ENV;
+    } else {
+      process.env.RELEASE_ENV = snapshotReleaseEnv;
+    }
+  }
+});

@@ -86,6 +86,7 @@ What this script does:
   - Uses the real ride status endpoint: GET /ride-status/:rideId
   - Fills one shared scheduled ride to ${DEFAULT_TARGET_PASSENGERS} passengers
   - Opens real scheduled dispatch/search using a non-production admin hook backed by the real search handler
+  - Verifies the target driver offer is created and its FCM attempt reaches sent
   - Pauses so you can verify the real driver phone receives notification and can accept manually
   - Waits for backend acceptance so you can confirm the phone action succeeded
 
@@ -93,6 +94,7 @@ Required environment:
   API_BASE_URL
   MOBILE_AUDIT_ADMIN_SECRET or UNIRIDE_ADMIN_API_SECRET
   DRIVER_AUDIT_PRIMARY_STUDENT_UID or DRIVER_AUDIT_PRIMARY_STUDENT_ID_TOKENS_FILE
+  DRIVER_AUDIT_REAL_DRIVER_UID
 
 Identity loading:
   HELPER_STUDENT_ID_TOKENS_FILE
@@ -174,6 +176,9 @@ function assertSafeConfig(config) {
     abort(
       "Set DRIVER_AUDIT_PRIMARY_STUDENT_UID or DRIVER_AUDIT_PRIMARY_STUDENT_ID_TOKENS_FILE."
     );
+  }
+  if (!config.realDriverUid) {
+    abort("Set DRIVER_AUDIT_REAL_DRIVER_UID to the UID signed in on the driver phone.");
   }
   if (
     !config.allowNonStaging &&
@@ -750,6 +755,60 @@ async function openRealScheduledDispatch(config, rideId) {
   return response.body ?? null;
 }
 
+async function fetchDriverOfferNotificationAudit(config, rideId) {
+  const query = new URLSearchParams({
+    rideId,
+    driverId: config.realDriverUid,
+  });
+  const response = await fetchJson({
+    baseUrl: config.apiBaseUrl,
+    requestTimeoutMs: config.requestTimeoutMs,
+    path: `/admin/test/notifications/driver-offer?${query.toString()}`,
+    adminSecret: config.adminSecret,
+  });
+  if (!response.ok) {
+    abort(
+      `Failed to inspect driver notification delivery: ${JSON.stringify(response.body)}`
+    );
+  }
+  return response.body ?? null;
+}
+
+async function waitForDriverNotificationSent(config, rideId) {
+  return waitFor(config, "driver offer FCM delivery", async () => {
+    const audit = await fetchDriverOfferNotificationAudit(config, rideId);
+    if (audit?.offerCreated !== true || !audit?.offer?.id) {
+      return { ok: false, reason: "target driver offer has not been created" };
+    }
+
+    const tokenCount = Number(audit.registeredTokenCount ?? 0);
+    if (tokenCount < 1) {
+      return {
+        ok: false,
+        reason: `driver ${config.realDriverUid} has no backend-registered FCM token`,
+      };
+    }
+
+    const status = (audit?.attempt?.status ?? "").toString().trim().toLowerCase();
+    if (status === "sent") {
+      return { ok: true, value: audit };
+    }
+    if (status === "failed") {
+      abort(
+        `Driver FCM delivery failed permanently: ${audit.attempt?.lastErrorCode ?? "unknown"} ${audit.attempt?.lastError ?? ""}`.trim()
+      );
+    }
+
+    return {
+      ok: false,
+      reason:
+        audit?.attempt == null
+          ? "driver notification attempt has not been created"
+          : `driver notification attempt status=${status || "unknown"}`,
+    };
+  });
+}
+
 async function promptUser(config, message) {
   logBlock("CHECKPOINT", [message]);
   if (!config.strictUiConfirm) {
@@ -865,18 +924,26 @@ async function main() {
     abort(`Real dispatch opened but no pending driver offers were created: ${JSON.stringify(dispatchOpen)}`);
   }
 
+  const notificationAudit = await waitForDriverNotificationSent(
+    config,
+    primaryPayload.id
+  );
+
   logBlock("DRIVER CHECK", [
     `rideId=${ride.id}`,
     `status=${ride.status}`,
     `detail=${ride.studentStatusDetail}`,
     `pendingOfferCount=${dispatchOpen.pendingOfferCount}`,
     `pendingDriverIds=${JSON.stringify(dispatchOpen.pendingDriverIds ?? [])}`,
-    config.realDriverUid
-      ? `targetDriverId=${config.realDriverUid} targetDriverOffered=${dispatchOpen.targetDriverOffered === true}`
-      : "No target driver UID was provided, so the script verified only that at least one real pending offer exists.",
+    `targetDriverId=${config.realDriverUid} targetDriverOffered=${dispatchOpen.targetDriverOffered === true}`,
+    `notificationOfferId=${notificationAudit.offer.id}`,
+    `registeredDriverTokens=${notificationAudit.registeredTokenCount}`,
+    `notificationAttemptStatus=${notificationAudit.attempt.status}`,
+    `notificationSentAt=${notificationAudit.attempt.sentAt ?? "unknown"}`,
+    `notificationChannel=${notificationAudit.expectedChannelId}`,
     "Real driver search is live and a durable pending offer now exists.",
-    "Open the Requests Nearby sheet on the driver phone and verify the offer appears.",
-    "If notifications are working, verify the real driver phone also receives the ride alert.",
+    "Firebase accepted the driver notification for delivery.",
+    "Verify the phone displayed the ride alert, then open the Requests Nearby sheet and confirm the offer appears.",
     "Then accept the ride manually from the phone.",
   ]);
 

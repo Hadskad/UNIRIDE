@@ -358,6 +358,15 @@ async function main() {
       logger,
     })
   );
+  app.get(
+    "/admin/test/notifications/driver-offer",
+    publicReadLimiter,
+    adminController.inspectAdminDriverOfferNotification({
+      workflow: stores.workflow,
+      fcmTokens: stores.fcmTokens,
+      logger,
+    })
+  );
 
   app.use((req, res, next) => {
     if (isPublicRoutePath(req.path)) {
