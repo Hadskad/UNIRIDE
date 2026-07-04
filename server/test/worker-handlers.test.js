@@ -625,7 +625,7 @@ test("ride.requested creates first-step offers, compatibility marks, and remains
   }
 });
 
-test("ride.requested leaves offer delivery retryable when driver-offer realtime fails", async () => {
+test("driver_offer.created delivers FCM independently when driver-offer realtime fails", async () => {
   setMatchingEnv();
   const ctx = createTempSqliteStores();
   const nowMs = Date.now();
@@ -656,26 +656,26 @@ test("ride.requested leaves offer delivery retryable when driver-offer realtime 
     );
 
     const deliveryEvent = listOutboxEvents(ctx.dbPath, "driver_offer.created")[0];
-    await assert.rejects(
-      () =>
-        driverOfferCreatedHandler(
-          {
-            id: deliveryEvent.id,
-            aggregateId: deliveryEvent.aggregateId,
-            payloadJson: deliveryEvent.payloadJson,
-          },
-          createHandlerContext(ctx.stores, {
-            nowMs,
-            fcmRecorder,
-            realtimeRecorder,
-          })
-        ),
-      /forced driver-offer publish failure/
+    await driverOfferCreatedHandler(
+      {
+        id: deliveryEvent.id,
+        aggregateId: deliveryEvent.aggregateId,
+        payloadJson: deliveryEvent.payloadJson,
+      },
+      createHandlerContext(ctx.stores, {
+        nowMs,
+        fcmRecorder,
+        realtimeRecorder,
+      })
     );
 
     assert.equal(realtimeRecorder.driverOffers.length, 1);
     assert.equal(realtimeRecorder.driverOffers[0].event, "offer.created");
-    assert.equal(fcmRecorder.rideRequestNotifications.length, 0);
+    assert.equal(fcmRecorder.rideRequestNotifications.length, 1);
+    assert.equal(
+      fcmRecorder.rideRequestNotifications[0].driverId,
+      "driver_realtime_fail"
+    );
 
     const offers = await ctx.stores.workflow.driverOffers.listByRideId(
       "ride_requested_offer_realtime_fail"
@@ -688,7 +688,7 @@ test("ride.requested leaves offer delivery retryable when driver-offer realtime 
   }
 });
 
-test("ride.requested treats driver-offer FCM as best-effort after realtime succeeds", async () => {
+test("driver_offer.created keeps FCM enqueue failure retryable without blocking realtime", async () => {
   setMatchingEnv();
   const ctx = createTempSqliteStores();
   const nowMs = Date.now();
@@ -719,17 +719,21 @@ test("ride.requested treats driver-offer FCM as best-effort after realtime succe
     );
 
     const deliveryEvent = listOutboxEvents(ctx.dbPath, "driver_offer.created")[0];
-    await driverOfferCreatedHandler(
-      {
-        id: deliveryEvent.id,
-        aggregateId: deliveryEvent.aggregateId,
-        payloadJson: deliveryEvent.payloadJson,
-      },
-      createHandlerContext(ctx.stores, {
-        nowMs,
-        fcmRecorder,
-        realtimeRecorder,
-      })
+    await assert.rejects(
+      () =>
+        driverOfferCreatedHandler(
+          {
+            id: deliveryEvent.id,
+            aggregateId: deliveryEvent.aggregateId,
+            payloadJson: deliveryEvent.payloadJson,
+          },
+          createHandlerContext(ctx.stores, {
+            nowMs,
+            fcmRecorder,
+            realtimeRecorder,
+          })
+        ),
+      /forced ride-request FCM failure/
     );
 
     assert.equal(realtimeRecorder.driverOffers.length, 1);
