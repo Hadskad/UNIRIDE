@@ -1,7 +1,3 @@
-const {
-  buildDispatchPolicyConfig,
-  listAvailableDriversForDispatch,
-} = require("../../services/matchingPlanner");
 const { readMatchingConfigFromEnv } = require("../../matchingService");
 const { dispatchSearchOffers } = require("./shared");
 
@@ -23,8 +19,6 @@ async function searchExpansionDueHandler(event, context) {
   }
 
   const nowMs = context.now();
-  const dispatchPolicy = buildDispatchPolicyConfig();
-
   const alreadyOfferedDriverIds = new Set();
   const [notifications, existingOffers] = await Promise.all([
     context.stores.rideNotifications.listByRideId(rideId),
@@ -44,19 +38,10 @@ async function searchExpansionDueHandler(event, context) {
   const currentRadiusMeters = Number.isFinite(Number(searchState.maxRadiusMeters))
     ? Number(searchState.maxRadiusMeters)
     : matchingConfig.maxMeters;
-  const candidates = (await listAvailableDriversForDispatch({
-    driverLocations: context.stores.driverLocations,
-    pickupLat: ride.pickupLat,
-    pickupLng: ride.pickupLng,
-    nowMs,
-    staleDriverMs: dispatchPolicy.staleDriverMs,
-    maxDrivers: Math.max(
-      dispatchPolicy.maxDriverOffersPerRide,
-      dispatchPolicy.maxDriverOffersPerRide + alreadyOfferedDriverIds.size
-    ),
-  }))
-    .filter((candidate) => !alreadyOfferedDriverIds.has(candidate.driverId))
-    .slice(0, dispatchPolicy.maxDriverOffersPerRide);
+  const registeredDrivers = await context.driverDirectory.listRegisteredDrivers();
+  const candidates = registeredDrivers
+    .filter(({ driverId }) => !alreadyOfferedDriverIds.has(driverId))
+    .map(({ driverId }) => ({ driverId, distanceMeters: null }));
 
   await dispatchSearchOffers({
     ride,

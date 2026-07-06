@@ -70,16 +70,16 @@ Payment path succeeds end to end for completed rides in the sampled set
 Execution order.Stage A: one-device correctness runs
 Stage B: small scheduled-load dry run
 Stage C: peak scheduled-load run:
-$env:MOBILE_AUDIT_STAGE_B_HEALTHY_RIDES="50"
-$env:MOBILE_AUDIT_STAGE_B_BATCH_FULL_ATTEMPTS="20"
-$env:MOBILE_AUDIT_STAGE_B_MATCHING_FAILED_RIDES="10"
-$env:MOBILE_AUDIT_STAGE_B_DRIVER_ASSIGNMENT_FAILED_RIDES="10"
+$env:MOBILE_AUDIT_STAGE_B_HEALTHY_RIDES="20"
+$env:MOBILE_AUDIT_STAGE_B_BATCH_FULL_ATTEMPTS="10"
+$env:MOBILE_AUDIT_STAGE_B_MATCHING_FAILED_RIDES="5"
+$env:MOBILE_AUDIT_STAGE_B_DRIVER_ASSIGNMENT_FAILED_RIDES="5"
 $env:MOBILE_AUDIT_STAGE_B_RECOVERY_RIDES="0"
 
-$env:MOBILE_AUDIT_STAGE_HEALTHY_CONCURRENCY="10"
-$env:MOBILE_AUDIT_STAGE_BATCH_FULL_CONCURRENCY="10"
-$env:MOBILE_AUDIT_STAGE_MATCHING_FAILED_CONCURRENCY="10"
-$env:MOBILE_AUDIT_STAGE_DRIVER_ASSIGNMENT_FAILED_CONCURRENCY="4"
+$env:MOBILE_AUDIT_STAGE_HEALTHY_CONCURRENCY="5"
+$env:MOBILE_AUDIT_STAGE_BATCH_FULL_CONCURRENCY="5"
+$env:MOBILE_AUDIT_STAGE_MATCHING_FAILED_CONCURRENCY="5"
+$env:MOBILE_AUDIT_STAGE_DRIVER_ASSIGNMENT_FAILED_CONCURRENCY="2"
 $env:MOBILE_AUDIT_STAGE_RECOVERY_CONCURRENCY="1"
 $env:MOBILE_AUDIT_STAGE_WAVE_PAUSE_MS="2000"
 $env:MOBILE_AUDIT_STAGE_SAMPLE_HEALTH_EACH_WAVE="true"
@@ -166,4 +166,12 @@ Keep SQL idempotent so multiple workers are safe.
 Scale workers horizontally with SKIP LOCKED.
 Alert if queue lag exceeds a small threshold near scheduled departure windows.
 
- 
+-------------------------------------------------------------------------------.
+
+
+
+
+8. Available times should be 6:30, 7:30, 8:30, 9:30, .... Batch full is better than Grouping failed.
+9. Confirm student side flow readiness for IOS devices, receiving notification is a core
+
+

@@ -1,4 +1,4 @@
-const test = require("node:test");
+﻿const test = require("node:test");
 const assert = require("node:assert/strict");
 const Database = require("better-sqlite3");
 
@@ -34,6 +34,16 @@ function createRideHandlers(stores) {
     }),
     getRideStatus: rideController.getRideStatus({
       rides: stores.rides,
+      driverLocations: stores.driverLocations,
+    }),
+    getCurrentDriverRide: rideController.getCurrentDriverRide({
+      rides: stores.rides,
+      ridePassengers: stores.ridePassengers,
+      driverLocations: stores.driverLocations,
+    }),
+    getCurrentDriverAcceptedRides: rideController.getCurrentDriverAcceptedRides({
+      rides: stores.rides,
+      ridePassengers: stores.ridePassengers,
       driverLocations: stores.driverLocations,
     }),
   };
@@ -747,7 +757,78 @@ test("acceptRide keeps newer stored coordinates when client coordinates are olde
   }
 });
 
-test("getRideStatus hides fare while waiting and reveals manual pricing after acceptance", async () => {
+
+test("getCurrentDriverAcceptedRides returns all accepted rides for a driver in recency order", async () => {
+  const ctx = createTempSqliteStores();
+  const now = Date.now();
+
+  try {
+    const handlers = createRideHandlers(ctx.stores);
+
+    await ctx.stores.rides.insertRide({
+      ...buildRideBody({ id: "ride_driver_old" }),
+      status: "waiting",
+      createdAt: now - 5000,
+      updatedAt: now - 5000,
+    });
+    await ctx.stores.rides.insertRide({
+      ...buildRideBody({ id: "ride_driver_new" }),
+      status: "waiting",
+      createdAt: now - 4000,
+      updatedAt: now - 4000,
+    });
+    await ctx.stores.rides.insertRide({
+      ...buildRideBody({ id: "ride_other_driver" }),
+      status: "waiting",
+      createdAt: now - 3000,
+      updatedAt: now - 3000,
+    });
+
+    await ctx.stores.rides.acceptRide({
+      rideId: "ride_driver_old",
+      driverId: "driver_1",
+      driverName: "Driver One",
+      driverPhone: "+2348011111111",
+      vehicleInfo: "ABC-123",
+      updatedAt: now - 2000,
+    });
+    await ctx.stores.rides.acceptRide({
+      rideId: "ride_driver_new",
+      driverId: "driver_1",
+      driverName: "Driver One",
+      driverPhone: "+2348011111111",
+      vehicleInfo: "ABC-123",
+      updatedAt: now - 1500,
+    });
+    await ctx.stores.rides.updateRideStatus({
+      rideId: "ride_driver_new",
+      status: "picked_up",
+      updatedAt: now - 1000,
+    });
+    await ctx.stores.rides.acceptRide({
+      rideId: "ride_other_driver",
+      driverId: "driver_2",
+      driverName: "Driver Two",
+      driverPhone: "+2348022222222",
+      vehicleInfo: "XYZ-789",
+      updatedAt: now - 500,
+    });
+
+    const response = await invokeHandler(handlers.getCurrentDriverAcceptedRides, {
+      user: { uid: "driver_1" },
+    });
+
+    assert.equal(response.statusCode, 200);
+    assert.equal(response.body?.rides.length, 2);
+    assert.equal(response.body?.rides[0].rideId, "ride_driver_new");
+    assert.equal(response.body?.rides[1].rideId, "ride_driver_old");
+    assert.equal(response.body?.rides[0].driverId, "driver_1");
+    assert.equal(response.body?.rides[0].status, "picked_up");
+    assert.equal(response.body?.rides[1].status, "accepted");
+  } finally {
+    ctx.cleanup();
+  }
+});test("getRideStatus hides fare while waiting and reveals manual pricing after acceptance", async () => {
   const ctx = createTempSqliteStores();
   try {
     const handlers = createRideHandlers(ctx.stores);
@@ -3224,3 +3305,4 @@ test("acceptRide in worker-primary mode suppresses legacy student push and enque
     ctx.cleanup();
   }
 });
+

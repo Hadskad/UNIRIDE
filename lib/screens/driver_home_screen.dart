@@ -1,4 +1,4 @@
-import 'dart:async';
+﻿import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
@@ -6,8 +6,8 @@ import 'package:provider/provider.dart';
 
 import '../app/uniride_theme.dart';
 import '../services/driver_offers_realtime_service.dart';
-import '../services/ride_recovery_service.dart';
 import '../state/app_controller.dart';
+import 'driver_accepted_rides_screen.dart';
 import 'driver_requests_list.dart';
 
 Future<void> showDriverRequestsBottomSheet(BuildContext context) async {
@@ -37,7 +37,7 @@ class DriverHomeScreen extends StatefulWidget {
 
 class _DriverHomeScreenState extends State<DriverHomeScreen> {
   DriverOffersRealtimeService? _offersRealtime;
-  bool _openingAcceptedRide = false;
+  bool _openingAcceptedRides = false;
 
   @override
   void initState() {
@@ -132,10 +132,10 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
                               subtitle: 'View and manage your accepted rides',
                               icon: Icons.assignment_turned_in_rounded,
                               primary: false,
-                              onTap: _openingAcceptedRide
+                              onTap: _openingAcceptedRides
                                   ? null
                                   : _handleAcceptedRidesPressed,
-                              trailing: _openingAcceptedRide
+                              trailing: _openingAcceptedRides
                                   ? const SizedBox(
                                       width: 28,
                                       height: 28,
@@ -165,36 +165,25 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
   }
 
   Future<void> _handleAcceptedRidesPressed() async {
-    if (_openingAcceptedRide) return;
+    if (_openingAcceptedRides) return;
 
     FocusScope.of(context).unfocus();
-    setState(() => _openingAcceptedRide = true);
+    setState(() => _openingAcceptedRides = true);
 
     try {
-      final recovered = await context
-          .read<RideRecoveryService>()
-          .recoverCurrentUser(context, force: true, replaceCurrentRoute: false);
-      if (!mounted || recovered) return;
-
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(const SnackBar(content: Text('No accepted ride found.')));
-    } catch (_) {
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Could not load your accepted ride right now.'),
+      await Navigator.of(context).push(
+        MaterialPageRoute(
+          builder: (_) => const DriverAcceptedRidesScreen(),
         ),
       );
     } finally {
       if (mounted) {
-        setState(() => _openingAcceptedRide = false);
+        setState(() => _openingAcceptedRides = false);
       } else {
-        _openingAcceptedRide = false;
+        _openingAcceptedRides = false;
       }
     }
-  }
-}
+  }}
 
 class _DriverHomeActionCard extends StatelessWidget {
   const _DriverHomeActionCard({
@@ -379,3 +368,5 @@ class _DriverHomeActionCard extends StatelessWidget {
     );
   }
 }
+
+

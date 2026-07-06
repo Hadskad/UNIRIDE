@@ -2,11 +2,9 @@ import 'dart:async';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
-import 'package:latlong2/latlong.dart';
 import 'package:provider/provider.dart';
 
 import '../models/ride_offer.dart';
-import '../services/driver_location_service.dart';
 import '../services/driver_offers_realtime_service.dart';
 import '../services/driver_request_service.dart';
 import '../services/ride_action_service.dart';
@@ -15,7 +13,6 @@ import '../state/app_controller.dart';
 import '../ui/manual_retry_throttle.dart';
 import '../ui/schedule_options.dart';
 import '../ui/user_facing_messages.dart';
-import '../widgets/driver_tracking_panel.dart';
 import '../widgets/state_panel.dart';
 import 'active_ride_screen.dart';
 
@@ -27,8 +24,6 @@ class DriverRequestsList extends StatefulWidget {
 }
 
 class _DriverRequestsListState extends State<DriverRequestsList> {
-  final _distance = const Distance();
-
   DriverOffersRealtimeService? _offersRealtime;
   String? _acceptingRideId;
   late final ManualRetryController _manualRefreshRetry =
@@ -61,10 +56,7 @@ class _DriverRequestsListState extends State<DriverRequestsList> {
   Widget build(BuildContext context) {
     final controller = context.watch<AppController>();
     final driverId = controller.profile?.id;
-    final locationService = context.watch<DriverLocationService>();
     final offersRealtime = context.watch<DriverOffersRealtimeService>();
-    final driverLoc = locationService.location;
-    final trackingSummary = locationService.driverSummary;
     final offers = offersRealtime.offers;
     final showOfferDiagnostics =
         !kReleaseMode || const String.fromEnvironment('APP_ENV') == 'staging';
@@ -75,7 +67,7 @@ class _DriverRequestsListState extends State<DriverRequestsList> {
         children: [
           Expanded(
             child: Text(
-              'Requests Nearby',
+              'Ride Requests',
               style: Theme.of(context).textTheme.titleMedium,
             ),
           ),
@@ -89,16 +81,11 @@ class _DriverRequestsListState extends State<DriverRequestsList> {
         ],
       ),
     );
-    final trackingPanel = Padding(
-      padding: const EdgeInsets.fromLTRB(12, 0, 12, 10),
-      child: DriverTrackingPanel(summary: trackingSummary, compact: true),
-    );
 
     if (driverId == null) {
       return Column(
         children: [
           header,
-          trackingPanel,
           const Expanded(
             child: StatePanel(
               icon: Icons.person_outline,
@@ -114,7 +101,6 @@ class _DriverRequestsListState extends State<DriverRequestsList> {
       return Column(
         children: [
           header,
-          trackingPanel,
           const Expanded(
             child: StatePanel(
               icon: Icons.cloud_off,
@@ -131,7 +117,6 @@ class _DriverRequestsListState extends State<DriverRequestsList> {
       return Column(
         children: [
           header,
-          trackingPanel,
           const Expanded(
             child: StatePanel(
               icon: Icons.wifi_off,
@@ -143,27 +128,10 @@ class _DriverRequestsListState extends State<DriverRequestsList> {
       );
     }
 
-    if (driverLoc == null) {
-      return Column(
-        children: [
-          header,
-          trackingPanel,
-          Expanded(
-            child: StatePanel(
-              icon: Icons.location_off,
-              title: 'Waiting for live location',
-              message: trackingSummary.detail,
-            ),
-          ),
-        ],
-      );
-    }
-
     if (offersRealtime.loading) {
       return Column(
         children: [
           header,
-          trackingPanel,
           const Expanded(
             child: StatePanel(
               icon: Icons.hourglass_top,
@@ -179,7 +147,6 @@ class _DriverRequestsListState extends State<DriverRequestsList> {
       return Column(
         children: [
           header,
-          trackingPanel,
           Expanded(
             child: StatePanel(
               icon: Icons.error_outline,
@@ -202,11 +169,10 @@ class _DriverRequestsListState extends State<DriverRequestsList> {
       return Column(
         children: [
           header,
-          trackingPanel,
           const Expanded(
             child: StatePanel(
               icon: Icons.local_activity_outlined,
-              title: 'No nearby requests',
+              title: 'No ride requests',
               message: 'Pull to refresh, or check again in a moment.',
             ),
           ),
@@ -217,27 +183,12 @@ class _DriverRequestsListState extends State<DriverRequestsList> {
     return Column(
       children: [
         header,
-        trackingPanel,
         Expanded(
           child: ListView.separated(
             itemCount: offers.length,
             separatorBuilder: (_, __) => const Divider(height: 1),
             itemBuilder: (context, index) {
               final offer = offers[index];
-              final driverToPickupMeters = _distance.as(
-                LengthUnit.Meter,
-                LatLng(driverLoc.lat, driverLoc.lng),
-                LatLng(offer.pickupLat, offer.pickupLng),
-              );
-              final tripMeters =
-                  _validCoord(offer.pickupLat, offer.pickupLng) &&
-                      _validCoord(offer.destLat, offer.destLng)
-                  ? _distance.as(
-                      LengthUnit.Meter,
-                      LatLng(offer.pickupLat, offer.pickupLng),
-                      LatLng(offer.destLat, offer.destLng),
-                    )
-                  : null;
               final accepting = _acceptingRideId == offer.id;
 
               return _RideOfferCard(
@@ -245,8 +196,6 @@ class _DriverRequestsListState extends State<DriverRequestsList> {
                 deliveryMetadata: showOfferDiagnostics
                     ? offersRealtime.deliveryMetadataForOffer(offer)
                     : null,
-                driverToPickupMeters: driverToPickupMeters,
-                tripMeters: tripMeters,
                 accepting: accepting,
                 onAccept: accepting
                     ? null
@@ -292,7 +241,6 @@ class _DriverRequestsListState extends State<DriverRequestsList> {
     }
 
     setState(() => _acceptingRideId = rideId);
-    final driverLoc = context.read<DriverLocationService>().location;
     final rideAction = context.read<RideActionService>();
     final sessions = context.read<RideSessionService>();
     final navigator = Navigator.of(context);
@@ -302,9 +250,6 @@ class _DriverRequestsListState extends State<DriverRequestsList> {
       driverName: profile.name,
       driverPhone: profile.phone,
       vehicleInfo: plateNumber,
-      driverLat: driverLoc?.lat,
-      driverLng: driverLoc?.lng,
-      driverSampledAtMs: driverLoc?.sampledAtMs,
     );
     if (!mounted) return;
     setState(() => _acceptingRideId = null);
@@ -354,30 +299,18 @@ class _DriverRequestsListState extends State<DriverRequestsList> {
       ),
     );
   }
-
-  static bool _validCoord(double lat, double lng) {
-    if (!lat.isFinite || !lng.isFinite) return false;
-    if (lat == 0.0 && lng == 0.0) return false;
-    if (lat < -90 || lat > 90) return false;
-    if (lng < -180 || lng > 180) return false;
-    return true;
-  }
 }
 
 class _RideOfferCard extends StatelessWidget {
   const _RideOfferCard({
     required this.offer,
     required this.deliveryMetadata,
-    required this.driverToPickupMeters,
-    required this.tripMeters,
     required this.accepting,
     required this.onAccept,
   });
 
   final RideOffer offer;
   final DriverOfferDeliveryMetadata? deliveryMetadata;
-  final double? driverToPickupMeters;
-  final double? tripMeters;
   final bool accepting;
   final VoidCallback? onAccept;
 
@@ -433,7 +366,6 @@ class _RideOfferCard extends StatelessWidget {
                   ).textTheme.bodyMedium?.copyWith(fontWeight: FontWeight.w800),
                 ),
               ],
-
               const SizedBox(height: 10),
               SizedBox(
                 height: 44,
@@ -453,12 +385,6 @@ class _RideOfferCard extends StatelessWidget {
         ),
       ),
     );
-  }
-
-  static String _kmText(double? meters) {
-    if (meters == null || !meters.isFinite || meters < 0) return 'N/A';
-    final km = meters / 1000.0;
-    return '${km.toStringAsFixed(1)} km';
   }
 }
 
@@ -494,50 +420,6 @@ class _OfferMetaChip extends StatelessWidget {
             ),
           ),
         ],
-      ),
-    );
-  }
-}
-
-class _OfferDeliveryDiagnostics extends StatelessWidget {
-  const _OfferDeliveryDiagnostics({required this.metadata});
-
-  final DriverOfferDeliveryMetadata metadata;
-
-  @override
-  Widget build(BuildContext context) {
-    final confirmedBy = <String>[
-      if (metadata.confirmedByRealtimeAt != null) 'realtime',
-      if (metadata.confirmedBySnapshotAt != null) 'snapshot',
-      if (metadata.notifiedByFcmAt != null) 'fcm',
-    ].join(',');
-    final lines = <String>[
-      'arrivedBy=${metadata.arrivedBy.label}',
-      'confirmedBy=${confirmedBy.isEmpty ? 'none' : confirmedBy}',
-      'eventId=${metadata.eventId ?? 'none'}',
-      'offerId=${metadata.offerId}',
-      'rideId=${metadata.rideId}',
-      if (metadata.driverId != null) 'driverId=${metadata.driverId}',
-      if (metadata.notificationIdentity != null)
-        'notificationIdentity=${metadata.notificationIdentity}',
-      if (metadata.offerIdentitySource != null)
-        'identitySource=${metadata.offerIdentitySource}',
-    ];
-
-    return Container(
-      decoration: BoxDecoration(
-        color: const Color(0xFFFFF8D8),
-        border: Border.all(color: const Color(0xFFE5CC70)),
-        borderRadius: BorderRadius.circular(10),
-      ),
-      padding: const EdgeInsets.all(10),
-      child: Text(
-        lines.join('\n'),
-        style: Theme.of(context).textTheme.bodySmall?.copyWith(
-          color: const Color(0xFF6E4D00),
-          fontWeight: FontWeight.w700,
-          height: 1.35,
-        ),
       ),
     );
   }

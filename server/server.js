@@ -1,4 +1,4 @@
-const express = require("express");
+﻿const express = require("express");
 const { rateLimit } = require("express-rate-limit");
 
 const rideController = require("./rideController");
@@ -32,6 +32,7 @@ const { createStores } = require("./storage");
 const { createWalletStore } = require("./walletStore");
 const { createFlutterwaveClient } = require("./flutterwaveClient");
 const { createRealtimePublisher } = require("./services/realtimePublisher");
+const { createFirestoreDriverDirectory } = require("./services/driverDirectory");
 const {
   createSharedScheduledPolicyReader,
 } = require("./services/sharedScheduledPolicy");
@@ -78,7 +79,9 @@ function createRateLimiter({ max, keyGenerator }) {
 
 async function main() {
   const { mode, stores } = await createStores({ logger });
-  const walletStore = createWalletStore({ firestore: firebase.firestore() });
+  const firestore = firebase.firestore();
+  const walletStore = createWalletStore({ firestore });
+  const driverDirectory = createFirestoreDriverDirectory({ firestore });
   const hybridFlags = readHybridFlags();
   const sharedScheduledPolicyReader = createSharedScheduledPolicyReader({
     configStore: stores.entitlements,
@@ -345,6 +348,7 @@ async function main() {
       rides: stores.rides,
       workflow: stores.workflow,
       driverLocations: stores.driverLocations,
+      driverDirectory,
       logger,
       realtimePublisher,
     })
@@ -540,6 +544,16 @@ async function main() {
       driverLocations: stores.driverLocations,
     })
   );
+  app.get(
+    "/rides/current-driver/accepted",
+    rideStatusLimiter,
+    requireRider,
+    rideController.getCurrentDriverAcceptedRides({
+      rides: stores.rides,
+      ridePassengers: stores.ridePassengers,
+      driverLocations: stores.driverLocations,
+    })
+  );
   app.post(
     "/account/delete",
     authWriteLimiter,
@@ -710,3 +724,4 @@ main().catch((e) => {
   logger.error({ event: "server_bootstrap_failed", ...toErrorLogFields(e) });
   process.exit(1);
 });
+

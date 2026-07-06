@@ -4,6 +4,7 @@ const logger = require("./logger");
 const { isWorkerFcmEnabled, readHybridFlags } = require("./hybridFlags");
 const { createCombinedReconciler } = require("./services/combinedReconciler");
 const { createRealtimePublisher } = require("./services/realtimePublisher");
+const { createFirestoreDriverDirectory } = require("./services/driverDirectory");
 const {
   createSharedScheduledPolicyReader,
 } = require("./services/sharedScheduledPolicy");
@@ -394,6 +395,8 @@ async function main() {
     logger,
     enabled: hybridFlags.broadcastPublishEnabled,
   });
+  const firestore = firebase.firestore();
+  const driverDirectory = createFirestoreDriverDirectory({ firestore });
   const sharedScheduledPolicyReader = createSharedScheduledPolicyReader({
     configStore: stores.entitlements,
   });
@@ -416,7 +419,7 @@ async function main() {
         maxBackoffMs: config.notificationAttemptMaxBackoffMs,
       })
     : null;
-  const walletStore = createWalletStore({ firestore: firebase.firestore() });
+  const walletStore = createWalletStore({ firestore });
   const flutterwave =
     (process.env.FLW_SECRET_KEY ?? "").toString().trim().length > 0 ||
     ((process.env.FLW_CLIENT_ID ?? "").toString().trim().length > 0 &&
@@ -459,6 +462,7 @@ async function main() {
     walletReconcile: walletCombinedReconcile,
   });
   const dispatch = createWorkerDispatcher({
+    driverDirectory,
     fcmService: effectiveFcmService,
     fcmTokens: stores.fcmTokens,
     realtimePublisher,

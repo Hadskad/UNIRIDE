@@ -510,6 +510,11 @@ test("openAdminScheduledRealDispatch opens real scheduled search and creates a p
       rides: ctx.stores.rides,
       workflow: ctx.stores.workflow,
       driverLocations: ctx.stores.driverLocations,
+      driverDirectory: {
+        async listRegisteredDrivers() {
+          return [{ driverId: "driver_real_dispatch_1" }];
+        },
+      },
       logger: createTestLogger(),
       realtimePublisher: {
         async publishRideState() {

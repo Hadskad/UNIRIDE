@@ -7,33 +7,35 @@ import 'package:firebase_auth/firebase_auth.dart';
 import '../models/ride_offer.dart';
 
 class DriverRequestService {
-  DriverRequestService({
-    required Uri? apiBaseUri,
-    FirebaseAuth? auth,
-  })  : _apiBaseUri = apiBaseUri,
-        _auth = auth;
+  DriverRequestService({required Uri? apiBaseUri, FirebaseAuth? auth})
+    : _apiBaseUri = apiBaseUri,
+      _auth = auth;
 
   final Uri? _apiBaseUri;
   final FirebaseAuth? _auth;
 
   bool get isConfigured => _apiBaseUri != null;
 
-  Future<List<RideOffer>> fetchAvailableRides({
-    required double lat,
-    required double lng,
-  }) async {
+  Future<List<RideOffer>> fetchAvailableRides() async {
     final base = _apiBaseUri;
     if (base == null) {
       throw StateError('DriverRequestService is not configured.');
     }
 
-    final endpoint = _availableRidesEndpoint(base, lat: lat, lng: lng);
+    final endpoint = _availableRidesEndpoint(base);
     final client = HttpClient();
     try {
-      final request = await client.getUrl(endpoint).timeout(const Duration(seconds: 8));
+      final request = await client
+          .getUrl(endpoint)
+          .timeout(const Duration(seconds: 8));
       await _attachAuth(request);
-      final response = await request.close().timeout(const Duration(seconds: 12));
-      final bodyBytes = await response.fold<List<int>>(<int>[], (acc, e) => acc..addAll(e));
+      final response = await request.close().timeout(
+        const Duration(seconds: 12),
+      );
+      final bodyBytes = await response.fold<List<int>>(
+        <int>[],
+        (acc, e) => acc..addAll(e),
+      );
       if (response.statusCode < 200 || response.statusCode >= 300) {
         throw HttpException('Backend returned ${response.statusCode}.');
       }
@@ -74,18 +76,10 @@ class DriverRequestService {
     } catch (_) {}
   }
 
-  Uri _availableRidesEndpoint(
-    Uri base, {
-    required double lat,
-    required double lng,
-  }) {
-    final path = base.path.endsWith('/') ? '${base.path}available-rides' : '${base.path}/available-rides';
-    return base.replace(
-      path: path,
-      queryParameters: {
-        'lat': lat.toString(),
-        'lng': lng.toString(),
-      },
-    );
+  Uri _availableRidesEndpoint(Uri base) {
+    final path = base.path.endsWith('/')
+        ? '${base.path}available-rides'
+        : '${base.path}/available-rides';
+    return base.replace(path: path);
   }
 }

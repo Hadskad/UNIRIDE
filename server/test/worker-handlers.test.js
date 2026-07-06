@@ -56,10 +56,6 @@ function restoreMatchingEnv() {
   }
 }
 
-function metersToLatDegrees(meters) {
-  return meters / 111320;
-}
-
 async function createRideRequest(stores, { rideId, createdAt, updatedAt = createdAt }) {
   return stores.workflow.rides.createRideRequest({
     rideId,
@@ -120,15 +116,29 @@ async function createSharedRideRequest(
   });
 }
 
-async function upsertDriver(stores, { driverId, metersFromPickup, updatedAt, available = true }) {
-  await stores.driverLocations.upsertLocation({
-    driverId,
-    lat: 11.85 + metersToLatDegrees(metersFromPickup),
-    lng: 13.16,
-    sampledAt: updatedAt,
-    updatedAt,
-    available,
-  });
+const registeredDriverIdsByStores = new WeakMap();
+
+function registeredDriverIdsFor(stores) {
+  let driverIds = registeredDriverIdsByStores.get(stores);
+  if (driverIds == null) {
+    driverIds = new Set();
+    registeredDriverIdsByStores.set(stores, driverIds);
+  }
+  return driverIds;
+}
+
+async function registerDriver(stores, { driverId }) {
+  registeredDriverIdsFor(stores).add(driverId);
+}
+
+function createTestDriverDirectory(stores) {
+  return {
+    async listRegisteredDrivers() {
+      return [...registeredDriverIdsFor(stores)]
+        .sort()
+        .map((driverId) => ({ driverId }));
+    },
+  };
 }
 
 function createRealtimeRecorder({
@@ -247,6 +257,7 @@ function createFcmRecorder({
 function createHandlerContext(stores, { nowMs, fcmRecorder, realtimeRecorder }) {
   return {
     stores,
+    driverDirectory: createTestDriverDirectory(stores),
     logger: createTestLogger(),
     workerId: "worker_test",
     now: () => nowMs,
@@ -499,7 +510,7 @@ test("scheduled lifecycle event skips FCM when the ride state has moved on", asy
   }
 });
 
-test("ride.requested creates first-step offers, compatibility marks, and remains replay-safe", async () => {
+test("ride.requested creates offers for every registered driver without location rows", async () => {
   setMatchingEnv();
   const ctx = createTempSqliteStores();
   const nowMs = Date.now();
@@ -511,15 +522,11 @@ test("ride.requested creates first-step offers, compatibility marks, and remains
       rideId: "ride_requested_stage5",
       createdAt: nowMs,
     });
-    await upsertDriver(ctx.stores, {
+    await registerDriver(ctx.stores, {
       driverId: "driver_near",
-      metersFromPickup: 600,
-      updatedAt: nowMs,
     });
-    await upsertDriver(ctx.stores, {
+    await registerDriver(ctx.stores, {
       driverId: "driver_far",
-      metersFromPickup: 1600,
-      updatedAt: nowMs,
     });
 
     const event = {
@@ -551,6 +558,8 @@ test("ride.requested creates first-step offers, compatibility marks, and remains
       ["driver_far", "driver_near"]
     );
     assert.ok(offers.every((offer) => offer.status === "pending"));
+    assert.ok(offers.every((offer) => offer.distanceMeters == null));
+    assert.deepEqual(await ctx.stores.driverLocations.listAll(), []);
 
     const notifications = await ctx.stores.rideNotifications.listByRideId("ride_requested_stage5");
     assert.equal(notifications.length, 0);
@@ -637,10 +646,8 @@ test("driver_offer.created delivers FCM independently when driver-offer realtime
       rideId: "ride_requested_offer_realtime_fail",
       createdAt: nowMs,
     });
-    await upsertDriver(ctx.stores, {
+    await registerDriver(ctx.stores, {
       driverId: "driver_realtime_fail",
-      metersFromPickup: 600,
-      updatedAt: nowMs,
     });
 
     await rideRequestedHandler(
@@ -700,10 +707,8 @@ test("driver_offer.created keeps FCM enqueue failure retryable without blocking 
       rideId: "ride_requested_offer_fcm_fail",
       createdAt: nowMs,
     });
-    await upsertDriver(ctx.stores, {
+    await registerDriver(ctx.stores, {
       driverId: "driver_fcm_fail",
-      metersFromPickup: 600,
-      updatedAt: nowMs,
     });
 
     await rideRequestedHandler(
@@ -763,10 +768,8 @@ test("driver_offer.created skips stale offers without notifying drivers", async 
       rideId: "ride_offer_delivery_stale_offer",
       createdAt: nowMs,
     });
-    await upsertDriver(ctx.stores, {
+    await registerDriver(ctx.stores, {
       driverId: "driver_stale_offer",
-      metersFromPickup: 600,
-      updatedAt: nowMs,
     });
 
     await rideRequestedHandler(
@@ -860,10 +863,8 @@ test("search reconciler backfills missing driver-offer delivery events", async (
       rideId: "ride_reconcile_offer_delivery",
       createdAt: nowMs,
     });
-    await upsertDriver(ctx.stores, {
+    await registerDriver(ctx.stores, {
       driverId: "driver_reconcile_offer_delivery",
-      metersFromPickup: 600,
-      updatedAt: nowMs,
     });
     await rideRequestedHandler(
       {
@@ -908,7 +909,7 @@ test("search reconciler backfills missing driver-offer delivery events", async (
   }
 });
 
-test("ride.requested in simplified dispatch mode caps offers and schedules a single fallback", async () => {
+test("ride.requested ignores the legacy offer cap and dispatches to every registered driver", async () => {
   setMatchingEnv({
     enableIterativeRadiusDispatch: false,
     maxDriverOffersPerRide: 2,
@@ -924,20 +925,14 @@ test("ride.requested in simplified dispatch mode caps offers and schedules a sin
       rideId: "ride_simple_dispatch_stage5",
       createdAt: nowMs,
     });
-    await upsertDriver(ctx.stores, {
+    await registerDriver(ctx.stores, {
       driverId: "driver_a",
-      metersFromPickup: 400,
-      updatedAt: nowMs,
     });
-    await upsertDriver(ctx.stores, {
+    await registerDriver(ctx.stores, {
       driverId: "driver_b",
-      metersFromPickup: 800,
-      updatedAt: nowMs,
     });
-    await upsertDriver(ctx.stores, {
+    await registerDriver(ctx.stores, {
       driverId: "driver_c",
-      metersFromPickup: 1200,
-      updatedAt: nowMs,
     });
 
     await rideRequestedHandler(
@@ -955,7 +950,7 @@ test("ride.requested in simplified dispatch mode caps offers and schedules a sin
     const offers = await ctx.stores.workflow.driverOffers.listByRideId("ride_simple_dispatch_stage5");
     assert.deepEqual(
       offers.map((offer) => offer.driverId).sort(),
-      ["driver_a", "driver_b"]
+      ["driver_a", "driver_b", "driver_c"]
     );
 
     const searchState = await ctx.stores.workflow.rideSearchState.getByRideId(
@@ -966,14 +961,14 @@ test("ride.requested in simplified dispatch mode caps offers and schedules a sin
     assert.equal(searchState?.currentRadiusMeters, 13000);
     assert.equal(searchState?.maxRadiusMeters, 13000);
     assert.equal(searchState?.nextExpansionAt, nowMs + 15000);
-    assert.equal(countOutboxEvents(ctx.dbPath, "driver_offer.created"), 2);
+    assert.equal(countOutboxEvents(ctx.dbPath, "driver_offer.created"), 3);
     assert.equal(countOutboxEvents(ctx.dbPath, "search.expansion_due"), 0);
   } finally {
     ctx.cleanup();
   }
 });
 
-test("search.expansion_due runs one fallback once in simplified dispatch mode", async () => {
+test("search.expansion_due is idempotent after all registered drivers were offered", async () => {
   setMatchingEnv({
     enableIterativeRadiusDispatch: false,
     maxDriverOffersPerRide: 2,
@@ -989,25 +984,17 @@ test("search.expansion_due runs one fallback once in simplified dispatch mode", 
       rideId: "ride_simple_fallback_stage5",
       createdAt,
     });
-    await upsertDriver(ctx.stores, {
+    await registerDriver(ctx.stores, {
       driverId: "driver_a",
-      metersFromPickup: 400,
-      updatedAt: createdAt,
     });
-    await upsertDriver(ctx.stores, {
+    await registerDriver(ctx.stores, {
       driverId: "driver_b",
-      metersFromPickup: 800,
-      updatedAt: createdAt,
     });
-    await upsertDriver(ctx.stores, {
+    await registerDriver(ctx.stores, {
       driverId: "driver_c",
-      metersFromPickup: 1200,
-      updatedAt: createdAt,
     });
-    await upsertDriver(ctx.stores, {
+    await registerDriver(ctx.stores, {
       driverId: "driver_d",
-      metersFromPickup: 1600,
-      updatedAt: createdAt,
     });
 
     await rideRequestedHandler(
@@ -1128,15 +1115,11 @@ test("ride.accepted sends the student push and publishes sibling offer withdrawa
       rideId: "ride_accept_stage5",
       createdAt: nowMs - 26000,
     });
-    await upsertDriver(ctx.stores, {
+    await registerDriver(ctx.stores, {
       driverId: "driver_a",
-      metersFromPickup: 500,
-      updatedAt: nowMs,
     });
-    await upsertDriver(ctx.stores, {
+    await registerDriver(ctx.stores, {
       driverId: "driver_b",
-      metersFromPickup: 1500,
-      updatedAt: nowMs,
     });
 
     await rideRequestedHandler(
@@ -1449,15 +1432,11 @@ test("ride.accepted treats sibling offer-withdrawal broadcasts as best-effort af
       rideId: "ride_accept_withdrawal_best_effort",
       createdAt: nowMs - 26000,
     });
-    await upsertDriver(ctx.stores, {
+    await registerDriver(ctx.stores, {
       driverId: "driver_a",
-      metersFromPickup: 500,
-      updatedAt: nowMs,
     });
-    await upsertDriver(ctx.stores, {
+    await registerDriver(ctx.stores, {
       driverId: "driver_b",
-      metersFromPickup: 1500,
-      updatedAt: nowMs,
     });
     await rideRequestedHandler(
       {
@@ -1571,15 +1550,11 @@ test("ride.requeued republishes waiting and creates fresh offers after earlier o
       rideId: "ride_requeue_stage5",
       createdAt: nowMs - 26000,
     });
-    await upsertDriver(ctx.stores, {
+    await registerDriver(ctx.stores, {
       driverId: "driver_a",
-      metersFromPickup: 500,
-      updatedAt: nowMs,
     });
-    await upsertDriver(ctx.stores, {
+    await registerDriver(ctx.stores, {
       driverId: "driver_b",
-      metersFromPickup: 1500,
-      updatedAt: nowMs,
     });
 
     await rideRequestedHandler(
@@ -1602,11 +1577,8 @@ test("ride.requeued republishes waiting and creates fresh offers after earlier o
       vehicleInfo: "ABC-123",
       updatedAt: nowMs + 1000,
     });
-    await upsertDriver(ctx.stores, {
+    await registerDriver(ctx.stores, {
       driverId: "driver_a",
-      metersFromPickup: 500,
-      updatedAt: nowMs + 1500,
-      available: false,
     });
     await ctx.stores.workflow.rides.requeueAcceptedRide({
       rideId: "ride_requeue_stage5",
@@ -1666,15 +1638,11 @@ test("ride.cancelled sends the student push and withdraws pending offers", async
       rideId: "ride_cancel_stage5",
       createdAt: nowMs - 26000,
     });
-    await upsertDriver(ctx.stores, {
+    await registerDriver(ctx.stores, {
       driverId: "driver_a",
-      metersFromPickup: 500,
-      updatedAt: nowMs,
     });
-    await upsertDriver(ctx.stores, {
+    await registerDriver(ctx.stores, {
       driverId: "driver_b",
-      metersFromPickup: 1500,
-      updatedAt: nowMs,
     });
 
     await rideRequestedHandler(
@@ -1820,10 +1788,8 @@ test("ride.cancelled treats offer-withdrawal broadcasts as best-effort after rid
       rideId: "ride_cancel_withdrawal_best_effort",
       createdAt: nowMs - 26000,
     });
-    await upsertDriver(ctx.stores, {
+    await registerDriver(ctx.stores, {
       driverId: "driver_a",
-      metersFromPickup: 500,
-      updatedAt: nowMs,
     });
     await rideRequestedHandler(
       {
@@ -1888,10 +1854,8 @@ test("ride.completed sends the student push and publishes the completed ride sta
       rideId: "ride_complete_stage5",
       createdAt: nowMs - 26000,
     });
-    await upsertDriver(ctx.stores, {
+    await registerDriver(ctx.stores, {
       driverId: "driver_a",
-      metersFromPickup: 500,
-      updatedAt: nowMs,
     });
 
     await rideRequestedHandler(
@@ -2043,10 +2007,8 @@ test("ride.completed treats student FCM as best-effort after publishing ride sta
       rideId: "ride_complete_fcm_best_effort",
       createdAt: nowMs - 26000,
     });
-    await upsertDriver(ctx.stores, {
+    await registerDriver(ctx.stores, {
       driverId: "driver_a",
-      metersFromPickup: 500,
-      updatedAt: nowMs,
     });
     await ctx.stores.workflow.rides.claimRideAcceptance({
       rideId: "ride_complete_fcm_best_effort",
@@ -2098,10 +2060,8 @@ test("ride.completed fails before student FCM when critical ride-state publish f
       rideId: "ride_complete_broadcast_retry",
       createdAt: nowMs - 26000,
     });
-    await upsertDriver(ctx.stores, {
+    await registerDriver(ctx.stores, {
       driverId: "driver_a",
-      metersFromPickup: 500,
-      updatedAt: nowMs,
     });
     await ctx.stores.workflow.rides.claimRideAcceptance({
       rideId: "ride_complete_broadcast_retry",
@@ -2156,10 +2116,8 @@ test("ride.status_changed publishes the updated active-ride status", async () =>
       rideId: "ride_progress_stage5",
       createdAt: nowMs - 26000,
     });
-    await upsertDriver(ctx.stores, {
+    await registerDriver(ctx.stores, {
       driverId: "driver_a",
-      metersFromPickup: 500,
-      updatedAt: nowMs,
     });
 
     await rideRequestedHandler(

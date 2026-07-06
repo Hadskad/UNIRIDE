@@ -1,4 +1,4 @@
-function asNonEmptyString(value) {
+﻿function asNonEmptyString(value) {
   if (typeof value !== "string") return null;
   const trimmed = value.trim();
   return trimmed.length === 0 ? null : trimmed;
@@ -867,6 +867,31 @@ async function createSupabaseStores({ supabaseUrl, serviceKey, logger } = {}) {
         .maybeSingle();
       if (error) throw error;
       return rideFromDb(data);
+    },
+    async listRidesByDriver(driverId, statuses, limit) {
+      const id = asNonEmptyString(driverId);
+      const safeStatuses = Array.isArray(statuses)
+        ? statuses
+            .map((status) => asNonEmptyString(status))
+            .filter(Boolean)
+        : [];
+      if (!id || safeStatuses.length === 0) return [];
+
+      const safeLimit =
+        typeof limit === "number" && Number.isFinite(limit)
+          ? Math.max(1, Math.trunc(limit))
+          : 100;
+
+      const { data, error } = await supabase
+        .from("rides")
+        .select("*")
+        .eq("driver_id", id)
+        .in("status", safeStatuses)
+        .order("updated_at", { ascending: false })
+        .order("created_at", { ascending: false })
+        .limit(safeLimit);
+      if (error) throw error;
+      return (data ?? []).map(rideFromDb).filter(Boolean);
     },
     async listRidesByStatuses({ statuses, limit }) {
       const safeStatuses = Array.isArray(statuses)
@@ -1977,3 +2002,4 @@ module.exports = {
   ridePickupGeographyEwkt,
   rideToDb,
 };
+

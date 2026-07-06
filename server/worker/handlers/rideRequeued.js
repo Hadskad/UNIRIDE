@@ -1,7 +1,4 @@
-const {
-  buildDispatchPolicyConfig,
-  listAvailableDriversForDispatch,
-} = require("../../services/matchingPlanner");
+const { buildDispatchPolicyConfig } = require("../../services/matchingPlanner");
 const { readMatchingConfigFromEnv } = require("../../matchingService");
 const {
   buildRideWaitingPayload,
@@ -34,14 +31,11 @@ async function rideRequeuedHandler(event, context) {
   const currentRadiusMeters = Number.isFinite(Number(searchState.maxRadiusMeters))
     ? Number(searchState.maxRadiusMeters)
     : matchingConfig.maxMeters;
-  const candidates = await listAvailableDriversForDispatch({
-    driverLocations: context.stores.driverLocations,
-    pickupLat: ride.pickupLat,
-    pickupLng: ride.pickupLng,
-    nowMs,
-    staleDriverMs: dispatchPolicy.staleDriverMs,
-    maxDrivers: dispatchPolicy.maxDriverOffersPerRide,
-  });
+  const registeredDrivers = await context.driverDirectory.listRegisteredDrivers();
+  const candidates = registeredDrivers.map(({ driverId }) => ({
+    driverId,
+    distanceMeters: null,
+  }));
 
   await dispatchSearchOffers({
     ride,

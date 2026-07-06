@@ -1059,6 +1059,7 @@ function openAdminScheduledRealDispatch({
   rides,
   workflow,
   driverLocations,
+  driverDirectory,
   logger,
   realtimePublisher,
 }) {
@@ -1156,6 +1157,7 @@ function openAdminScheduledRealDispatch({
             workflow,
             driverLocations,
           },
+          driverDirectory,
           logger,
           workerId: "admin_real_dispatch_hook",
           now: () => deliveryNow,

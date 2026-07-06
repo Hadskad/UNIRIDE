@@ -77,6 +77,21 @@ List<String> buildScheduleTimeOptions({
   int endMinutes = kSharedScheduledEndMinutes,
   int intervalMinutes = kSharedScheduledIntervalMinutes,
 }) {
+  const excludedTimes = {
+    '6:00 AM',
+    '7:00 AM',
+    '8:00 AM',
+    '9:00 AM',
+    '10:00 AM',
+    '11:00 AM',
+    '12:00 PM',
+    '1:00 PM',
+    '2:00 PM',
+    '3:00 PM',
+    '4:00 PM',
+    '5:00 PM',
+    '6:00 PM',
+  };
   final safeStart = startMinutes.clamp(0, 23 * 60 + 59).toInt();
   final safeEnd = endMinutes.clamp(safeStart, 23 * 60 + 59).toInt();
   final safeInterval = intervalMinutes < 1 ? 1 : intervalMinutes;
@@ -89,7 +104,9 @@ List<String> buildScheduleTimeOptions({
   ) {
     final hour = totalMinutes ~/ 60;
     final minute = totalMinutes % 60;
-    options.add(_formatHourMinute(hour, minute));
+    final label = _formatHourMinute(hour, minute);
+    if (excludedTimes.contains(label)) continue;
+    options.add(label);
   }
   return options;
 }

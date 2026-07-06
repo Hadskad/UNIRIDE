@@ -1,4 +1,4 @@
-const { randomUUID } = require("crypto");
+﻿const { randomUUID } = require("crypto");
 const {
   readMatchingConfigFromEnv,
   radiusForRideAgeMs,
@@ -42,6 +42,7 @@ const ACTIVE_RIDE_STATUSES = [
   "picked_up",
   "in_progress",
 ];
+const DRIVER_ACCEPTED_RIDE_STATUSES = ["accepted", "picked_up", "in_progress"];
 const MANUAL_PRICING_MESSAGE = "Please call driver for pricing";
 const SCHEDULED_PICKUP_GRACE_WINDOW_MS = 5 * 60 * 1000;
 const SHARED_ROUTE_BUSY_RETRY_DELAYS_MS = [
@@ -1071,6 +1072,49 @@ function getCurrentDriverRide({ rides, ridePassengers, driverLocations }) {
   };
 }
 
+function getCurrentDriverAcceptedRides({ rides, ridePassengers, driverLocations }) {
+  return async (req, res) => {
+    const driverId = req.user?.uid ?? null;
+    if (!driverId) {
+      return res.status(401).json({ error: "Authentication required." });
+    }
+
+    let rideRows = [];
+    try {
+      if (typeof rides.listRidesByDriver === "function") {
+        rideRows = await rides.listRidesByDriver(driverId, DRIVER_ACCEPTED_RIDE_STATUSES, 50);
+      } else if (typeof rides.listRidesByStatuses === "function") {
+        const candidateRides = await rides.listRidesByStatuses({
+          statuses: DRIVER_ACCEPTED_RIDE_STATUSES,
+          limit: 50,
+        });
+        rideRows = candidateRides.filter((ride) => ride?.driverId === driverId);
+      }
+    } catch (_) {
+      return res.status(500).json({ error: "Failed to load accepted rides." });
+    }
+
+    const driverLocation = await loadAssignedDriverLocation({
+      ride: rideRows[0] ?? null,
+      driverLocations,
+    });
+    const ridesResponse = await Promise.all(
+      rideRows.map(async (ride) => {
+        const passengers = await loadActiveRidePassengers({ ride, ridePassengers });
+        return toRideStatusResponse(ride, {
+          driverLocation,
+          passengers,
+          includePassengers: true,
+        });
+      })
+    );
+
+    return res.status(200).json({
+      rides: ridesResponse,
+    });
+  };
+}
+
 function cancelSharedSeat({ rides, ridePassengers, workflow, logger }) {
   return async (req, res) => {
     const rideId = asNonEmptyString(req.params.rideId);
@@ -1929,9 +1973,11 @@ module.exports = {
   getCurrentRide,
   getCurrentOrLatestScheduledRide,
   getCurrentDriverRide,
+  getCurrentDriverAcceptedRides,
   cancelSharedSeat,
   switchSharedSeatToPrivate,
   markStudentNoShow,
   acceptRide,
   updateRideStatus,
 };
+

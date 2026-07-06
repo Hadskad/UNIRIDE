@@ -1,13 +1,42 @@
-import 'dart:convert';
+﻿import 'dart:convert';
 import 'dart:io';
 import 'dart:async';
 
 import 'package:firebase_auth/firebase_auth.dart';
 
 import '../models/driver_location.dart';
+import '../models/ride_offer.dart';
 import '../models/ride_passenger.dart';
 import '../models/ride_request.dart';
 import '../models/scheduled_batch_alternative.dart';
+
+RideOffer rideOfferFromSnapshot(RideStatusSnapshot snapshot) {
+  return RideOffer(
+    id: snapshot.rideId,
+    pickupName: snapshot.pickupName ?? '',
+    pickupLat: snapshot.pickupLat ?? 0.0,
+    pickupLng: snapshot.pickupLng ?? 0.0,
+    destLat: snapshot.destLat ?? 0.0,
+    destLng: snapshot.destLng ?? 0.0,
+    destinationName: snapshot.destinationName ?? '',
+    scheduledTimeLabel: snapshot.scheduledTimeLabel,
+    scheduleType: snapshot.scheduleType ?? RideRequest.scheduleTypeOnDemand,
+    scheduledDate: snapshot.scheduledDate,
+    scheduledDepartureAt: snapshot.scheduledDepartureAt,
+    latestArrivalAt: snapshot.latestArrivalAt,
+    dispatchAt: snapshot.dispatchAt,
+    scheduleGroupKey: snapshot.scheduleGroupKey,
+    rideType: snapshot.rideType ?? 'private',
+    seatCount: snapshot.seatCount ?? 1,
+    passengerCount: snapshot.passengerCount ?? 1,
+    seatCapacity: snapshot.seatCapacity ?? 1,
+    driverId: snapshot.driverId,
+    eventId: snapshot.eventId,
+    createdAt: snapshot.createdAt == null
+        ? null
+        : DateTime.fromMillisecondsSinceEpoch(snapshot.createdAt!),
+  );
+}
 
 class RideServiceException implements Exception {
   const RideServiceException({
@@ -172,6 +201,8 @@ class RideService {
 
   final Uri? _apiBaseUri;
   final FirebaseAuth? _auth;
+
+  bool get isConfigured => _apiBaseUri != null;
 
   Future<void> _attachAuth(HttpClientRequest request) async {
     final auth = _auth;
@@ -350,6 +381,56 @@ class RideService {
     return _fetchCurrentRideEndpoint(endpoint);
   }
 
+  Future<List<RideStatusSnapshot>> fetchCurrentDriverAcceptedRides() async {
+    final base = _apiBaseUri;
+    if (base == null) {
+      throw StateError('RideService is not configured.');
+    }
+
+    final endpoint = _currentDriverAcceptedRidesEndpoint(base);
+    final client = HttpClient();
+    try {
+      final httpRequest = await client
+          .getUrl(endpoint)
+          .timeout(const Duration(seconds: 8));
+      await _attachAuth(httpRequest);
+      final response = await httpRequest.close().timeout(
+        const Duration(seconds: 12),
+      );
+      final bodyBytes = await response.fold<List<int>>(
+        <int>[],
+        (acc, e) => acc..addAll(e),
+      );
+      final decoded = _decodeJsonResponse(response.statusCode, bodyBytes);
+      final rides = decoded['rides'];
+      if (rides is! List) {
+        throw const FormatException('Invalid current driver rides payload.');
+      }
+      return rides
+          .whereType<Map>()
+          .map(
+            (item) => _rideStatusSnapshotFromDecoded(
+              item.cast<Object?, Object?>(),
+            ),
+          )
+          .toList(growable: false);
+    } on TimeoutException {
+      rethrow;
+    } on SocketException {
+      rethrow;
+    } on RideServiceException {
+      rethrow;
+    } on HttpException {
+      rethrow;
+    } on FormatException {
+      rethrow;
+    } catch (e) {
+      throw Exception('Failed to fetch driver accepted rides: $e');
+    } finally {
+      client.close(force: true);
+    }
+  }
+
   Future<RideStatusSnapshot?> cancelSharedSeat({required String rideId}) {
     return _postRideActionEndpoint(
       _cancelSharedSeatEndpoint(_requireBase(), rideId),
@@ -471,6 +552,13 @@ class RideService {
     final path = base.path.endsWith('/')
         ? '${base.path}rides/current-driver'
         : '${base.path}/rides/current-driver';
+    return base.replace(path: path);
+  }
+
+  Uri _currentDriverAcceptedRidesEndpoint(Uri base) {
+    final path = base.path.endsWith('/')
+        ? '${base.path}rides/current-driver/accepted'
+        : '${base.path}/rides/current-driver/accepted';
     return base.replace(path: path);
   }
 
@@ -775,3 +863,4 @@ class RideService {
         .toList(growable: false);
   }
 }
+

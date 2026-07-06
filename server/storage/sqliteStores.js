@@ -1,4 +1,4 @@
-const { randomUUID } = require("crypto");
+﻿const { randomUUID } = require("crypto");
 const fs = require("fs");
 const path = require("path");
 const Database = require("better-sqlite3");
@@ -886,7 +886,7 @@ function createDb() {
       driverId TEXT NOT NULL,
       status TEXT NOT NULL,
       searchStep INTEGER NOT NULL,
-      distanceMeters REAL NOT NULL,
+      distanceMeters REAL,
       pickupName TEXT NOT NULL,
       pickupLat REAL NOT NULL,
       pickupLng REAL NOT NULL,
@@ -1094,6 +1094,132 @@ function createDb() {
   alterIfMissing("ALTER TABLE driver_locations ADD COLUMN sampledAt INTEGER;");
   alterIfMissing("ALTER TABLE outbox_events ADD COLUMN lockToken TEXT;");
   alterIfMissing("ALTER TABLE notification_attempts ADD COLUMN targetTokensJson TEXT NOT NULL DEFAULT '[]';");
+
+  const driverOfferDistanceColumn = db
+    .prepare("PRAGMA table_info(driver_offers)")
+    .all()
+    .find((column) => column.name === "distanceMeters");
+  if (driverOfferDistanceColumn?.notnull === 1) {
+    db.exec(`
+      BEGIN IMMEDIATE;
+
+      ALTER TABLE driver_offers
+        RENAME TO driver_offers_distance_required;
+
+      CREATE TABLE driver_offers (
+        id TEXT PRIMARY KEY,
+        rideId TEXT NOT NULL,
+        driverId TEXT NOT NULL,
+        status TEXT NOT NULL,
+        searchStep INTEGER NOT NULL,
+        distanceMeters REAL,
+        pickupName TEXT NOT NULL,
+        pickupLat REAL NOT NULL,
+        pickupLng REAL NOT NULL,
+        destinationName TEXT NOT NULL,
+        destLat REAL NOT NULL,
+        destLng REAL NOT NULL,
+        scheduledTimeLabel TEXT,
+        rideType TEXT NOT NULL DEFAULT 'private',
+        seatCount INTEGER NOT NULL DEFAULT 1,
+        passengerCount INTEGER NOT NULL DEFAULT 1,
+        seatCapacity INTEGER NOT NULL DEFAULT 1,
+        scheduleType TEXT NOT NULL DEFAULT 'on_demand',
+        scheduledDate TEXT,
+        scheduledDepartureAt INTEGER,
+        latestArrivalAt INTEGER,
+        dispatchAt INTEGER,
+        scheduleGroupKey TEXT,
+        farePreviewNaira INTEGER,
+        farePreviewMessage TEXT,
+        createdAt INTEGER NOT NULL,
+        updatedAt INTEGER NOT NULL,
+        acceptedAt INTEGER,
+        dismissedAt INTEGER,
+        withdrawnAt INTEGER
+      );
+
+      INSERT INTO driver_offers (
+        id,
+        rideId,
+        driverId,
+        status,
+        searchStep,
+        distanceMeters,
+        pickupName,
+        pickupLat,
+        pickupLng,
+        destinationName,
+        destLat,
+        destLng,
+        scheduledTimeLabel,
+        rideType,
+        seatCount,
+        passengerCount,
+        seatCapacity,
+        scheduleType,
+        scheduledDate,
+        scheduledDepartureAt,
+        latestArrivalAt,
+        dispatchAt,
+        scheduleGroupKey,
+        farePreviewNaira,
+        farePreviewMessage,
+        createdAt,
+        updatedAt,
+        acceptedAt,
+        dismissedAt,
+        withdrawnAt
+      )
+      SELECT
+        id,
+        rideId,
+        driverId,
+        status,
+        searchStep,
+        distanceMeters,
+        pickupName,
+        pickupLat,
+        pickupLng,
+        destinationName,
+        destLat,
+        destLng,
+        scheduledTimeLabel,
+        rideType,
+        seatCount,
+        passengerCount,
+        seatCapacity,
+        scheduleType,
+        scheduledDate,
+        scheduledDepartureAt,
+        latestArrivalAt,
+        dispatchAt,
+        scheduleGroupKey,
+        farePreviewNaira,
+        farePreviewMessage,
+        createdAt,
+        updatedAt,
+        acceptedAt,
+        dismissedAt,
+        withdrawnAt
+      FROM driver_offers_distance_required;
+
+      DROP TABLE driver_offers_distance_required;
+
+      CREATE INDEX driver_offers_driver_status_created_idx
+        ON driver_offers(driverId, status, createdAt DESC);
+      CREATE INDEX driver_offers_ride_status_created_idx
+        ON driver_offers(rideId, status, createdAt DESC);
+      CREATE INDEX driver_offers_pending_created_idx
+        ON driver_offers(createdAt, id)
+        WHERE status = 'pending';
+      CREATE UNIQUE INDEX driver_offers_active_unique_idx
+        ON driver_offers(rideId, driverId)
+        WHERE status = 'pending';
+
+      COMMIT;
+    `);
+  }
 
   const managedLocationsCount =
     db.prepare("SELECT COUNT(*) AS c FROM managed_locations").get()?.c ?? 0;
@@ -1887,6 +2013,14 @@ function createSqliteStores({ logger } = {}) {
       AND status IN (?, ?, ?, ?, ?, ?, ?)
     ORDER BY updatedAt DESC, createdAt DESC
     LIMIT 1
+  `);
+  const ridesByDriverStatuses = db.prepare(`
+    SELECT *
+    FROM rides
+    WHERE driverId = ?
+      AND status IN (?, ?, ?, ?, ?, ?, ?)
+    ORDER BY updatedAt DESC, createdAt DESC
+    LIMIT ?
   `);
   const ridesByStatuses = db.prepare(`
     SELECT *
@@ -3658,6 +3792,17 @@ function createSqliteStores({ logger } = {}) {
       return (
         ridesLatestActiveByDriver.get(...params) ?? null
       );
+    },
+    async listRidesByDriver(driverId, statuses, limit) {
+      if (!driverId || !Array.isArray(statuses) || statuses.length === 0 || statuses.length > 7) {
+        return [];
+      }
+      const safeLimit =
+        typeof limit === "number" && Number.isFinite(limit) ? Math.max(1, Math.trunc(limit)) : 100;
+      const params = [driverId, ...statuses];
+      while (params.length < 8) params.push("__unmatched_status__");
+      params.push(safeLimit);
+      return ridesByDriverStatuses.all(...params).map(rideFromDb).filter(Boolean);
     },
     async listRidesByStatuses({ statuses, limit }) {
       const safeStatuses = Array.isArray(statuses)
@@ -5643,3 +5788,4 @@ function createSqliteStores({ logger } = {}) {
 module.exports = {
   createSqliteStores,
 };
+

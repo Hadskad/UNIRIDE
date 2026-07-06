@@ -186,9 +186,9 @@ test("scheduled dispatch reconciler claims due pools once and enqueues ride.requ
     );
     assert.equal(searchState.status, "searching");
     assert.equal(searchState.currentStep, 1);
-    assert.equal(searchState.currentRadiusMeters, 1000);
+    assert.equal(searchState.currentRadiusMeters, 13000);
     assert.equal(searchState.createdAt, nowMs);
-    assert.equal(searchState.nextExpansionAt, nowMs + 25_000);
+    assert.equal(searchState.nextExpansionAt, nowMs + 15_000);
 
     const requestedEvents = listOutboxEvents(
       ctx.dbPath,
@@ -284,6 +284,14 @@ test("scheduled dispatched rides start driver search from dispatch time", async 
         logger: createTestLogger(),
         workerId: "worker_scheduled_dispatch_test",
         now: () => nowMs,
+        driverDirectory: {
+          async listRegisteredDrivers() {
+            return [
+              { driverId: "driver_step_one" },
+              { driverId: "driver_step_two" },
+            ];
+          },
+        },
         fcmTokens: ctx.stores.fcmTokens,
         fcmService: {
           async sendRideRequestNotificationToDriver() {
@@ -304,8 +312,8 @@ test("scheduled dispatched rides start driver search from dispatch time", async 
       "scheduled_dispatch_pool"
     );
     assert.deepEqual(
-      offers.map((offer) => offer.driverId),
-      ["driver_step_one"]
+      offers.map((offer) => offer.driverId).sort(),
+      ["driver_step_one", "driver_step_two"]
     );
     assert.equal(offers[0].scheduleType, "scheduled");
     assert.equal(offers[0].dispatchAt, dispatchAt);
@@ -315,7 +323,7 @@ test("scheduled dispatched rides start driver search from dispatch time", async 
       "scheduled_dispatch_pool"
     );
     assert.equal(searchState.currentStep, 1);
-    assert.equal(searchState.nextExpansionAt, nowMs + 25_000);
+    assert.equal(searchState.nextExpansionAt, nowMs + 15_000);
   } finally {
     ctx.cleanup();
   }

@@ -1,14 +1,10 @@
 import 'dart:async';
-import 'dart:ui';
 
 import 'package:flutter/material.dart';
-import 'package:flutter_map/flutter_map.dart';
-import 'package:latlong2/latlong.dart';
 import 'package:provider/provider.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../app/uniride_theme.dart';
-import '../map/map_controller.dart';
 import '../models/realtime/recovery_reason.dart';
 import '../models/realtime/realtime_health_state.dart';
 import '../models/ride_offer.dart';
@@ -69,12 +65,6 @@ class _ActiveRideScreenState extends State<ActiveRideScreen> {
   static const _statusCompleted = 'completed';
   static const _statusWaiting = 'waiting';
 
-  late final OfflineMapController _mapController = OfflineMapController(
-    assetMbtilesPath: 'assets/mbtiles/unimaid-2.mbtiles',
-  );
-  late final Future<OfflineMapTileConfig> _tileConfigFuture = _mapController
-      .initTileConfig(requestedMinZoom: 14, requestedMaxZoom: 18);
-
   bool _updating = false;
   bool _calling = false;
   bool _refreshingDetails = false;
@@ -117,7 +107,6 @@ class _ActiveRideScreenState extends State<ActiveRideScreen> {
   void dispose() {
     _manualRefreshRetry.dispose();
     _noShowUiTimer?.cancel();
-    _mapController.dispose();
     super.dispose();
   }
 
@@ -237,13 +226,6 @@ class _ActiveRideScreenState extends State<ActiveRideScreen> {
                 ),
               ),
             ),
-            _BackgroundMap(
-              tileConfigFuture: _tileConfigFuture,
-              pickup: LatLng(offer.pickupLat, offer.pickupLng),
-              driver: driverLoc == null
-                  ? null
-                  : LatLng(driverLoc.lat, driverLoc.lng),
-            ),
             SafeArea(
               top: false,
               child: Center(
@@ -307,7 +289,7 @@ class _ActiveRideScreenState extends State<ActiveRideScreen> {
                           onMarkNoShow: _markPassengerNoShow,
                         ),
                         const SizedBox(height: 12),
-                        
+
                         SizedBox(
                           height: 56,
                           child: FilledButton.icon(
@@ -797,97 +779,6 @@ class _ActiveRideScreenState extends State<ActiveRideScreen> {
   }
 }
 
-class _BackgroundMap extends StatelessWidget {
-  const _BackgroundMap({
-    required this.tileConfigFuture,
-    required this.pickup,
-    required this.driver,
-  });
-
-  final Future<OfflineMapTileConfig> tileConfigFuture;
-  final LatLng pickup;
-  final LatLng? driver;
-
-  @override
-  Widget build(BuildContext context) {
-    return FutureBuilder<OfflineMapTileConfig>(
-      future: tileConfigFuture,
-      builder: (context, snapshot) {
-        if (snapshot.connectionState != ConnectionState.done) {
-          return const SizedBox.shrink();
-        }
-        if (snapshot.hasError || snapshot.data == null) {
-          return const SizedBox.shrink();
-        }
-
-        final config = snapshot.data!;
-        final tileProvider = config.tileProvider;
-        final center = driver ?? pickup;
-
-        final markers = <Marker>[
-          Marker(
-            point: pickup,
-            width: 44,
-            height: 44,
-            alignment: Alignment.topCenter,
-            child: const Icon(
-              Icons.place,
-              color: UnirideTheme.splashGold,
-              size: 34,
-            ),
-          ),
-          if (driver != null)
-            Marker(
-              point: driver!,
-              width: 44,
-              height: 44,
-              alignment: Alignment.center,
-              child: const Icon(
-                Icons.directions_car,
-                color: Colors.white,
-                size: 26,
-              ),
-            ),
-        ];
-
-        return AbsorbPointer(
-          child: Stack(
-            fit: StackFit.expand,
-            children: [
-              FlutterMap(
-                options: MapOptions(
-                  initialCenter: center,
-                  initialZoom: (16.0).clamp(config.minZoom, config.maxZoom),
-                  minZoom: config.minZoom,
-                  maxZoom: config.maxZoom,
-                ),
-                children: [
-                  TileLayer(
-                    urlTemplate: 'mbtiles://{z}/{x}/{y}.png',
-                    tileProvider: tileProvider,
-                    minZoom: config.minZoom,
-                    maxZoom: config.maxZoom,
-                    minNativeZoom: config.minNativeZoom,
-                    maxNativeZoom: config.maxNativeZoom,
-                    tileDisplay: const TileDisplay.instantaneous(),
-                  ),
-                  MarkerLayer(markers: markers),
-                ],
-              ),
-              BackdropFilter(
-                filter: ImageFilter.blur(sigmaX: 1.2, sigmaY: 1.2),
-                child: Container(
-                  color: const Color(0xFF0B4F9B).withValues(alpha: 0.60),
-                ),
-              ),
-            ],
-          ),
-        );
-      },
-    );
-  }
-}
-
 class _SyncStatusRow extends StatelessWidget {
   const _SyncStatusRow({
     required this.online,
@@ -1307,16 +1198,7 @@ class _FareCard extends StatelessWidget {
                 ),
               ),
             ],
-            if (driverPickupSurchargeNaira != null) ...[
-              const SizedBox(height: 4),
-              Text(
-                'Driver pickup charge: ${formatNaira(driverPickupSurchargeNaira!)}',
-                style: base.textTheme.bodyMedium?.copyWith(
-                  color: Colors.black.withValues(alpha: 0.65),
-                  fontWeight: FontWeight.w700,
-                ),
-              ),
-            ],
+
             if (driverToPickupMeters != null) ...[
               const SizedBox(height: 4),
               Text(
@@ -1450,4 +1332,3 @@ class _PickupCard extends StatelessWidget {
     );
   }
 }
-

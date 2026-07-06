@@ -3,7 +3,6 @@ const assert = require("node:assert/strict");
 
 const {
   buildDispatchPolicyConfig,
-  listAvailableDriversForDispatch,
   listAvailableDriversWithinRadius,
 } = require("../services/matchingPlanner");
 
@@ -61,34 +60,4 @@ test("buildDispatchPolicyConfig reads the simplified dispatch env policy", () =>
     fallbackDelayMs: 9000,
     enableIterativeRadiusDispatch: false,
   });
-});
-
-test("listAvailableDriversForDispatch loads all drivers and caps in source order", async () => {
-  const calls = [];
-  const result = await listAvailableDriversForDispatch({
-    driverLocations: {
-      async listAvailableForDispatch(args) {
-        calls.push(args);
-        return [
-          { driverId: "driver-first", lat: 11.86, lng: 13.18, updatedAt: 100050, available: false },
-          { driverId: "driver-second", lat: 11.8502, lng: 13.1602, updatedAt: 100040, available: true },
-          { driverId: "driver-third", lat: 11.8501, lng: 13.1601, updatedAt: 5000, available: false },
-          { driverId: "driver-second", lat: 11.8502, lng: 13.1602, updatedAt: 100040, available: true },
-        ];
-      },
-    },
-    pickupLat: 11.85,
-    pickupLng: 13.16,
-    nowMs: 100000,
-    staleDriverMs: 90000,
-    maxDrivers: 2,
-  });
-
-  assert.deepEqual(calls, [{}]);
-  assert.deepEqual(result, [
-    { driverId: "driver-first", distanceMeters: result[0].distanceMeters },
-    { driverId: "driver-second", distanceMeters: result[1].distanceMeters },
-  ]);
-  assert.equal(typeof result[0].distanceMeters, "number");
-  assert.equal(typeof result[1].distanceMeters, "number");
 });

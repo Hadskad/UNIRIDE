@@ -310,16 +310,11 @@ class DriverOffersPollingService extends ChangeNotifier
     }
 
     final location = _driverLocationService.location;
-    if (location == null) {
-      _activeRefreshSchedulesNext = false;
-      _clearOffersState();
-      return;
-    }
 
     _refreshInFlight = true;
     _activeRefreshSchedulesNext = scheduleNext;
-    _lastFetchLat = location.lat;
-    _lastFetchLng = location.lng;
+    _lastFetchLat = location?.lat;
+    _lastFetchLng = location?.lng;
     if (showLoading && !_loading) {
       _loading = true;
       notifyListeners();
@@ -327,10 +322,7 @@ class DriverOffersPollingService extends ChangeNotifier
 
     try {
       final previousOffers = _offers;
-      final nextOffers = await _driverRequestService.fetchAvailableRides(
-        lat: location.lat,
-        lng: location.lng,
-      );
+      final nextOffers = await _driverRequestService.fetchAvailableRides();
       final offersChanged = !_sameOffers(previousOffers, nextOffers);
       _offers = nextOffers;
       _error = null;
@@ -438,9 +430,7 @@ class DriverOffersPollingService extends ChangeNotifier
         _isLifecycleActive() &&
         _controller.driverAvailable &&
         _controller.isOnline &&
-        !_hasActiveRide &&
-        _driverRequestService.isConfigured &&
-        _driverLocationService.location != null;
+        _driverRequestService.isConfigured;
   }
 
   bool _isLifecycleActive([AppLifecycleState? state]) {

@@ -159,48 +159,6 @@ function normalizeDriverDistanceMatches(candidates, radiusMeters) {
   return matches;
 }
 
-async function listAvailableDriversForDispatch({
-  driverLocations,
-  pickupLat,
-  pickupLng,
-  maxDrivers,
-}) {
-  if (!driverLocations) return [];
-
-  const policy = buildDispatchPolicyConfig();
-  const safeLimit = Math.max(
-    1,
-    Math.trunc(asPositiveNumber(maxDrivers, policy.maxDriverOffersPerRide))
-  );
-
-  let candidates = [];
-  if (typeof driverLocations.listAvailableForDispatch === "function") {
-    candidates = await driverLocations.listAvailableForDispatch({});
-  } else if (typeof driverLocations.listAll === "function") {
-    candidates = await driverLocations.listAll();
-  }
-
-  const cappedMatches = [];
-  const seenDriverIds = new Set();
-  for (const candidate of candidates ?? []) {
-    const driverId = (candidate?.driverId ?? "").toString().trim();
-    if (!driverId || seenDriverIds.has(driverId)) continue;
-    seenDriverIds.add(driverId);
-
-    const lat = asNumber(candidate?.lat);
-    const lng = asNumber(candidate?.lng);
-    cappedMatches.push({
-      driverId,
-      distanceMeters:
-        lat == null || lng == null ? null : haversineMeters(pickupLat, pickupLng, lat, lng),
-    });
-
-    if (cappedMatches.length >= safeLimit) break;
-  }
-
-  return cappedMatches;
-}
-
 function summarizeRideNotificationStep({ ride, nowMs }) {
   const now = Number.isFinite(nowMs) ? nowMs : Date.now();
   const matching = readMatchingConfigFromEnv();
@@ -225,7 +183,6 @@ module.exports = {
   asPositiveNumber,
   buildDispatchPolicyConfig,
   buildNotificationSweepConfig,
-  listAvailableDriversForDispatch,
   listAvailableDriversWithinRadius,
   normalizeDriverDistanceMatches,
   summarizeRideNotificationStep,

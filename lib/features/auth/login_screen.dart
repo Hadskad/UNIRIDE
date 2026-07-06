@@ -7,10 +7,7 @@ import 'email_password_auth_screen.dart';
 import 'error_banner.dart';
 
 class LoginScreen extends StatefulWidget {
-  const LoginScreen({
-    super.key,
-    required this.authService,
-  });
+  const LoginScreen({super.key, required this.authService});
 
   final AuthService authService;
 
@@ -25,7 +22,7 @@ class _LoginScreenState extends State<LoginScreen> {
   @override
   Widget build(BuildContext context) {
     return AuthScaffold(
-      title: 'Login',
+      title: 'Login/Sign Up',
       subtitle: 'Choose a sign-in method to continue.',
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -52,10 +49,12 @@ class _LoginScreenState extends State<LoginScreen> {
               onPressed: _busy
                   ? null
                   : () => Navigator.of(context).push(
-                        MaterialPageRoute(
-                          builder: (_) => EmailPasswordAuthScreen(authService: widget.authService),
+                      MaterialPageRoute(
+                        builder: (_) => EmailPasswordAuthScreen(
+                          authService: widget.authService,
                         ),
                       ),
+                    ),
               icon: const Icon(Icons.email),
               label: const Text('Continue with Email'),
             ),
