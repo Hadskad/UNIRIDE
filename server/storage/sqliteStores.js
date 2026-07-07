@@ -1,4 +1,4 @@
-﻿const { randomUUID } = require("crypto");
+const { randomUUID } = require("crypto");
 const fs = require("fs");
 const path = require("path");
 const Database = require("better-sqlite3");
@@ -1034,6 +1034,41 @@ function createDb() {
       ON worker_runtime_status(updatedAt DESC);
     CREATE INDEX IF NOT EXISTS worker_runtime_status_heartbeat_idx
       ON worker_runtime_status(lastHeartbeatAt DESC);
+
+    CREATE TABLE IF NOT EXISTS worker_health_snapshot (
+      snapshotKey TEXT PRIMARY KEY,
+      lastReconcileAt INTEGER,
+      lastReconcileDurationMs INTEGER,
+      lastReconcileDueCount INTEGER,
+      lastReconcileEnqueuedCount INTEGER,
+      updatedAt INTEGER NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS worker_event_type_metrics (
+      eventType TEXT PRIMARY KEY,
+      processedCount INTEGER NOT NULL DEFAULT 0,
+      failedCount INTEGER NOT NULL DEFAULT 0,
+      retriedCount INTEGER NOT NULL DEFAULT 0,
+      lostClaimCount INTEGER NOT NULL DEFAULT 0,
+      lastFailureAt INTEGER,
+      lastFailureMessage TEXT,
+      updatedAt INTEGER NOT NULL
+    );
+
+    CREATE INDEX IF NOT EXISTS worker_event_type_metrics_updated_idx
+      ON worker_event_type_metrics(updatedAt DESC, eventType ASC);
+
+    CREATE TABLE IF NOT EXISTS worker_claim_conflicts (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      workerId TEXT,
+      eventType TEXT NOT NULL,
+      createdAt INTEGER NOT NULL
+    );
+
+    CREATE INDEX IF NOT EXISTS worker_claim_conflicts_created_idx
+      ON worker_claim_conflicts(createdAt DESC);
+    CREATE INDEX IF NOT EXISTS worker_claim_conflicts_event_created_idx
+      ON worker_claim_conflicts(eventType, createdAt DESC);
   `);
 
   // Forward-only migrations for existing SQLite databases.
@@ -3581,6 +3616,76 @@ function createSqliteStores({ logger } = {}) {
       stoppedAt = excluded.stoppedAt,
       updatedAt = excluded.updatedAt
   `);
+  const workerHealthSnapshotByKey = db.prepare(`
+    SELECT *
+    FROM worker_health_snapshot
+    WHERE snapshotKey = ?
+    LIMIT 1
+  `);
+  const workerHealthSnapshotUpsert = db.prepare(`
+    INSERT INTO worker_health_snapshot (
+      snapshotKey,
+      lastReconcileAt,
+      lastReconcileDurationMs,
+      lastReconcileDueCount,
+      lastReconcileEnqueuedCount,
+      updatedAt
+    ) VALUES (?, ?, ?, ?, ?, ?)
+    ON CONFLICT(snapshotKey) DO UPDATE SET
+      lastReconcileAt = excluded.lastReconcileAt,
+      lastReconcileDurationMs = excluded.lastReconcileDurationMs,
+      lastReconcileDueCount = excluded.lastReconcileDueCount,
+      lastReconcileEnqueuedCount = excluded.lastReconcileEnqueuedCount,
+      updatedAt = excluded.updatedAt
+  `);
+  const workerEventTypeMetricsList = db.prepare(`
+    SELECT *
+    FROM worker_event_type_metrics
+    ORDER BY updatedAt DESC, eventType ASC
+  `);
+  const workerEventTypeMetricUpsert = db.prepare(`
+    INSERT INTO worker_event_type_metrics (
+      eventType,
+      processedCount,
+      failedCount,
+      retriedCount,
+      lostClaimCount,
+      lastFailureAt,
+      lastFailureMessage,
+      updatedAt
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(eventType) DO UPDATE SET
+      processedCount = worker_event_type_metrics.processedCount + excluded.processedCount,
+      failedCount = worker_event_type_metrics.failedCount + excluded.failedCount,
+      retriedCount = worker_event_type_metrics.retriedCount + excluded.retriedCount,
+      lostClaimCount = worker_event_type_metrics.lostClaimCount + excluded.lostClaimCount,
+      lastFailureAt = COALESCE(excluded.lastFailureAt, worker_event_type_metrics.lastFailureAt),
+      lastFailureMessage = COALESCE(excluded.lastFailureMessage, worker_event_type_metrics.lastFailureMessage),
+      updatedAt = excluded.updatedAt
+  `);
+  const workerClaimConflictInsert = db.prepare(`
+    INSERT INTO worker_claim_conflicts (
+      workerId,
+      eventType,
+      createdAt
+    ) VALUES (?, ?, ?)
+  `);
+  const workerClaimConflictRecentSummary = db.prepare(`
+    SELECT
+      COUNT(*) AS recentLostClaimCount,
+      MAX(createdAt) AS lastLostClaimAt
+    FROM worker_claim_conflicts
+    WHERE createdAt >= ?
+  `);
+  const workerClaimConflictRecentByEventType = db.prepare(`
+    SELECT
+      eventType,
+      COUNT(*) AS recentLostClaimCount
+    FROM worker_claim_conflicts
+    WHERE createdAt >= ?
+    GROUP BY eventType
+    ORDER BY eventType ASC
+  `);
   const outboxMetricsSummary = db.prepare(`
     SELECT
       SUM(CASE WHEN status = 'pending' THEN 1 ELSE 0 END) AS pendingCount,
@@ -4158,6 +4263,84 @@ function createSqliteStores({ logger } = {}) {
             : Math.max(0, currentNow - oldestUnprocessedCreatedAt),
       };
     },
+    async getWorkerHealthMetrics({ now, claimConflictWindowMs } = {}) {
+      const currentNow = typeof now === "number" && Number.isFinite(now) ? now : Date.now();
+      const recentWindowMs =
+        typeof claimConflictWindowMs === "number" && Number.isFinite(claimConflictWindowMs)
+          ? Math.max(0, Math.trunc(claimConflictWindowMs))
+          : 300_000;
+      const outbox = await this.getOutboxMetrics({ now: currentNow });
+      const snapshot = workerHealthSnapshotByKey.get("global") ?? {};
+      const handlerRows = workerEventTypeMetricsList.all();
+      const claimSince = currentNow - recentWindowMs;
+      const claimSummary = workerClaimConflictRecentSummary.get(claimSince) ?? {};
+      const claimRows = workerClaimConflictRecentByEventType.all(claimSince);
+
+      let processedCount = 0;
+      let failedCount = 0;
+      let retriedCount = 0;
+      let lostClaimCount = 0;
+      const byEventType = {};
+      for (const row of handlerRows) {
+        const eventType = (row?.eventType ?? "unknown").toString().trim() || "unknown";
+        const processed = Number(row?.processedCount ?? 0);
+        const failed = Number(row?.failedCount ?? 0);
+        const retried = Number(row?.retriedCount ?? 0);
+        const lostClaim = Number(row?.lostClaimCount ?? 0);
+        processedCount += processed;
+        failedCount += failed;
+        retriedCount += retried;
+        lostClaimCount += lostClaim;
+        byEventType[eventType] = {
+          processedCount: processed,
+          failedCount: failed,
+          retriedCount: retried,
+          lostClaimCount: lostClaim,
+          lastFailureAt: row?.lastFailureAt ?? null,
+          lastFailureMessage: row?.lastFailureMessage ?? null,
+          updatedAt: row?.updatedAt ?? null,
+        };
+      }
+
+      const lostClaimByEventType = {};
+      for (const row of claimRows) {
+        const eventType = (row?.eventType ?? "unknown").toString().trim() || "unknown";
+        lostClaimByEventType[eventType] = Number(row?.recentLostClaimCount ?? 0);
+      }
+
+      return {
+        outbox: {
+          ...outbox,
+          backlogCount:
+            Number(outbox?.pendingCount ?? 0) +
+            Number(outbox?.failedCount ?? 0) +
+            Number(outbox?.processingCount ?? 0),
+        },
+        claims: {
+          recentWindowMs,
+          recentLostClaimCount: Number(claimSummary?.recentLostClaimCount ?? 0),
+          lastLostClaimAt: claimSummary?.lastLostClaimAt ?? null,
+          lostClaimByEventType,
+        },
+        reconcile: {
+          lastRunAt: snapshot?.lastReconcileAt ?? null,
+          lastRunDurationMs: snapshot?.lastReconcileDurationMs ?? null,
+          lastLagMs:
+            snapshot?.lastReconcileAt == null ? null : Math.max(0, currentNow - snapshot.lastReconcileAt),
+          lastDueCount: snapshot?.lastReconcileDueCount ?? null,
+          lastEnqueuedCount: snapshot?.lastReconcileEnqueuedCount ?? null,
+        },
+        handlers: {
+          totals: {
+            processedCount,
+            failedCount,
+            retriedCount,
+            lostClaimCount,
+          },
+          byEventType,
+        },
+      };
+    },
     async listWorkerStatuses({ limit } = {}) {
       const safeLimit =
         typeof limit === "number" && Number.isFinite(limit) ? Math.max(1, Math.trunc(limit)) : 10;
@@ -4199,6 +4382,39 @@ function createSqliteStores({ logger } = {}) {
       );
 
       return { ok: true, workerId: next.workerId };
+    },
+    async upsertWorkerHealthSnapshot(snapshot) {
+      workerHealthSnapshotUpsert.run(
+        "global",
+        snapshot?.lastReconcileAt ?? null,
+        snapshot?.lastReconcileDurationMs ?? null,
+        snapshot?.lastReconcileDueCount ?? null,
+        snapshot?.lastReconcileEnqueuedCount ?? null,
+        snapshot?.updatedAt ?? Date.now()
+      );
+      return { ok: true, snapshotKey: "global" };
+    },
+    async recordWorkerEventTypeMetric(metric) {
+      const eventType = (metric?.eventType ?? "").toString().trim() || "unknown";
+      workerEventTypeMetricUpsert.run(
+        eventType,
+        Number(metric?.processedDelta ?? 0),
+        Number(metric?.failedDelta ?? 0),
+        Number(metric?.retriedDelta ?? 0),
+        Number(metric?.lostClaimDelta ?? 0),
+        metric?.lastFailureAt ?? null,
+        metric?.lastFailureMessage ?? null,
+        metric?.updatedAt ?? Date.now()
+      );
+      return { ok: true, eventType };
+    },
+    async recordWorkerClaimConflict(conflict) {
+      workerClaimConflictInsert.run(
+        (conflict?.workerId ?? "").toString().trim() || null,
+        (conflict?.eventType ?? "").toString().trim() || "unknown",
+        conflict?.createdAt ?? Date.now()
+      );
+      return { ok: true };
     },
   };
 
@@ -5788,4 +6004,5 @@ function createSqliteStores({ logger } = {}) {
 module.exports = {
   createSqliteStores,
 };
+
 

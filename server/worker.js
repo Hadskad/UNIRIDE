@@ -2,7 +2,7 @@ const { randomUUID } = require("crypto");
 
 const logger = require("./logger");
 const { isWorkerFcmEnabled, readHybridFlags } = require("./hybridFlags");
-const { createCombinedReconciler } = require("./services/combinedReconciler");
+const { createReconcilerGroup } = require("./services/reconcilerGroup");
 const { createRealtimePublisher } = require("./services/realtimePublisher");
 const { createFirestoreDriverDirectory } = require("./services/driverDirectory");
 const {
@@ -25,7 +25,7 @@ const { createFlutterwaveClient } = require("./flutterwaveClient");
 const { createWalletStore } = require("./walletStore");
 const { createWorkerDispatcher } = require("./worker/dispatcher");
 const { toErrorLogFields } = require("./errorUtils");
-const { createWorkerLoop, formatError } = require("./worker/loop");
+const { createWorkerLoop } = require("./worker/loop");
 
 const DEFAULT_DISABLED_HEARTBEAT_MS = 30_000;
 const DEFAULT_WORKER_BATCH_SIZE = 10;
@@ -33,6 +33,8 @@ const DEFAULT_WORKER_IDLE_SLEEP_MS = 30_000;
 const DEFAULT_WORKER_ERROR_BACKOFF_MS = 5_000;
 const DEFAULT_OUTBOX_PROCESSING_LEASE_MS = 120_000;
 const DEFAULT_WORKER_RECONCILE_INTERVAL_MS = 60_000;
+const DEFAULT_WORKER_SCHEDULED_RECONCILE_INTERVAL_MS = 10_000;
+const DEFAULT_WORKER_BACKLOG_RECONCILE_INTERVAL_MS = 50_000;
 const DEFAULT_WORKER_MAX_EVENT_CONCURRENCY = 1;
 const DEFAULT_WORKER_FCM_CONCURRENCY = 5;
 const DEFAULT_WORKER_BROADCAST_CONCURRENCY = 5;
@@ -113,6 +115,12 @@ function buildWorkerConfig(env = process.env) {
   const workerId =
     (env.WORKER_ID ?? "").toString().trim() ||
     `${releaseEnv}-worker-${randomUUID().slice(0, 8)}`;
+  const legacyReconcileIntervalMs = readPositiveInteger(
+    env.WORKER_RECONCILE_INTERVAL_MS,
+    DEFAULT_WORKER_RECONCILE_INTERVAL_MS,
+    1_000,
+    "WORKER_RECONCILE_INTERVAL_MS"
+  );
 
   return {
     releaseEnv,
@@ -142,11 +150,20 @@ function buildWorkerConfig(env = process.env) {
       1_000,
       "OUTBOX_PROCESSING_LEASE_MS"
     ),
-    reconcileIntervalMs: readPositiveInteger(
-      env.WORKER_RECONCILE_INTERVAL_MS,
-      DEFAULT_WORKER_RECONCILE_INTERVAL_MS,
+    reconcileIntervalMs: legacyReconcileIntervalMs,
+    scheduledReconcileIntervalMs: readPositiveInteger(
+      env.WORKER_SCHEDULED_RECONCILE_INTERVAL_MS,
+      legacyReconcileIntervalMs === DEFAULT_WORKER_RECONCILE_INTERVAL_MS
+        ? DEFAULT_WORKER_SCHEDULED_RECONCILE_INTERVAL_MS
+        : legacyReconcileIntervalMs,
       1_000,
-      "WORKER_RECONCILE_INTERVAL_MS"
+      "WORKER_SCHEDULED_RECONCILE_INTERVAL_MS"
+    ),
+    backlogReconcileIntervalMs: readPositiveInteger(
+      env.WORKER_BACKLOG_RECONCILE_INTERVAL_MS,
+      legacyReconcileIntervalMs,
+      1_000,
+      "WORKER_BACKLOG_RECONCILE_INTERVAL_MS"
     ),
     maxEventConcurrency: readPositiveInteger(
       env.WORKER_MAX_EVENT_CONCURRENCY,
@@ -349,6 +366,8 @@ async function main() {
     errorBackoffMs: config.errorBackoffMs,
     processingLeaseMs: config.outboxProcessingLeaseMs,
     reconcileIntervalMs: config.reconcileIntervalMs,
+    scheduledReconcileIntervalMs: config.scheduledReconcileIntervalMs,
+    backlogReconcileIntervalMs: config.backlogReconcileIntervalMs,
     maxEventConcurrency: config.maxEventConcurrency,
     fcmConcurrency: config.fcmConcurrency,
     broadcastConcurrency: config.broadcastConcurrency,
@@ -453,13 +472,70 @@ async function main() {
     deposits: await walletReconcile(context),
     withdrawals: await walletWithdrawalReconcile(context),
   });
-  const reconcile = createCombinedReconciler({
-    scheduledDispatchReconcile,
-    scheduledLifecycleReconcile,
-    scheduledGraceReconcile,
-    notificationAttemptReconcile,
-    searchReconcile,
-    walletReconcile: walletCombinedReconcile,
+  const scheduledReconcile = createReconcilerGroup({
+    name: "scheduled",
+    reconcilers: [
+      {
+        key: "scheduledDispatch",
+        reconcile: scheduledDispatchReconcile,
+        errorEvent: "scheduled_dispatch_reconcile_failed",
+        fallbackResult: { dueCount: 0, dispatchedCount: 0, enqueuedCount: 0, errored: 1 },
+      },
+      {
+        key: "scheduledLifecycle",
+        reconcile: scheduledLifecycleReconcile,
+        errorEvent: "scheduled_ride_lifecycle_reconcile_failed",
+        fallbackResult: { claimedCount: 0, enqueuedCount: 0, errored: 1 },
+      },
+      {
+        key: "scheduledGrace",
+        reconcile: scheduledGraceReconcile,
+        errorEvent: "scheduled_grace_window_reconcile_failed",
+        fallbackResult: { claimedCount: 0, missedCount: 0, errored: 1 },
+      },
+    ],
+  });
+  const backlogReconcile = createReconcilerGroup({
+    name: "backlog",
+    reconcilers: [
+      {
+        key: "search",
+        reconcile: searchReconcile,
+        errorEvent: "search_reconcile_failed",
+        fallbackResult: { dueCount: 0, enqueuedCount: 0, errored: 1 },
+      },
+      {
+        key: "notificationAttempts",
+        reconcile: notificationAttemptReconcile,
+        errorEvent: "notification_attempt_reconcile_failed",
+        fallbackResult: { claimed: 0, sent: 0, retried: 0, failed: 0, errored: 1 },
+      },
+      {
+        key: "wallet",
+        reconcile: walletCombinedReconcile,
+        errorEvent: "wallet_reconcile_failed",
+        fallbackResult: {
+          deposits: {
+            scanned: 0,
+            successful: 0,
+            pending: 0,
+            failed: 0,
+            reviewRequired: 0,
+            abandoned: 0,
+            errored: 1,
+          },
+          withdrawals: {
+            scanned: 0,
+            successful: 0,
+            pending: 0,
+            failed: 0,
+            reviewRequired: 0,
+            reviewAlerts: 0,
+            errored: 1,
+          },
+        },
+      },
+    ],
   });
   const dispatch = createWorkerDispatcher({
     driverDirectory,
@@ -478,17 +554,29 @@ async function main() {
     idleSleepMs: config.idleSleepMs,
     errorBackoffMs: config.errorBackoffMs,
     processingLeaseMs: config.outboxProcessingLeaseMs,
-    reconcileIntervalMs: config.reconcileIntervalMs,
+    reconcileStrategies: [
+      {
+        name: "scheduled",
+        intervalMs: config.scheduledReconcileIntervalMs,
+        reconcile: scheduledReconcile,
+      },
+      {
+        name: "backlog",
+        intervalMs: config.backlogReconcileIntervalMs,
+        reconcile: backlogReconcile,
+      },
+    ],
     maxEventConcurrency: config.maxEventConcurrency,
     handleEvent: dispatch,
-    reconcile,
     onLoopStarted: () => runtimeReporter.markRunning(),
     onLoopStopped: () => runtimeReporter.markStopped(),
     onIdle: () => runtimeReporter.markHeartbeat(),
     onBatchClaimed: ({ count }) => runtimeReporter.markBatchClaimed({ count }),
-    onReconcile: (result) => runtimeReporter.markReconciled(result),
+    onReconcile: (payload) => runtimeReporter.markReconciled(payload),
     onEventProcessed: ({ event }) => runtimeReporter.markProcessed(event),
-    onEventFailed: ({ error }) => runtimeReporter.markError(error),
+    onEventFailed: ({ event, error }) =>
+      event ? runtimeReporter.markRetried(event, error) : runtimeReporter.markError(error),
+    onLostClaim: ({ event }) => runtimeReporter.markLostClaim(event),
   });
 
   const watcher = createSignalWatcher({

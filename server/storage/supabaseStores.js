@@ -1,4 +1,4 @@
-﻿function asNonEmptyString(value) {
+function asNonEmptyString(value) {
   if (typeof value !== "string") return null;
   const trimmed = value.trim();
   return trimmed.length === 0 ? null : trimmed;
@@ -1448,6 +1448,12 @@ async function createSupabaseStores({ supabaseUrl, serviceKey, logger } = {}) {
         p_now: now,
       });
     },
+    async getWorkerHealthMetrics({ now, claimConflictWindowMs } = {}) {
+      return callApiRpc("get_worker_health_metrics", {
+        p_now: now,
+        p_claim_conflict_window_ms: claimConflictWindowMs ?? 300_000,
+      });
+    },
     async listWorkerStatuses({ limit } = {}) {
       const data = await callApiRpc("list_worker_runtime_status", {
         p_limit: limit ?? 10,
@@ -1475,6 +1481,35 @@ async function createSupabaseStores({ supabaseUrl, serviceKey, logger } = {}) {
         p_stop_requested_at: status.stopRequestedAt ?? null,
         p_stopped_at: status.stoppedAt ?? null,
         p_updated_at: status.updatedAt,
+      });
+    },
+    async upsertWorkerHealthSnapshot(snapshot) {
+      return callApiRpc("upsert_worker_health_snapshot", {
+        p_snapshot_key: snapshot?.snapshotKey ?? "global",
+        p_last_reconcile_at: snapshot?.lastReconcileAt ?? null,
+        p_last_reconcile_duration_ms: snapshot?.lastReconcileDurationMs ?? null,
+        p_last_reconcile_due_count: snapshot?.lastReconcileDueCount ?? null,
+        p_last_reconcile_enqueued_count: snapshot?.lastReconcileEnqueuedCount ?? null,
+        p_updated_at: snapshot?.updatedAt ?? Date.now(),
+      });
+    },
+    async recordWorkerEventTypeMetric(metric) {
+      return callApiRpc("record_worker_event_type_metric", {
+        p_event_type: metric?.eventType ?? "unknown",
+        p_processed_delta: metric?.processedDelta ?? 0,
+        p_failed_delta: metric?.failedDelta ?? 0,
+        p_retried_delta: metric?.retriedDelta ?? 0,
+        p_lost_claim_delta: metric?.lostClaimDelta ?? 0,
+        p_last_failure_at: metric?.lastFailureAt ?? null,
+        p_last_failure_message: metric?.lastFailureMessage ?? null,
+        p_updated_at: metric?.updatedAt ?? Date.now(),
+      });
+    },
+    async recordWorkerClaimConflict(conflict) {
+      return callApiRpc("record_worker_claim_conflict", {
+        p_worker_id: conflict?.workerId ?? null,
+        p_event_type: conflict?.eventType ?? "unknown",
+        p_created_at: conflict?.createdAt ?? Date.now(),
       });
     },
   };
@@ -2002,4 +2037,5 @@ module.exports = {
   ridePickupGeographyEwkt,
   rideToDb,
 };
+
 

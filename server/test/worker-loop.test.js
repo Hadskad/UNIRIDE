@@ -209,6 +209,137 @@ test("worker loop marks successful events processed and errored events failed", 
   assert.match(failed[0].lastError, /forced handler failure/);
 });
 
+test("worker loop treats lost claim during complete as a benign race", async () => {
+  const logEvents = [];
+  const logger = {
+    info(payload) {
+      logEvents.push({ level: "info", event: payload?.event, payload });
+    },
+    debug(payload) {
+      logEvents.push({ level: "debug", event: payload?.event, payload });
+    },
+    warn(payload) {
+      logEvents.push({ level: "warn", event: payload?.event, payload });
+    },
+    error(payload) {
+      logEvents.push({ level: "error", event: payload?.event, payload });
+    },
+  };
+  let claimCount = 0;
+  let loop;
+
+  const event = {
+    id: "evt_lost_claim_complete",
+    eventType: "ride.requested",
+    aggregateType: "ride",
+    aggregateId: "ride_lost_claim_complete",
+    attemptCount: 1,
+    lockToken: "token_complete",
+  };
+
+  const stores = {
+    workflow: {
+      outbox: {
+        async claimBatch() {
+          claimCount += 1;
+          return claimCount === 1 ? [event] : [];
+        },
+        async completeEvent() {
+          return { ok: false, reason: "not_claimed_by_worker", eventId: event.id };
+        },
+        async failEvent(args) {
+          throw new Error(`failEvent should not be called for ${args.eventId}`);
+        },
+      },
+    },
+  };
+
+  loop = createWorkerLoop({
+    logger,
+    stores,
+    workerId: "worker_lost_claim_complete",
+    now: () => 10_000,
+    idleJitterRatio: 0,
+    sleep: async () => {
+      loop.requestStop();
+    },
+    handleEvent: async () => {},
+  });
+
+  await loop.run();
+
+  assert.equal(logEvents.some((entry) => entry.event === "worker_event_lost_claim_after_success"), true);
+  assert.equal(logEvents.some((entry) => entry.event === "worker_loop_iteration_failed"), false);
+  assert.equal(logEvents.some((entry) => entry.event === "worker_event_processed"), false);
+});
+
+test("worker loop treats lost claim during fail as a benign race", async () => {
+  const logEvents = [];
+  const logger = {
+    info(payload) {
+      logEvents.push({ level: "info", event: payload?.event, payload });
+    },
+    debug(payload) {
+      logEvents.push({ level: "debug", event: payload?.event, payload });
+    },
+    warn(payload) {
+      logEvents.push({ level: "warn", event: payload?.event, payload });
+    },
+    error(payload) {
+      logEvents.push({ level: "error", event: payload?.event, payload });
+    },
+  };
+  let claimCount = 0;
+  let loop;
+
+  const event = {
+    id: "evt_lost_claim_fail",
+    eventType: "ride.requested",
+    aggregateType: "ride",
+    aggregateId: "ride_lost_claim_fail",
+    attemptCount: 1,
+    lockToken: "token_fail",
+  };
+
+  const stores = {
+    workflow: {
+      outbox: {
+        async claimBatch() {
+          claimCount += 1;
+          return claimCount === 1 ? [event] : [];
+        },
+        async completeEvent(args) {
+          throw new Error(`completeEvent should not be called for ${args.eventId}`);
+        },
+        async failEvent() {
+          return { ok: false, reason: "not_claimed_by_worker", eventId: event.id };
+        },
+      },
+    },
+  };
+
+  loop = createWorkerLoop({
+    logger,
+    stores,
+    workerId: "worker_lost_claim_fail",
+    now: () => 10_000,
+    errorBackoffMs: 5_000,
+    idleJitterRatio: 0,
+    sleep: async () => {
+      loop.requestStop();
+    },
+    handleEvent: async () => {
+      throw new Error("forced handler failure");
+    },
+  });
+
+  await loop.run();
+
+  assert.equal(logEvents.some((entry) => entry.event === "worker_event_lost_claim_after_failure"), true);
+  assert.equal(logEvents.some((entry) => entry.event === "worker_loop_iteration_failed"), false);
+  assert.equal(logEvents.some((entry) => entry.event === "worker_event_finished_with_retry"), false);
+});
+
 test("worker loop passes hybridFlags into handleEvent context", async () => {
   let loop;
   let capturedContext = null;

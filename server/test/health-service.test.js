@@ -26,7 +26,7 @@ test("summarizeWorkers marks only active stale workers as warnings", () => {
   assert.equal(summary.mostRecentHeartbeatAt, 9_500);
 });
 
-test("buildHealthSnapshot reports db readiness, outbox metrics, flags, and stale worker warnings", async () => {
+test("buildHealthSnapshot reports deep worker health metrics on /health/deep", async () => {
   const snapshot = await buildHealthSnapshot({
     mode: "sqlite",
     hybridFlags: {
@@ -45,9 +45,56 @@ test("buildHealthSnapshot reports db readiness, outbox metrics, flags, and stale
             pendingCount: 2,
             failedCount: 1,
             processingCount: 0,
-            readyCount: 2,
-            oldestReadyAgeMs: 700,
+            readyCount: 125,
+            oldestReadyAgeMs: 150_000,
             oldestUnprocessedAgeMs: 900,
+          };
+        },
+        async getWorkerHealthMetrics() {
+          return {
+            outbox: {
+              pendingCount: 2,
+              failedCount: 1,
+              processingCount: 0,
+              readyCount: 125,
+              oldestReadyAgeMs: 150_000,
+              oldestUnprocessedAgeMs: 900,
+              backlogCount: 3,
+            },
+            claims: {
+              recentWindowMs: 300_000,
+              recentLostClaimCount: 1,
+              lastLostClaimAt: 9_950,
+              lostClaimByEventType: {
+                "ride.accepted": 1,
+              },
+            },
+            reconcile: {
+              lastRunAt: 8_000,
+              lastRunDurationMs: 120,
+              lastLagMs: 2_000,
+              lastDueCount: 2,
+              lastEnqueuedCount: 1,
+            },
+            handlers: {
+              totals: {
+                processedCount: 8,
+                failedCount: 2,
+                retriedCount: 11,
+                lostClaimCount: 1,
+              },
+              byEventType: {
+                "ride.requested": {
+                  processedCount: 8,
+                  failedCount: 2,
+                  retriedCount: 11,
+                  lostClaimCount: 0,
+                  lastFailureAt: 9_900,
+                  lastFailureMessage: "dispatch failed",
+                  updatedAt: 9_900,
+                },
+              },
+            },
           };
         },
         async listWorkerStatuses() {
@@ -62,11 +109,52 @@ test("buildHealthSnapshot reports db readiness, outbox metrics, flags, and stale
   assert.equal(snapshot.storage, "sqlite");
   assert.equal(snapshot.checks.database, "ok");
   assert.equal(snapshot.checks.workers, "warning");
+  assert.equal(snapshot.checks.outbox, "warning");
+  assert.equal(snapshot.checks.claims, "warning");
+  assert.equal(snapshot.checks.reconcile, "ok");
+  assert.equal(snapshot.checks.handlers, "critical");
   assert.equal(snapshot.flags.outboxWriteEnabled, true);
   assert.equal(snapshot.flags.legacySideEffectsEnabled, false);
-  assert.equal(snapshot.outbox.pendingCount, 2);
+  assert.equal(snapshot.outbox.backlogCount, 3);
+  assert.equal(snapshot.workerHealth.claims.recentLostClaimCount, 1);
+  assert.equal(snapshot.workerHealth.reconcile.lastRunDurationMs, 120);
+  assert.equal(snapshot.workerHealth.handlers.byEventType["ride.requested"].retriedCount, 11);
   assert.equal(snapshot.workers.activeCount, 1);
   assert.equal(snapshot.workers.staleCount, 1);
+});
+
+test("buildHealthSnapshot falls back cleanly when worker health metrics are unavailable", async () => {
+  const snapshot = await buildHealthSnapshot({
+    mode: "sqlite",
+    hybridFlags: {},
+    now: () => 10_000,
+    stores: {
+      runtime: {
+        async ping() {
+          return { ok: true };
+        },
+        async getOutboxMetrics() {
+          return {
+            pendingCount: 1,
+            failedCount: 2,
+            processingCount: 3,
+            readyCount: 1,
+            oldestReadyAgeMs: 100,
+            oldestUnprocessedAgeMs: 200,
+          };
+        },
+        async listWorkerStatuses() {
+          return [];
+        },
+      },
+    },
+  });
+
+  assert.equal(snapshot.ok, true);
+  assert.equal(snapshot.outbox.backlogCount, 6);
+  assert.equal(snapshot.workerHealth.claims.recentLostClaimCount, 0);
+  assert.equal(snapshot.workerHealth.reconcile.lastRunAt, null);
+  assert.deepEqual(snapshot.workerHealth.handlers.byEventType, {});
 });
 
 test("process health snapshot is cheap and does not require runtime stores", async () => {

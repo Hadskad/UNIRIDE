@@ -88,13 +88,42 @@ async function processWithConcurrency(items, limit, worker) {
   await Promise.all(Array.from({ length: workerCount }, () => run()));
 }
 
+function normalizeReconcileStrategies({ reconcile, reconcileIntervalMs, reconcileStrategies } = {}) {
+  if (Array.isArray(reconcileStrategies) && reconcileStrategies.length > 0) {
+    return reconcileStrategies
+      .filter((strategy) => strategy && typeof strategy.reconcile === "function")
+      .map((strategy, index) => ({
+        name:
+          (strategy.name ?? "").toString().trim() ||
+          `reconcile_${index + 1}`,
+        reconcile: strategy.reconcile,
+        intervalMs: sanitizePositiveInteger(
+          strategy.intervalMs,
+          sanitizePositiveInteger(reconcileIntervalMs, 60_000, 1_000),
+          1_000
+        ),
+      }));
+  }
+
+  if (typeof reconcile === "function") {
+    return [
+      {
+        name: "default",
+        reconcile,
+        intervalMs: sanitizePositiveInteger(reconcileIntervalMs, 60_000, 1_000),
+      },
+    ];
+  }
+
+  return [];
+}
+
 function createWorkerLoop(options) {
   const logger = options?.logger;
   const stores = options?.stores;
   const workerId = (options?.workerId ?? "").toString().trim();
   const hybridFlags = options?.hybridFlags ?? null;
   const handleEvent = options?.handleEvent;
-  const reconcile = typeof options?.reconcile === "function" ? options.reconcile : null;
 
   if (!workerId) {
     throw new Error("workerId is required for createWorkerLoop.");
@@ -120,11 +149,11 @@ function createWorkerLoop(options) {
     120_000,
     1_000
   );
-  const reconcileIntervalMs = sanitizePositiveInteger(
-    options?.reconcileIntervalMs,
-    60_000,
-    1_000
-  );
+  const reconcileStrategies = normalizeReconcileStrategies({
+    reconcile: typeof options?.reconcile === "function" ? options.reconcile : null,
+    reconcileIntervalMs: options?.reconcileIntervalMs,
+    reconcileStrategies: options?.reconcileStrategies,
+  });
   const maxEventConcurrency = sanitizePositiveInteger(options?.maxEventConcurrency, 1, 1);
   const jitterRatio =
     Number.isFinite(Number(options?.idleJitterRatio)) && Number(options?.idleJitterRatio) >= 0
@@ -142,6 +171,7 @@ function createWorkerLoop(options) {
     typeof options?.onEventProcessed === "function" ? options.onEventProcessed : null;
   const onEventFailed =
     typeof options?.onEventFailed === "function" ? options.onEventFailed : null;
+  const onLostClaim = typeof options?.onLostClaim === "function" ? options.onLostClaim : null;
 
   const stopController = createStopController();
   let runPromise = null;
@@ -160,6 +190,10 @@ function createWorkerLoop(options) {
     }
   }
 
+  function isLostClaimResult(result) {
+    return result?.ok === false && result?.reason === "not_claimed_by_worker";
+  }
+
   async function markProcessed(event) {
     const processedAt = now();
     const result = await stores.workflow.outbox.completeEvent({
@@ -168,6 +202,24 @@ function createWorkerLoop(options) {
       lockToken: event.lockToken ?? null,
       processedAt,
     });
+
+    if (isLostClaimResult(result)) {
+      logger?.info?.({
+        event: "worker_event_lost_claim_after_success",
+        workerId,
+        eventId: event.id,
+        eventType: event.eventType,
+        aggregateType: event.aggregateType,
+        aggregateId: event.aggregateId,
+        attemptCount: event.attemptCount,
+        processedAt,
+      });
+      await runObserver("onLostClaim", onLostClaim, { event, lostAt: processedAt, phase: "complete" });
+      return {
+        ok: false,
+        reason: "lost_claim",
+      };
+    }
 
     if (!result?.ok) {
       throw new Error(
@@ -185,6 +237,10 @@ function createWorkerLoop(options) {
       attemptCount: event.attemptCount,
       processedAt,
     });
+
+    return {
+      ok: true,
+    };
   }
 
   async function markFailed(event, error) {
@@ -197,6 +253,25 @@ function createWorkerLoop(options) {
       availableAt,
       lastError,
     });
+
+    if (isLostClaimResult(result)) {
+      logger?.warn?.({
+        event: "worker_event_lost_claim_after_failure",
+        workerId,
+        eventId: event.id,
+        eventType: event.eventType,
+        aggregateType: event.aggregateType,
+        aggregateId: event.aggregateId,
+        attemptCount: event.attemptCount,
+        availableAt,
+        ...toErrorLogFields(error, "handlerError"),
+      });
+      await runObserver("onLostClaim", onLostClaim, { event, lostAt: availableAt, phase: "fail", error });
+      return {
+        ok: false,
+        reason: "lost_claim",
+      };
+    }
 
     if (!result?.ok) {
       throw new Error(
@@ -215,6 +290,10 @@ function createWorkerLoop(options) {
       availableAt,
       ...toErrorLogFields(error, "handlerError"),
     });
+
+    return {
+      ok: true,
+    };
   }
 
   async function processEvent(event) {
@@ -237,7 +316,10 @@ function createWorkerLoop(options) {
         logger,
         now,
       });
-      await markProcessed(event);
+      const processedResult = await markProcessed(event);
+      if (processedResult?.reason === "lost_claim") {
+        return;
+      }
       await runObserver("onEventProcessed", onEventProcessed, { event, processedAt: now() });
       logger?.info?.({
         event: "worker_event_finished",
@@ -247,7 +329,10 @@ function createWorkerLoop(options) {
         elapsedMs: now() - startedAt,
       });
     } catch (error) {
-      await markFailed(event, error);
+      const failedResult = await markFailed(event, error);
+      if (failedResult?.reason === "lost_claim") {
+        return;
+      }
       await runObserver("onEventFailed", onEventFailed, { event, error, failedAt: now() });
       logger?.warn?.({
         event: "worker_event_finished_with_retry",
@@ -259,21 +344,28 @@ function createWorkerLoop(options) {
     }
   }
 
-  async function runReconciliation() {
-    if (!reconcile) return;
-
+  async function runReconciliation(strategy) {
     const startedAt = now();
-    const result = await reconcile({
+    const result = await strategy.reconcile({
       workerId,
       stores,
       logger,
       now,
     });
-    await runObserver("onReconcile", onReconcile, result);
+    const finishedAt = now();
+    const elapsedMs = finishedAt - startedAt;
+    await runObserver("onReconcile", onReconcile, {
+      name: strategy.name,
+      result,
+      startedAt,
+      finishedAt,
+      elapsedMs,
+    });
     logger?.debug?.({
       event: "worker_reconcile_completed",
       workerId,
-      elapsedMs: now() - startedAt,
+      reconcileName: strategy.name,
+      elapsedMs,
     });
   }
 
@@ -285,22 +377,34 @@ function createWorkerLoop(options) {
       idleSleepMs,
       errorBackoffMs,
       processingLeaseMs,
-      reconcileIntervalMs,
+      reconcileStrategies: reconcileStrategies.map((strategy) => ({
+        name: strategy.name,
+        intervalMs: strategy.intervalMs,
+      })),
       maxEventConcurrency,
     });
     await runObserver("onLoopStarted", onLoopStarted, { startedAt: now() });
 
-    let lastReconcileAt = 0;
+    const lastReconcileAt = new Map();
 
     while (!stopController.requested) {
       try {
         const currentNow = now();
-        if (
-          reconcile &&
-          (lastReconcileAt === 0 || currentNow - lastReconcileAt >= reconcileIntervalMs)
-        ) {
-          await runReconciliation();
-          lastReconcileAt = currentNow;
+        for (const strategy of reconcileStrategies) {
+          const previousRunAt = lastReconcileAt.get(strategy.name) ?? 0;
+          if (previousRunAt === 0 || currentNow - previousRunAt >= strategy.intervalMs) {
+            try {
+              await runReconciliation(strategy);
+              lastReconcileAt.set(strategy.name, currentNow);
+            } catch (error) {
+              logger?.error?.({
+                event: "worker_reconcile_failed",
+                workerId,
+                reconcileName: strategy.name,
+                ...toErrorLogFields(error),
+              });
+            }
+          }
         }
 
         const claimed = await stores.workflow.outbox.claimBatch({
@@ -376,3 +480,4 @@ module.exports = {
   createWorkerLoop,
   formatError,
 };
+

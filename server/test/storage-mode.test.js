@@ -55,8 +55,12 @@ test("createStores allows supabase mode in production", async () => {
     assert.ok(result.stores);
     assert.equal(typeof result.stores.runtime?.ping, "function");
     assert.equal(typeof result.stores.runtime?.getOutboxMetrics, "function");
+    assert.equal(typeof result.stores.runtime?.getWorkerHealthMetrics, "function");
     assert.equal(typeof result.stores.runtime?.listWorkerStatuses, "function");
     assert.equal(typeof result.stores.runtime?.upsertWorkerStatus, "function");
+    assert.equal(typeof result.stores.runtime?.upsertWorkerHealthSnapshot, "function");
+    assert.equal(typeof result.stores.runtime?.recordWorkerEventTypeMetric, "function");
+    assert.equal(typeof result.stores.runtime?.recordWorkerClaimConflict, "function");
     assert.equal(typeof result.stores.workflow?.rides?.createRideRequest, "function");
     assert.equal(typeof result.stores.workflow?.rides?.claimRideAcceptance, "function");
     assert.equal(typeof result.stores.workflow?.outbox?.enqueueEvent, "function");
@@ -80,3 +84,4 @@ test("createStores allows supabase mode in production", async () => {
     restoreEnv(snapshot);
   }
 });
+

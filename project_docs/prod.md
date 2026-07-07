@@ -127,51 +127,88 @@ Supabase access for monitoring query behavior during the run
                      
                      THEN FOR THE LAST TIME, TEST THE WALKTHROUGH HAPPY PATH, MATCHING FAILED, AND DRIVER ASSIGNMENT FAILED.
 
-
-
-
-\\The Worker Is Too Small for Rush-Hour Scale
-In plain English: the architecture depends on a background worker to do important tasks like:
-dispatch scheduled rides
-send reminders
-expire grace windows
-process outbox events
-But production is configured like a very small single-lane road. One starter worker, small batch sizes, and a 60-second reconcile interval. If thousands of students schedule rides around the same few times, the worker can fall behind.
-Why this matters:
-Dispatch may start late.
-T-20/T-10 reminders may arrive late.
-Grace windows may expire late.
-Users may see stale states for too long.
-Best fix:
-Treat the worker as a horizontally scalable subsystem, not a single helper process.
-Increase worker replicas.
-Reduce reconcile intervals.
-Increase batch sizes carefully.
-Add backlog and lag metrics.
-What to change:
-Production config in [render.production.yaml (line 77)](C:/Users/HP/flutter_projects/uniride/render.production.yaml:77).
-Current values like WORKER_BATCH_SIZE=4 and WORKER_RECONCILE_INTERVAL_MS=60000 are too conservative for peak-load scheduled operations.
-Recommended target direction:
-Multiple worker replicas.
-Reconcile every 5s to 10s, not 60s, for scheduled lifecycle checks.
-Higher batch sizes, e.g. 50-200, after profiling.
-Per-queue metrics:outbox backlog
-oldest unprocessed event age
-scheduled dispatch lag
-grace expiry lag
-notification attempt backlog
-
-The best implementation shape:
-Keep SQL idempotent so multiple workers are safe.
-Scale workers horizontally with SKIP LOCKED.
-Alert if queue lag exceeds a small threshold near scheduled departure windows.
-
 -------------------------------------------------------------------------------.
+The worker needs three kinds of changes: throughput, correctness under concurrency, and observability.
+1. Make the worker horizontally scalable
+Run more than one replica.
+Keep work partitioned with row-level claiming, typically FOR UPDATE SKIP LOCKED or equivalent.
+Ensure every handler is idempotent so two workers never double-apply the same event.
+2. Fix claim/ownership handling
+Your log shows:
+not_claimed_by_worker
+That means a worker tried to mark an outbox event as failed/completed even though it no longer owned that event. The worker should:
+re-check claim ownership before updating status
+treat “lost claim” as a benign race, not a fatal worker error
+avoid throwing a hard failure when another worker or a timeout already moved the event
+This is the biggest correctness issue I see.
+3. Shorten the reconcile loop for scheduled work
+A 60s reconcile interval is too slow for scheduled ride windows if you want timely dispatch and reminders.
+Reduce it to something like 5s-10s for scheduled lifecycle checks.
+Keep batch sizes moderate at first, then tune upward based on metrics.
+If the worker is doing both urgent dispatch and generic backlog processing, split those concerns into separate loops or queues.
+4. Add backpressure and retry discipline
+Use bounded retries with exponential backoff for transient failures.
+Don’t let a single bad event stop the whole loop.
+Differentiate:transient DB/network errors
+lost-claim races
+permanent event/data errors
 
+5. Track the right metrics
+Add these at minimum:
+outbox backlog count
+oldest unprocessed event age
+dispatch lag for scheduled rides
+grace-expiry lag
+notification backlog / send latency
+worker claim conflicts
+failed vs retried events
+6. Stop worker-related operations from becoming synchronous bottlenecks
+Anything that can be done asynchronously should not block the request path:
+dispatching
+reminders
+expiry transitions
+notification sends
+reconciliation sweeps
+7. Separate worker roles if needed
+If one worker does too many things, split it into logical processors:
+scheduled dispatch worker
+notification worker
+outbox processor
+reconciliation worker
+That makes tuning and scaling much easier.
+What I would do first
+Fix the not_claimed_by_worker path so it does not crash the worker on a stale claim.
+Lower reconcile latency from 60s to 5-10s.
+Add more replicas and keep SKIP LOCKED-style claiming.
+Add backlog/lag metrics and watch them during load.
+Only then raise batch sizes.
+If you want, I can next turn this into a concrete worker hardening checklist for your codebase, including the exact failure handling changes I’d make in the loop.
+------------------------------------------------------------------------------.
+                             ORDER OF IMPLEMENTATION
+Done: Fix claim-loss semantics first.
+Treat not_claimed_by_worker and lease-expiry cases as benign ownership loss, not worker errors.
+Make completeEvent/failEvent return typed outcomes like ok | lost_claim | terminal_conflict.
 
+Add observability before horizontal scale.
+Ship backlog, oldest age, claim-conflict count, reconcile lag, and per-handler failure/retry metrics first.
+Without this, adding replicas just increases uncertainty.
 
+Split urgent scheduled reconciliation from generic backlog reconciliation.
+Do not just “reduce reconcile to 5s-10s” globally unless needed.
+Better: run scheduled dispatch/lifecycle/grace checks on a faster cadence, keep search/wallet/notification cleanup on a slower cadence.
 
-8. Available times should be 6:30, 7:30, 8:30, 9:30, .... Batch full is better than Grouping failed.
-9. Confirm student side flow readiness for IOS devices, receiving notification is a core
+----------------------
+Then scale horizontally.
+Your store layer already assumes row-level claim RPCs, so this is feasible ([server/storage/supabaseStores.js (line 1674)](/C:/Users/HP/flutter_projects/uniride/server/storage/supabaseStores.js:1674)).
+But only after claim-loss handling is safe.
 
+Tighten handler idempotency where side effects are still best-effort.
+This matters especially for FCM/realtime fan-out handlers.
 
+Keep request-path work minimal.
+This is already the intended architecture, but you should verify remaining inline side effects in API handlers and legacy paths rather than treating this as a new worker-only task ([server/server.js (line 111)](/C:/Users/HP/flutter_projects/uniride/server/server.js:111), [server/rideController.js (line 504)](/C:/Users/HP/flutter_projects/uniride/server/rideController.js:504)).
+
+Two gaps in your list:
+Add lease tuning explicitly: processingLeaseMs must be long enough for worst-case handler latency, or you will manufacture claim-loss races under load.
+Separate worker classes if needed: scheduled-time-sensitive work and backlog/notification work should probably not contend in one identical pool.
+So: good list, but not yet the most efficient one. The efficient sequence is claim correctness -> metrics -> faster scheduled loop split -> scale out -> tune retries/backoff.
