@@ -1,6 +1,7 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const Module = require("node:module");
+const { apiObservability } = require("../services/apiObservability");
 
 const {
   availableDriverWithinRadiusFromRpc,
@@ -626,4 +627,50 @@ test("rideToDb rejects invalid pickup coordinates before persistence", () => {
       }),
     /Invalid ride pickup coordinates/
   );
+});
+
+
+test("createSupabaseStores records RPC observability results", async () => {
+  apiObservability.reset();
+  const logEntries = [];
+  const logger = {
+    info(entry) {
+      logEntries.push({ level: "info", ...entry });
+    },
+    warn(entry) {
+      logEntries.push({ level: "warn", ...entry });
+    },
+  };
+
+  await withMockedSupabaseClient(
+    {
+      schema(name) {
+        assert.equal(name, "api");
+        return {
+          async rpc(rpcName) {
+            if (rpcName === "get_outbox_runtime_metrics") {
+              return { data: { readyCount: 1 }, error: null };
+            }
+            return { data: { ok: true }, error: null };
+          },
+        };
+      },
+    },
+    async () => {
+      const stores = await createSupabaseStores({
+        supabaseUrl: "https://example.supabase.co",
+        serviceKey: "service-role-key",
+        logger,
+      });
+      const result = await stores.runtime.getOutboxMetrics({ now: 123 });
+      assert.equal(result.readyCount, 1);
+    }
+  );
+
+  const snapshot = apiObservability.getSnapshot();
+  assert.equal(snapshot.writes.rpc.get_outbox_runtime_metrics.successCount, 1);
+  const rpcLog = logEntries.find((entry) => entry.event === "supabase_rpc_completed");
+  assert.equal(rpcLog?.rpcName, "get_outbox_runtime_metrics");
+  assert.equal(rpcLog?.ok, true);
+  apiObservability.reset();
 });

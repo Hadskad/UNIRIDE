@@ -1,4 +1,4 @@
-﻿const express = require("express");
+const express = require("express");
 const { rateLimit } = require("express-rate-limit");
 
 const rideController = require("./rideController");
@@ -32,6 +32,8 @@ const { createStores } = require("./storage");
 const { createWalletStore } = require("./walletStore");
 const { createFlutterwaveClient } = require("./flutterwaveClient");
 const { createRealtimePublisher } = require("./services/realtimePublisher");
+const { apiObservability } = require("./services/apiObservability");
+const { createRequestObservabilityMiddleware } = require("./services/requestObservability");
 const { createFirestoreDriverDirectory } = require("./services/driverDirectory");
 const {
   createSharedScheduledPolicyReader,
@@ -182,22 +184,12 @@ async function main() {
     next();
   });
 
-  app.use((req, res, next) => {
-    const startedAt = Date.now();
-    res.on("finish", () => {
-      const elapsedMs = Date.now() - startedAt;
-      logger.info({
-        event: "http_request",
-        method: req.method,
-        path: req.path,
-        statusCode: res.statusCode,
-        elapsedMs,
-        trace: res.locals?.trace ?? null,
-        flagState: hybridFlags,
-      });
-    });
-    next();
-  });
+  app.use(
+    createRequestObservabilityMiddleware({
+      logger,
+      releaseEnv: process.env.RELEASE_ENV,
+    })
+  );
 
   app.get(
     "/health",
@@ -724,4 +716,5 @@ main().catch((e) => {
   logger.error({ event: "server_bootstrap_failed", ...toErrorLogFields(e) });
   process.exit(1);
 });
+
 

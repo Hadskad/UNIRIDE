@@ -30,7 +30,7 @@ class _SharedScheduledRideOnboardingDialogState
     _OnboardingPageData(
       title: 'Shared ride,\nCheaper pay',
       body:
-          'UniRide groups students going through same routes, keeping the ride fare within reach.',
+          'DigiCamp groups students going through same routes, keeping the ride fare within reach.',
     ),
     _OnboardingPageData(
       title:

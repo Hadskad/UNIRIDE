@@ -606,7 +606,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                  'UniRide now uses a dedicated Ride requests alert channel with a stronger sound. To make it harder to miss ride requests on Android, enable sound, Pop on screen, and lock-screen visibility for that channel.',
+                  'DigiCamp now uses a dedicated Ride requests alert channel with a stronger sound. To make it harder to miss ride requests on Android, enable sound, Pop on screen, and lock-screen visibility for that channel.',
                   style: Theme.of(
                     context,
                   ).textTheme.bodyMedium?.copyWith(fontWeight: FontWeight.w700),

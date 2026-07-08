@@ -35,6 +35,46 @@ test("buildHealthSnapshot reports deep worker health metrics on /health/deep", a
     },
     now: () => 10_000,
     workerHeartbeatStaleMs: 500,
+    apiObservability: {
+      getSnapshot() {
+        return {
+          recentWindowMs: 900_000,
+          writes: {
+            routes: {
+              "POST /ride-requests": {
+                successCount: 3,
+                businessRejectCount: 1,
+                retryableConflictCount: 0,
+                serverErrorCount: 1,
+                lastErrorAt: 9_980,
+                lastErrorReason: "ride_create_failed",
+                latencyMs: {
+                  avg: 42,
+                  p95Approx: 60,
+                  max: 75,
+                },
+              },
+            },
+            rpc: {
+              create_ride_request: {
+                successCount: 3,
+                errorCount: 1,
+                lastErrorAt: 9_970,
+                lastErrorCode: "42883",
+                latencyMs: {
+                  avg: 18,
+                  p95Approx: 24,
+                  max: 30,
+                },
+              },
+            },
+          },
+        };
+      },
+      buildApiWritesCheck() {
+        return "warning";
+      },
+    },
     stores: {
       runtime: {
         async ping() {
@@ -113,12 +153,15 @@ test("buildHealthSnapshot reports deep worker health metrics on /health/deep", a
   assert.equal(snapshot.checks.claims, "warning");
   assert.equal(snapshot.checks.reconcile, "ok");
   assert.equal(snapshot.checks.handlers, "critical");
+  assert.equal(snapshot.checks.apiWrites, "warning");
   assert.equal(snapshot.flags.outboxWriteEnabled, true);
   assert.equal(snapshot.flags.legacySideEffectsEnabled, false);
   assert.equal(snapshot.outbox.backlogCount, 3);
   assert.equal(snapshot.workerHealth.claims.recentLostClaimCount, 1);
   assert.equal(snapshot.workerHealth.reconcile.lastRunDurationMs, 120);
   assert.equal(snapshot.workerHealth.handlers.byEventType["ride.requested"].retriedCount, 11);
+  assert.equal(snapshot.apiHealth.writes.routes["POST /ride-requests"].serverErrorCount, 1);
+  assert.equal(snapshot.apiHealth.writes.rpc.create_ride_request.errorCount, 1);
   assert.equal(snapshot.workers.activeCount, 1);
   assert.equal(snapshot.workers.staleCount, 1);
 });

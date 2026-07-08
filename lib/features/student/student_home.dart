@@ -78,7 +78,7 @@ class _StudentHomeHeader extends StatelessWidget {
         children: [
           const Expanded(
             child: Text(
-              'UniRide',
+              'DigiCamp',
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
               style: TextStyle(
@@ -89,14 +89,14 @@ class _StudentHomeHeader extends StatelessWidget {
               ),
             ),
           ),
-          _NotificationButton(onPressed: () {}),
+         // _NotificationButton(onPressed: () {}),
         ],
       ),
     );
   }
 }
 
-class _NotificationButton extends StatelessWidget {
+/*class _NotificationButton extends StatelessWidget {
   const _NotificationButton({required this.onPressed});
 
   final VoidCallback onPressed;
@@ -154,3 +154,4 @@ class _NotificationButton extends StatelessWidget {
     );
   }
 }
+*/

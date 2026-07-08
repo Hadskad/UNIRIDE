@@ -1,3 +1,6 @@
+const { apiObservability } = require("../services/apiObservability");
+const { getRequestContext } = require("../requestContext");
+
 function asNonEmptyString(value) {
   if (typeof value !== "string") return null;
   const trimmed = value.trim();
@@ -601,9 +604,44 @@ async function createSupabaseStores({ supabaseUrl, serviceKey, logger } = {}) {
   });
 
   async function callApiRpc(name, args = {}) {
-    const { data, error } = await supabase.schema("api").rpc(name, args);
-    if (error) throw error;
-    return data ?? null;
+    const startedAt = Date.now();
+    try {
+      const { data, error } = await supabase.schema("api").rpc(name, args);
+      if (error) throw error;
+
+      const durationMs = Math.max(0, Date.now() - startedAt);
+      apiObservability.recordRpcResult({
+        rpcName: name,
+        ok: true,
+        durationMs,
+      });
+      logger?.info?.({
+        event: "supabase_rpc_completed",
+        requestId: getRequestContext()?.requestId ?? null,
+        rpcName: name,
+        ok: true,
+        durationMs,
+      });
+      return data ?? null;
+    } catch (error) {
+      const durationMs = Math.max(0, Date.now() - startedAt);
+      const errorCode = error?.code ?? error?.name ?? "unknown";
+      apiObservability.recordRpcResult({
+        rpcName: name,
+        ok: false,
+        durationMs,
+        errorCode,
+      });
+      logger?.warn?.({
+        event: "supabase_rpc_completed",
+        requestId: getRequestContext()?.requestId ?? null,
+        rpcName: name,
+        ok: false,
+        durationMs,
+        errorCode,
+      });
+      throw error;
+    }
   }
 
   const rides = {

@@ -94,7 +94,7 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
                     Text(
-                      'UniRide',
+                      'DigiCamp',
                       textAlign: TextAlign.center,
                       style: titleStyle,
                     ),

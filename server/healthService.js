@@ -8,6 +8,7 @@ const DEFAULT_RECONCILE_INTERVAL_MS = 60_000;
 const DEFAULT_HANDLER_RECENT_FAILURE_WINDOW_MS = 900_000;
 
 const { formatError, toErrorLogFields } = require("./errorUtils");
+const { apiObservability: defaultApiObservability } = require("./services/apiObservability");
 
 function buildProcessHealthSnapshot({
   mode,
@@ -265,10 +266,53 @@ function buildHandlersCheck(handlers, nowMs) {
   return "ok";
 }
 
+function normalizeApiHealth(apiHealth) {
+  if (!apiHealth || typeof apiHealth !== "object") return null;
+
+  const normalizeLatency = (latency) => ({
+    avg: Number.isFinite(Number(latency?.avg)) ? Number(latency.avg) : null,
+    p95Approx: toSafeInteger(latency?.p95Approx),
+    max: toSafeInteger(latency?.max),
+  });
+
+  return {
+    recentWindowMs: toCount(apiHealth.recentWindowMs),
+    writes: {
+      routes: Object.fromEntries(
+        Object.entries(apiHealth?.writes?.routes ?? {}).map(([route, metric]) => [
+          route,
+          {
+            successCount: toCount(metric.successCount),
+            businessRejectCount: toCount(metric.businessRejectCount),
+            retryableConflictCount: toCount(metric.retryableConflictCount),
+            serverErrorCount: toCount(metric.serverErrorCount),
+            lastErrorAt: toSafeInteger(metric.lastErrorAt),
+            lastErrorReason: metric.lastErrorReason == null ? null : `${metric.lastErrorReason}`,
+            latencyMs: normalizeLatency(metric.latencyMs),
+          },
+        ])
+      ),
+      rpc: Object.fromEntries(
+        Object.entries(apiHealth?.writes?.rpc ?? {}).map(([name, metric]) => [
+          name,
+          {
+            successCount: toCount(metric.successCount),
+            errorCount: toCount(metric.errorCount),
+            lastErrorAt: toSafeInteger(metric.lastErrorAt),
+            lastErrorCode: metric.lastErrorCode == null ? null : `${metric.lastErrorCode}`,
+            latencyMs: normalizeLatency(metric.latencyMs),
+          },
+        ])
+      ),
+    },
+  };
+}
+
 async function buildHealthSnapshot({
   stores,
   mode,
   hybridFlags,
+  apiObservability = defaultApiObservability,
   now = () => Date.now(),
   workerHeartbeatStaleMs = DEFAULT_WORKER_HEARTBEAT_STALE_MS,
 }) {
@@ -286,6 +330,15 @@ async function buildHealthSnapshot({
       : null;
   const workerHealth = normalizeWorkerHealth(rawWorkerHealth, outboxMetrics, currentNow);
   const outbox = workerHealth.outbox;
+  const apiHealth = normalizeApiHealth(
+    typeof apiObservability?.getSnapshot === "function"
+      ? apiObservability.getSnapshot(currentNow)
+      : null
+  );
+  const apiWritesCheck =
+    typeof apiObservability?.buildApiWritesCheck === "function"
+      ? apiObservability.buildApiWritesCheck(apiHealth, currentNow)
+      : "ok";
 
   return {
     ok: dbCheck?.ok === true,
@@ -299,8 +352,10 @@ async function buildHealthSnapshot({
       claims: buildClaimsCheck(workerHealth.claims),
       reconcile: buildReconcileCheck(workerHealth.reconcile),
       handlers: buildHandlersCheck(workerHealth.handlers, currentNow),
+      apiWrites: apiWritesCheck,
     },
     flags: hybridFlags,
+    apiHealth,
     outbox,
     workerHealth,
     workers,

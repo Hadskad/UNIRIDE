@@ -184,31 +184,18 @@ Add backlog/lag metrics and watch them during load.
 Only then raise batch sizes.
 If you want, I can next turn this into a concrete worker hardening checklist for your codebase, including the exact failure handling changes I’d make in the loop.
 ------------------------------------------------------------------------------.
-                             ORDER OF IMPLEMENTATION
-Done: Fix claim-loss semantics first.
-Treat not_claimed_by_worker and lease-expiry cases as benign ownership loss, not worker errors.
-Make completeEvent/failEvent return typed outcomes like ok | lost_claim | terminal_conflict.
-
-Add observability before horizontal scale.
-Ship backlog, oldest age, claim-conflict count, reconcile lag, and per-handler failure/retry metrics first.
-Without this, adding replicas just increases uncertainty.
-
-Split urgent scheduled reconciliation from generic backlog reconciliation.
-Do not just “reduce reconcile to 5s-10s” globally unless needed.
-Better: run scheduled dispatch/lifecycle/grace checks on a faster cadence, keep search/wallet/notification cleanup on a slower cadence.
-
-----------------------
-Then scale horizontally.
-Your store layer already assumes row-level claim RPCs, so this is feasible ([server/storage/supabaseStores.js (line 1674)](/C:/Users/HP/flutter_projects/uniride/server/storage/supabaseStores.js:1674)).
-But only after claim-loss handling is safe.
-
+                             
+                                WORKER extras to be done.
 Tighten handler idempotency where side effects are still best-effort.
 This matters especially for FCM/realtime fan-out handlers.
 
-Keep request-path work minimal.
-This is already the intended architecture, but you should verify remaining inline side effects in API handlers and legacy paths rather than treating this as a new worker-only task ([server/server.js (line 111)](/C:/Users/HP/flutter_projects/uniride/server/server.js:111), [server/rideController.js (line 504)](/C:/Users/HP/flutter_projects/uniride/server/rideController.js:504)).
 
-Two gaps in your list:
 Add lease tuning explicitly: processingLeaseMs must be long enough for worst-case handler latency, or you will manufacture claim-loss races under load.
-Separate worker classes if needed: scheduled-time-sensitive work and backlog/notification work should probably not contend in one identical pool.
-So: good list, but not yet the most efficient one. The efficient sequence is claim correctness -> metrics -> faster scheduled loop split -> scale out -> tune retries/backoff.
+
+-------------------------------------------------------------------------------.
+                                  API/SUPABASE
+-Observability on API and Supabase write paths
+-Exhaustive error/result contract for create and accept flows
+-Concurrency-specific tests against those contracts
+-Throughput measurement with latency/SLO pass criteria
+-Only after that: scale or tune further

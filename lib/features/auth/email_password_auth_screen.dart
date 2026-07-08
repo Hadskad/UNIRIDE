@@ -39,7 +39,7 @@ class _EmailPasswordAuthScreenState extends State<EmailPasswordAuthScreen> {
     return AuthScaffold(
       title: _isSignUp ? 'Create account' : 'Sign in',
       subtitle: _isSignUp
-          ? 'Create a UNIRIDE account using your email and a password.'
+          ? 'Create a DigiCamp account using your email and a password.'
           : 'Use your email and password to continue. If you don\'t have an existing account, click the "Create a new account" button below the password field',
       actions: [
         IconButton(

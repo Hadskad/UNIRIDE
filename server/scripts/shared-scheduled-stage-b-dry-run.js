@@ -416,7 +416,7 @@ function buildPolicy(configBody) {
 function buildScheduledSlot(policy) {
   const intervalMinutes = Math.max(1, policy.intervalMinutes);
   const offsetMs = policy.utcOffsetMinutes * 60_000;
-  const earliest = new Date(Date.now() + (policy.dispatchLeadMinutes + policy.bookingCutoffBufferMinutes + 10) * 60_000 + offsetMs);
+  const earliest = new Date(Date.now() + (policy.dispatchLeadMinutes + policy.bookingCutoffBufferMinutes + 60) * 60_000 + offsetMs);
   const minutesNow = earliest.getUTCHours() * 60 + earliest.getUTCMinutes();
   const dayAnchorUtc = Date.UTC(earliest.getUTCFullYear(), earliest.getUTCMonth(), earliest.getUTCDate());
 

@@ -19,7 +19,8 @@
     "soak:accept-race": "node scripts/accept-race-soak.js",
     "soak:shared-lifecycle-churn": "node scripts/shared-lifecycle-churn-soak.js",
     "soak:shared-join-grouping": "node scripts/shared-join-grouping-soak.js",
-    "soak:realtime-fallback-convergence": "node scripts/realtime-fallback-convergence-soak.js"
+    "soak:realtime-fallback-convergence": "node scripts/realtime-fallback-convergence-soak.js",
+    "soak:create-accept-contract": "node scripts/create-accept-contract-soak.js"
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.99.0",

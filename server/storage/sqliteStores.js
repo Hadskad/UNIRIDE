@@ -3907,7 +3907,7 @@ function createSqliteStores({ logger } = {}) {
       const params = [driverId, ...statuses];
       while (params.length < 8) params.push("__unmatched_status__");
       params.push(safeLimit);
-      return ridesByDriverStatuses.all(...params).map(rideFromDb).filter(Boolean);
+      return ridesByDriverStatuses.all(...params).filter(Boolean);
     },
     async listRidesByStatuses({ statuses, limit }) {
       const safeStatuses = Array.isArray(statuses)

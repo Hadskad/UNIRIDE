@@ -1,8 +1,9 @@
-﻿const test = require("node:test");
+const test = require("node:test");
 const assert = require("node:assert/strict");
 const Database = require("better-sqlite3");
 
 const rideController = require("../rideController");
+const { apiObservability } = require("../services/apiObservability");
 const {
   createTempSqliteStores,
   createTestLogger,
@@ -10,9 +11,97 @@ const {
   invokeHandler,
 } = require("../test-support/helpers");
 
-function createRideHandlers(stores) {
-  const logger = createTestLogger();
-  const notificationService = createTestNotificationService();
+function createCapturingLogger() {
+  const entries = [];
+  return {
+    entries,
+    info(entry) {
+      entries.push({ level: "info", ...entry });
+    },
+    warn(entry) {
+      entries.push({ level: "warn", ...entry });
+    },
+    error(entry) {
+      entries.push({ level: "error", ...entry });
+    },
+  };
+}
+
+function countBy(items, keyFn) {
+  return items.reduce((counts, item) => {
+    const key = keyFn(item);
+    counts[key] = (counts[key] ?? 0) + 1;
+    return counts;
+  }, {});
+}
+
+function summarizeResponses(responses) {
+  return {
+    byStatusCode: countBy(responses, (response) => String(response?.statusCode ?? "unknown")),
+    byBodyCode: countBy(responses, (response) => response?.body?.code ?? "success"),
+  };
+}
+
+function assertNo500s(responses) {
+  const summary = summarizeResponses(responses);
+  assert.equal(summary.byStatusCode["500"] ?? 0, 0, JSON.stringify(summary, null, 2));
+}
+
+function assertAllowedResponseCodes(responses, allowedBodyCodes) {
+  const allowed = new Set(allowedBodyCodes);
+  const disallowed = responses.filter((response) => !allowed.has(response?.body?.code ?? null));
+  assert.equal(disallowed.length, 0, JSON.stringify(summarizeResponses(disallowed), null, 2));
+}
+
+function assertRouteMetrics(route, expectedCounts) {
+  const snapshot = apiObservability.getSnapshot();
+  const routeMetrics = snapshot.writes.routes[route];
+  assert.ok(routeMetrics, `Missing route metrics for ${route}`);
+  for (const [key, value] of Object.entries(expectedCounts)) {
+    assert.equal(routeMetrics[key], value, `${route} ${key}`);
+  }
+}
+
+function assertLogContractCodes(logger, event, allowedContractCodes) {
+  const allowed = new Set(allowedContractCodes);
+  const entries = logger.entries.filter((entry) => entry.event === event);
+  assert.ok(entries.length > 0, `Expected at least one ${event} log entry.`);
+  const invalid = entries.filter((entry) => !allowed.has(entry.contractCode ?? null));
+  assert.equal(
+    invalid.length,
+    0,
+    JSON.stringify(
+      invalid.map((entry) => ({
+        event: entry.event,
+        contractCode: entry.contractCode ?? null,
+        outcome: entry.outcome ?? null,
+        reason: entry.reason ?? null,
+      })),
+      null,
+      2
+    )
+  );
+}
+
+async function runWithConcurrency(items, concurrency, worker) {
+  const results = new Array(items.length);
+  let nextIndex = 0;
+  const limit = Math.max(1, Math.trunc(concurrency || 1));
+  const runners = Array.from({ length: Math.min(limit, items.length) }, async () => {
+    while (nextIndex < items.length) {
+      const currentIndex = nextIndex;
+      nextIndex += 1;
+      results[currentIndex] = await worker(items[currentIndex], currentIndex);
+    }
+  });
+  await Promise.all(runners);
+  return results;
+}
+
+
+function createRideHandlers(stores, overrides = {}) {
+  const logger = overrides.logger ?? createTestLogger();
+  const notificationService = overrides.notificationService ?? createTestNotificationService();
 
   return {
     createRideRequest: rideController.createRideRequest({
@@ -1202,12 +1291,14 @@ test("createRideRequest logs structured workflow errors when ride creation fails
 
     assert.equal(response.statusCode, 500);
     assert.equal(response.body?.error, "Failed to create ride.");
-    assert.equal(loggedErrors.length, 1);
-    assert.deepEqual(loggedErrors[0], {
+    const failureLog = loggedErrors.find((payload) => payload.event === "ride_create_failed");
+    assert.ok(failureLog);
+    assert.deepEqual(failureLog, {
       event: "ride_create_failed",
       rideId: "ride_logging_failure",
       studentId: "student_logging_failure",
       operation: "create_ride_request",
+      workflow: "hybrid",
       errorMessage: "function api.create_ride_request(text, text) does not exist",
       errorCode: "42883",
       errorDetails: "No function matches the given name and argument types.",
@@ -3306,3 +3397,663 @@ test("acceptRide in worker-primary mode suppresses legacy student push and enque
   }
 });
 
+
+
+test("createRideRequest records write-path success and reject metrics", async () => {
+  apiObservability.reset();
+  const logger = createCapturingLogger();
+  const ridesById = new Map();
+  const handler = rideController.createRideRequest({
+    rides: {
+      async insertRide(ride) {
+        ridesById.set(ride.id, { ...ride });
+      },
+      async getRideById(id) {
+        return ridesById.get(id) ?? null;
+      },
+    },
+    logger,
+    notificationService: {},
+    driverLocations: {},
+    rideNotifications: {},
+    fcmTokens: {},
+    policyReader: async () => ({
+      enabled: true,
+      sharedRideSeatCapacity: 5,
+      maxDriversPerDeparture: 1,
+      dispatchLeadMinutes: 60,
+      bookingCutoffBufferMinutes: 5,
+      latestArrivalWindowMinutes: 40,
+      alternativeLimit: 3,
+    }),
+  });
+
+  try {
+    const rejected = await invokeHandler(handler, {
+      body: buildRideBody({ pickupName: null }),
+      user: { uid: "student-1" },
+    });
+    assert.equal(rejected.statusCode, 400);
+
+    const created = await invokeHandler(handler, {
+      body: buildRideBody({ id: "ride_metrics_success" }),
+      user: { uid: "student-1" },
+    });
+    assert.equal(created.statusCode, 201);
+
+    const snapshot = apiObservability.getSnapshot();
+    assert.equal(snapshot.writes.routes["POST /ride-requests"].businessRejectCount, 1);
+    assert.equal(snapshot.writes.routes["POST /ride-requests"].successCount, 1);
+
+    const rejectLog = logger.entries.find((entry) => entry.event === "ride_create_result" && entry.outcome === "business_reject");
+    const successLog = logger.entries.find((entry) => entry.event === "ride_create_result" && entry.outcome === "success");
+    assert.equal(rejectLog?.reason, "invalid_payload");
+    assert.equal(successLog?.reason, "ride_created");
+  } finally {
+    apiObservability.reset();
+  }
+});
+
+test("createRideRequest preserves the workflow scheduled-policy unavailability message", async () => {
+  const logger = createCapturingLogger();
+  const schedule = buildFutureScheduledRide();
+  const handler = rideController.createRideRequest({
+    rides: {
+      async getRideById() {
+        return null;
+      },
+      async getLatestActiveRideByStudent() {
+        return null;
+      },
+    },
+    workflow: {
+      rides: {
+        async createRideRequest() {
+          return { ok: false, reason: "invalid_scheduled_policy" };
+        },
+      },
+    },
+    logger,
+    notificationService: {},
+    driverLocations: {},
+    rideNotifications: {},
+    fcmTokens: {},
+    hybridFlags: {
+      outboxWriteEnabled: true,
+      legacySideEffectsEnabled: false,
+    },
+    policyReader: async () => ({
+      enabled: true,
+      sharedRideSeatCapacity: 5,
+      maxDriversPerDeparture: 1,
+      dispatchLeadMinutes: 60,
+      bookingCutoffBufferMinutes: 5,
+      latestArrivalWindowMinutes: 40,
+      alternativeLimit: 3,
+      utcOffsetMinutes: 60,
+      startMinutes: 380,
+      endMinutes: 1080,
+      intervalMinutes: 20,
+      bookingDaysAhead: 1,
+    }),
+  });
+
+  const response = await invokeHandler(handler, {
+    body: buildRideBody({
+      id: "ride_policy_message",
+      rideType: "shared",
+      seatCount: 1,
+      ...schedule,
+    }),
+    user: { uid: "student_policy_message" },
+  });
+
+  assert.equal(response.statusCode, 400);
+  assert.equal(
+    response.body?.error,
+    "This scheduled time is no longer available under current policy."
+  );
+});
+
+test("acceptRide records retryable conflicts as non-fatal write metrics", async () => {
+  apiObservability.reset();
+  const logger = createCapturingLogger();
+  const acceptedRide = {
+    id: "ride_accept_conflict",
+    status: "accepted",
+    rideType: "private",
+    seatCount: 1,
+    passengerCount: 1,
+    seatCapacity: 1,
+    pickupLat: 11.85,
+    pickupLng: 13.16,
+    pickupId: "female_hostel",
+    destinationId: "library",
+    studentName: "Ada",
+    studentPhone: "+2348000000000",
+    driverId: "driver-1",
+    driverName: "Driver One",
+    driverPhone: "+2348000000001",
+    vehicleInfo: null,
+    updatedAt: 1234,
+  };
+  let acceptCalls = 0;
+  const handler = rideController.acceptRide({
+    rides: {
+      async acceptRide() {
+        acceptCalls += 1;
+        return acceptCalls === 1 ? { ...acceptedRide } : null;
+      },
+      async getRideById() {
+        return { ...acceptedRide };
+      },
+      async setFareDetails() {
+        return true;
+      },
+    },
+    routeFares: {
+      async getRouteFare() {
+        return null;
+      },
+    },
+    driverLocations: {
+      async getByDriverId() {
+        return null;
+      },
+    },
+    logger,
+    notificationService: {},
+    fcmTokens: {},
+    ridePassengers: {
+      async listActiveByRideId() {
+        return [];
+      },
+    },
+  });
+
+  try {
+    const first = await invokeHandler(handler, {
+      body: {
+        rideId: "ride_accept_conflict",
+        driverId: "driver-1",
+        driverName: "Driver One",
+        driverPhone: "+2348000000001",
+      },
+      user: { uid: "driver-1" },
+    });
+    assert.equal(first.statusCode, 200);
+
+    const second = await invokeHandler(handler, {
+      body: {
+        rideId: "ride_accept_conflict",
+        driverId: "driver-2",
+        driverName: "Driver Two",
+        driverPhone: "+2348000000002",
+      },
+      user: { uid: "driver-2" },
+    });
+    assert.equal(second.statusCode, 409);
+
+    const snapshot = apiObservability.getSnapshot();
+    assert.equal(snapshot.writes.routes["POST /accept-ride"].successCount, 1);
+    assert.equal(snapshot.writes.routes["POST /accept-ride"].retryableConflictCount, 1);
+
+    const conflictLog = logger.entries.find((entry) => entry.event === "ride_accept_result" && entry.outcome === "retryable_conflict");
+    assert.match(conflictLog?.reason ?? "", /^ride_unavailable:/);
+  } finally {
+    apiObservability.reset();
+  }
+});
+
+test("createRideRequest handles 100 distinct private creates concurrently", async () => {
+  apiObservability.reset();
+  const logger = createCapturingLogger();
+  const ctx = createTempSqliteStores();
+  try {
+    const handlers = createRideHandlers(ctx.stores, { logger });
+    const responses = await Promise.all(
+      Array.from({ length: 100 }, (_, index) =>
+        invokeHandler(handlers.createRideRequest, {
+          body: buildRideBody({
+            id: `ride_concurrent_private_${index + 1}`,
+            studentName: `Student ${index + 1}`,
+            studentPhone: `+234810${String(index + 1).padStart(7, "0")}`,
+          }),
+          user: { uid: `student_private_${index + 1}` },
+        })
+      )
+    );
+
+    assertNo500s(responses);
+    assert.equal(
+      responses.filter((response) => response.statusCode === 201).length,
+      100,
+      JSON.stringify(summarizeResponses(responses), null, 2)
+    );
+
+    const persisted = await Promise.all(
+      Array.from({ length: 100 }, (_, index) =>
+        ctx.stores.rides.getRideById(`ride_concurrent_private_${index + 1}`)
+      )
+    );
+    assert.equal(persisted.filter(Boolean).length, 100);
+
+    assertRouteMetrics("POST /ride-requests", {
+      successCount: 100,
+      retryableConflictCount: 0,
+      serverErrorCount: 0,
+    });
+    assertLogContractCodes(logger, "ride_create_result", ["ride_created"]);
+  } finally {
+    apiObservability.reset();
+    ctx.cleanup();
+  }
+});
+
+test("createRideRequest keeps shared-route contracts stable under 100 concurrent students", async () => {
+  apiObservability.reset();
+  const logger = createCapturingLogger();
+  const ctx = createTempSqliteStores();
+  try {
+    const handlers = createRideHandlers(ctx.stores, { logger });
+    const responses = await Promise.all(
+      Array.from({ length: 100 }, (_, index) =>
+        invokeHandler(handlers.createRideRequest, {
+          body: buildRideBody({
+            id: `ride_concurrent_shared_${index + 1}`,
+            rideType: "shared",
+            seatCount: 1,
+            studentName: `Shared Student ${index + 1}`,
+            studentPhone: `+234811${String(index + 1).padStart(7, "0")}`,
+          }),
+          user: { uid: `student_shared_${index + 1}` },
+        })
+      )
+    );
+
+    assertNo500s(responses);
+    assertAllowedResponseCodes(responses, [null, "SHARED_ROUTE_BUSY"]);
+    assert.equal(
+      responses.filter((response) => response.body?.code === "INTERNAL_ERROR").length,
+      0,
+      JSON.stringify(summarizeResponses(responses), null, 2)
+    );
+
+    const successRideIds = responses
+      .filter((response) => response.statusCode === 201)
+      .map((response) => response.body?.id)
+      .filter(Boolean);
+    assert.equal(new Set(successRideIds).size, successRideIds.length);
+
+    const persisted = await Promise.all(
+      successRideIds.map((rideId) => ctx.stores.rides.getRideById(rideId))
+    );
+    assert.equal(persisted.every(Boolean), true);
+
+    const summary = summarizeResponses(responses);
+    assertRouteMetrics("POST /ride-requests", {
+      successCount: summary.byStatusCode["201"] ?? 0,
+      retryableConflictCount: summary.byBodyCode.SHARED_ROUTE_BUSY ?? 0,
+      serverErrorCount: 0,
+    });
+    assertLogContractCodes(logger, "ride_create_result", ["ride_created", "shared_route_busy"]);
+  } finally {
+    apiObservability.reset();
+    ctx.cleanup();
+  }
+});
+
+test("createRideRequest preserves scheduled batch-full contracts under concurrent overflow", async () => {
+  apiObservability.reset();
+  const logger = createCapturingLogger();
+  const ctx = createTempSqliteStores();
+  try {
+    const schedule = buildFutureScheduledRide({ minimumLeadMinutes: 90 });
+    const batchCapacity = 20;
+    let bookedSeats = 0;
+    const handler = rideController.createRideRequest({
+      rides: {
+        getRideById: ctx.stores.rides.getRideById.bind(ctx.stores.rides),
+        getLatestActiveRideByStudent:
+          ctx.stores.rides.getLatestActiveRideByStudent.bind(ctx.stores.rides),
+      },
+      workflow: {
+        rides: {
+          async createRideRequest(payload) {
+            const requestedSeats = payload.seatCount ?? 1;
+            if (bookedSeats + requestedSeats > batchCapacity) {
+              return {
+                ok: false,
+                reason: "scheduled_batch_full",
+                batchCapacity,
+                bookedSeats,
+                requestedSeats,
+                alternatives: [
+                  {
+                    scheduledDate: schedule.scheduledDate,
+                    scheduledTimeLabel: "7:40 AM",
+                    scheduledDepartureAt: schedule.scheduledDepartureAt + 20 * 60_000,
+                    latestArrivalAt: schedule.latestArrivalAt + 20 * 60_000,
+                    dispatchAt: schedule.dispatchAt + 20 * 60_000,
+                  },
+                ],
+              };
+            }
+
+            bookedSeats += requestedSeats;
+            await ctx.stores.rides.insertRide({
+              id: payload.rideId,
+              pickupId: payload.pickupId,
+              pickupName: payload.pickupName,
+              pickupLat: payload.pickupLat,
+              pickupLng: payload.pickupLng,
+              destinationId: payload.destinationId,
+              destinationName: payload.destinationName,
+              destLat: payload.destLat,
+              destLng: payload.destLng,
+              status: "scheduled_confirmed",
+              rideType: payload.rideType,
+              seatCount: requestedSeats,
+              seatCapacity: batchCapacity,
+              passengerCount: requestedSeats,
+              scheduleType: payload.scheduleType,
+              scheduledDate: payload.scheduledDate,
+              scheduledTimeLabel: payload.scheduledTimeLabel,
+              scheduledDepartureAt: payload.scheduledDepartureAt,
+              latestArrivalAt: payload.latestArrivalAt,
+              dispatchAt: payload.dispatchAt,
+              scheduleGroupKey: payload.scheduleGroupKey,
+              studentId: payload.studentId,
+              studentName: payload.studentName,
+              studentPhone: payload.studentPhone,
+              driverId: null,
+              driverName: null,
+              driverPhone: null,
+              vehicleInfo: null,
+              createdAt: payload.createdAt,
+              updatedAt: payload.updatedAt,
+            });
+            return { ok: true, rideId: payload.rideId };
+          },
+        },
+      },
+      logger,
+      notificationService: {},
+      driverLocations: {},
+      rideNotifications: {},
+      fcmTokens: {},
+      hybridFlags: {
+        outboxWriteEnabled: true,
+        legacySideEffectsEnabled: false,
+      },
+      policyReader: async () => ({
+        enabled: true,
+        sharedRideSeatCapacity: 5,
+        maxDriversPerDeparture: 4,
+        dispatchLeadMinutes: 60,
+        bookingCutoffBufferMinutes: 5,
+        latestArrivalWindowMinutes: 40,
+        alternativeLimit: 3,
+        utcOffsetMinutes: 60,
+        startMinutes: 380,
+        endMinutes: 1080,
+        intervalMinutes: 20,
+        bookingDaysAhead: 1,
+      }),
+    });
+
+    const responses = await Promise.all(
+      Array.from({ length: 60 }, (_, index) =>
+        invokeHandler(handler, {
+          body: buildRideBody({
+            id: `ride_concurrent_scheduled_${index + 1}`,
+            rideType: "shared",
+            seatCount: 1,
+            studentName: `Scheduled Student ${index + 1}`,
+            studentPhone: `+234812${String(index + 1).padStart(7, "0")}`,
+            ...schedule,
+          }),
+          user: { uid: `student_scheduled_${index + 1}` },
+        })
+      )
+    );
+
+    assertNo500s(responses);
+    assertAllowedResponseCodes(responses, [null, "SCHEDULED_BATCH_FULL"]);
+
+    const summary = summarizeResponses(responses);
+    const successCount = summary.byStatusCode["201"] ?? 0;
+    const batchFullCount = summary.byBodyCode.SCHEDULED_BATCH_FULL ?? 0;
+    assert.equal(successCount, 20, JSON.stringify(summary, null, 2));
+    assert.equal(batchFullCount, 40, JSON.stringify(summary, null, 2));
+
+    const successRideIds = responses
+      .filter((response) => response.statusCode === 201)
+      .map((response) => response.body?.id)
+      .filter(Boolean);
+    const persisted = await Promise.all(
+      successRideIds.map((rideId) => ctx.stores.rides.getRideById(rideId))
+    );
+    assert.equal(persisted.every(Boolean), true);
+
+    const batchFullResponses = responses.filter(
+      (response) => response.statusCode === 409 && response.body?.code === "SCHEDULED_BATCH_FULL"
+    );
+    assert.equal(batchFullResponses.length, batchFullCount);
+    for (const response of batchFullResponses) {
+      assert.equal(response.body?.batchCapacity, 20);
+      assert.equal(response.body?.bookedSeats, 20);
+      assert.equal(response.body?.requestedSeats, 1);
+      assert.ok(Array.isArray(response.body?.alternatives));
+    }
+
+    assertRouteMetrics("POST /ride-requests", {
+      successCount,
+      businessRejectCount: batchFullCount,
+      serverErrorCount: 0,
+    });
+    assertLogContractCodes(logger, "ride_create_result", ["ride_created", "scheduled_batch_full"]);
+  } finally {
+    apiObservability.reset();
+    ctx.cleanup();
+  }
+});
+
+test("createRideRequest allows only duplicate-id contracts when the same student races the same ride id", async () => {
+  apiObservability.reset();
+  const logger = createCapturingLogger();
+  const ctx = createTempSqliteStores();
+  try {
+    const handlers = createRideHandlers(ctx.stores, { logger });
+    const responses = await Promise.all([
+      invokeHandler(handlers.createRideRequest, {
+        body: buildRideBody({ id: "ride_same_id_race" }),
+        user: { uid: "student_same_id_race" },
+      }),
+      invokeHandler(handlers.createRideRequest, {
+        body: buildRideBody({ id: "ride_same_id_race" }),
+        user: { uid: "student_same_id_race" },
+      }),
+    ]);
+
+    assertNo500s(responses);
+    assertAllowedResponseCodes(responses, [null, "DUPLICATE_RIDE_ID", "DUPLICATE_RIDE_ID_EXISTING_RETURNED"]);
+    assertLogContractCodes(logger, "ride_create_result", [
+      "ride_created",
+      "duplicate_ride_id",
+      "duplicate_ride_id_existing_returned",
+    ]);
+  } finally {
+    apiObservability.reset();
+    ctx.cleanup();
+  }
+});
+
+test("createRideRequest allows only active-ride contracts when the same student races two ride ids", async () => {
+  apiObservability.reset();
+  const logger = createCapturingLogger();
+  const ctx = createTempSqliteStores();
+  try {
+    const handlers = createRideHandlers(ctx.stores, { logger });
+    const responses = await Promise.all([
+      invokeHandler(handlers.createRideRequest, {
+        body: buildRideBody({ id: "ride_active_race_a" }),
+        user: { uid: "student_active_race" },
+      }),
+      invokeHandler(handlers.createRideRequest, {
+        body: buildRideBody({ id: "ride_active_race_b", destinationName: "Main Gate" }),
+        user: { uid: "student_active_race" },
+      }),
+    ]);
+
+    assertNo500s(responses);
+    assertAllowedResponseCodes(responses, [null, "ACTIVE_RIDE_EXISTS", "ACTIVE_RIDE_EXISTING_RETURNED"]);
+    assertLogContractCodes(logger, "ride_create_result", [
+      "ride_created",
+      "active_ride_exists",
+      "active_ride_existing_returned",
+    ]);
+  } finally {
+    apiObservability.reset();
+    ctx.cleanup();
+  }
+});
+
+test("acceptRide yields exactly one winner when eight drivers race the same ride", async () => {
+  apiObservability.reset();
+  const logger = createCapturingLogger();
+  const ctx = createTempSqliteStores();
+  try {
+    const handlers = createRideHandlers(ctx.stores, { logger });
+    await ctx.stores.routeFares.upsertRouteFare({
+      pickupId: "female_hostel",
+      destinationId: "library",
+      baseFareNaira: 1800,
+      updatedAt: Date.now(),
+    });
+
+    const created = await invokeHandler(handlers.createRideRequest, {
+      body: buildRideBody({ id: "ride_eight_driver_race" }),
+      user: { uid: "student_eight_driver_race" },
+    });
+    assert.equal(created.statusCode, 201);
+
+    const responses = await Promise.all(
+      Array.from({ length: 8 }, (_, index) =>
+        invokeHandler(handlers.acceptRide, {
+          body: {
+            rideId: "ride_eight_driver_race",
+            driverId: `driver_race_${index + 1}`,
+            driverName: `Driver ${index + 1}`,
+            driverPhone: `+234820${String(index + 1).padStart(7, "0")}`,
+            vehicleInfo: `CAR-${index + 1}`,
+            driverLat: 11.851 + index * 0.0001,
+            driverLng: 13.161 + index * 0.0001,
+          },
+          user: { uid: `driver_race_${index + 1}` },
+        })
+      )
+    );
+
+    assertNo500s(responses);
+    const summary = summarizeResponses(responses);
+    assert.equal(summary.byStatusCode["200"] ?? 0, 1, JSON.stringify(summary, null, 2));
+    assert.equal(summary.byBodyCode.RIDE_UNAVAILABLE ?? 0, 7, JSON.stringify(summary, null, 2));
+
+    const stored = await ctx.stores.rides.getRideById("ride_eight_driver_race");
+    assert.ok(stored);
+    assert.equal(stored.status, "accepted");
+    assert.ok(typeof stored.driverId === "string" && stored.driverId.length > 0);
+
+    assertRouteMetrics("POST /accept-ride", {
+      successCount: 1,
+      retryableConflictCount: 7,
+      serverErrorCount: 0,
+    });
+    assertLogContractCodes(logger, "ride_accept_result", ["ride_accepted", "ride_unavailable"]);
+
+    const conflictLogs = logger.entries.filter(
+      (entry) => entry.event === "ride_accept_result" && entry.contractCode === "ride_unavailable"
+    );
+    assert.equal(conflictLogs.length, 7);
+    assert.equal(
+      conflictLogs.every((entry) => /^ride_unavailable:accepted$/.test(entry.reason ?? "")),
+      true
+    );
+  } finally {
+    apiObservability.reset();
+    ctx.cleanup();
+  }
+});
+
+test("acceptRide keeps one winner per ride across many concurrent driver races", async () => {
+  apiObservability.reset();
+  const logger = createCapturingLogger();
+  const ctx = createTempSqliteStores();
+  try {
+    const handlers = createRideHandlers(ctx.stores, { logger });
+    await ctx.stores.routeFares.upsertRouteFare({
+      pickupId: "female_hostel",
+      destinationId: "library",
+      baseFareNaira: 1800,
+      updatedAt: Date.now(),
+    });
+
+    const rideIds = Array.from({ length: 25 }, (_, index) => `ride_multi_race_${index + 1}`);
+    const createdResponses = await Promise.all(
+      rideIds.map((rideId, index) =>
+        invokeHandler(handlers.createRideRequest, {
+          body: buildRideBody({
+            id: rideId,
+            studentName: `Multi Student ${index + 1}`,
+            studentPhone: `+234821${String(index + 1).padStart(7, "0")}`,
+          }),
+          user: { uid: `student_multi_race_${index + 1}` },
+        })
+      )
+    );
+    assert.equal(createdResponses.every((response) => response.statusCode === 201), true);
+
+    const raceResults = await runWithConcurrency(rideIds, 8, async (rideId, rideIndex) =>
+      Promise.all(
+        Array.from({ length: 4 }, (_, driverOffset) =>
+          invokeHandler(handlers.acceptRide, {
+            body: {
+              rideId,
+              driverId: `driver_multi_${rideIndex + 1}_${driverOffset + 1}`,
+              driverName: `Driver ${rideIndex + 1}-${driverOffset + 1}`,
+              driverPhone: `+234822${String(rideIndex * 4 + driverOffset + 1).padStart(7, "0")}`,
+              vehicleInfo: `CAR-${rideIndex + 1}-${driverOffset + 1}`,
+              driverLat: 11.85 + rideIndex * 0.0001 + driverOffset * 0.00001,
+              driverLng: 13.16 + rideIndex * 0.0001 + driverOffset * 0.00001,
+            },
+            user: { uid: `driver_multi_${rideIndex + 1}_${driverOffset + 1}` },
+          })
+        )
+      )
+    );
+    const responses = raceResults.flat();
+
+    assertNo500s(responses);
+    const summary = summarizeResponses(responses);
+    assert.equal(summary.byStatusCode["200"] ?? 0, 25, JSON.stringify(summary, null, 2));
+    assert.equal(summary.byBodyCode.RIDE_UNAVAILABLE ?? 0, 75, JSON.stringify(summary, null, 2));
+
+    const storedRides = await Promise.all(rideIds.map((rideId) => ctx.stores.rides.getRideById(rideId)));
+    assert.equal(storedRides.every((ride) => ride?.status === "accepted"), true);
+    assert.equal(
+      storedRides.every((ride) => typeof ride?.driverId === "string" && ride.driverId.length > 0),
+      true
+    );
+
+    assertRouteMetrics("POST /accept-ride", {
+      successCount: 25,
+      retryableConflictCount: 75,
+      serverErrorCount: 0,
+    });
+    assertLogContractCodes(logger, "ride_accept_result", ["ride_accepted", "ride_unavailable"]);
+  } finally {
+    apiObservability.reset();
+    ctx.cleanup();
+  }
+});

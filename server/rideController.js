@@ -1,4 +1,4 @@
-﻿const { randomUUID } = require("crypto");
+const { randomUUID } = require("crypto");
 const {
   readMatchingConfigFromEnv,
   radiusForRideAgeMs,
@@ -19,7 +19,16 @@ const {
   normalizeSharedScheduledPolicy,
   policyToRideConfigResponse,
 } = require("./services/sharedScheduledPolicy");
+const {
+  ACCEPT_RIDE_RESULT_CODES,
+  CREATE_RIDE_RESULT_CODES,
+  buildAcceptRideResult,
+  buildCreateRideResult,
+  resolveCreateWorkflowFailureCode,
+} = require("./services/rideWriteContracts");
 const { toErrorLogFields } = require("./errorUtils");
+const { apiObservability } = require("./services/apiObservability");
+const { getRequestContext } = require("./requestContext");
 
 const ALLOWED_STATUSES = new Set([
   "waiting_for_match",
@@ -347,6 +356,70 @@ function timestampDoesNotMatch(body, key, serverValue) {
   return parsed == null || parsed !== serverValue;
 }
 
+function respondWithWriteOutcome({
+  res,
+  logger,
+  event,
+  route,
+  startedAt,
+  outcome,
+  reason = null,
+  httpStatus,
+  payload,
+  meta = {},
+}) {
+  const requestId = getRequestContext()?.requestId ?? res?.locals?.requestId ?? null;
+  const durationMs = Math.max(0, Date.now() - startedAt);
+
+  apiObservability.recordRouteResult({
+    route,
+    outcome,
+    httpStatus,
+    durationMs,
+    reason,
+  });
+
+  const logLevel =
+    outcome === "server_error" ? "error" : outcome === "success" ? "info" : "warn";
+  logger?.[logLevel]?.({
+    event,
+    requestId,
+    route,
+    outcome,
+    reason,
+    httpStatus,
+    durationMs,
+    ...meta,
+  });
+
+  return res.status(httpStatus).json(payload);
+}
+
+function respondRideWriteContract({
+  res,
+  logger,
+  event,
+  route,
+  startedAt,
+  contract,
+  meta = {},
+}) {
+  return respondWithWriteOutcome({
+    res,
+    logger,
+    event,
+    route,
+    startedAt,
+    outcome: contract.outcome,
+    reason: contract.reason,
+    httpStatus: contract.httpStatus,
+    payload: contract.payload,
+    meta: {
+      contractCode: contract.code,
+      ...meta,
+    },
+  });
+}
 function createRideRequest({
   rides,
   workflow,
@@ -368,6 +441,8 @@ function createRideRequest({
       configStore: configStore ?? entitlements,
     });
   return async (req, res) => {
+    const startedAt = Date.now();
+    const route = "POST /ride-requests";
     const body = req.body ?? {};
 
     const providedId = typeof body.id === "string" ? body.id.trim() : "";
@@ -385,6 +460,32 @@ function createRideRequest({
     const studentPhone = asNonEmptyString(body.studentPhone);
     const rideType = body.rideType === "shared" ? "shared" : "private";
     const scheduleType = body.scheduleType === "scheduled" ? "scheduled" : "on_demand";
+    const studentId = req.user?.uid ?? null;
+    const flags = resolveHybridFlags(hybridFlags);
+    const useHybridCreateWorkflow =
+      shouldUseHybridWorkflow(flags) && typeof workflow?.rides?.createRideRequest === "function";
+    const workflowMode = useHybridCreateWorkflow ? "hybrid" : "legacy";
+
+    function respondCreateContract(code, options = {}, extraMeta = {}) {
+      const contract = buildCreateRideResult({ code, ...options });
+      return respondRideWriteContract({
+        res,
+        logger,
+        event: "ride_create_result",
+        route,
+        startedAt,
+        contract,
+        meta: {
+          rideId: id,
+          studentId,
+          rideType,
+          scheduleType,
+          workflow: workflowMode,
+          ...extraMeta,
+        },
+      });
+    }
+
     let policy;
     try {
       policy = await readPolicy();
@@ -422,9 +523,10 @@ function createRideRequest({
     const scheduledDepartureAt = scheduledSnapshot?.scheduledDepartureAt ?? null;
     const latestArrivalAt = scheduledSnapshot?.latestArrivalAt ?? null;
     const effectiveDispatchAt =
-      scheduleType === "scheduled" ? scheduledSnapshot?.dispatchAt ?? null : asPositiveInt(body.dispatchAt);
+      scheduleType === "scheduled"
+        ? scheduledSnapshot?.dispatchAt ?? null
+        : asPositiveInt(body.dispatchAt);
     const scheduleGroupKey = asNonEmptyString(body.scheduleGroupKey);
-    const studentId = req.user?.uid ?? null;
     res.locals = res.locals ?? {};
     res.locals.trace = {
       rideId: id,
@@ -433,33 +535,19 @@ function createRideRequest({
     };
 
     if (pickupLat == null || pickupLng == null || pickupName == null || destinationName == null) {
-      return res.status(400).json({
-        error:
-          "Invalid ride request payload. Expected pickupLat, pickupLng, pickupName, destinationName.",
-      });
+      return respondCreateContract(CREATE_RIDE_RESULT_CODES.INVALID_PAYLOAD);
     }
     if (scheduleRawProvided && scheduleMeaningfullyProvided && scheduledTimeLabel == null) {
-      return res.status(400).json({
-        error: "Invalid scheduledTimeLabel. Expected values like 8:30 AM.",
-      });
+      return respondCreateContract(CREATE_RIDE_RESULT_CODES.INVALID_SCHEDULED_TIME_LABEL);
     }
     if (scheduleType === "scheduled" && rideType !== "shared") {
-      return res.status(400).json({
-        error: "Scheduled rides are currently supported only for shared rides.",
-        code: "INVALID_SCHEDULED_PRIVATE_RIDE",
-      });
+      return respondCreateContract(CREATE_RIDE_RESULT_CODES.INVALID_SCHEDULED_PRIVATE_RIDE);
     }
     if (scheduleType === "scheduled" && !policy.enabled) {
-      return res.status(503).json({
-        error: "Scheduled shared rides are temporarily unavailable.",
-        code: "SCHEDULED_RIDE_DISABLED",
-      });
+      return respondCreateContract(CREATE_RIDE_RESULT_CODES.SCHEDULED_RIDE_DISABLED);
     }
     if (scheduleType === "scheduled" && scheduledSnapshot == null) {
-      return res.status(400).json({
-        error: "Scheduled rides require an available scheduledDate and scheduledTimeLabel.",
-        code: "INVALID_SCHEDULED_RIDE",
-      });
+      return respondCreateContract(CREATE_RIDE_RESULT_CODES.INVALID_SCHEDULED_RIDE);
     }
     if (
       scheduleType === "scheduled" &&
@@ -467,46 +555,33 @@ function createRideRequest({
         timestampDoesNotMatch(body, "latestArrivalAt", latestArrivalAt) ||
         timestampDoesNotMatch(body, "dispatchAt", effectiveDispatchAt))
     ) {
-      return res.status(400).json({
-        error: "Scheduled ride timestamps do not match server policy.",
-        code: "INVALID_SCHEDULED_RIDE_POLICY",
-      });
+      return respondCreateContract(CREATE_RIDE_RESULT_CODES.INVALID_SCHEDULED_RIDE_POLICY);
     }
     if (
       scheduleType === "scheduled" &&
       rideType === "shared" &&
       effectiveDispatchAt - sharedScheduledBookingCutoffBufferMs <= now
     ) {
-      return res.status(400).json({
-        error: scheduledBookingCutoffMessage(
+      return respondCreateContract(CREATE_RIDE_RESULT_CODES.SCHEDULED_CUTOFF_PASSED, {
+        scheduledCutoffMessage: scheduledBookingCutoffMessage(
           sharedScheduledDispatchLeadMinutes,
           sharedScheduledBookingCutoffBufferMinutes
         ),
-        code: "SCHEDULED_CUTOFF_PASSED",
       });
     }
     if (rideType === "shared") {
       if (pickupId == null || destinationId == null) {
-        return res.status(400).json({
-          error: "Shared ride requires fixed pickupId and destinationId.",
-        });
+        return respondCreateContract(CREATE_RIDE_RESULT_CODES.SHARED_ROUTE_IDS_REQUIRED);
       }
       if (seatCount == null || seatCount < 1 || seatCount > seatCapacity) {
-        return res.status(400).json({
-          error: `Shared ride seatCount must be between 1 and ${seatCapacity}.`,
-          code: "INVALID_SHARED_SEAT_COUNT",
+        return respondCreateContract(CREATE_RIDE_RESULT_CODES.INVALID_SHARED_SEAT_COUNT, {
           seatCapacity,
+          requestedSeats: seatCount ?? null,
         });
       }
     }
-    const flags = resolveHybridFlags(hybridFlags);
-    const useHybridCreateWorkflow =
-      shouldUseHybridWorkflow(flags) && typeof workflow?.rides?.createRideRequest === "function";
     if (scheduleType === "scheduled" && !useHybridCreateWorkflow) {
-      return res.status(503).json({
-        error: "Scheduled ride creation is temporarily unavailable.",
-        code: "SCHEDULED_RIDE_WORKFLOW_UNAVAILABLE",
-      });
+      return respondCreateContract(CREATE_RIDE_RESULT_CODES.SCHEDULED_RIDE_WORKFLOW_UNAVAILABLE);
     }
     const matching = readMatchingConfigFromEnv();
     let createdRideId = id;
@@ -556,95 +631,78 @@ function createRideRequest({
         });
 
         if (result?.ok !== true) {
-          if (result?.reason === "duplicate_ride_id") {
+          const contractCode = resolveCreateWorkflowFailureCode(result?.reason);
+
+          if (contractCode === CREATE_RIDE_RESULT_CODES.DUPLICATE_RIDE_ID) {
             const existing = await rides.getRideById(id);
             if (existing && existing.studentId != null && existing.studentId === studentId) {
-              return res.status(200).json(toRideStatusResponse(existing));
+              return respondCreateContract(
+                CREATE_RIDE_RESULT_CODES.DUPLICATE_RIDE_ID_EXISTING_RETURNED,
+                { ride: toRideStatusResponse(existing) }
+              );
             }
-            return res.status(409).json({ error: "Ride already exists." });
+            return respondCreateContract(CREATE_RIDE_RESULT_CODES.DUPLICATE_RIDE_ID);
           }
 
-          if (result?.reason === "active_ride_exists") {
+          if (contractCode === CREATE_RIDE_RESULT_CODES.ACTIVE_RIDE_EXISTS) {
             const existingActiveRide =
               studentId == null
                 ? null
                 : await rides.getLatestActiveRideByStudent(studentId, ACTIVE_RIDE_STATUSES);
             if (existingActiveRide?.id === id) {
-              return res.status(200).json(toRideStatusResponse(existingActiveRide));
+              return respondCreateContract(
+                CREATE_RIDE_RESULT_CODES.ACTIVE_RIDE_EXISTING_RETURNED,
+                { ride: toRideStatusResponse(existingActiveRide) }
+              );
             }
-            return res.status(409).json({
-              error: "You already have an active ride.",
-              code: "ACTIVE_RIDE_EXISTS",
-              ride: existingActiveRide ? toRideStatusResponse(existingActiveRide) : null,
+            return respondCreateContract(CREATE_RIDE_RESULT_CODES.ACTIVE_RIDE_EXISTS, {
+              activeRide: existingActiveRide ? toRideStatusResponse(existingActiveRide) : null,
             });
           }
 
-          if (result?.reason === "shared_route_busy") {
-            return res.status(503).json({
-              error: "Shared ride matching is busy for this route. Please retry shortly.",
-              code: "SHARED_ROUTE_BUSY",
-            });
-          }
-
-          if (result?.reason === "invalid_shared_request") {
+          if (contractCode === CREATE_RIDE_RESULT_CODES.INVALID_SHARED_SEAT_COUNT) {
             const refreshedPolicy = await readPolicy({ force: true });
             const effectiveSeatCapacity =
-              asPositiveInt(result.seatCapacity) ??
-              refreshedPolicy.sharedRideSeatCapacity;
-            return res.status(400).json({
-              error: `Shared ride seatCount must be between 1 and ${effectiveSeatCapacity}.`,
-              code: "INVALID_SHARED_SEAT_COUNT",
+              asPositiveInt(result.seatCapacity) ?? refreshedPolicy.sharedRideSeatCapacity;
+            return respondCreateContract(CREATE_RIDE_RESULT_CODES.INVALID_SHARED_SEAT_COUNT, {
               seatCapacity: effectiveSeatCapacity,
               requestedSeats: result.requestedSeats ?? seatCount ?? null,
             });
           }
 
-          if (result?.reason === "invalid_scheduled_private_ride") {
-            return res.status(400).json({
-              error: "Scheduled rides are currently supported only for shared rides.",
-              code: "INVALID_SCHEDULED_PRIVATE_RIDE",
-            });
-          }
-
-          if (result?.reason === "scheduled_policy_disabled") {
+          if (contractCode === CREATE_RIDE_RESULT_CODES.SCHEDULED_RIDE_DISABLED) {
             await readPolicy({ force: true });
-            return res.status(503).json({
-              error: "Scheduled shared rides are temporarily unavailable.",
-              code: "SCHEDULED_RIDE_DISABLED",
-            });
+            return respondCreateContract(contractCode);
           }
 
-          if (
-            result?.reason === "invalid_scheduled_policy" ||
-            result?.reason === "invalid_scheduled_request"
-          ) {
+          if (contractCode === CREATE_RIDE_RESULT_CODES.INVALID_SCHEDULED_RIDE_POLICY) {
             await readPolicy({ force: true });
-            return res.status(400).json({
-              error: "This scheduled time is no longer available under current policy.",
-              code: "INVALID_SCHEDULED_RIDE_POLICY",
+            return respondCreateContract(contractCode, {
+              scheduledPolicyErrorMessage:
+                "This scheduled time is no longer available under current policy.",
             });
           }
 
-          if (result?.reason === "scheduled_dispatch_window_closed") {
-            return res.status(400).json({
-              error: scheduledBookingCutoffMessage(
+          if (contractCode === CREATE_RIDE_RESULT_CODES.SCHEDULED_CUTOFF_PASSED) {
+            return respondCreateContract(contractCode, {
+              scheduledCutoffMessage: scheduledBookingCutoffMessage(
                 sharedScheduledDispatchLeadMinutes,
                 sharedScheduledBookingCutoffBufferMinutes
               ),
-              code: "SCHEDULED_CUTOFF_PASSED",
             });
           }
 
-          if (result?.reason === "scheduled_batch_full") {
-            const alternatives = normalizeScheduledBatchAlternatives(result.alternatives);
-            return res.status(409).json({
-              error: "This scheduled shared ride batch is full.",
-              code: "SCHEDULED_BATCH_FULL",
+          if (contractCode === CREATE_RIDE_RESULT_CODES.SCHEDULED_BATCH_FULL) {
+            return respondCreateContract(contractCode, {
               batchCapacity: result.batchCapacity ?? scheduledBatchCapacity,
               bookedSeats: result.bookedSeats ?? null,
               requestedSeats: result.requestedSeats ?? seatCount ?? 1,
-              alternatives,
+              alternatives: normalizeScheduledBatchAlternatives(result.alternatives),
             });
+          }
+
+          if (contractCode !== CREATE_RIDE_RESULT_CODES.INTERNAL_ERROR) {
+            return respondCreateContract(contractCode);
           }
 
           throw new Error(`workflow_create_failed:${result?.reason ?? "unknown"}`);
@@ -689,19 +747,20 @@ function createRideRequest({
         const existing = await rides.getRideById(id);
         if (existing) {
           if (existing.studentId != null && existing.studentId === studentId) {
-            return res.status(200).json(toRideStatusResponse(existing));
+            return respondCreateContract(
+              CREATE_RIDE_RESULT_CODES.DUPLICATE_RIDE_ID_EXISTING_RETURNED,
+              { ride: toRideStatusResponse(existing) }
+            );
           }
-          return res.status(409).json({ error: "Ride already exists." });
+          return respondCreateContract(CREATE_RIDE_RESULT_CODES.DUPLICATE_RIDE_ID);
         }
         const existingActiveRide =
           studentId == null
             ? null
             : await rides.getLatestActiveRideByStudent(studentId, ACTIVE_RIDE_STATUSES);
         if (existingActiveRide) {
-          return res.status(409).json({
-            error: "You already have an active ride.",
-            code: "ACTIVE_RIDE_EXISTS",
-            ride: toRideStatusResponse(existingActiveRide),
+          return respondCreateContract(CREATE_RIDE_RESULT_CODES.ACTIVE_RIDE_EXISTS, {
+            activeRide: toRideStatusResponse(existingActiveRide),
           });
         }
       } catch (_) {}
@@ -711,9 +770,10 @@ function createRideRequest({
         rideId: id,
         studentId,
         operation: "create_ride_request",
+        workflow: workflowMode,
         ...toErrorLogFields(e),
       });
-      return res.status(500).json({ error: "Failed to create ride." });
+      return respondCreateContract(CREATE_RIDE_RESULT_CODES.INTERNAL_ERROR);
     }
 
     logger?.info?.({
@@ -745,7 +805,9 @@ function createRideRequest({
       });
     }
 
-    return res.status(201).json(created);
+    return respondCreateContract(CREATE_RIDE_RESULT_CODES.RIDE_CREATED, {
+      ride: created,
+    });
   };
 }
 
@@ -1348,6 +1410,8 @@ function acceptRide({
   hybridFlags,
 }) {
   return async (req, res) => {
+    const startedAt = Date.now();
+    const route = "POST /accept-ride";
     const body = req.body ?? {};
     const rideId = asNonEmptyString(body.rideId);
     const driverId = asNonEmptyString(body.driverId);
@@ -1357,20 +1421,52 @@ function acceptRide({
     const driverLatFromClient = asNumber(body.driverLat);
     const driverLngFromClient = asNumber(body.driverLng);
     const driverSampledAtMsFromClient = asPositiveInt(body.driverSampledAtMs);
+    const tokenUid = req.user?.uid ?? null;
+    const flags = resolveHybridFlags(hybridFlags);
 
-    if (rideId == null || driverId == null || driverName == null || driverPhone == null) {
-      return res
-        .status(400)
-        .json({ error: "Expected rideId, driverId, driverName, driverPhone." });
+    res.locals = res.locals ?? {};
+    res.locals.trace = {
+      rideId,
+      driverId,
+      operation: "accept_ride",
+    };
+
+    function respondAcceptContract(
+      code,
+      options = {},
+      extraMeta = {},
+      reasonOverride = null
+    ) {
+      const contract = buildAcceptRideResult({ code, ...options });
+      return respondRideWriteContract({
+        res,
+        logger,
+        event: "ride_accept_result",
+        route,
+        startedAt,
+        contract: {
+          ...contract,
+          reason: reasonOverride ?? contract.reason,
+        },
+        meta: {
+          rideId,
+          driverId,
+          driverUid: tokenUid,
+          workflow: shouldUseHybridWorkflow(flags) ? "hybrid" : "legacy",
+          ...extraMeta,
+        },
+      });
     }
 
-    const tokenUid = req.user?.uid ?? null;
+    if (rideId == null || driverId == null || driverName == null || driverPhone == null) {
+      return respondAcceptContract(ACCEPT_RIDE_RESULT_CODES.INVALID_PAYLOAD);
+    }
+
     if (tokenUid && tokenUid !== driverId) {
-      return res.status(403).json({ error: "driverId must match your auth user." });
+      return respondAcceptContract(ACCEPT_RIDE_RESULT_CODES.DRIVER_AUTH_MISMATCH);
     }
 
     const now = Date.now();
-    const flags = resolveHybridFlags(hybridFlags);
 
     let accepted = null;
     try {
@@ -1400,7 +1496,7 @@ function acceptRide({
       }
     } catch (e) {
       logger?.error?.({ event: "ride_accept_failed", rideId, driverId, err: String(e) });
-      return res.status(500).json({ error: "Failed to accept ride." });
+      return respondAcceptContract(ACCEPT_RIDE_RESULT_CODES.INTERNAL_ERROR);
     }
 
     if (!accepted) {
@@ -1408,16 +1504,19 @@ function acceptRide({
       try {
         ride = await rides.getRideById(rideId);
       } catch (_) {}
-      if (!ride) return res.status(404).json({ error: "Ride not found." });
-      return res.status(409).json({
-        error: "Ride already accepted or no longer available.",
-        status: ride.status,
-      });
+      if (!ride) {
+        return respondAcceptContract(ACCEPT_RIDE_RESULT_CODES.RIDE_NOT_FOUND);
+      }
+      return respondAcceptContract(
+        ACCEPT_RIDE_RESULT_CODES.RIDE_UNAVAILABLE,
+        { rideStatus: ride.status ?? null },
+        { rideStatus: ride.status ?? null },
+        ride.status ? `ride_unavailable:${ride.status}` : "ride_unavailable"
+      );
     }
 
     logger?.info?.({ event: "ride_accepted", rideId, driverId });
 
-    // Fare is calculated and locked at acceptance time.
     let fareDetails = null;
     let acceptedStateEventQueued = false;
     try {
@@ -1439,10 +1538,10 @@ function acceptRide({
 
       const driverLat = shouldPreferClientLocation
         ? driverLatFromClient
-        : (storedDriverLat ?? driverLatFromClient);
+        : storedDriverLat ?? driverLatFromClient;
       const driverLng = shouldPreferClientLocation
         ? driverLngFromClient
-        : (storedDriverLng ?? driverLngFromClient);
+        : storedDriverLng ?? driverLngFromClient;
       const straightLineDriverToPickupMeters =
         driverLat == null || driverLng == null
           ? null
@@ -1460,7 +1559,10 @@ function acceptRide({
         driverToPickupMeters == null
           ? null
           : calculateDriverPickupSurchargeNaira({ driverToPickupMeters });
-      const fareNaira = routeBaseFareNaira == null ? null : routeBaseFareNaira;
+      const fareNaira =
+        routeBaseFareNaira == null
+          ? null
+          : routeBaseFareNaira + (driverPickupSurchargeNaira ?? 0);
 
       fareDetails = {
         driverToPickupMeters,
@@ -1534,36 +1636,45 @@ function acceptRide({
       ridePassengers,
     });
 
-    return res.status(200).json({
-      status: "accepted",
-      rideId: accepted.id,
-      rideType: accepted.rideType ?? "private",
-      seatCount: accepted.seatCount ?? 1,
-      passengerCount: accepted.passengerCount ?? 1,
-      seatCapacity: accepted.seatCapacity ?? 1,
-      passengers,
-      studentName: accepted.studentName ?? null,
-      studentPhone: accepted.studentPhone ?? null,
-      driverId: accepted.driverId,
-      driverName: accepted.driverName,
-      driverPhone: accepted.driverPhone,
-      vehicleInfo: accepted.vehicleInfo ?? null,
-      scheduledTimeLabel: accepted.scheduledTimeLabel ?? null,
-      scheduleType: accepted.scheduleType ?? "on_demand",
-      scheduledDate: accepted.scheduledDate ?? null,
-      scheduledDepartureAt: accepted.scheduledDepartureAt ?? null,
-      latestArrivalAt: accepted.latestArrivalAt ?? null,
-      dispatchAt: accepted.dispatchAt ?? null,
-      scheduleGroupKey: accepted.scheduleGroupKey ?? null,
-      driverToPickupMeters: accepted.driverToPickupMeters ?? null,
-      routeBaseFareNaira: accepted.routeBaseFareNaira ?? null,
-      driverPickupSurchargeNaira: accepted.driverPickupSurchargeNaira ?? null,
-      fareNaira: accepted.fareNaira ?? null,
-      fareMessage: accepted.fareMessage ?? null,
-      fareCalculatedAt: accepted.fareCalculatedAt ?? null,
-      updatedAt: accepted.updatedAt ?? null,
-      stateVersion: accepted.stateVersion ?? null,
-    });
+    return respondAcceptContract(
+      ACCEPT_RIDE_RESULT_CODES.RIDE_ACCEPTED,
+      {
+        ride: {
+          status: "accepted",
+          rideId: accepted.id,
+          rideType: accepted.rideType ?? "private",
+          seatCount: accepted.seatCount ?? 1,
+          passengerCount: accepted.passengerCount ?? 1,
+          seatCapacity: accepted.seatCapacity ?? 1,
+          passengers,
+          studentName: accepted.studentName ?? null,
+          studentPhone: accepted.studentPhone ?? null,
+          driverId: accepted.driverId,
+          driverName: accepted.driverName,
+          driverPhone: accepted.driverPhone,
+          vehicleInfo: accepted.vehicleInfo ?? null,
+          scheduledTimeLabel: accepted.scheduledTimeLabel ?? null,
+          scheduleType: accepted.scheduleType ?? "on_demand",
+          scheduledDate: accepted.scheduledDate ?? null,
+          scheduledDepartureAt: accepted.scheduledDepartureAt ?? null,
+          latestArrivalAt: accepted.latestArrivalAt ?? null,
+          dispatchAt: accepted.dispatchAt ?? null,
+          scheduleGroupKey: accepted.scheduleGroupKey ?? null,
+          driverToPickupMeters: accepted.driverToPickupMeters ?? null,
+          routeBaseFareNaira: accepted.routeBaseFareNaira ?? null,
+          driverPickupSurchargeNaira: accepted.driverPickupSurchargeNaira ?? null,
+          fareNaira: accepted.fareNaira ?? null,
+          fareMessage: accepted.fareMessage ?? null,
+          fareCalculatedAt: accepted.fareCalculatedAt ?? null,
+          updatedAt: accepted.updatedAt ?? null,
+          stateVersion: accepted.stateVersion ?? null,
+        },
+      },
+      {
+        rideType: accepted.rideType ?? "private",
+        scheduleType: accepted.scheduleType ?? "on_demand",
+      }
+    );
   };
 }
 
@@ -1980,4 +2091,3 @@ module.exports = {
   acceptRide,
   updateRideStatus,
 };
-

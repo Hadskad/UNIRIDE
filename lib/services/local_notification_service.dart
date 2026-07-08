@@ -261,7 +261,7 @@ class LocalNotificationService {
         : 'Scheduled ride update';
     final body = message.notification?.body?.trim().isNotEmpty == true
         ? message.notification!.body!.trim()
-        : 'Open UniRide to view your scheduled ride status.';
+        : 'Open DigiCamp to view your scheduled ride status.';
 
     final details = NotificationDetails(
       android: AndroidNotificationDetails(
