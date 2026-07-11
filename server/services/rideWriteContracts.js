@@ -214,7 +214,7 @@ function buildCreateRideResult({
         reason: code,
         httpStatus: 409,
         payload: {
-          error: "This scheduled shared ride batch is full.",
+          error: "This time batch is full, pick another time before your lecture schedule.",
           code: "SCHEDULED_BATCH_FULL",
           batchCapacity,
           bookedSeats,
@@ -237,7 +237,13 @@ function buildCreateRideResult({
   }
 }
 
-function buildAcceptRideResult({ code, ride = null, rideStatus = null } = {}) {
+function buildAcceptRideResult({
+  code,
+  ride = null,
+  rideStatus = null,
+  activeRideCount = null,
+  maxActiveRideCount = null,
+} = {}) {
   switch (code) {
     case ACCEPT_RIDE_RESULT_CODES.RIDE_ACCEPTED:
       return {
@@ -278,6 +284,22 @@ function buildAcceptRideResult({ code, ride = null, rideStatus = null } = {}) {
         payload: {
           error: "Ride not found.",
           code: "RIDE_NOT_FOUND",
+        },
+      };
+case ACCEPT_RIDE_RESULT_CODES.DRIVER_ACTIVE_RIDE_LIMIT_REACHED:
+      return {
+        code,
+        outcome: "business_reject",
+        reason: code,
+        httpStatus: 409,
+        payload: {
+          error:
+            typeof maxActiveRideCount === "number" && Number.isFinite(maxActiveRideCount)
+              ? `You can only have ${maxActiveRideCount} active rides at a time.`
+              : "You have reached the active ride limit.",
+          code: "DRIVER_ACTIVE_RIDE_LIMIT_REACHED",
+          activeRideCount,
+          maxActiveRideCount,
         },
       };
     case ACCEPT_RIDE_RESULT_CODES.RIDE_UNAVAILABLE:

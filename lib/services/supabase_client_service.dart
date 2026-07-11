@@ -4,55 +4,74 @@ import 'package:flutter/foundation.dart';
 class SupabaseClientService {
   static const Duration defaultRealtimeTimeout = Duration(seconds: 20);
 
-  SupabaseClientService._({
-    required this.url,
-    required this.publishableKey,
-    required this.client,
-    required this.ownsInitializedInstance,
-    required this.realtimeTimeout,
-  });
+  SupabaseClientService.fromEnvironment()
+    : url = _readConfiguredUrl(),
+      publishableKey = _readConfiguredPublishableKey(),
+      realtimeTimeout = defaultRealtimeTimeout;
 
   final String? url;
   final String? publishableKey;
-  final SupabaseClient? client;
-  final bool ownsInitializedInstance;
+  SupabaseClient? client;
+  bool ownsInitializedInstance = false;
   final Duration realtimeTimeout;
   bool _disposed = false;
+  Future<void>? _initialization;
 
   bool get isConfigured => client != null;
+  bool get canInitialize =>
+      (url?.trim().isNotEmpty ?? false) &&
+      (publishableKey?.trim().isNotEmpty ?? false);
 
-  static Future<SupabaseClientService> fromEnvironment() async {
-    final rawUrl = const String.fromEnvironment('UNIRIDE_SUPABASE_URL').trim();
-    final rawKey =
-        const String.fromEnvironment('UNIRIDE_SUPABASE_PUBLISHABLE_KEY').trim();
+  static String? _readConfiguredUrl() {
+    final raw = const String.fromEnvironment('UNIRIDE_SUPABASE_URL').trim();
+    return raw.isEmpty ? null : raw;
+  }
 
-    if (rawUrl.isEmpty || rawKey.isEmpty) {
-      return SupabaseClientService._(
-        url: rawUrl.isEmpty ? null : rawUrl,
-        publishableKey: rawKey.isEmpty ? null : rawKey,
-        client: null,
-        ownsInitializedInstance: false,
-        realtimeTimeout: defaultRealtimeTimeout,
-      );
+  static String? _readConfiguredPublishableKey() {
+    final raw = const String.fromEnvironment(
+      'UNIRIDE_SUPABASE_PUBLISHABLE_KEY',
+    ).trim();
+    return raw.isEmpty ? null : raw;
+  }
+
+  Future<void> ensureInitialized() {
+    final existing = _initialization;
+    if (existing != null) return existing;
+    if (_disposed || isConfigured || !canInitialize) {
+      return Future<void>.value();
+    }
+
+    final initialization = _initialize();
+    _initialization = initialization;
+    return initialization.whenComplete(() {
+      if (identical(_initialization, initialization)) {
+        _initialization = null;
+      }
+    });
+  }
+
+  Future<void> _initialize() async {
+    final configuredUrl = url;
+    final configuredKey = publishableKey;
+    if (_disposed ||
+        configuredUrl == null ||
+        configuredKey == null ||
+        configuredUrl.trim().isEmpty ||
+        configuredKey.trim().isEmpty) {
+      return;
     }
 
     // Give private-channel auth joins more headroom than the library default.
     await Supabase.initialize(
-      url: rawUrl,
-      anonKey: rawKey,
+      url: configuredUrl,
+      anonKey: configuredKey,
       realtimeClientOptions: RealtimeClientOptions(
         logLevel: kReleaseMode ? null : RealtimeLogLevel.info,
         timeout: defaultRealtimeTimeout,
       ),
     );
-
-    return SupabaseClientService._(
-      url: rawUrl,
-      publishableKey: rawKey,
-      client: Supabase.instance.client,
-      ownsInitializedInstance: true,
-      realtimeTimeout: defaultRealtimeTimeout,
-    );
+    client = Supabase.instance.client;
+    ownsInitializedInstance = true;
   }
 
   Future<void> dispose() async {

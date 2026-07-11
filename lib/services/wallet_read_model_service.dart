@@ -1,9 +1,15 @@
+import 'dart:async';
+
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 
 const String kWalletCurrencyNgn = 'NGN';
 
 enum WalletReadModelState { unavailable, signedOut, ready }
+
+enum DriverWalletTransactionType { paymentReceived, withdrawal }
+
+enum DriverWalletTransactionDirection { credit, debit }
 
 class WalletBalanceReadModel {
   const WalletBalanceReadModel({
@@ -112,7 +118,7 @@ class WalletWithdrawalReadModel {
       status: (data['status'] ?? 'processing').toString(),
       bankName: _readString(data['bankName']),
       accountNumberLast4: _readString(data['accountNumberLast4']),
-      createdAt: data['createdAt'],
+      createdAt: _readDateTime(data['createdAt']),
     );
   }
 
@@ -122,7 +128,7 @@ class WalletWithdrawalReadModel {
   final String status;
   final String? bankName;
   final String? accountNumberLast4;
-  final Object? createdAt;
+  final DateTime? createdAt;
 
   int get amountKobo => amountNaira * 100;
 
@@ -136,6 +142,32 @@ class WalletWithdrawalReadModel {
   }
 }
 
+class DriverWalletTransactionReadModel {
+  const DriverWalletTransactionReadModel({
+    required this.transactionId,
+    required this.type,
+    required this.direction,
+    required this.amountNaira,
+    required this.createdAt,
+    this.payerName,
+    this.bankName,
+    this.accountNumberLast4,
+    this.status,
+  });
+
+  final String transactionId;
+  final DriverWalletTransactionType type;
+  final DriverWalletTransactionDirection direction;
+  final int amountNaira;
+  final DateTime? createdAt;
+  final String? payerName;
+  final String? bankName;
+  final String? accountNumberLast4;
+  final String? status;
+
+  int get amountKobo => amountNaira * 100;
+}
+
 class WalletReadModelService {
   WalletReadModelService({FirebaseAuth? auth, FirebaseFirestore? firestore})
     : _auth = auth,
@@ -143,6 +175,7 @@ class WalletReadModelService {
 
   final FirebaseAuth? _auth;
   final FirebaseFirestore? _firestore;
+  final Map<String, String?> _userNameCache = <String, String?>{};
 
   Stream<WalletBalanceReadModel> watchCurrentUserWallet() {
     final auth = _auth;
@@ -172,6 +205,75 @@ class WalletReadModelService {
     });
   }
 
+  Stream<List<DriverWalletTransactionReadModel>>
+  watchRecentDriverWalletTransactions({int limit = 5}) {
+    final auth = _auth;
+    final firestore = _firestore;
+    if (auth == null || firestore == null) {
+      return const Stream<List<DriverWalletTransactionReadModel>>.empty();
+    }
+
+    return auth.authStateChanges().asyncExpand((user) {
+      if (user == null) {
+        return Stream<List<DriverWalletTransactionReadModel>>.value(const []);
+      }
+
+      final paymentsStream = _watchRecentReceivedQrPaymentsForUser(
+        firestore,
+        user.uid,
+        limit: limit,
+      ).map(_receivedPaymentsToTransactions);
+      final withdrawalsStream = _watchRecentWithdrawalsForUser(
+        firestore,
+        user.uid,
+        limit: limit,
+      ).map(_withdrawalsToTransactions);
+
+      return Stream<List<DriverWalletTransactionReadModel>>.multi((controller) {
+        List<DriverWalletTransactionReadModel> latestPayments =
+            const <DriverWalletTransactionReadModel>[];
+        List<DriverWalletTransactionReadModel> latestWithdrawals =
+            const <DriverWalletTransactionReadModel>[];
+
+        void emit() {
+          final combined =
+              <DriverWalletTransactionReadModel>[
+                ...latestPayments,
+                ...latestWithdrawals,
+              ]..sort((left, right) {
+                final leftTime = left.createdAt;
+                final rightTime = right.createdAt;
+                if (leftTime == null && rightTime == null) return 0;
+                if (leftTime == null) return 1;
+                if (rightTime == null) return -1;
+                return rightTime.compareTo(leftTime);
+              });
+          controller.add(
+            combined.length <= limit
+                ? List<DriverWalletTransactionReadModel>.unmodifiable(combined)
+                : List<DriverWalletTransactionReadModel>.unmodifiable(
+                    combined.take(limit),
+                  ),
+          );
+        }
+
+        final paymentsSubscription = paymentsStream.listen((payments) {
+          latestPayments = payments;
+          emit();
+        }, onError: controller.addError);
+        final withdrawalsSubscription = withdrawalsStream.listen((withdrawals) {
+          latestWithdrawals = withdrawals;
+          emit();
+        }, onError: controller.addError);
+
+        controller.onCancel = () async {
+          await paymentsSubscription.cancel();
+          await withdrawalsSubscription.cancel();
+        };
+      });
+    });
+  }
+
   Stream<List<QrPaymentReadModel>> watchRecentReceivedQrPayments({
     int limit = 5,
   }) {
@@ -186,24 +288,11 @@ class WalletReadModelService {
         return Stream<List<QrPaymentReadModel>>.value(const []);
       }
 
-      return firestore
-          .collection('wallet_transactions')
-          .where('toUserId', isEqualTo: user.uid)
-          .where('source', isEqualTo: 'driver_permanent_qr')
-          .orderBy('createdAt', descending: true)
-          .limit(limit)
-          .snapshots()
-          .map((snapshot) {
-            return snapshot.docs
-                .map(
-                  (doc) => QrPaymentReadModel.fromMap(
-                    txId: doc.id,
-                    data: doc.data(),
-                  ),
-                )
-                .whereType<QrPaymentReadModel>()
-                .toList(growable: false);
-          });
+      return _watchRecentReceivedQrPaymentsForUser(
+        firestore,
+        user.uid,
+        limit: limit,
+      );
     });
   }
 
@@ -221,22 +310,7 @@ class WalletReadModelService {
         return Stream<List<WalletWithdrawalReadModel>>.value(const []);
       }
 
-      return firestore
-          .collection('withdrawals')
-          .where('driverId', isEqualTo: user.uid)
-          .orderBy('createdAt', descending: true)
-          .limit(limit)
-          .snapshots()
-          .map((snapshot) {
-            return snapshot.docs
-                .map((doc) {
-                  return WalletWithdrawalReadModel.fromMap(
-                    withdrawalId: doc.id,
-                    data: doc.data(),
-                  );
-                })
-                .toList(growable: false);
-          });
+      return _watchRecentWithdrawalsForUser(firestore, user.uid, limit: limit);
     });
   }
 
@@ -265,18 +339,121 @@ class WalletReadModelService {
         })
         .toList(growable: false);
   }
+
+  Stream<List<QrPaymentReadModel>> _watchRecentReceivedQrPaymentsForUser(
+    FirebaseFirestore firestore,
+    String userId, {
+    required int limit,
+  }) {
+    return firestore
+        .collection('wallet_transactions')
+        .where('toUserId', isEqualTo: userId)
+        .where('source', isEqualTo: 'driver_permanent_qr')
+        .orderBy('createdAt', descending: true)
+        .limit(limit)
+        .snapshots()
+        .asyncMap((snapshot) async {
+          final payments = snapshot.docs
+              .map(
+                (doc) =>
+                    QrPaymentReadModel.fromMap(txId: doc.id, data: doc.data()),
+              )
+              .whereType<QrPaymentReadModel>()
+              .toList(growable: false);
+          if (payments.isEmpty) return const <QrPaymentReadModel>[];
+
+          final payerIds = payments
+              .map((payment) => payment.fromUserId)
+              .whereType<String>()
+              .where((payerId) => payerId.trim().isNotEmpty)
+              .toSet();
+
+          await Future.wait(
+            payerIds.map((payerId) => _getUserName(firestore, payerId)),
+          );
+
+          return payments
+              .map(
+                (payment) => payment.copyWith(
+                  fromUserName: _userNameCache[payment.fromUserId],
+                ),
+              )
+              .toList(growable: false);
+        });
+  }
+
+  Stream<List<WalletWithdrawalReadModel>> _watchRecentWithdrawalsForUser(
+    FirebaseFirestore firestore,
+    String userId, {
+    required int limit,
+  }) {
+    return firestore
+        .collection('withdrawals')
+        .where('driverId', isEqualTo: userId)
+        .orderBy('createdAt', descending: true)
+        .limit(limit)
+        .snapshots()
+        .map((snapshot) {
+          return snapshot.docs
+              .map((doc) {
+                return WalletWithdrawalReadModel.fromMap(
+                  withdrawalId: doc.id,
+                  data: doc.data(),
+                );
+              })
+              .toList(growable: false);
+        });
+  }
+
+  Future<String?> _getUserName(
+    FirebaseFirestore firestore,
+    String userId,
+  ) async {
+    final normalizedUserId = userId.trim();
+    if (normalizedUserId.isEmpty) return null;
+    if (_userNameCache.containsKey(normalizedUserId)) {
+      return _userNameCache[normalizedUserId];
+    }
+
+    final snapshot = await firestore
+        .collection('users')
+        .doc(normalizedUserId)
+        .get();
+    final name = _readString(snapshot.data()?['name']);
+    _userNameCache[normalizedUserId] = name;
+    return name;
+  }
 }
 
 class QrPaymentReadModel {
   const QrPaymentReadModel({
     required this.txId,
     required this.fromUserId,
+    required this.fromUserName,
     required this.amountNaira,
+    required this.createdAt,
   });
 
   final String txId;
   final String? fromUserId;
+  final String? fromUserName;
   final int amountNaira;
+  final DateTime? createdAt;
+
+  QrPaymentReadModel copyWith({
+    String? fromUserId,
+    String? fromUserName,
+    int? amountNaira,
+    DateTime? createdAt,
+  }) {
+    return QrPaymentReadModel(
+      txId: txId,
+      fromUserId: fromUserId ?? this.fromUserId,
+      fromUserName: fromUserName ?? this.fromUserName,
+      amountNaira: amountNaira ?? this.amountNaira,
+      createdAt: createdAt ?? this.createdAt,
+    );
+  }
 
   static QrPaymentReadModel? fromMap({
     required String txId,
@@ -287,9 +464,45 @@ class QrPaymentReadModel {
     return QrPaymentReadModel(
       txId: txId,
       fromUserId: _readString(data['fromUserId']),
+      fromUserName: _readString(data['fromUserName']),
       amountNaira: amount,
+      createdAt: _readDateTime(data['createdAt']),
     );
   }
+}
+
+List<DriverWalletTransactionReadModel> _receivedPaymentsToTransactions(
+  List<QrPaymentReadModel> payments,
+) {
+  return List<DriverWalletTransactionReadModel>.unmodifiable([
+    for (final payment in payments)
+      DriverWalletTransactionReadModel(
+        transactionId: payment.txId,
+        type: DriverWalletTransactionType.paymentReceived,
+        direction: DriverWalletTransactionDirection.credit,
+        amountNaira: payment.amountNaira,
+        createdAt: payment.createdAt,
+        payerName: payment.fromUserName,
+      ),
+  ]);
+}
+
+List<DriverWalletTransactionReadModel> _withdrawalsToTransactions(
+  List<WalletWithdrawalReadModel> withdrawals,
+) {
+  return List<DriverWalletTransactionReadModel>.unmodifiable([
+    for (final withdrawal in withdrawals)
+      DriverWalletTransactionReadModel(
+        transactionId: withdrawal.withdrawalId,
+        type: DriverWalletTransactionType.withdrawal,
+        direction: DriverWalletTransactionDirection.debit,
+        amountNaira: withdrawal.amountNaira,
+        createdAt: withdrawal.createdAt,
+        bankName: withdrawal.bankName,
+        accountNumberLast4: withdrawal.accountNumberLast4,
+        status: withdrawal.displayStatus,
+      ),
+  ]);
 }
 
 String _readCurrency(Object? value) {
@@ -311,4 +524,12 @@ int _readWholeNaira(Object? value) {
 String? _readString(Object? value) {
   final normalized = value?.toString().trim();
   return normalized == null || normalized.isEmpty ? null : normalized;
+}
+
+DateTime? _readDateTime(Object? value) {
+  return switch (value) {
+    Timestamp timestamp => timestamp.toDate(),
+    DateTime dateTime => dateTime,
+    _ => null,
+  };
 }

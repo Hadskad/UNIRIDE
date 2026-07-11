@@ -5,12 +5,12 @@ import 'package:uniride/features/wallet/widgets/wallet_deposit_amount_dialog.dar
 
 void main() {
   test(
-    'calculates wallet deposit fee preview with rounded down commission',
+    'calculates wallet deposit preview with full wallet credit',
     () {
-      expect(calculateWalletDepositFeeBreakdown(155).commissionAmountNaira, 15);
-      expect(calculateWalletDepositFeeBreakdown(155).creditedAmountNaira, 140);
-      expect(calculateWalletDepositFeeBreakdown(999).commissionAmountNaira, 99);
-      expect(calculateWalletDepositFeeBreakdown(999).creditedAmountNaira, 900);
+      expect(calculateWalletDepositFeeBreakdown(155).commissionAmountNaira, 0);
+      expect(calculateWalletDepositFeeBreakdown(155).creditedAmountNaira, 155);
+      expect(calculateWalletDepositFeeBreakdown(999).commissionAmountNaira, 0);
+      expect(calculateWalletDepositFeeBreakdown(999).creditedAmountNaira, 999);
     },
   );
 
@@ -81,8 +81,8 @@ void main() {
     await tester.enterText(find.byType(TextField), '1000');
     await tester.pumpAndSettle();
 
-    expect(find.text('Wallet credit: \u20A6900'), findsOneWidget);
-    expect(find.text('Service fee: \u20A6100'), findsOneWidget);
+    expect(find.text('Wallet credit: \u20A61,000'), findsOneWidget);
+    expect(find.text('Service fee: \u20A6100'), findsNothing);
 
     await tester.tap(find.text('Next'));
     await tester.pumpAndSettle();
@@ -91,3 +91,6 @@ void main() {
     expect(find.text('Enter Amount'), findsNothing);
   });
 }
+
+
+

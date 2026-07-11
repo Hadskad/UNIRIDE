@@ -11,7 +11,7 @@ function handleFlutterwaveReturn() {
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>Uniride Payment</title>
+    <title>DigiCamp Payment</title>
     <style>
       body { margin:0; font-family: Arial, sans-serif; background:#0A3F7D; color:#fff; display:flex; min-height:100vh; align-items:center; justify-content:center; padding:24px; }
       .card { max-width:420px; width:100%; background:#111318; border-radius:24px; padding:24px; box-sizing:border-box; }
@@ -21,7 +21,7 @@ function handleFlutterwaveReturn() {
   </head>
   <body>
     <div class="card">
-      <h1>Uniride Payment</h1>
+      <h1>DigiCamp Payment</h1>
       <p>Your payment return was received.</p>
       <p>Return to the Uniride app to continue.</p>
     </div>

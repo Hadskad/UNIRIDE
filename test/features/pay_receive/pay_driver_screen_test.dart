@@ -29,8 +29,8 @@ class _FakeStudentQrPaymentService extends StudentQrPaymentService {
     return QrPaymentResult(
       txId: 'wtx_qr_123',
       amountNaira: amountNaira,
-      driverAmountNaira: amountNaira,
-      commissionAmountNaira: 0,
+      driverAmountNaira: amountNaira - 20,
+      commissionAmountNaira: 20,
       walletBalanceNaira: 1200,
       currency: 'NGN',
       idempotent: false,
@@ -117,3 +117,4 @@ void main() {
     ]);
   });
 }
+

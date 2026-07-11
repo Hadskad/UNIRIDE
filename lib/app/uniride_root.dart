@@ -19,6 +19,7 @@ import '../services/supabase_auth_bridge.dart';
 import '../models/realtime/recovery_reason.dart';
 import '../state/app_controller.dart';
 import 'uniride_shell.dart';
+import '../services/notification_permission_coordinator.dart';
 
 class UnirideRoot extends StatefulWidget {
   const UnirideRoot({
@@ -71,15 +72,37 @@ class _UnirideRootState extends State<UnirideRoot> with WidgetsBindingObserver {
     _studentQrPaymentService = context.read<StudentQrPaymentService>();
   }
 
+  Future<void> _requestNotificationPermissionOnStartupIfNeeded({
+    required FcmService fcm,
+    required NotificationPermissionCoordinator permissionCoordinator,
+  }) async {
+    await fcm.refreshState();
+    final permissionStatus = fcm.diagnostics.permissionStatus;
+    if (!permissionCoordinator.shouldAutoRequestPermission(
+      permissionStatus: permissionStatus,
+    )) {
+      return;
+    }
+
+    await permissionCoordinator.markStartupRequestAttempted();
+    await fcm.requestNotificationPermission();
+  }
+
   Future<void> _initFcm() async {
     final fcm = context.read<FcmService?>();
     if (fcm == null) return;
     final auth = context.read<AuthService?>();
     final connectivity = context.read<ConnectivityService>();
     final localNotifications = context.read<LocalNotificationService>();
+    final permissionCoordinator = context
+        .read<NotificationPermissionCoordinator>();
     final pickupService = context.read<PickupService>();
 
     await fcm.init();
+    await _requestNotificationPermissionOnStartupIfNeeded(
+      fcm: fcm,
+      permissionCoordinator: permissionCoordinator,
+    );
     await localNotifications.init();
     if (!mounted) return;
 
@@ -501,26 +524,13 @@ class _UnirideRootState extends State<UnirideRoot> with WidgetsBindingObserver {
     _registeringToken = true;
     try {
       if (_lastFirestoreSyncKey != syncKey && fcm != null) {
-        fcm.markFirestoreRegistrationPending(uid: user.uid);
-        try {
-          await auth.addFcmToken(
-            uid: user.uid,
-            token: token,
-            platform: platform,
-          );
-          _lastFirestoreSyncKey = syncKey;
-          fcm.recordFirestoreRegistration(
-            success: true,
-            uid: user.uid,
-            detail: 'Stored token in Firestore.',
-          );
-        } catch (e) {
-          fcm.recordFirestoreRegistration(
-            success: false,
-            uid: user.uid,
-            detail: 'Firestore token sync failed: $e',
-          );
-        }
+        _lastFirestoreSyncKey = syncKey;
+        fcm.recordFirestoreRegistration(
+          success: true,
+          uid: user.uid,
+          detail:
+              'Skipped client Firestore mirror. Backend token registration is authoritative.',
+        );
       }
 
       if (!registration.isConfigured) {

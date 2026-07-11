@@ -410,11 +410,40 @@ class AuthService {
       'appRole': role.name,
       'plateNumber': role == AppRole.rider ? plateNumber?.trim() : null,
     });
+    await ensureClaimRole(role);
   }
 
   Future<void> syncUserClaims() async {
     final callable = _functions.httpsCallable('syncUserClaims');
     await callable.call<void>();
+  }
+
+  Future<void> ensureClaimRole(
+    AppRole role, {
+    bool syncClaimsIfNeeded = false,
+    Duration timeout = const Duration(seconds: 20),
+  }) async {
+    final cachedRole = await getClaimRole(forceRefresh: false);
+    if (cachedRole == role) return;
+
+    if (syncClaimsIfNeeded) {
+      await syncUserClaims();
+    }
+
+    final deadline = DateTime.now().add(timeout);
+    var attempt = 0;
+    while (DateTime.now().isBefore(deadline)) {
+      final claimRole = await getClaimRole(forceRefresh: true);
+      if (claimRole == role) return;
+
+      attempt += 1;
+      final delayMs = (250 * attempt).clamp(250, 1500);
+      await Future<void>.delayed(Duration(milliseconds: delayMs));
+    }
+
+    throw StateError(
+      'Your account role is still syncing. Please wait a moment and try again.',
+    );
   }
 
   Future<AppRole?> getClaimRole({bool forceRefresh = false}) async {

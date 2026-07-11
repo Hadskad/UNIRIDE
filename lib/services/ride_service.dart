@@ -228,7 +228,7 @@ class RideService {
     try {
       final httpRequest = await client
           .postUrl(endpoint)
-          .timeout(const Duration(seconds: 8));
+          .timeout(const Duration(seconds: 10));
       httpRequest.headers.contentType = ContentType.json;
       await _attachAuth(httpRequest);
       httpRequest.add(
@@ -303,7 +303,7 @@ class RideService {
     try {
       final httpRequest = await client
           .getUrl(endpoint)
-          .timeout(const Duration(seconds: 8));
+          .timeout(const Duration(seconds: 10));
       await _attachAuth(httpRequest);
       final response = await httpRequest.close().timeout(
         const Duration(seconds: 12),
@@ -392,7 +392,7 @@ class RideService {
     try {
       final httpRequest = await client
           .getUrl(endpoint)
-          .timeout(const Duration(seconds: 8));
+          .timeout(const Duration(seconds: 10));
       await _attachAuth(httpRequest);
       final response = await httpRequest.close().timeout(
         const Duration(seconds: 12),

@@ -20,7 +20,7 @@ const ACCOUNTING_OPENING_BALANCES_COLLECTION = "accounting_opening_balances";
 const PROVIDER_SETTLEMENTS_COLLECTION = "provider_settlements";
 const WALLET_CURRENCY = "NGN";
 const WALLET_PROVIDER_FLUTTERWAVE = "flutterwave";
-const DEPOSIT_COMMISSION_RATE_BPS = 1000;
+const DEPOSIT_COMMISSION_RATE_BPS = 0;
 const BASIS_POINTS = 10000;
 const ACCOUNTING_SCHEMA_VERSION = 1;
 const ACCOUNTING_MINOR_UNITS_PER_NAIRA = 100;
@@ -3130,3 +3130,4 @@ module.exports = {
   calculateDepositCommission,
   createWalletStore,
 };
+

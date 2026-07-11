@@ -7,42 +7,6 @@
   "client": [
     {
       "client_info": {
-        "mobilesdk_app_id": "1:960830751983:android:1d82c0d5fc55e671d7071a",
-        "android_client_info": {
-          "package_name": "com.example.uniride"
-        }
-      },
-      "oauth_client": [
-        {
-          "client_id": "960830751983-l5e6vac831bpo2bp0369ucardcr2dubn.apps.googleusercontent.com",
-          "client_type": 3
-        }
-      ],
-      "api_key": [
-        {
-          "current_key": "AIzaSyAMXgXq0qU1-RVh5y7KwDPj1QkIwhBNUoE"
-        }
-      ],
-      "services": {
-        "appinvite_service": {
-          "other_platform_oauth_client": [
-            {
-              "client_id": "960830751983-l5e6vac831bpo2bp0369ucardcr2dubn.apps.googleusercontent.com",
-              "client_type": 3
-            },
-            {
-              "client_id": "960830751983-3m97rnnel25o870hsbjc4fpvbf6ss0jr.apps.googleusercontent.com",
-              "client_type": 2,
-              "ios_info": {
-                "bundle_id": "com.example.uniride"
-              }
-            }
-          ]
-        }
-      }
-    },
-    {
-      "client_info": {
         "mobilesdk_app_id": "1:960830751983:android:e9f5ddf298e7f661d7071a",
         "android_client_info": {
           "package_name": "com.neurax.uniride"

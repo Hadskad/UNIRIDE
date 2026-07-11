@@ -1,6 +1,5 @@
 import 'dart:async';
 
-import 'driver_tracking_host.dart';
 import 'ride_recovery_host.dart';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
@@ -86,18 +85,11 @@ class UnirideShell extends StatelessWidget {
                 case UserProfileStatus.complete:
                   final userDoc = profileState.doc;
                   if (userDoc == null) return const _AuthLoading();
-                  final canRouteOptimistically =
-                      profileState.isFromCache ||
-                      _controllerMatchesUserDoc(
-                        controller: controller,
-                        user: user,
-                        userDoc: userDoc,
-                      );
                   return _ClaimReadyGate(
                     authService: authService,
                     user: user,
                     userDoc: userDoc,
-                    blockUntilVerified: !canRouteOptimistically,
+                    blockUntilVerified: true,
                     child: _HydratedAuthedShell(user: user, userDoc: userDoc),
                   );
               }
@@ -121,6 +113,9 @@ UserProfileState? _effectiveProfileState({
 }) {
   if (remoteState == null || remoteState.status == UserProfileStatus.loading) {
     return cachedState ?? remoteState;
+  }
+  if (remoteState.status == UserProfileStatus.error && cachedState != null) {
+    return cachedState;
   }
   return remoteState;
 }
@@ -428,32 +423,12 @@ class _ClaimReadyGateState extends State<_ClaimReadyGate> {
   }
 
   Future<void> _verifyClaims({required bool forceRepair}) async {
-    final cachedRole = await widget.authService.getClaimRole(
-      forceRefresh: false,
+    await widget.authService.ensureClaimRole(
+      widget.userDoc.role,
+      syncClaimsIfNeeded: true,
     );
-    if (cachedRole == widget.userDoc.role) return;
-
-    await widget.authService.syncUserClaims();
-    if (forceRepair) {
-      await Future<void>.delayed(const Duration(milliseconds: 250));
-    }
-
-    final deadline = DateTime.now().add(const Duration(seconds: 20));
-    var attempt = 0;
-    while (DateTime.now().isBefore(deadline)) {
-      final claimRole = await widget.authService.getClaimRole(
-        forceRefresh: true,
-      );
-      if (claimRole == widget.userDoc.role) return;
-
-      attempt += 1;
-      final delayMs = (250 * attempt).clamp(250, 1500);
-      await Future<void>.delayed(Duration(milliseconds: delayMs));
-    }
-
-    throw StateError(
-      'Your account role is still syncing. Please wait a moment and try again.',
-    );
+    if (!forceRepair) return;
+    await Future<void>.delayed(const Duration(milliseconds: 250));
   }
 
   @override
@@ -693,7 +668,7 @@ class _HydratedAuthedShellState extends State<_HydratedAuthedShell> {
       );
     }
 
-    return DriverTrackingHost(child: _AuthedShell(resolvedType: resolvedType));
+    return _AuthedShell(resolvedType: resolvedType);
   }
 
   void _scheduleHydrationIfNeeded() {

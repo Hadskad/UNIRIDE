@@ -239,8 +239,8 @@ function createFlutterwaveClient({
         payment_options: paymentOptions,
         customer,
         customizations: {
-          title: "UniRide Wallet Deposit",
-          description: "Fund your UniRide wallet",
+          title: "DigiCamp Wallet Deposit",
+          description: "Fund your DigiCamp wallet",
         },
         meta: meta ?? undefined,
       },
@@ -378,7 +378,7 @@ function createFlutterwaveClient({
         action: "instant",
         type: "bank",
         callback_url: callback,
-        narration: asNonEmptyString(narration) ?? "UniRide Driver Withdrawal",
+        narration: asNonEmptyString(narration) ?? "DigiCamp Driver Withdrawal",
         reference: transferReference,
         payment_instruction: {
           amount: {

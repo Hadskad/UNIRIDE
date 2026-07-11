@@ -1469,9 +1469,10 @@ function acceptRide({
     const now = Date.now();
 
     let accepted = null;
+    let acceptResult = null;
     try {
       if (shouldUseHybridWorkflow(flags) && workflow?.rides?.claimRideAcceptance) {
-        const result = await workflow.rides.claimRideAcceptance({
+        acceptResult = await workflow.rides.claimRideAcceptance({
           rideId,
           driverId,
           driverName,
@@ -1479,7 +1480,7 @@ function acceptRide({
           vehicleInfo,
           updatedAt: now,
         });
-        if (result?.ok === true) {
+        if (acceptResult?.ok === true) {
           accepted = await rides.getRideById(rideId);
         } else {
           accepted = null;
@@ -1500,6 +1501,21 @@ function acceptRide({
     }
 
     if (!accepted) {
+      if (acceptResult?.reason === "driver_active_ride_limit_reached") {
+        return respondAcceptContract(
+          ACCEPT_RIDE_RESULT_CODES.DRIVER_ACTIVE_RIDE_LIMIT_REACHED,
+          {
+            activeRideCount: acceptResult.activeRideCount ?? null,
+            maxActiveRideCount: acceptResult.maxActiveRideCount ?? null,
+          },
+          {
+            activeRideCount: acceptResult.activeRideCount ?? null,
+            maxActiveRideCount: acceptResult.maxActiveRideCount ?? null,
+          },
+          "driver_active_ride_limit_reached"
+        );
+      }
+
       let ride = null;
       try {
         ride = await rides.getRideById(rideId);
@@ -2091,3 +2107,4 @@ module.exports = {
   acceptRide,
   updateRideStatus,
 };
+

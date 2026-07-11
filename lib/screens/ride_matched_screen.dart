@@ -28,7 +28,7 @@ import 'waiting_for_driver_screen.dart';
 class RideMatchedScreen extends StatefulWidget {
   const RideMatchedScreen({
     super.key,
-    this.versionText = 'Uniride',
+    this.versionText = 'DigiCamp',
     required this.requestId,
   });
 

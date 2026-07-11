@@ -9,6 +9,10 @@ import '../../wallet/widgets/wallet_pin_dialog.dart';
 import '../../../services/student_qr_payment_service.dart';
 import '../../../services/wallet_read_model_service.dart';
 
+const int kMinQrPaymentNaira = 50;
+const int kMaxQrPaymentNaira = 5000;
+const int kQrPaymentServiceFeeNaira = 20;
+
 class PayDriverScreen extends StatefulWidget {
   const PayDriverScreen({
     super.key,
@@ -185,7 +189,8 @@ class _PayDriverScreenState extends State<PayDriverScreen> {
         title: 'Confirm Payment',
         actionLabel: 'Pay Now',
         message:
-            'Confirm payment of ${formatNaira(amount)} to ${widget.driverProfile.displayName}.',
+            'Confirm payment of ${formatNaira(amount)} to ${widget.driverProfile.displayName}. '
+            'The driver will receive ${formatNaira(_driverReceivesNaira(amount))} after the ${formatNaira(kQrPaymentServiceFeeNaira)} service fee.',
       );
       if (confirmedPin == null) return;
 
@@ -250,7 +255,8 @@ class _PayDriverScreenState extends State<PayDriverScreen> {
         return AlertDialog(
           title: const Text('Payment successful'),
           content: Text(
-            '${formatNaira(result.amountNaira)} paid to ${widget.driverProfile.displayName}.',
+            '${formatNaira(result.amountNaira)} paid to ${widget.driverProfile.displayName}. '
+            'Driver receives ${formatNaira(result.driverAmountNaira)} after the ${formatNaira(result.commissionAmountNaira)} service fee.',
           ),
           actions: [
             FilledButton(
@@ -322,6 +328,16 @@ class _PayDriverScreenState extends State<PayDriverScreen> {
               ),
               const SizedBox(height: 12),
               Text(
+                amount == null
+                    ? 'A standard ${formatNaira(kQrPaymentServiceFeeNaira)} service fee will be deducted before the payment reaches the driver.'
+                    : 'Driver receives ${formatNaira(_driverReceivesNaira(amount))} after the ${formatNaira(kQrPaymentServiceFeeNaira)} service fee.',
+                style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                  color: const Color(0xFF64748B),
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+              const SizedBox(height: 12),
+              Text(
                 'Minimum ${formatNaira(kMinQrPaymentNaira)}. Maximum ${formatNaira(kMaxQrPaymentNaira)}.',
                 style: Theme.of(context).textTheme.bodySmall?.copyWith(
                   color: const Color(0xFF64748B),
@@ -377,6 +393,11 @@ class _PayDriverScreenState extends State<PayDriverScreen> {
     final raw = _amountController.text.trim();
     if (raw.isEmpty) return null;
     return int.tryParse(raw);
+  }
+
+  int _driverReceivesNaira(int amount) {
+    final driverAmount = amount - kQrPaymentServiceFeeNaira;
+    return driverAmount < 0 ? 0 : driverAmount;
   }
 
   String? _amountValidationError(int? amount, WalletBalanceReadModel? wallet) {
@@ -481,3 +502,8 @@ String formatNaira(int amount) {
   }
   return '₦$buffer';
 }
+
+
+
+
+

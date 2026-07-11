@@ -46,7 +46,7 @@ class _SharedScheduledRideOnboardingDialogState
     _OnboardingPageData(
       title: 'We may suggest\nanother time',
       body:
-          'If your selected batch is full, UniRide may suggest another available batch that can still get you to class on time.',
+          'If your selected batch is full, DigiCamp may suggest another available batch that can still get you to class on time.',
     ),
     _OnboardingPageData(
       title: 'Keep up with time\nto avoid missing\nyour ride',

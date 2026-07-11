@@ -137,8 +137,8 @@ void main() {
               'idempotent': true,
               'txId': 'wtx_qr_123',
               'amount': 300,
-              'driverAmount': 300,
-              'commissionAmount': 0,
+              'driverAmount': 280,
+              'commissionAmount': 20,
               'currency': 'NGN',
               'walletBalance': 1200,
             }),
@@ -204,8 +204,8 @@ void main() {
         'clientRequestId': 'qrpay_student_123',
         'txId': 'wtx_qr_123',
         'amount': 300,
-        'driverAmount': 300,
-        'commissionAmount': 0,
+        'driverAmount': 280,
+        'commissionAmount': 20,
         'currency': 'NGN',
         'walletBalance': 1200,
       };
@@ -286,3 +286,5 @@ Future<HttpServer> _startJsonServer(
   });
   return server;
 }
+
+

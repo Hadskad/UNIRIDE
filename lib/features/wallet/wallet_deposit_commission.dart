@@ -1,4 +1,4 @@
-const int kWalletDepositCommissionRateBps = 1000;
+const int kWalletDepositCommissionRateBps = 0;
 const int _basisPoints = 10000;
 
 class WalletDepositFeeBreakdown {
@@ -30,3 +30,4 @@ WalletDepositFeeBreakdown calculateWalletDepositFeeBreakdown(int amountNaira) {
     creditedAmountNaira: amountNaira - commissionAmount,
   );
 }
+

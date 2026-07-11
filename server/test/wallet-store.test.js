@@ -163,18 +163,18 @@ test("buildWalletDocument creates the default backend-owned wallet shape", () =>
   });
 });
 
-test("calculateDepositCommission charges 10 percent rounded down to whole naira", () => {
+test("calculateDepositCommission defaults to no deposit commission", () => {
   assert.deepEqual(calculateDepositCommission(100), {
     grossAmount: 100,
     commissionRateBps: DEPOSIT_COMMISSION_RATE_BPS,
-    commissionAmount: 10,
-    creditedAmount: 90,
+    commissionAmount: 0,
+    creditedAmount: 100,
     commissionCurrency: WALLET_CURRENCY,
   });
-  assert.equal(calculateDepositCommission(155).commissionAmount, 15);
-  assert.equal(calculateDepositCommission(155).creditedAmount, 140);
-  assert.equal(calculateDepositCommission(999).commissionAmount, 99);
-  assert.equal(calculateDepositCommission(999).creditedAmount, 900);
+  assert.equal(calculateDepositCommission(155).commissionAmount, 0);
+  assert.equal(calculateDepositCommission(155).creditedAmount, 155);
+  assert.equal(calculateDepositCommission(999).commissionAmount, 0);
+  assert.equal(calculateDepositCommission(999).creditedAmount, 999);
 });
 
 test("buildPendingDepositTransaction creates the pending Flutterwave deposit shape", () => {
@@ -195,9 +195,9 @@ test("buildPendingDepositTransaction creates the pending Flutterwave deposit sha
     direction: "credit",
     amount: 1500,
     grossAmount: 1500,
-    commissionRateBps: 1000,
-    commissionAmount: 150,
-    creditedAmount: 1350,
+    commissionRateBps: 0,
+    commissionAmount: 0,
+    creditedAmount: 1500,
     commissionCurrency: WALLET_CURRENCY,
     currency: WALLET_CURRENCY,
     status: "pending",
@@ -645,7 +645,7 @@ test("markDepositAbandoned does not overwrite a credited successful deposit", as
   });
   assert.equal(deposit.status, "successful");
   assert.equal(deposit.credited, true);
-  assert.equal(wallet.availableBalance, 900);
+  assert.equal(wallet.availableBalance, 1000);
   assert.deepEqual(ledgerRows, ["wallet_ledger/ledger_dep_123"]);
 });
 
@@ -775,28 +775,28 @@ test("creditVerifiedDeposit updates wallet, marks deposit credited, and creates 
 
   assert.equal(result.alreadyCredited, false);
   assert.equal(result.balanceBefore, 0);
-  assert.equal(result.balanceAfter, 900);
+  assert.equal(result.balanceAfter, 1000);
   assert.equal(result.grossAmount, 1000);
-  assert.equal(result.commissionAmount, 100);
-  assert.equal(result.creditedAmount, 900);
-  assert.equal(wallet.availableBalance, 900);
+  assert.equal(result.commissionAmount, 0);
+  assert.equal(result.creditedAmount, 1000);
+  assert.equal(wallet.availableBalance, 1000);
   assert.equal(wallet.totalDeposited, 1000);
-  assert.equal(wallet.totalDepositFees, 100);
+  assert.equal(wallet.totalDepositFees, 0);
   assert.equal(deposit.status, "successful");
   assert.equal(deposit.credited, true);
   assert.equal(deposit.grossAmount, 1000);
-  assert.equal(deposit.commissionRateBps, 1000);
-  assert.equal(deposit.commissionAmount, 100);
-  assert.equal(deposit.creditedAmount, 900);
+  assert.equal(deposit.commissionRateBps, 0);
+  assert.equal(deposit.commissionAmount, 0);
+  assert.equal(deposit.creditedAmount, 1000);
   assert.equal(deposit.flutterwaveTransactionId, 123456789);
   assert.equal(ledger.userId, "student_1");
   assert.equal(ledger.walletTransactionId, "dep_123");
-  assert.equal(ledger.amount, 900);
+  assert.equal(ledger.amount, 1000);
   assert.equal(ledger.grossAmount, 1000);
-  assert.equal(ledger.commissionAmount, 100);
-  assert.equal(ledger.creditedAmount, 900);
+  assert.equal(ledger.commissionAmount, 0);
+  assert.equal(ledger.creditedAmount, 1000);
   assert.equal(ledger.balanceBefore, 0);
-  assert.equal(ledger.balanceAfter, 900);
+  assert.equal(ledger.balanceAfter, 1000);
 });
 
 test("creditVerifiedDeposit is idempotent for duplicate confirmation calls", async () => {
@@ -827,9 +827,9 @@ test("creditVerifiedDeposit is idempotent for duplicate confirmation calls", asy
   );
 
   assert.equal(second.alreadyCredited, true);
-  assert.equal(wallet.availableBalance, 900);
+  assert.equal(wallet.availableBalance, 1000);
   assert.equal(wallet.totalDeposited, 1000);
-  assert.equal(wallet.totalDepositFees, 100);
+  assert.equal(wallet.totalDepositFees, 0);
   assert.deepEqual(ledgerRows, ["wallet_ledger/ledger_dep_123"]);
 });
 
@@ -1011,6 +1011,7 @@ test("payDriverWithWallet moves QR payment money atomically and records audit ro
     driverId: "driver_1",
     amount: 300,
     clientRequestId: "qrpay_student_123",
+    commissionAmount: 20,
   });
 
   const studentWallet = firestore.documents.get("wallets/student_1");
@@ -1023,18 +1024,18 @@ test("payDriverWithWallet moves QR payment money atomically and records audit ro
   );
 
   assert.equal(result.walletBalance, 1200);
-  assert.equal(result.driverAmount, 300);
+  assert.equal(result.driverAmount, 280);
   assert.equal(studentWallet.availableBalance, 1200);
   assert.equal(studentWallet.totalSpent, 300);
-  assert.equal(driverWallet.availableBalance, 800);
-  assert.equal(driverWallet.totalReceived, 300);
+  assert.equal(driverWallet.availableBalance, 780);
+  assert.equal(driverWallet.totalReceived, 280);
   assert.equal(payment.type, "permanent_qr_payment");
   assert.equal(payment.source, "driver_permanent_qr");
   assert.equal(payment.fromUserId, "student_1");
   assert.equal(payment.toUserId, "driver_1");
   assert.equal(payment.amount, 300);
-  assert.equal(payment.driverAmount, 300);
-  assert.equal(payment.commissionAmount, 0);
+  assert.equal(payment.driverAmount, 280);
+  assert.equal(payment.commissionAmount, 20);
   assert.equal(studentLedger.direction, "debit");
   assert.equal(studentLedger.type, "qr_payment_sent");
   assert.equal(driverLedger.direction, "credit");
@@ -1053,8 +1054,8 @@ test("payDriverWithWallet returns prior QR payment for idempotent retry", async 
     transactionId: "wtx_qr_existing",
     driverId: "driver_1",
     amount: 300,
-    driverAmount: 300,
-    commissionAmount: 0,
+    driverAmount: 280,
+    commissionAmount: 20,
     walletBalanceAfter: 1200,
   });
 
@@ -1064,6 +1065,7 @@ test("payDriverWithWallet returns prior QR payment for idempotent retry", async 
     driverId: "driver_1",
     amount: 300,
     clientRequestId: "qrpay_student_123",
+    commissionAmount: 20,
   });
 
   assert.equal(result.idempotent, true);
@@ -1081,8 +1083,8 @@ test("getPayDriverPaymentStatus returns successful idempotent QR payment status"
     transactionId: "wtx_qr_existing",
     driverId: "driver_1",
     amount: 300,
-    driverAmount: 300,
-    commissionAmount: 0,
+    driverAmount: 280,
+    commissionAmount: 20,
     walletBalanceAfter: 1200,
   });
 
@@ -1099,8 +1101,8 @@ test("getPayDriverPaymentStatus returns successful idempotent QR payment status"
     clientRequestId: "qrpay_student_123",
     amount: 300,
     driverId: "driver_1",
-    driverAmount: 300,
-    commissionAmount: 0,
+    driverAmount: 280,
+    commissionAmount: 20,
     walletBalance: 1200,
     currency: "NGN",
   });
@@ -1610,3 +1612,12 @@ test("markWithdrawalReview records admin audit fields and rejects finalized with
   );
   assert.equal(firestore.documents.get("withdrawals/wd_success").status, "successful");
 });
+
+
+
+
+
+
+
+
+

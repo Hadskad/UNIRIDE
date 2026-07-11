@@ -194,7 +194,7 @@ class DriverPaymentQrService {
     try {
       final request = await client
           .postUrl(_endpoint(base, '/payments/driver-qr/generate'))
-          .timeout(const Duration(seconds: 8));
+          .timeout(const Duration(seconds: 10));
       request.headers.contentType = ContentType.json;
       await _attachAuth(request);
       request.add(utf8.encode('{}'));

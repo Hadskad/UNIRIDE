@@ -14,6 +14,8 @@ const {
   scheduledRideNotificationDedupeKey,
 } = require("../services/scheduledRideNotificationContract");
 
+const MAX_ACTIVE_DRIVER_RIDES = 3;
+
 // Shared scheduled policy. Keep aligned with lib/ui/schedule_options.dart and
 // the Supabase shared scheduled migration until this is served from config.
 const SHARED_SCHEDULED_BATCH_INTERVAL_MS = 20 * 60 * 1000;
@@ -2056,6 +2058,12 @@ function createSqliteStores({ logger } = {}) {
       AND status IN (?, ?, ?, ?, ?, ?, ?)
     ORDER BY updatedAt DESC, createdAt DESC
     LIMIT ?
+  `);
+  const ridesActiveCountByDriverForAcceptance = db.prepare(`
+    SELECT COUNT(*) AS c
+    FROM rides
+    WHERE driverId = ?
+      AND status IN ('accepted', 'picked_up', 'in_progress')
   `);
   const ridesByStatuses = db.prepare(`
     SELECT *
@@ -4615,23 +4623,6 @@ function createSqliteStores({ logger } = {}) {
                       scheduledDepartureAt
                     )?.totalSeats
                   ) || 0;
-                const alternatives = buildSharedScheduledAlternatives({
-                  pickupId,
-                  destinationId,
-                  scheduledDate,
-                  scheduledDepartureAt,
-                  requestedSeats,
-                  batchCapacity,
-                  seatCapacity: capacity,
-                  maxGroupsPerDeparture,
-                  seatCountForDeparture: sharedScheduledBatchSeatCount,
-                  departureGroupCountForDeparture: sharedScheduledDepartureGroupCount,
-                  joinableGroupForBatch: sharedScheduledJoinableGroupByBatch,
-                  dispatchLeadMs,
-                  bookingCutoffBufferMs,
-                  latestArrivalWindowMs,
-                  alternativeLimit,
-                });
                 db.exec("ROLLBACK");
                 return {
                   ok: false,
@@ -4640,7 +4631,7 @@ function createSqliteStores({ logger } = {}) {
                   batchCapacity,
                   bookedSeats,
                   requestedSeats,
-                  alternatives,
+                  alternatives: [],
                 };
               }
             }
@@ -5289,57 +5280,88 @@ function createSqliteStores({ logger } = {}) {
         vehicleInfo,
         updatedAt,
       }) {
-        const result = ridesAccept.run(driverId, driverName, driverPhone, vehicleInfo, updatedAt, rideId);
-        if (result.changes < 1) {
-          return {
-            ok: false,
-            reason: "not_waiting",
-            rideId,
-          };
-        }
+        db.exec("BEGIN IMMEDIATE");
+        try {
+          const activeRideCount =
+            Number(ridesActiveCountByDriverForAcceptance.get(driverId)?.c ?? 0) || 0;
+          if (activeRideCount >= MAX_ACTIVE_DRIVER_RIDES) {
+            db.exec("COMMIT");
+            return {
+              ok: false,
+              reason: "driver_active_ride_limit_reached",
+              rideId,
+              driverId,
+              activeRideCount,
+              maxActiveRideCount: MAX_ACTIVE_DRIVER_RIDES,
+            };
+          }
 
-        driverOfferAccept.run(updatedAt, updatedAt, rideId, driverId);
-        driverOfferWithdrawSiblings.run(updatedAt, updatedAt, rideId, driverId);
-
-        const existingState = rideSearchStateByRideId.get(rideId);
-        if (existingState) {
-          rideSearchStateUpsert.run(
-            rideId,
-            "matched",
-            existingState.currentStep,
-            existingState.maxStep,
-            existingState.currentRadiusMeters,
-            existingState.maxRadiusMeters,
-            existingState.notifiedDriversCount,
-            existingState.lastNotifiedAt ?? null,
-            existingState.lastNotifiedStep ?? null,
-            existingState.lastExpandedAt ?? null,
-            null,
-            existingState.createdAt,
-            updatedAt
-          );
-        }
-
-        enqueueOutboxEvent({
-          aggregateType: "ride",
-          aggregateId: rideId,
-          eventType: "ride.accepted",
-          payloadJson: {
-            rideId,
+          const result = ridesAccept.run(
             driverId,
-            acceptedAt: updatedAt,
-          },
-          dedupeKey: `ride.accepted:${rideId}:${driverId}`,
-          availableAt: updatedAt,
-          createdAt: updatedAt,
-        });
+            driverName,
+            driverPhone,
+            vehicleInfo,
+            updatedAt,
+            rideId
+          );
+          if (result.changes < 1) {
+            db.exec("COMMIT");
+            return {
+              ok: false,
+              reason: "not_waiting",
+              rideId,
+            };
+          }
 
-        return {
-          ok: true,
-          rideId,
-          status: "accepted",
-          driverId,
-        };
+          driverOfferAccept.run(updatedAt, updatedAt, rideId, driverId);
+          driverOfferWithdrawSiblings.run(updatedAt, updatedAt, rideId, driverId);
+
+          const existingState = rideSearchStateByRideId.get(rideId);
+          if (existingState) {
+            rideSearchStateUpsert.run(
+              rideId,
+              "matched",
+              existingState.currentStep,
+              existingState.maxStep,
+              existingState.currentRadiusMeters,
+              existingState.maxRadiusMeters,
+              existingState.notifiedDriversCount,
+              existingState.lastNotifiedAt ?? null,
+              existingState.lastNotifiedStep ?? null,
+              existingState.lastExpandedAt ?? null,
+              null,
+              existingState.createdAt,
+              updatedAt
+            );
+          }
+
+          enqueueOutboxEvent({
+            aggregateType: "ride",
+            aggregateId: rideId,
+            eventType: "ride.accepted",
+            payloadJson: {
+              rideId,
+              driverId,
+              acceptedAt: updatedAt,
+            },
+            dedupeKey: `ride.accepted:${rideId}:${driverId}`,
+            availableAt: updatedAt,
+            createdAt: updatedAt,
+          });
+
+          db.exec("COMMIT");
+          return {
+            ok: true,
+            rideId,
+            status: "accepted",
+            driverId,
+          };
+        } catch (error) {
+          try {
+            db.exec("ROLLBACK");
+          } catch (_) {}
+          throw error;
+        }
       },
       async requeueAcceptedRide({
         rideId,
@@ -6004,5 +6026,7 @@ function createSqliteStores({ logger } = {}) {
 module.exports = {
   createSqliteStores,
 };
+
+
 
 

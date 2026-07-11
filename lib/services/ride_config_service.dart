@@ -194,6 +194,7 @@ class RideConfigService extends ChangeNotifier {
        _apiBaseUri = apiBaseUri,
        _fetcher = fetcher {
     _connectivity.addListener(_onConnectivityChanged);
+    _loadCached();
   }
 
   static const _cacheKey = 'ride_config_v1';
@@ -219,7 +220,6 @@ class RideConfigService extends ChangeNotifier {
   Future<void> init() async {
     if (_initialized) return;
     _initialized = true;
-    _loadCached();
     if (_connectivity.isOnline) {
       unawaited(refresh());
     }

@@ -29,6 +29,7 @@ class _RiderWalletContentState extends State<RiderWalletContent> {
   WalletReadModelService? _walletReadModel;
   Stream<WalletBalanceReadModel>? _walletStream;
   Stream<List<WalletWithdrawalReadModel>>? _withdrawalStream;
+  Stream<List<DriverWalletTransactionReadModel>>? _transactionStream;
   bool _withdrawalLocked = false;
   bool _checkingWithdrawalStatus = false;
 
@@ -40,6 +41,8 @@ class _RiderWalletContentState extends State<RiderWalletContent> {
       _walletReadModel = nextWalletReadModel;
       _walletStream = nextWalletReadModel.watchCurrentUserWallet();
       _withdrawalStream = nextWalletReadModel.watchRecentWithdrawals();
+      _transactionStream = nextWalletReadModel
+          .watchRecentDriverWalletTransactions();
     }
   }
 
@@ -54,17 +57,25 @@ class _RiderWalletContentState extends State<RiderWalletContent> {
           builder: (context, withdrawalsSnapshot) {
             final withdrawals =
                 withdrawalsSnapshot.data ?? const <WalletWithdrawalReadModel>[];
-            return _RiderWalletView(
-              balanceKobo: wallet?.availableBalanceKobo ?? 0,
-              balanceStatusMessage: _checkingWithdrawalStatus
-                  ? 'Checking withdrawal status...'
-                  : _walletStatusMessage(snapshot, wallet, withdrawals),
-              transactions: _withdrawalsToTransactions(withdrawals),
-              onHelp: () {},
-              onTopUp: () => startWalletDepositFlow(context),
-              onWithdraw: _withdrawalLocked ? null : _handleWithdraw,
-              withdrawalBusy: _withdrawalLocked,
-              onViewMore: () {},
+            return StreamBuilder<List<DriverWalletTransactionReadModel>>(
+              stream: _transactionStream,
+              builder: (context, transactionsSnapshot) {
+                final transactions =
+                    transactionsSnapshot.data ??
+                    const <DriverWalletTransactionReadModel>[];
+                return _RiderWalletView(
+                  balanceKobo: wallet?.availableBalanceKobo ?? 0,
+                  balanceStatusMessage: _checkingWithdrawalStatus
+                      ? 'Checking withdrawal status...'
+                      : _walletStatusMessage(snapshot, wallet, withdrawals),
+                  transactions: transactions,
+                  onHelp: () {},
+                  onTopUp: () => startWalletDepositFlow(context),
+                  onWithdraw: _withdrawalLocked ? null : _handleWithdraw,
+                  withdrawalBusy: _withdrawalLocked,
+                  onViewMore: () {},
+                );
+              },
             );
           },
         );
@@ -90,11 +101,12 @@ class _RiderWalletContentState extends State<RiderWalletContent> {
         await _refreshWithdrawalHistory();
       }
     } finally {
-      if (!mounted) return;
-      setState(() {
-        _withdrawalLocked = false;
-        _checkingWithdrawalStatus = false;
-      });
+      if (mounted) {
+        setState(() {
+          _withdrawalLocked = false;
+          _checkingWithdrawalStatus = false;
+        });
+      }
     }
   }
 
@@ -113,6 +125,8 @@ class _RiderWalletContentState extends State<RiderWalletContent> {
     setState(() {
       _walletStream = walletReadModel.watchCurrentUserWallet();
       _withdrawalStream = walletReadModel.watchRecentWithdrawals();
+      _transactionStream = walletReadModel
+          .watchRecentDriverWalletTransactions();
     });
   }
 }
@@ -131,7 +145,7 @@ class _RiderWalletView extends StatelessWidget {
 
   final int balanceKobo;
   final String? balanceStatusMessage;
-  final List<_RiderWalletTransactionUiModel> transactions;
+  final List<DriverWalletTransactionReadModel> transactions;
   final VoidCallback onHelp;
   final VoidCallback onTopUp;
   final VoidCallback? onWithdraw;
@@ -186,19 +200,6 @@ class _RiderWalletHeader extends StatelessWidget {
             ),
           ),
         ),
-        Material(
-          color: const Color(0xFFF7F7F7),
-          shape: const CircleBorder(),
-          child: IconButton(
-            tooltip: 'Help',
-            onPressed: onHelp,
-            icon: const Icon(Icons.help_outline_rounded),
-            color: const Color(0xFF111827),
-            iconSize: 29,
-            padding: const EdgeInsets.all(14),
-            constraints: const BoxConstraints.tightFor(width: 59, height: 59),
-          ),
-        ),
       ],
     );
   }
@@ -222,7 +223,7 @@ class _RiderBalanceCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Container(
-      padding: const EdgeInsets.fromLTRB(24, 24, 24, 28),
+      padding: const EdgeInsets.fromLTRB(24, 24, 24, 15),
       decoration: BoxDecoration(
         color: UnirideTheme.splashBlueTop,
         borderRadius: BorderRadius.circular(25),
@@ -243,19 +244,6 @@ class _RiderBalanceCard extends StatelessWidget {
             children: [
               Expanded(child: _RiderWalletAmount(amountKobo: balanceKobo)),
               const SizedBox(width: 18),
-              Container(
-                width: 58,
-                height: 58,
-                decoration: const BoxDecoration(
-                  color: Colors.white,
-                  shape: BoxShape.circle,
-                ),
-                child: const Icon(
-                  Icons.visibility_off_outlined,
-                  color: Colors.black,
-                  size: 29,
-                ),
-              ),
             ],
           ),
           if (statusMessage != null) ...[
@@ -279,14 +267,14 @@ class _RiderBalanceCard extends StatelessWidget {
                 ),
               ),
               const SizedBox(width: 14),
-              Expanded(
+             /* Expanded(
                 child: _RiderWalletActionButton(
                   label: 'Withdrawal',
                   icon: Icons.keyboard_arrow_down_rounded,
                   onPressed: onWithdraw,
                   busy: withdrawalBusy,
                 ),
-              ),
+              ),*/
             ],
           ),
         ],
@@ -406,7 +394,7 @@ class _RiderTransactionsCard extends StatelessWidget {
     required this.onViewMore,
   });
 
-  final List<_RiderWalletTransactionUiModel> transactions;
+  final List<DriverWalletTransactionReadModel> transactions;
   final VoidCallback onViewMore;
 
   @override
@@ -485,27 +473,27 @@ class _RiderTransactionsCard extends StatelessWidget {
 class _RiderTransactionTile extends StatelessWidget {
   const _RiderTransactionTile({required this.transaction});
 
-  final _RiderWalletTransactionUiModel transaction;
+  final DriverWalletTransactionReadModel transaction;
 
   @override
   Widget build(BuildContext context) {
     final amountColor = switch (transaction.direction) {
-      _WalletAmountDirection.credit => const Color(0xFF128A24),
-      _WalletAmountDirection.debit => const Color(0xFFC51616),
+      DriverWalletTransactionDirection.credit => const Color(0xFF128A24),
+      DriverWalletTransactionDirection.debit => const Color(0xFFC51616),
     };
 
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 18),
       child: Row(
         children: [
-          _RiderTransactionIcon(kind: transaction.icon),
+          _RiderTransactionIcon(kind: _iconForTransaction(transaction)),
           const SizedBox(width: 20),
           Expanded(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                  transaction.title,
+                  _titleForTransaction(transaction),
                   maxLines: 2,
                   overflow: TextOverflow.ellipsis,
                   style: Theme.of(context).textTheme.headlineSmall?.copyWith(
@@ -517,8 +505,8 @@ class _RiderTransactionTile extends StatelessWidget {
                 ),
                 const SizedBox(height: 8),
                 Text(
-                  transaction.subtitle,
-                  maxLines: 1,
+                  _subtitleForTransaction(context, transaction),
+                  maxLines: 2,
                   overflow: TextOverflow.ellipsis,
                   style: Theme.of(context).textTheme.titleLarge?.copyWith(
                     color: const Color(0xFF555A60),
@@ -531,7 +519,7 @@ class _RiderTransactionTile extends StatelessWidget {
           ),
           const SizedBox(width: 12),
           Text(
-            '\u20A6${_formatPlainAmount(transaction.amountKobo ~/ 100)}',
+            '${transaction.direction == DriverWalletTransactionDirection.credit ? '+' : '-'}\u20A6${_formatPlainAmount(transaction.amountKobo ~/ 100)}',
             style: Theme.of(context).textTheme.headlineSmall?.copyWith(
               color: amountColor,
               fontSize: 24,
@@ -613,24 +601,6 @@ class _RidePaymentIcon extends StatelessWidget {
   }
 }
 
-class _RiderWalletTransactionUiModel {
-  const _RiderWalletTransactionUiModel({
-    required this.title,
-    required this.subtitle,
-    required this.amountKobo,
-    required this.direction,
-    required this.icon,
-  });
-
-  final String title;
-  final String subtitle;
-  final int amountKobo;
-  final _WalletAmountDirection direction;
-  final _RiderWalletTransactionIcon icon;
-}
-
-enum _WalletAmountDirection { credit, debit }
-
 enum _RiderWalletTransactionIcon { deposit, withdrawal, ridePayment }
 
 String _formatPlainAmount(int amount) {
@@ -650,21 +620,76 @@ String _formatPlainAmount(int amount) {
   return negative ? '-$value' : value;
 }
 
-List<_RiderWalletTransactionUiModel> _withdrawalsToTransactions(
-  List<WalletWithdrawalReadModel> withdrawals,
+String _titleForTransaction(DriverWalletTransactionReadModel transaction) {
+  return switch (transaction.type) {
+    DriverWalletTransactionType.paymentReceived =>
+      transaction.payerName == null || transaction.payerName!.isEmpty
+          ? 'Payment received'
+          : 'Payment from ${transaction.payerName}',
+    DriverWalletTransactionType.withdrawal =>
+      'Withdrawal ${transaction.status ?? 'Processing'}',
+  };
+}
+
+String _subtitleForTransaction(
+  BuildContext context,
+  DriverWalletTransactionReadModel transaction,
 ) {
-  return [
-    for (final withdrawal in withdrawals)
-      _RiderWalletTransactionUiModel(
-        title: 'Withdrawal ${withdrawal.displayStatus}',
-        subtitle: withdrawal.bankName == null
-            ? 'Driver withdrawal'
-            : '${withdrawal.bankName} - ****${withdrawal.accountNumberLast4 ?? ''}',
-        amountKobo: withdrawal.amountKobo,
-        direction: _WalletAmountDirection.debit,
-        icon: _RiderWalletTransactionIcon.withdrawal,
-      ),
-  ];
+  final timeLabel = _formatTransactionTime(context, transaction.createdAt);
+  return switch (transaction.type) {
+    DriverWalletTransactionType.paymentReceived =>
+      timeLabel == null ? 'From student wallet' : 'Paid at $timeLabel',
+    DriverWalletTransactionType.withdrawal => _joinTransactionDetails([
+      if (transaction.bankName != null && transaction.bankName!.isNotEmpty)
+        '${transaction.bankName} - ****${transaction.accountNumberLast4 ?? ''}'
+      else
+        'Driver withdrawal',
+      if (timeLabel != null) timeLabel,
+    ]),
+  };
+}
+
+String? _formatTransactionTime(BuildContext context, DateTime? dateTime) {
+  if (dateTime == null) return null;
+  final localDateTime = dateTime.toLocal();
+  final time = TimeOfDay.fromDateTime(localDateTime).format(context);
+  final month = _monthAbbreviation(localDateTime.month);
+  final day = localDateTime.day.toString().padLeft(2, '0');
+  return '$month $day, $time';
+}
+
+String _joinTransactionDetails(List<String> values) {
+  final normalized = values.where((value) => value.trim().isNotEmpty).toList();
+  return normalized.join(' | ');
+}
+
+_RiderWalletTransactionIcon _iconForTransaction(
+  DriverWalletTransactionReadModel transaction,
+) {
+  return switch (transaction.type) {
+    DriverWalletTransactionType.paymentReceived =>
+      _RiderWalletTransactionIcon.ridePayment,
+    DriverWalletTransactionType.withdrawal =>
+      _RiderWalletTransactionIcon.withdrawal,
+  };
+}
+
+String _monthAbbreviation(int month) {
+  return switch (month) {
+    1 => 'Jan',
+    2 => 'Feb',
+    3 => 'Mar',
+    4 => 'Apr',
+    5 => 'May',
+    6 => 'Jun',
+    7 => 'Jul',
+    8 => 'Aug',
+    9 => 'Sep',
+    10 => 'Oct',
+    11 => 'Nov',
+    12 => 'Dec',
+    _ => '---',
+  };
 }
 
 String? _walletStatusMessage(

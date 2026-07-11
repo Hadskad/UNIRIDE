@@ -76,6 +76,7 @@ class SyncService extends ChangeNotifier {
   final Map<String, _RideStatusObservation> _rideStatusObservedAt = {};
 
   bool _initialized = false;
+  Future<void>? _initFuture;
   Future<void>? _activeSync;
   Timer? _pendingCreateRetryTimer;
   int _pendingNewRequests = 0;
@@ -115,7 +116,19 @@ class SyncService extends ChangeNotifier {
     return fallback;
   }
 
-  Future<void> init() async {
+  Future<void> init() {
+    final existing = _initFuture;
+    if (existing != null) return existing;
+    final future = _initImpl();
+    _initFuture = future;
+    return future.whenComplete(() {
+      if (identical(_initFuture, future)) {
+        _initFuture = null;
+      }
+    });
+  }
+
+  Future<void> _initImpl() async {
     if (_initialized) return;
     _initialized = true;
     await _db.open();
@@ -125,6 +138,7 @@ class SyncService extends ChangeNotifier {
   RideRequest? cached(String requestId) => _cache[requestId];
 
   Future<RideRequest?> load(String requestId) async {
+    await init();
     final item = await _db.getById(requestId);
     if (item == null) return null;
     _cache[requestId] = item;
@@ -135,6 +149,7 @@ class SyncService extends ChangeNotifier {
   }
 
   Future<RideRequest?> upsertRemoteRide(RideStatusSnapshot snapshot) async {
+    await init();
     final rideId = snapshot.rideId.trim();
     if (rideId.isEmpty) return null;
 
@@ -328,6 +343,7 @@ class SyncService extends ChangeNotifier {
     String rideType = RideRequest.rideTypePrivate,
     int seatCount = 1,
   }) async {
+    await init();
     final now = DateTime.now();
     final trimmedName = studentName?.trim();
     final trimmedPhone = studentPhone?.trim();
@@ -455,6 +471,7 @@ class SyncService extends ChangeNotifier {
     required String requestId,
     required String status,
   }) async {
+    await init();
     final current = await _db.getById(requestId);
     if (current == null) return;
     final next = current.copyWith(status: status, statusSynced: false);
@@ -470,6 +487,7 @@ class SyncService extends ChangeNotifier {
   }
 
   Future<void> syncPending() async {
+    await init();
     if (!_connectivity.isOnline) return;
     final inFlight = _activeSync;
     if (inFlight != null) {
@@ -758,6 +776,7 @@ class SyncService extends ChangeNotifier {
   }
 
   Future<RideRequest?> pollStatus(String requestId) async {
+    await init();
     if (!_connectivity.isOnline) {
       return _cache[requestId] ?? await load(requestId);
     }

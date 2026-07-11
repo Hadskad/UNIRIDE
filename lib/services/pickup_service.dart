@@ -48,6 +48,7 @@ class PickupService extends ChangeNotifier {
   Box<Map>? _managedHubBox;
 
   bool _initialized = false;
+  Future<void>? _initFuture;
   bool _uploading = false;
   bool _syncingManagedHubs = false;
 
@@ -86,7 +87,19 @@ class PickupService extends ChangeNotifier {
         ..._customPickups.map(_customToLocation),
       ]);
 
-  Future<void> init() async {
+  Future<void> init() {
+    final existing = _initFuture;
+    if (existing != null) return existing;
+    final future = _initImpl();
+    _initFuture = future;
+    return future.whenComplete(() {
+      if (identical(_initFuture, future)) {
+        _initFuture = null;
+      }
+    });
+  }
+
+  Future<void> _initImpl() async {
     if (_initialized) return;
     _initialized = true;
 
@@ -111,6 +124,7 @@ class PickupService extends ChangeNotifier {
     required String name,
     required LatLng point,
   }) async {
+    await init();
     final now = DateTime.now();
     final trimmed = name.trim();
     final item = CustomPickup(
@@ -135,6 +149,7 @@ class PickupService extends ChangeNotifier {
   }
 
   Future<void> uploadPending() async {
+    await init();
     if (_uploading) return;
     if (!_connectivity.isOnline) return;
 
@@ -166,6 +181,7 @@ class PickupService extends ChangeNotifier {
   }
 
   Future<void> syncRemotePickups() async {
+    await init();
     if (!_connectivity.isOnline) return;
 
     final sinceMs = _remotePickups.isEmpty
@@ -194,6 +210,7 @@ class PickupService extends ChangeNotifier {
   }
 
   Future<void> syncManagedHubs() async {
+    await init();
     if (_syncingManagedHubs) return;
     if (!_connectivity.isOnline) return;
 
@@ -333,10 +350,17 @@ class PickupService extends ChangeNotifier {
 
   void _onConnectivityChanged() {
     if (_connectivity.isOnline) {
-      unawaited(uploadPending());
-      unawaited(syncRemotePickups());
-      unawaited(syncManagedHubs());
+      unawaited(_runOnlineTasks());
     }
+  }
+
+  Future<void> _runOnlineTasks() async {
+    await init();
+    await Future.wait([
+      uploadPending(),
+      syncRemotePickups(),
+      syncManagedHubs(),
+    ]);
   }
 
   List<PickupHub> _sortedHubs(List<PickupHub> hubs) {

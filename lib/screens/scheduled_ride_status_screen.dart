@@ -732,10 +732,10 @@ class ScheduledRideViewState {
           statusLabel: 'Seat reserved',
           headline: 'Building your shared ride',
           message:
-              "We're matching students going your route at this time. Your seat is reserved.",
+              "We're matching you with students going for this lecture at this time. Your seat is reserved.",
           notes: [
-            'Driver assignment will start 1 hour before your pickup time.',
-            "We'll notify you if anything changes.",
+            'Your driver will assigned 1 hour before your pickup time',
+            "We'll notify you on any update",
             'Please be at your pickup point on or before your pickup time.',
           ],
           icon: Icons.check_circle,

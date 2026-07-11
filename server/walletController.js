@@ -18,6 +18,7 @@ const {
 const DEFAULT_MIN_DEPOSIT_NGN = 100;
 const DEFAULT_MAX_DEPOSIT_NGN = 20000;
 const DEFAULT_WALLET_DEPOSIT_DEEP_LINK = "uniride://deposit-result";
+const QR_PAYMENT_SERVICE_FEE_NGN = 20;
 const WALLET_PIN_ALGORITHM = "scrypt_v1";
 const WALLET_PIN_KEY_LENGTH = 32;
 const WALLET_PIN_MAX_FAILED_ATTEMPTS = 5;
@@ -1069,7 +1070,7 @@ function payDriver({ wallets, logger, now = Date.now, randomToken = createRandom
         driverId: parsed.driverId,
         amount: parsed.amount,
         clientRequestId: parsed.clientRequestId,
-        commissionAmount: 0,
+        commissionAmount: QR_PAYMENT_SERVICE_FEE_NGN,
       });
 
       logger?.info?.({
@@ -2791,3 +2792,5 @@ module.exports = {
   verifyWalletPin,
   verifyDeposit,
 };
+
+

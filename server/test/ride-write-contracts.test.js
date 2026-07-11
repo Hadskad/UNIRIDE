@@ -90,7 +90,7 @@ test("buildCreateRideResult preserves scheduled batch-full payload details", () 
     batchCapacity: 20,
     bookedSeats: 20,
     requestedSeats: 1,
-    alternatives: [{ scheduledDepartureAt: 1780000000000 }],
+    alternatives: [],
   });
 
   assert.equal(result.outcome, "business_reject");
@@ -99,7 +99,7 @@ test("buildCreateRideResult preserves scheduled batch-full payload details", () 
   assert.equal(result.payload?.batchCapacity, 20);
   assert.equal(result.payload?.bookedSeats, 20);
   assert.equal(result.payload?.requestedSeats, 1);
-  assert.deepEqual(result.payload?.alternatives, [{ scheduledDepartureAt: 1780000000000 }]);
+  assert.deepEqual(result.payload?.alternatives, []);
 });
 
 test("buildAcceptRideResult normalizes ride-unavailable payload shape", () => {

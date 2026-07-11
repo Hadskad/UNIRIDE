@@ -209,11 +209,6 @@ class _DepositFeePreview extends StatelessWidget {
               'Wallet credit: \u20A6${_formatPlainAmount(breakdown.creditedAmountNaira)}',
               style: textStyle,
             ),
-            const SizedBox(height: 4),
-            Text(
-              'Service fee: \u20A6${_formatPlainAmount(breakdown.commissionAmountNaira)}',
-              style: textStyle,
-            ),
           ],
         ),
       ),
@@ -334,3 +329,4 @@ String _formatPlainAmount(int amount) {
   final value = buffer.toString();
   return amount < 0 ? '-$value' : value;
 }
+

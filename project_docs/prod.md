@@ -199,3 +199,25 @@ Add lease tuning explicitly: processingLeaseMs must be long enough for worst-cas
 -Concurrency-specific tests against those contracts
 -Throughput measurement with latency/SLO pass criteria
 -Only after that: scale or tune further
+-------------------------------------------------------------------------------.
+Keep only the atomic decision in the hot path.
+Inside the locked/contended part, do only:active-ride exclusion
+duplicate-id exclusion
+choose existing joinable group or create new one
+reserve the seat / increment counters
+persist the final create result
+
+Move non-essential work out of the hot transaction.: Remove this and simply return batch full.
+repeated aggregate seat-count recomputation from ride_passengers
+any expensive refresh/snapshot side work that can be derived after commit
+any “nice-to-have” reads for response enrichment
+
+Stop recomputing counts from child tables on every hot create.
+Use maintained counters on the ride/capacity row instead of:summing ride_passengers
+recounting passengers
+inside the contended path
+
+This is usually the biggest practical latency win.
+Return fast on contention outcomes.
+For shared scheduled and shared on-demand:if no slot is available, return the contract quickly
+do not spend extra time building heavy alternative payloads in the same locked section

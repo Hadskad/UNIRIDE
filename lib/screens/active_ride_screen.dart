@@ -11,7 +11,6 @@ import '../models/ride_offer.dart';
 import '../models/ride_passenger.dart';
 import '../models/ride_request.dart';
 import '../models/ride_session.dart';
-import '../services/driver_location_service.dart';
 import '../services/ride_action_service.dart';
 import '../services/ride_realtime_service.dart';
 import '../services/ride_session_service.dart';
@@ -20,7 +19,6 @@ import '../ui/formatters.dart';
 import '../ui/manual_retry_throttle.dart';
 import '../ui/schedule_options.dart';
 import '../ui/user_facing_messages.dart';
-import '../widgets/driver_tracking_panel.dart';
 import '../widgets/ride_realtime_diagnostics_banner.dart';
 
 // Temporary rollback: keep the unfinished passenger no-show flow unreachable
@@ -144,9 +142,6 @@ class _ActiveRideScreenState extends State<ActiveRideScreen> {
 
     final offer = activeData?.offer ?? widget.offer;
     final controller = context.watch<AppController>();
-    final locationService = context.watch<DriverLocationService>();
-    final driverLoc = locationService.location;
-    final trackingSummary = locationService.driverSummary;
 
     final activeStudentName = activeData?.studentName ?? _studentName;
     final activeStudentPhone = activeData?.studentPhone ?? _studentPhone;
@@ -250,11 +245,7 @@ class _ActiveRideScreenState extends State<ActiveRideScreen> {
                         ),
                         // const SizedBox(height: 10),
                         // const RideRealtimeDiagnosticsBanner(),
-                        // const SizedBox(height: 10),
-                        // DriverTrackingPanel(
-                        //   summary: trackingSummary,
-                        //   compact: true,
-                        // ),
+                        // const SizedBox(height: 10),,
                         // const SizedBox(height: 10),
                         _PickupCard(
                           pickupName: offer.pickupName,

@@ -311,8 +311,8 @@ test("wallet PIN setup stores a hash and payDriver verifies PIN before charging"
           idempotent: false,
           txId: input.txId,
           amount: input.amount,
-          driverAmount: input.amount,
-          commissionAmount: 0,
+          driverAmount: input.amount - input.commissionAmount,
+          commissionAmount: input.commissionAmount,
           walletBalance: 1200,
         };
       },
@@ -345,6 +345,7 @@ test("wallet PIN setup stores a hash and payDriver verifies PIN before charging"
   assert.equal(paymentInput.driverId, "driver_1");
   assert.equal(paymentInput.amount, 300);
   assert.equal(paymentInput.clientRequestId, "qrpay_student_123");
+  assert.equal(paymentInput.commissionAmount, 20);
 });
 
 test("payDriver rejects wrong wallet PIN before moving money", async () => {
@@ -407,8 +408,8 @@ test("getPayDriverStatus returns an idempotent successful QR payment", async () 
           clientRequestId: "qrpay_student_123",
           driverId: "driver_1",
           amount: 300,
-          driverAmount: 300,
-          commissionAmount: 0,
+          driverAmount: 280,
+          commissionAmount: 20,
           walletBalance: 1200,
           currency: "NGN",
         };
@@ -434,8 +435,8 @@ test("getPayDriverStatus returns an idempotent successful QR payment", async () 
     clientRequestId: "qrpay_student_123",
     driverId: "driver_1",
     amount: 300,
-    driverAmount: 300,
-    commissionAmount: 0,
+    driverAmount: 280,
+    commissionAmount: 20,
     walletBalance: 1200,
     currency: "NGN",
   });
@@ -741,8 +742,8 @@ test("initiateDeposit creates a pending deposit for the authenticated user", asy
     txRef: "UNIRIDE_DEP_student_1_1770000000000_abc123",
     paymentLink: "https://checkout.flutterwave.com/v3/hosted/pay/test",
     amount: 1500,
-    commissionAmount: 150,
-    creditedAmount: 1350,
+    commissionAmount: 0,
+    creditedAmount: 1500,
     currency: "NGN",
   });
   assert.deepEqual(
@@ -761,8 +762,8 @@ test("initiateDeposit creates a pending deposit for the authenticated user", asy
         txRef: "UNIRIDE_DEP_student_1_1770000000000_abc123",
         amount: 1500,
         grossAmount: 1500,
-        commissionAmount: 150,
-        creditedAmount: 1350,
+        commissionAmount: 0,
+        creditedAmount: 1500,
         currency: "NGN",
       },
       {
@@ -773,8 +774,8 @@ test("initiateDeposit creates a pending deposit for the authenticated user", asy
         txRef: "UNIRIDE_DEP_student_1_1770000000000_abc123",
         amount: 1500,
         grossAmount: 1500,
-        commissionAmount: 150,
-        creditedAmount: 1350,
+        commissionAmount: 0,
+        creditedAmount: 1500,
         currency: "NGN",
         provider: "flutterwave",
       },
@@ -2245,3 +2246,9 @@ test("admin withdrawal list and detail include safe attempt context", async () =
   assert.equal(detailRes.body.withdrawal.attempts.length, 1);
   assert.equal(detailRes.body.withdrawal.attempts[0].providerTransferId, "trf_1");
 });
+
+
+
+
+
+

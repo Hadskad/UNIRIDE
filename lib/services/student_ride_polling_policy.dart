@@ -14,7 +14,7 @@ class StudentRidePollingPolicy {
     required DateTime? unchangedSince,
   }) {
     if (request == null || !request.synced) {
-      return const Duration(seconds: 10);
+      return const Duration(seconds: 20);
     }
 
     final effectiveUnchangedSince =
@@ -24,22 +24,22 @@ class StudentRidePollingPolicy {
     switch (request.status) {
       case RideRequest.statusWaiting:
         if (unchangedFor < const Duration(minutes: 2)) {
-          return const Duration(seconds: 10);
+          return const Duration(seconds: 20);
         }
         if (unchangedFor < const Duration(minutes: 3)) {
-          return const Duration(seconds: 15);
+          return const Duration(seconds: 35);
         }
-        return const Duration(seconds: 30);
+        return const Duration(seconds: 40);
       case RideRequest.statusAccepted:
       case RideRequest.statusArriving:
       case RideRequest.statusPickedUp:
       case RideRequest.statusInProgress:
         if (unchangedFor < const Duration(minutes: 1)) {
-          return const Duration(seconds: 10);
+          return const Duration(seconds: 20);
         }
-        return const Duration(seconds: 15);
+        return const Duration(seconds: 30);
       default:
-        return const Duration(seconds: 15);
+        return const Duration(seconds: 30);
     }
   }
 

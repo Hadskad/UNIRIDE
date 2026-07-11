@@ -34,7 +34,7 @@ class RideActionService {
     try {
       final request = await client
           .postUrl(endpoint)
-          .timeout(const Duration(seconds: 8));
+          .timeout(const Duration(seconds: 10));
       request.headers.contentType = ContentType.json;
       await _attachAuth(request);
       request.add(

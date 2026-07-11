@@ -1,6 +1,8 @@
 import Flutter
 import UIKit
 
+private let notificationSettingsChannelName = "com.neurax.uniride/notification_settings"
+
 @main
 @objc class AppDelegate: FlutterAppDelegate {
   private var deepLinksChannel: FlutterMethodChannel?
@@ -26,6 +28,19 @@ import UIKit
         }
       }
       deepLinksChannel = channel
+
+      let notificationSettingsChannel = FlutterMethodChannel(
+        name: notificationSettingsChannelName,
+        binaryMessenger: controller.binaryMessenger
+      )
+      notificationSettingsChannel.setMethodCallHandler { call, result in
+        switch call.method {
+        case "openAppNotificationSettings":
+          result(Self.openAppNotificationSettings())
+        default:
+          result(FlutterMethodNotImplemented)
+        }
+      }
     }
     return super.application(application, didFinishLaunchingWithOptions: launchOptions)
   }
@@ -50,5 +65,16 @@ import UIKit
 
   private func isDepositDeepLink(_ url: URL) -> Bool {
     return url.scheme == "uniride" && url.host == "deposit-result"
+  }
+
+  private static func openAppNotificationSettings() -> Bool {
+    guard let url = URL(string: UIApplication.openSettingsURLString) else {
+      return false
+    }
+    guard UIApplication.shared.canOpenURL(url) else {
+      return false
+    }
+    UIApplication.shared.open(url, options: [:], completionHandler: nil)
+    return true
   }
 }

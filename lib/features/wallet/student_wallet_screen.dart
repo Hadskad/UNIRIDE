@@ -120,7 +120,7 @@ class _WalletView extends StatelessWidget {
       child: ListView(
         padding: const EdgeInsets.fromLTRB(20, 17, 20, 120),
         children: [
-          _WalletHeader(onHelp: onHelp),
+          
 
           Text(
             'My Wallet',
@@ -139,14 +139,14 @@ class _WalletView extends StatelessWidget {
             onDetails: onDetails,
           ),
           const SizedBox(height: 30),
-          _TransactionsCard(transactions: transactions, onViewMore: onViewMore),
+         // _TransactionsCard(transactions: transactions, onViewMore: onViewMore),
         ],
       ),
     );
   }
 }
 
-class _WalletHeader extends StatelessWidget {
+/*class _WalletHeader extends StatelessWidget {
   const _WalletHeader({required this.onHelp});
 
   final VoidCallback onHelp;
@@ -164,9 +164,9 @@ class _WalletHeader extends StatelessWidget {
       ],
     );
   }
-}
+}*/
 
-class _CircleIconButton extends StatelessWidget {
+/*class _CircleIconButton extends StatelessWidget {
   const _CircleIconButton({
     required this.tooltip,
     required this.icon,
@@ -193,7 +193,7 @@ class _CircleIconButton extends StatelessWidget {
       ),
     );
   }
-}
+}*/
 
 class _BalanceCard extends StatelessWidget {
   const _BalanceCard({
@@ -231,8 +231,8 @@ class _BalanceCard extends StatelessWidget {
             crossAxisAlignment: CrossAxisAlignment.center,
             children: [
               Expanded(child: _WalletAmount(amountKobo: balanceKobo)),
-              const SizedBox(width: 25),
-              Container(
+              const SizedBox(width: 15),
+              /*Container(
                 width: 52,
                 height: 52,
                 decoration: const BoxDecoration(
@@ -244,7 +244,7 @@ class _BalanceCard extends StatelessWidget {
                   color: Colors.black,
                   size: 25,
                 ),
-              ),
+              ),*/
             ],
           ),
           if (statusMessage != null) ...[

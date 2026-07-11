@@ -1751,12 +1751,7 @@ test("shared scheduled batches create groups up to the configured tricycle limit
     assert.equal(overflow.body?.batchCapacity, 10);
     assert.equal(overflow.body?.bookedSeats, 7);
     assert.equal(overflow.body?.requestedSeats, 4);
-    assert.deepEqual(
-      overflow.body?.alternatives?.map((alternative) => alternative.scheduledTimeLabel),
-      ["6:40 AM", "7:00 AM", "7:20 AM"]
-    );
-    assert.equal(overflow.body?.alternatives?.[0]?.availableSeats, 5);
-    assert.equal(overflow.body?.alternatives?.[0]?.scheduledDate, schedule.scheduledDate);
+    assert.deepEqual(overflow.body?.alternatives, []);
     assert.equal(countRideRows(ctx.dbPath, "scheduled_batch_overflow"), 0);
     assert.deepEqual(listOutboxEventTypes(ctx.dbPath, "scheduled_batch_overflow"), []);
 
@@ -1908,10 +1903,7 @@ test("shared scheduled fleet limit is enforced across different batches at one d
     assert.equal(blockedThirdBatch.statusCode, 409);
     assert.equal(blockedThirdBatch.body?.code, "SCHEDULED_BATCH_FULL");
     assert.equal(blockedThirdBatch.body?.requestedSeats, 1);
-    assert.deepEqual(
-      blockedThirdBatch.body?.alternatives?.map((alternative) => alternative.scheduledTimeLabel),
-      ["6:40 AM", "7:00 AM", "7:20 AM"]
-    );
+    assert.deepEqual(blockedThirdBatch.body?.alternatives, []);
     assert.equal(countRideRows(ctx.dbPath, "scheduled_departure_route_c"), 0);
     assert.equal(
       getScheduledDepartureCapacity(ctx.dbPath, schedule.scheduledDepartureAt),
@@ -3728,15 +3720,6 @@ test("createRideRequest preserves scheduled batch-full contracts under concurren
                 batchCapacity,
                 bookedSeats,
                 requestedSeats,
-                alternatives: [
-                  {
-                    scheduledDate: schedule.scheduledDate,
-                    scheduledTimeLabel: "7:40 AM",
-                    scheduledDepartureAt: schedule.scheduledDepartureAt + 20 * 60_000,
-                    latestArrivalAt: schedule.latestArrivalAt + 20 * 60_000,
-                    dispatchAt: schedule.dispatchAt + 20 * 60_000,
-                  },
-                ],
               };
             }
 
@@ -3844,7 +3827,7 @@ test("createRideRequest preserves scheduled batch-full contracts under concurren
       assert.equal(response.body?.batchCapacity, 20);
       assert.equal(response.body?.bookedSeats, 20);
       assert.equal(response.body?.requestedSeats, 1);
-      assert.ok(Array.isArray(response.body?.alternatives));
+      assert.deepEqual(response.body?.alternatives, []);
     }
 
     assertRouteMetrics("POST /ride-requests", {
