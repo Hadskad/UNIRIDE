@@ -1,174 +1,40 @@
-# UniRide
+                                     UniRide
+                                     
+                        
+                   Digitalizing Campus Transportation In Sha Allah
 
-**UniRide** is a digital campus transportation system built for the University of Maiduguri.  
-It helps students request campus rides, connect with available drivers, and move around school more easily, especially in areas and times where finding a napep/keke is difficult.
+What is UniRide? 
+UniRide is a mobile app aiming to move campus transportation from the traditional "Stand by the road side, and hail a ride" style to a more coordinated, more organized, easy, and stress-free app-based system where users can schedule, or request rides on-demand.
 
-UniRide is designed around a real transportation problem on campus: students often struggle to find rides at specific locations such as hostels, gates, quarters, and other busy campus points. The goal of UniRide is to make campus mobility faster, more organized, and more reliable.
+The UniRide Goal?
+UniRide aims to control, and digitalize campus transportation across Nigerian Universities, starting with UniMaid. Solving transportation painpoints and making movements within campus easier.
 
----
+What problems does UniRide solve?
+1. Early morning lecture rush: Students tend to miss 7am lectures due to the unorganized nature of movement. One gets stranded at the Park waiting and looking for a napep to take him to his lecture venue. 
 
-## Overview
+How can UniRide solve this issue: With the Shared Scheduled ride feature that allows users to schedule rides against their lecture time, while still maintaining price efficiency by grouping users going the same route, at the same time.
+For example, if 150 students need to arrive before a 7:00am lecture, and only 10 tricycles are available at a time with a combined capacity of 50 passengers, The system can divide the movement into optimized time batches such as:
 
-UniRide allows students to request rides from their mobile phones while available drivers receive and accept ride requests.
+6:00am departure batch
+6:20am departure batch
+6:40am departure batch
 
-The system is being built as a real-world production application, not just a demo project. It has already gone through beta testing with real users and is currently being hardened for production deployment on the Google Play Store.
+Each batch carries a portion of the students while ensuring that everyone arrives before the lecture begins. This reduces last-minute rush, improves vehicle usage, minimizes idle time, and makes campus transportation more reliable for both students and drivers.
 
----
+2. Evening tricycle scarcity leaving school: It's 6pm, the last lecture of the day just concluded. Tricycles have faded, drivers are resting at park, students are at Complex hoping for one more tricycle to come pass by. Some resort to trekking, others resort to waiting.
+One can simply open his phone, request a ride from where he is, to where he's going. Split the bill between colleagues, drivers receive ride request notification, accept, and get on the move.
+No stress, no trekking, just swift organization and coordination or demand and supply.
 
-## Current Status
+3. Going and coming from Areas like Quarters, Gate5, Gate1: Although demand from these areas are unpredictable, hence drivers don't tend to stay at these areas.
+Unpredictable demand doesn't mean no demand, and this is where UniRide comes in. Allowing users to request ride on-demand, or simply schedule for later, to and fro these areas.
 
-- Mobile app is ready for production preparation
-- Beta testing has been carried out with real users
-- Core ride request flow has been implemented
-- Driver-side request acceptance flow has been implemented
-- Architecture is currently being improved for reliability and scalability
-- Wallet and in-app payment system is planned, In Sha Allah
-
----
-
-## Key Features
-
-### Student Side
-
-- Select pickup location
-- Select destination
-- Request a ride
-- Track ride request status
-- View active ride information after a driver accepts
-- Access ride-related actions from the active ride screen
-
-### Driver Side
-
-- Receive ride requests
-- View pickup and destination details
-- Accept ride requests
-- View active ride details
-- Contact passengers when needed
-- Complete rides
-
-### Backend Logic
-
-- Ride requests are saved to the backend
-- Requests are marked as waiting for driver match
-- Nearby/available drivers can be notified
-- Driver acceptance updates the ride status
-- Student and driver screens update based on ride state
-
----
-
-## Planned Features
-
-- In-app wallet system
-- Student wallet funding
-- Driver wallet balance
-- Driver withdrawals
-- QR code ride payments
-- Commission deduction for UniRide
-- Improved driver matching logic
-- Push notification improvements
-- Stronger production monitoring and error handling
-- Admin dashboard for transport management
-- Offline-first improvements for unstable network conditions
-
----
-
-## Tech Stack
-
-### Mobile App
-
-- Flutter
-- Dart
-
-### Backend / Cloud
-
-- Firebase Authentication
-- Cloud Firestore
-- Firebase Storage
-- REST API integration
-- Node.js / Express.js backend components
-
-### Tools
-
-- Git & GitHub
-- VS Code
-- Android Studio
-- Google Play Console
-- Render
-- Postman
-
----
-
-## Why UniRide Exists
-
-Transportation inside campus is not always predictable.  
-Students may have to walk around, wait for a long time, or struggle to find available napep/keke drivers, especially during busy periods or at certain locations.
-
-UniRide solves this by creating a structured digital system where:
-
-- Students can request rides easily
-- Drivers can receive organized ride requests
-- Campus transport can become more reliable
-- Transport activity can be tracked and improved
-- Future digital payments can reduce cash-related stress
-
----
-
-## Real-World Use Case
-
-UniRide is specifically designed for real campus transportation problems at the University of Maiduguri.
-
-Example situations:
-
-- A student in Quarters needs a ride to class
-- A student at Gate 4 or Gate 5 is struggling to find napep
-- Students in hostels need reliable movement within campus
-- Drivers need a better way to know where passengers are waiting
-- The school needs a more organized digital transport system
-
----
-
-## Project Goals
-
-The main goals of UniRide are to:
-
-- Improve campus transportation access
-- Reduce waiting time for students
-- Help drivers find passengers more efficiently
-- Build a scalable campus mobility system
-- Support future digital payments and revenue tracking
-- Create a real-world software solution from within the university community
-
----
-
-## Architecture Direction
-
-UniRide is being improved with production-readiness in mind.
-
-Current architectural focus includes:
-- Realtime implementation
-- Cleaner ride request state management
-- More reliable backend request handling
-- Better error handling
-- Scalable driver matching
-- Safer data structure
-- Payment-ready wallet design
-- Better support for real user traffic
-
----
-
-## Development Philosophy
-
-UniRide is built with a fast execution mindset.
-
-The focus is on:
-
-- Shipping useful features quickly
-- Testing with real users
-- Improving based on real feedback
-- Building practical systems, not just theoretical demos
-- Moving from MVP to production steadily
-
----
+   
 
 
-```md
+
+
+
+
+I believe campus transportation can be predictable and organized in the sense that 150+ people could have the same lecture, at the same time(say 7am). But 150 people might not get transportation at the same time. 
+UniRide could organize their movement in such a way that these 150 people can schedule their ride a night before, and get grouped across different times. In a scenario where there are only 10 tricycles that can carry 50 people at once, the app could break down the time into 3 places and assign 50 people to each specific time.
+Say 6am, 6:20, 6:40. This way, everybody gets to class before the time.

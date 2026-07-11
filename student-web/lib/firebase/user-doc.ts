@@ -4,11 +4,10 @@ import {
   type Timestamp,
   doc,
   onSnapshot,
-  runTransaction,
-  serverTimestamp,
 } from "firebase/firestore";
+import { httpsCallable } from "firebase/functions";
 
-import { getFirebaseFirestore } from "@/lib/firebase/client";
+import { getFirebaseAuth, getFirebaseFirestore, getFirebaseFunctions } from "@/lib/firebase/client";
 
 export type AppRole = "student" | "rider";
 
@@ -164,7 +163,7 @@ export function watchStudentUserDoc(
   );
 }
 
-export async function upsertStudentUserDoc({
+export async function completeStudentUserProfile({
   uid,
   name,
   phone,
@@ -173,27 +172,27 @@ export async function upsertStudentUserDoc({
   name: string;
   phone: string;
 }) {
-  const db = getFirebaseFirestore();
-  const reference = doc(db, "users", uid);
+  const callable = httpsCallable<
+    {
+      name: string;
+      phone: string;
+      appRole: "student";
+      plateNumber: null;
+    },
+    {
+      ok: boolean;
+      appRole: AppRole;
+      claimsUpdated: boolean;
+    }
+  >(getFirebaseFunctions(), "completeUserProfile");
 
-  await runTransaction(db, async (transaction) => {
-    const snapshot = await transaction.get(reference);
-    const data = snapshot.data();
-    const hasCreatedAt = data?.createdAt != null;
-
-    transaction.set(
-      reference,
-      {
-        name: name.trim(),
-        phone: phone.trim(),
-        role: "student",
-        plateNumber: null,
-        deleted: false,
-        ...(hasCreatedAt ? {} : { createdAt: serverTimestamp() }),
-      },
-      { merge: true },
-    );
+  await callable({
+    name: name.trim(),
+    phone: phone.trim(),
+    appRole: "student",
+    plateNumber: null,
   });
+  await refreshClaimsUntilStudentRole();
 
   const cachedExisting = readCachedStudentUserDoc(uid);
   writeCachedStudentUserDoc({
@@ -205,4 +204,24 @@ export async function upsertStudentUserDoc({
     plateNumber: null,
     deleted: false,
   });
+}
+
+async function refreshClaimsUntilStudentRole() {
+  const user = getFirebaseAuth().currentUser;
+  if (user == null) {
+    throw new Error("No authenticated Firebase user is available.");
+  }
+
+  for (let attempt = 0; attempt < 5; attempt += 1) {
+    const tokenResult = await user.getIdTokenResult(true);
+    if (
+      tokenResult.claims.app_role === "student" &&
+      tokenResult.claims.role === "authenticated"
+    ) {
+      return;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 250 * (attempt + 1)));
+  }
+
+  throw new Error("Your student role was saved, but claim refresh did not complete.");
 }

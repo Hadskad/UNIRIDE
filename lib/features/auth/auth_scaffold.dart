@@ -128,7 +128,7 @@ class _BrandMark extends StatelessWidget {
         ),
         const SizedBox(width: 10),
         Text(
-          'UNIRIDE',
+          'DigiCamp',
           style: base.textTheme.titleMedium?.copyWith(
             color: Colors.white,
             fontWeight: FontWeight.w800,

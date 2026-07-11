@@ -1,20 +1,13 @@
-import 'dart:async';
+﻿import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
-import 'package:latlong2/latlong.dart';
 import 'package:provider/provider.dart';
 
 import '../app/uniride_theme.dart';
-import '../map/offline_map_view.dart';
-import '../models/ride_offer.dart';
-import '../services/android_driver_tracking_snapshot_service.dart';
-import '../services/driver_location_service.dart';
-import '../services/driver_offers_polling_service.dart';
-import '../services/driver_request_service.dart';
-import '../services/pickup_service.dart';
+import '../services/driver_offers_realtime_service.dart';
 import '../state/app_controller.dart';
-import '../ui/user_facing_messages.dart';
-import '../widgets/driver_tracking_panel.dart';
+import 'driver_accepted_rides_screen.dart';
 import 'driver_requests_list.dart';
 
 Future<void> showDriverRequestsBottomSheet(BuildContext context) async {
@@ -43,254 +36,331 @@ class DriverHomeScreen extends StatefulWidget {
 }
 
 class _DriverHomeScreenState extends State<DriverHomeScreen> {
-  DriverOffersPollingService? _offersPolling;
+  DriverOffersRealtimeService? _offersRealtime;
+  bool _openingAcceptedRides = false;
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
-      final offersPolling = context.read<DriverOffersPollingService>();
-      _offersPolling = offersPolling;
-      offersPolling.attachHomeView();
+      final offersRealtime = context.read<DriverOffersRealtimeService>();
+      _offersRealtime = offersRealtime;
+      offersRealtime.attachHomeView();
     });
   }
 
   @override
   void dispose() {
-    _offersPolling?.detachHomeView();
+    _offersRealtime?.detachHomeView();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
-    final controller = context.watch<AppController>();
-    final networkOnline = controller.isOnline;
-    final available = controller.driverAvailable;
-    final locationService = context.watch<DriverLocationService>();
-    final offersPolling = context.watch<DriverOffersPollingService>();
-    final requestService = context.watch<DriverRequestService>();
-    final nativeTrackingSnapshotService = context
-        .watch<AndroidDriverTrackingSnapshotService>();
-    final pickupService = context.watch<PickupService>();
+    return SafeArea(
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final width = constraints.maxWidth;
+          final height = constraints.maxHeight;
+          final horizontalPadding = width < 360 ? 18.0 : 24.0;
+          final topPadding = height < 700 ? 20.0 : 28.0;
+          final bottomPadding = height < 700 ? 20.0 : 32.0;
+          final headerGap = height < 700 ? 40.0 : 54.0;
+          final cardGap = height < 700 ? 18.0 : 28.0;
+          final titleStyle = Theme.of(context).textTheme.displaySmall?.copyWith(
+            color: UnirideTheme.splashBlueTop,
+            fontWeight: FontWeight.w900,
+            letterSpacing: width < 360 ? -0.6 : -1,
+            fontSize: width < 360 ? 34 : null,
+          );
+          final roleStyle = Theme.of(context).textTheme.titleLarge?.copyWith(
+            color: const Color(0xFF4B5563),
+            fontWeight: FontWeight.w500,
+            fontSize: width < 360 ? 18 : null,
+          );
 
-    final requestCount = offersPolling.offers.length;
-    final nearbyText = _nearbySummary(offersPolling.offers);
-    final location = locationService.location;
-    final trackingSummary = locationService.driverSummary;
-    final nativeTrackingPreview = nativeTrackingSnapshotService.previewText;
-    final nativeDiagnosticsPreview =
-        nativeTrackingSnapshotService.diagnosticsPreviewText;
-    final userPoint = location == null
-        ? null
-        : LatLng(location.lat, location.lng);
-
-    return Padding(
-      padding: const EdgeInsets.all(12),
-      child: ClipRRect(
-        borderRadius: BorderRadius.circular(26),
-        child: Stack(
-          children: [
-            Positioned.fill(
-              child: Container(
-                color: Colors.white.withValues(alpha: 0.06),
-                child: OfflineMapView(
-                  hubLocations: pickupService.hubLocations,
-                  customLocations: pickupService.customLocations,
-                  enableInternalUserTracking: false,
-                  externalUserPoint: userPoint,
-                  externalUserAccuracyMeters:
-                      locationService.userAccuracyMeters,
-                  externalLocationError: locationService.mapErrorMessage,
-                  selectedLocation: null,
-                  onSelectPickup: null,
-                  draftPickupPoint: null,
-                  onLongPressMap: null,
+          return Center(
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 540),
+              child: Padding(
+                padding: EdgeInsets.fromLTRB(
+                  horizontalPadding,
+                  topPadding,
+                  horizontalPadding,
+                  bottomPadding,
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Text(
+                      'DigiCamp',
+                      textAlign: TextAlign.center,
+                      style: titleStyle,
+                    ),
+                    const SizedBox(height: 10),
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(
+                          Icons.drive_eta_rounded,
+                          color: const Color(0xFF4B5563),
+                          size: width < 360 ? 20 : 22,
+                        ),
+                        const SizedBox(width: 8),
+                        Text('Driver', style: roleStyle),
+                      ],
+                    ),
+                    SizedBox(height: headerGap),
+                    Expanded(
+                      child: Column(
+                        children: [
+                          Expanded(
+                            child: _DriverHomeActionCard(
+                              title: 'Accept Rides',
+                              subtitle: 'Find and accept new ride requests',
+                              icon: Icons.directions_car_filled_rounded,
+                              primary: true,
+                              onTap: _handleAcceptRidesPressed,
+                            ),
+                          ),
+                          SizedBox(height: cardGap),
+                          Expanded(
+                            child: _DriverHomeActionCard(
+                              title: 'Accepted Rides',
+                              subtitle: 'View and manage your accepted rides',
+                              icon: Icons.assignment_turned_in_rounded,
+                              primary: false,
+                              onTap: _openingAcceptedRides
+                                  ? null
+                                  : _handleAcceptedRidesPressed,
+                              trailing: _openingAcceptedRides
+                                  ? const SizedBox(
+                                      width: 28,
+                                      height: 28,
+                                      child: CircularProgressIndicator(
+                                        strokeWidth: 2.4,
+                                      ),
+                                    )
+                                  : null,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
                 ),
               ),
             ),
-            Positioned(
-              top: 14,
-              left: 0,
-              right: 0,
-              child: Center(
-                child: _OnlinePill(
-                  available: available,
-                  onToggle: (next) =>
-                      unawaited(_handleAvailabilityToggle(next)),
-                ),
-              ),
-            ),
-            if (available && (offersPolling.loading || requestCount > 0))
-              Positioned(
-                top: 86,
-                right: 14,
-                child: _RequestsBadge(
-                  loading: offersPolling.loading,
-                  count: requestCount,
-                ),
-              ),
-            Positioned(
-              left: 14,
-              right: 14,
-              bottom: 14,
-              child: _BottomCard(
-                trackingSummary: trackingSummary,
-                nativeTrackingPreview: nativeTrackingPreview,
-                nativeDiagnosticsPreview: nativeDiagnosticsPreview,
-                nearbyText: nearbyText,
-                errorText: _composeError(
-                  offersError: offersPolling.error,
-                  networkOnline: networkOnline,
-                  available: available,
-                  requestsConfigured: requestService.isConfigured,
-                  locationMessage: location == null
-                      ? trackingSummary.detail
-                      : null,
-                ),
-                onViewRequests: () => _openRequestsSheet(context),
-                canViewRequests:
-                    requestService.isConfigured &&
-                    (location != null) &&
-                    available,
-              ),
-            ),
-          ],
-        ),
+          );
+        },
       ),
     );
   }
 
-  Future<void> _openRequestsSheet(BuildContext context) async {
+  Future<void> _handleAcceptRidesPressed() async {
+    if (!mounted) return;
     await showDriverRequestsBottomSheet(context);
   }
 
-  String _nearbySummary(List<RideOffer> offers) {
-    if (offers.isEmpty) return 'Nearby: none';
+  Future<void> _handleAcceptedRidesPressed() async {
+    if (_openingAcceptedRides) return;
 
-    final seen = <String>{};
-    final names = <String>[];
-    for (final o in offers) {
-      final name = o.pickupName.trim();
-      if (name.isEmpty) continue;
-      if (!seen.add(name)) continue;
-      names.add(name);
-      if (names.length >= 3) break;
+    FocusScope.of(context).unfocus();
+    setState(() => _openingAcceptedRides = true);
+
+    try {
+      await Navigator.of(context).push(
+        MaterialPageRoute(
+          builder: (_) => const DriverAcceptedRidesScreen(),
+        ),
+      );
+    } finally {
+      if (mounted) {
+        setState(() => _openingAcceptedRides = false);
+      } else {
+        _openingAcceptedRides = false;
+      }
     }
+  }}
 
-    return names.isEmpty ? 'Nearby: none' : 'Nearby: ${names.join(', ')}';
-  }
+class _DriverHomeActionCard extends StatelessWidget {
+  const _DriverHomeActionCard({
+    required this.title,
+    required this.subtitle,
+    required this.icon,
+    required this.primary,
+    required this.onTap,
+    this.trailing,
+  });
 
-  Future<void> _handleAvailabilityToggle(bool next) async {
-    if (next) {
-      final locationService = context.read<DriverLocationService>();
-      final approved =
-          locationService.permissionState ==
-              DriverLocationPermissionState.always
-          ? true
-          : await _confirmBackgroundLocationRationale();
-      if (!approved) return;
-    }
-    await context.read<AppController>().setDriverAvailable(next);
-  }
-
-  Future<bool> _confirmBackgroundLocationRationale() async {
-    return await showDialog<bool>(
-          context: context,
-          builder: (context) => AlertDialog(
-            title: const Text('Keep driver mode live in background?'),
-            content: const Text(
-              'When you go ONLINE, Uniride keeps sharing your location while the app is minimized or the screen is locked. Android will show an ongoing notification while driver tracking is active.',
-            ),
-            actions: [
-              TextButton(
-                onPressed: () => Navigator.of(context).pop(false),
-                child: const Text('Cancel'),
-              ),
-              FilledButton(
-                onPressed: () => Navigator.of(context).pop(true),
-                child: const Text('Continue'),
-              ),
-            ],
-          ),
-        ) ??
-        false;
-  }
-
-  String? _composeError({
-    required String? offersError,
-    required bool networkOnline,
-    required bool available,
-    required bool requestsConfigured,
-    required String? locationMessage,
-  }) {
-    final primary = offersError;
-    if (primary != null && primary.trim().isNotEmpty) return primary;
-    if (!requestsConfigured) {
-      return 'Requests are not configured on this build.';
-    }
-    if (available && !networkOnline) return UserFacingMessages.noInternet;
-    if (available &&
-        locationMessage != null &&
-        locationMessage.trim().isNotEmpty) {
-      return locationMessage;
-    }
-    return null;
-  }
-}
-
-class _OnlinePill extends StatelessWidget {
-  const _OnlinePill({required this.available, required this.onToggle});
-
-  final bool available;
-  final ValueChanged<bool> onToggle;
+  final String title;
+  final String subtitle;
+  final IconData icon;
+  final bool primary;
+  final VoidCallback? onTap;
+  final Widget? trailing;
 
   @override
   Widget build(BuildContext context) {
-    final bg = available
-        ? const Color(0xFF41B349)
-        : Colors.white.withValues(alpha: 0.22);
-    final fg = available ? Colors.white : Colors.white.withValues(alpha: 0.9);
+    final shadowColor = primary
+        ? const Color(0x330C5BEF)
+        : const Color(0x140F172A);
+    final cardDecoration = BoxDecoration(
+      gradient: primary
+          ? const LinearGradient(
+              begin: Alignment.topLeft,
+              end: Alignment.bottomRight,
+              colors: [Color(0xFF0C5BEF), Color(0xFF145DDE)],
+            )
+          : null,
+      color: primary ? null : Colors.white,
+      borderRadius: BorderRadius.circular(32),
+      border: primary
+          ? null
+          : Border.all(color: const Color(0xFFE8ECF4), width: 1.1),
+      boxShadow: [
+        BoxShadow(
+          color: shadowColor,
+          blurRadius: 28,
+          offset: const Offset(0, 16),
+        ),
+      ],
+    );
 
     return Semantics(
       button: true,
-      toggled: available,
-      label: available ? 'Driver is online' : 'Driver is offline',
-      hint: available ? 'Double tap to go offline' : 'Double tap to go online',
+      enabled: onTap != null,
       child: Material(
         color: Colors.transparent,
         child: InkWell(
-          onTap: () => onToggle(!available),
-          borderRadius: BorderRadius.circular(999),
-          child: AnimatedContainer(
-            duration: const Duration(milliseconds: 180),
-            curve: Curves.easeOutCubic,
-            padding: const EdgeInsets.fromLTRB(18, 10, 12, 10),
-            decoration: BoxDecoration(
-              color: bg,
-              borderRadius: BorderRadius.circular(999),
-              boxShadow: [
-                BoxShadow(
-                  color: Colors.black.withValues(alpha: 0.18),
-                  blurRadius: 16,
-                  offset: const Offset(0, 8),
-                ),
-              ],
-            ),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Text(
-                  available ? 'ONLINE' : 'OFFLINE',
-                  style: TextStyle(
-                    color: fg,
-                    fontWeight: FontWeight.w900,
-                    letterSpacing: 0.6,
+          onTap: onTap,
+          borderRadius: BorderRadius.circular(32),
+          child: Ink(
+            decoration: cardDecoration,
+            child: LayoutBuilder(
+              builder: (context, constraints) {
+                final maxWidth = constraints.maxWidth;
+                final maxHeight = constraints.maxHeight;
+                final compact = maxWidth < 340 || maxHeight < 185;
+                final shortestSide = math.min(maxWidth, maxHeight);
+                final horizontalPadding = compact ? 18.0 : 22.0;
+                final verticalPadding = compact ? 18.0 : 24.0;
+                final iconAreaWidth = (maxWidth * (compact ? 0.4 : 0.43)).clamp(
+                  96.0,
+                  180.0,
+                );
+                final outerHaloSize = (shortestSide * (compact ? 0.54 : 0.62))
+                    .clamp(80.0, 170.0);
+                final middleHaloSize = outerHaloSize * 0.78;
+                final iconCircleSize = outerHaloSize * 0.6;
+                final iconSize = iconCircleSize * 0.48;
+                final titleColor = primary
+                    ? Colors.white
+                    : const Color(0xFF0F172A);
+                final subtitleColor = primary
+                    ? Colors.white.withValues(alpha: 0.9)
+                    : const Color(0xFF475569);
+                final haloColor = primary
+                    ? Colors.white.withValues(alpha: 0.08)
+                    : const Color(0xFFEAF1FF);
+                final iconCircleColor = primary
+                    ? Colors.white
+                    : const Color(0xFFF4F8FF);
+                final iconColor = const Color(0xFF1559D6);
+                final titleFontSize = compact ? 18.0 : 22.0;
+                final subtitleFontSize = compact ? 12.5 : 16.0;
+
+                return Padding(
+                  padding: EdgeInsets.symmetric(
+                    horizontal: horizontalPadding,
+                    vertical: verticalPadding,
                   ),
-                ),
-                const SizedBox(width: 12),
-                _ToggleKnob(isOn: available),
-              ],
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: Column(
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              title,
+                              maxLines: 2,
+                              overflow: TextOverflow.visible,
+                              style: Theme.of(context).textTheme.headlineSmall
+                                  ?.copyWith(
+                                    color: titleColor,
+                                    fontWeight: FontWeight.w900,
+                                    letterSpacing: -0.5,
+                                    fontSize: titleFontSize,
+                                    height: 1.08,
+                                  ),
+                            ),
+                            SizedBox(height: compact ? 10 : 14),
+                            Text(
+                              subtitle,
+                              maxLines: compact ? 4 : 3,
+                              overflow: TextOverflow.fade,
+                              style: Theme.of(context).textTheme.titleMedium
+                                  ?.copyWith(
+                                    color: subtitleColor,
+                                    height: 1.35,
+                                    fontWeight: FontWeight.w500,
+                                    fontSize: subtitleFontSize,
+                                  ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      SizedBox(width: compact ? 12 : 18),
+                      SizedBox(
+                        width: iconAreaWidth,
+                        child: Center(
+                          child: Stack(
+                            alignment: Alignment.center,
+                            children: [
+                              Container(
+                                width: outerHaloSize,
+                                height: outerHaloSize,
+                                decoration: BoxDecoration(
+                                  shape: BoxShape.circle,
+                                  color: haloColor,
+                                ),
+                              ),
+                              Container(
+                                width: middleHaloSize,
+                                height: middleHaloSize,
+                                decoration: BoxDecoration(
+                                  shape: BoxShape.circle,
+                                  color: haloColor,
+                                ),
+                              ),
+                              Container(
+                                width: iconCircleSize,
+                                height: iconCircleSize,
+                                decoration: BoxDecoration(
+                                  shape: BoxShape.circle,
+                                  color: iconCircleColor,
+                                ),
+                                child: Center(
+                                  child:
+                                      trailing ??
+                                      Icon(
+                                        icon,
+                                        color: iconColor,
+                                        size: iconSize,
+                                      ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                );
+              },
             ),
           ),
         ),
@@ -299,182 +369,4 @@ class _OnlinePill extends StatelessWidget {
   }
 }
 
-class _ToggleKnob extends StatelessWidget {
-  const _ToggleKnob({required this.isOn});
 
-  final bool isOn;
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      width: 34,
-      height: 34,
-      decoration: BoxDecoration(
-        color: Colors.white,
-        borderRadius: BorderRadius.circular(999),
-        boxShadow: [
-          BoxShadow(
-            color: Colors.black.withValues(alpha: 0.18),
-            blurRadius: 10,
-            offset: const Offset(0, 6),
-          ),
-        ],
-      ),
-      child: Icon(
-        isOn ? Icons.check : Icons.remove,
-        size: 18,
-        color: isOn
-            ? const Color(0xFF41B349)
-            : Colors.black.withValues(alpha: 0.45),
-      ),
-    );
-  }
-}
-
-class _RequestsBadge extends StatelessWidget {
-  const _RequestsBadge({required this.loading, required this.count});
-
-  final bool loading;
-  final int count;
-
-  @override
-  Widget build(BuildContext context) {
-    final label = loading ? 'Loading…' : '$count Requests';
-
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-      decoration: BoxDecoration(
-        color: const Color(0xFFFF6A1A),
-        borderRadius: BorderRadius.circular(14),
-        boxShadow: [
-          BoxShadow(
-            color: Colors.black.withValues(alpha: 0.18),
-            blurRadius: 16,
-            offset: const Offset(0, 10),
-          ),
-        ],
-      ),
-      child: Text(
-        label,
-        style: const TextStyle(
-          color: Colors.white,
-          fontWeight: FontWeight.w900,
-        ),
-      ),
-    );
-  }
-}
-
-class _BottomCard extends StatelessWidget {
-  const _BottomCard({
-    required this.trackingSummary,
-    required this.nativeTrackingPreview,
-    required this.nativeDiagnosticsPreview,
-    required this.nearbyText,
-    required this.errorText,
-    required this.onViewRequests,
-    required this.canViewRequests,
-  });
-
-  final DriverTrackingSummary trackingSummary;
-  final String? nativeTrackingPreview;
-  final String? nativeDiagnosticsPreview;
-  final String nearbyText;
-  final String? errorText;
-  final VoidCallback onViewRequests;
-  final bool canViewRequests;
-
-  @override
-  Widget build(BuildContext context) {
-    final base = Theme.of(context);
-
-    return Card(
-      elevation: 12,
-      shadowColor: Colors.black.withValues(alpha: 0.22),
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
-      child: Padding(
-        padding: const EdgeInsets.fromLTRB(18, 18, 18, 16),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Text(
-              'Driver Mode',
-              style: base.textTheme.labelLarge?.copyWith(
-                fontWeight: FontWeight.w900,
-                color: Colors.black.withValues(alpha: 0.58),
-                letterSpacing: 0.5,
-              ),
-            ),
-            const SizedBox(height: 8),
-            DriverTrackingPanel(summary: trackingSummary, compact: true),
-            if (nativeTrackingPreview != null) ...[
-              const SizedBox(height: 10),
-              Text(
-                nativeTrackingPreview!,
-                style: base.textTheme.bodySmall?.copyWith(
-                  color: Colors.black.withValues(alpha: 0.62),
-                  fontWeight: FontWeight.w600,
-                ),
-              ),
-            ],
-            if (nativeDiagnosticsPreview != null) ...[
-              const SizedBox(height: 10),
-              Text(
-                nativeDiagnosticsPreview!,
-                style: base.textTheme.bodySmall?.copyWith(
-                  color: Colors.black.withValues(alpha: 0.66),
-                  fontWeight: FontWeight.w600,
-                ),
-              ),
-            ],
-            const SizedBox(height: 10),
-            Text(
-              nearbyText,
-              style: base.textTheme.bodySmall?.copyWith(
-                color: Colors.black.withValues(alpha: 0.6),
-              ),
-            ),
-            if (errorText != null) ...[
-              const SizedBox(height: 10),
-              Text(
-                errorText!,
-                style: base.textTheme.bodySmall?.copyWith(
-                  color: base.colorScheme.error,
-                  fontWeight: FontWeight.w700,
-                ),
-              ),
-            ],
-            const SizedBox(height: 14),
-            SizedBox(
-              height: 52,
-              child: FilledButton(
-                style: FilledButton.styleFrom(
-                  backgroundColor: UnirideTheme.splashGold,
-                  foregroundColor: Colors.black,
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(16),
-                  ),
-                  textStyle: const TextStyle(
-                    fontWeight: FontWeight.w900,
-                    letterSpacing: 0.6,
-                  ),
-                ),
-                onPressed: canViewRequests ? onViewRequests : null,
-                child: const Text('VIEW REQUESTS'),
-              ),
-            ),
-            const SizedBox(height: 10),
-            Text(
-              'Uniride',
-              textAlign: TextAlign.center,
-              style: base.textTheme.labelSmall?.copyWith(
-                color: Colors.black.withValues(alpha: 0.45),
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-}

@@ -49,6 +49,29 @@ service cloud.firestore {
       return !("fcmUpdatedAt" in value) || value.fcmUpdatedAt is timestamp;
     }
 
+    function validUpdatedAt(value) {
+      return !("updatedAt" in value) || value.updatedAt is timestamp;
+    }
+
+    function validClaimsSyncState(state) {
+      return state in ["profile_saved_claims_pending", "synced", "failed"];
+    }
+
+    function validClaimsSync(value) {
+      return !("claimsSync" in value) ||
+        (
+          value.claimsSync is map &&
+          value.claimsSync.keys().hasOnly(["state", "errorMessage", "updatedAt"]) &&
+          (!("state" in value.claimsSync) || validClaimsSyncState(value.claimsSync.state)) &&
+          (
+            !("errorMessage" in value.claimsSync) ||
+            value.claimsSync.errorMessage == null ||
+            (value.claimsSync.errorMessage is string && value.claimsSync.errorMessage.size() <= 500)
+          ) &&
+          (!("updatedAt" in value.claimsSync) || value.claimsSync.updatedAt is timestamp)
+        );
+    }
+
     function validUserShape(value) {
       return value.keys().hasAll(["name", "phone", "role"]) &&
         value.keys().hasOnly([
@@ -58,6 +81,8 @@ service cloud.firestore {
           "plateNumber",
           "createdAt",
           "deleted",
+          "updatedAt",
+          "claimsSync",
           "fcmTokens",
           "fcmPlatform",
           "fcmUpdatedAt",
@@ -68,25 +93,104 @@ service cloud.firestore {
         validPlateNumber(value.plateNumber) &&
         validDeleted(value) &&
         validCreatedAt(value) &&
+        validUpdatedAt(value) &&
+        validClaimsSync(value) &&
         validFcmTokens(value) &&
         validFcmPlatform(value) &&
         validFcmUpdatedAt(value);
     }
 
+    function serverManagedUserFieldsUnchanged() {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny([
+        "role",
+        "createdAt",
+        "updatedAt",
+        "claimsSync",
+      ]);
+    }
+
+    function clientCreateDoesNotSetServerManagedState() {
+      return !request.resource.data.keys().hasAny([
+        "updatedAt",
+        "claimsSync",
+      ]);
+    }
+
     match /users/{userId} {
       allow read: if isOwner(userId);
 
-      allow create: if isOwner(userId) && validUserShape(request.resource.data);
+      allow create: if isOwner(userId) &&
+        validUserShape(request.resource.data) &&
+        clientCreateDoesNotSetServerManagedState();
 
       allow update: if isOwner(userId) &&
         validUserShape(request.resource.data) &&
-        request.resource.data.role == resource.data.role &&
-        (
-          !("createdAt" in resource.data) ||
-          request.resource.data.createdAt == resource.data.createdAt
-        );
+        serverManagedUserFieldsUnchanged();
 
       allow delete: if false;
+    }
+
+    match /wallets/{userId} {
+      allow read: if isOwner(userId);
+      allow write: if false;
+    }
+
+    match /wallet_transactions/{txId} {
+      allow read: if isSignedIn() &&
+        (
+          resource.data.userId == request.auth.uid ||
+          resource.data.fromUserId == request.auth.uid ||
+          resource.data.toUserId == request.auth.uid
+        );
+      allow write: if false;
+    }
+
+    match /wallet_ledger/{ledgerId} {
+      allow read: if isSignedIn() && resource.data.userId == request.auth.uid;
+      allow write: if false;
+    }
+
+    match /driver_payment_profiles/{driverId} {
+      allow read: if isSignedIn();
+      allow write: if false;
+    }
+
+    match /driver_bank_accounts/{bankAccountId} {
+      allow read: if isSignedIn() && resource.data.userId == request.auth.uid;
+      allow write: if false;
+    }
+
+    match /withdrawals/{withdrawalId} {
+      allow read: if isSignedIn() && resource.data.driverId == request.auth.uid;
+      allow write: if false;
+    }
+
+    match /wallet_security/{userId} {
+      allow read, write: if false;
+    }
+
+    match /payment_idempotency/{idempotencyId} {
+      allow read, write: if false;
+    }
+
+    match /accounting_accounts/{accountId} {
+      allow read, write: if false;
+    }
+
+    match /accounting_journals/{journalId} {
+      allow read, write: if false;
+    }
+
+    match /accounting_entries/{entryId} {
+      allow read, write: if false;
+    }
+
+    match /accounting_opening_balances/{openingBalanceId} {
+      allow read, write: if false;
+    }
+
+    match /provider_settlements/{settlementId} {
+      allow read, write: if false;
     }
 
     match /{document=**} {

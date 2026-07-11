@@ -113,10 +113,9 @@ class _FallbackBackground extends StatelessWidget {
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            const Icon(Icons.electric_rickshaw, size: 64, color: Colors.white),
-            const SizedBox(height: 10),
+           
             Text(
-              'UNIRIDE',
+              'DigiCamp',
               style: Theme.of(context).textTheme.headlineMedium?.copyWith(
                 color: Colors.white,
                 fontWeight: FontWeight.w700,

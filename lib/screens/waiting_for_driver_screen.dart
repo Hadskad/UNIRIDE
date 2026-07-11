@@ -4,15 +4,21 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
 import '../app/uniride_theme.dart';
-import '../features/paywall/paywall_placeholder_screen.dart';
 import '../models/ride_request.dart';
-import '../services/ride_entitlement_service.dart';
+import '../models/realtime/recovery_reason.dart';
+import '../models/realtime/realtime_health_state.dart';
 import '../services/ride_service.dart';
-import '../services/student_ride_polling_policy.dart';
+import '../services/ride_realtime_service.dart';
 import '../services/ride_session_service.dart';
+import '../services/student_ride_flow.dart';
 import '../services/sync_service.dart';
 import '../state/app_controller.dart';
+import '../ui/manual_retry_throttle.dart';
+import '../ui/schedule_options.dart';
+import '../ui/user_facing_messages.dart';
+import '../widgets/ride_realtime_diagnostics_banner.dart';
 import 'ride_matched_screen.dart';
+import 'scheduled_ride_status_screen.dart';
 
 class WaitingForDriverScreen extends StatefulWidget {
   const WaitingForDriverScreen({super.key, required this.requestId});
@@ -23,45 +29,41 @@ class WaitingForDriverScreen extends StatefulWidget {
   State<WaitingForDriverScreen> createState() => _WaitingForDriverScreenState();
 }
 
-class _WaitingForDriverScreenState extends State<WaitingForDriverScreen>
-    with WidgetsBindingObserver {
-  Timer? _pollTimer;
+class _WaitingForDriverScreenState extends State<WaitingForDriverScreen> {
   bool _pushedMatched = false;
+  bool _announcedMatchedAcceptance = false;
   bool _handledCompletion = false;
   bool _clearedCancelledSession = false;
   bool _resolvingMissingRequest = false;
   bool _refreshInFlight = false;
+  bool _redirectingScheduledRoute = false;
   DateTime? _lastCheckedAt;
   DateTime? _lastMissingResolveAt;
+  late final ManualRetryController _manualRefreshRetry =
+      ManualRetryController();
 
   @override
   void initState() {
     super.initState();
-    WidgetsBinding.instance.addObserver(this);
+    _manualRefreshRetry.addListener(_handleRetryStateChanged);
     final sync = context.read<SyncService>();
     unawaited(sync.load(widget.requestId));
     unawaited(sync.syncPending());
 
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      _restartPolling(immediate: true);
+      if (!mounted) return;
+      unawaited(_ensureWaitingSessionAndRecover());
     });
   }
 
   @override
   void dispose() {
-    WidgetsBinding.instance.removeObserver(this);
-    _cancelScheduledPoll();
+    _manualRefreshRetry.dispose();
     super.dispose();
   }
 
-  @override
-  void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (_isLifecycleActive(state)) {
-      _restartPolling(immediate: true);
-      return;
-    }
-
-    _cancelScheduledPoll();
+  void _handleRetryStateChanged() {
+    if (mounted) setState(() {});
   }
 
   @override
@@ -69,11 +71,6 @@ class _WaitingForDriverScreenState extends State<WaitingForDriverScreen>
     final sync = context.watch<SyncService>();
     final request = sync.cached(widget.requestId);
     final isOnline = context.select((AppController c) => c.isOnline);
-
-    if (request != null &&
-        StudentRidePollingPolicy.isTerminalStatus(request.status)) {
-      _cancelScheduledPoll();
-    }
 
     if (request == null) {
       _scheduleMissingRequestRecovery();
@@ -90,9 +87,11 @@ class _WaitingForDriverScreenState extends State<WaitingForDriverScreen>
       );
     }
 
+    final displayStatus = _studentDisplayStatus(request);
     final presentation = _buildPresentation(
       request: request,
       isOnline: isOnline,
+      displayStatus: displayStatus,
     );
     final canCancel =
         request.status != RideRequest.statusCompleted &&
@@ -104,6 +103,15 @@ class _WaitingForDriverScreenState extends State<WaitingForDriverScreen>
     final hasDriverInfo =
         (request.driverName?.trim().isNotEmpty ?? false) &&
         (request.driverPhone?.trim().isNotEmpty ?? false);
+    final usesScheduledConfirmationLayout = _usesScheduledConfirmationLayout(
+      request,
+      displayStatus,
+    );
+
+    if (shouldUseScheduledRideStatusScreen(request)) {
+      _scheduleScheduledRouteRedirect(request.id);
+      return const Scaffold(body: Center(child: CircularProgressIndicator()));
+    }
 
     if (!_handledCompletion && request.status == RideRequest.statusCompleted) {
       _handledCompletion = true;
@@ -111,16 +119,9 @@ class _WaitingForDriverScreenState extends State<WaitingForDriverScreen>
         if (!mounted) return;
         final sessions = context.read<RideSessionService>();
         final navigator = Navigator.of(context);
-        final entitlement = context.read<RideEntitlementService>();
         await sessions.clear();
         if (!mounted) return;
-        final latest = await entitlement.refresh();
-        if (!mounted) return;
-        if (latest?.blocked ?? entitlement.isBlocked) {
-          await navigator.pushReplacement(
-            MaterialPageRoute(builder: (_) => const PaywallPlaceholderScreen()),
-          );
-        }
+        await navigator.maybePop();
       });
     }
 
@@ -142,6 +143,16 @@ class _WaitingForDriverScreenState extends State<WaitingForDriverScreen>
         if (!mounted) return;
         final sessions = context.read<RideSessionService>();
         final navigator = Navigator.of(context);
+        if (!_announcedMatchedAcceptance) {
+          _announcedMatchedAcceptance = true;
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text(
+                'Your ride has been accepted. A driver is heading your way.',
+              ),
+            ),
+          );
+        }
         await sessions.saveStudentMatched(request.id);
         if (!mounted) return;
         await navigator.pushReplacement(
@@ -150,6 +161,13 @@ class _WaitingForDriverScreenState extends State<WaitingForDriverScreen>
           ),
         );
       });
+    }
+
+    if (usesScheduledConfirmationLayout) {
+      return _ScheduledConfirmationScaffold(
+        request: request,
+        onBack: () => Navigator.of(context).maybePop(),
+      );
     }
 
     return _RideRequestScaffold(
@@ -196,20 +214,70 @@ class _WaitingForDriverScreenState extends State<WaitingForDriverScreen>
                   ),
                   const SizedBox(height: 14),
                   _StatusBanner(
-                    status: request.status,
+                    status: displayStatus,
                     message: presentation.statusLine,
+                  ),
+                  const SizedBox(height: 10),
+                  const RideRealtimeDiagnosticsBanner(),
+                  const SizedBox(height: 10),
+                  Align(
+                    alignment: Alignment.centerLeft,
+                    child: TextButton.icon(
+                      onPressed: _refreshInFlight || !_manualRefreshRetry.canRun
+                          ? null
+                          : () => unawaited(_manualRefreshNow()),
+                      icon: _refreshInFlight
+                          ? const SizedBox(
+                              width: 16,
+                              height: 16,
+                              child: CircularProgressIndicator(
+                                strokeWidth: 2,
+                                color: Colors.white,
+                              ),
+                            )
+                          : const Icon(Icons.refresh),
+                      label: Text(
+                        _refreshInFlight
+                            ? 'Refreshing latest state'
+                            : _manualRefreshRetry.buttonLabel(
+                                'Refresh latest state',
+                              ),
+                      ),
+                    ),
                   ),
                   if (showSyncMessage) ...[
                     const SizedBox(height: 12),
                     _InfoBanner(message: sync.lastSyncMessage!),
                   ],
-                  if (request.status == RideRequest.statusWaiting) ...[
+                  if (displayStatus == RideRequest.statusWaiting) ...[
                     const SizedBox(height: 14),
                     _SearchActivityCard(
                       request: request,
                       isOnline: isOnline,
                       checkedAt: _lastCheckedAt,
                     ),
+                  ],
+                  if (request.isScheduled) ...[
+                    const SizedBox(height: 14),
+                    _ScheduledRideCard(request: request),
+                  ],
+                  if (displayStatus == RideRequest.statusWaitingForMatch) ...[
+                    const SizedBox(height: 14),
+                    _SharedMatchCard(request: request),
+                    if (!request.isScheduled) ...[
+                      const SizedBox(height: 14),
+                      SizedBox(
+                        height: 50,
+                        child: FilledButton(
+                          onPressed: _refreshInFlight
+                              ? null
+                              : () => unawaited(
+                                  _switchSharedToPrivate(request.id),
+                                ),
+                          child: const Text('Switch to Private Ride'),
+                        ),
+                      ),
+                    ],
                   ],
                   const SizedBox(height: 14),
                   _RouteSummaryCard(request: request),
@@ -250,78 +318,44 @@ class _WaitingForDriverScreenState extends State<WaitingForDriverScreen>
     );
   }
 
-  Future<void> _refreshNow() async {
-    if (_refreshInFlight) return;
+  Future<void> _ensureWaitingSessionAndRecover() async {
+    await _ensureWaitingSession();
+    if (!mounted) return;
+    await _refreshNow(reason: RecoveryReason.coldStart);
+  }
+
+  Future<void> _ensureWaitingSession() async {
+    final sessions = context.read<RideSessionService>();
+    final current = sessions.current;
+    if (current == null || current.rideId != widget.requestId) {
+      await sessions.saveStudentWaiting(widget.requestId);
+    }
+  }
+
+  Future<void> _manualRefreshNow() async {
+    await _manualRefreshRetry.run(_refreshNow);
+  }
+
+  Future<bool> _refreshNow({
+    RecoveryReason reason = RecoveryReason.manualRefresh,
+  }) async {
+    if (_refreshInFlight) return false;
     _refreshInFlight = true;
-    final sync = context.read<SyncService>();
     try {
-      await sync.syncPending();
-      final request =
-          sync.cached(widget.requestId) ?? await sync.load(widget.requestId);
-      if (request == null || !request.synced) return;
-      await sync.pollStatus(widget.requestId);
-      if (!mounted) return;
+      await _ensureWaitingSession();
+      if (!mounted) return false;
+      await context.read<RideRealtimeService>().recoverNow(
+        reason: reason,
+        rideIdOverride: widget.requestId,
+      );
+      if (!mounted) return false;
       setState(() => _lastCheckedAt = DateTime.now());
+      final health = context.read<RideRealtimeService>().health;
+      return health != RealtimeHealthState.degraded;
     } finally {
       _refreshInFlight = false;
-      if (mounted) {
-        _scheduleNextPoll();
-      }
+      if (mounted) setState(() {});
     }
-  }
-
-  Future<void> _runScheduledPoll() async {
-    _pollTimer = null;
-    if (!mounted || !_isLifecycleActive()) return;
-    final sync = context.read<SyncService>();
-    if (sync.wasRideRefreshedRecently(widget.requestId)) {
-      _scheduleNextPoll();
-      return;
-    }
-    await _refreshNow();
-  }
-
-  void _restartPolling({required bool immediate}) {
-    _cancelScheduledPoll();
-    if (!_isLifecycleActive()) return;
-    if (immediate) {
-      unawaited(_refreshNow());
-      return;
-    }
-    _scheduleNextPoll();
-  }
-
-  void _scheduleNextPoll() {
-    _cancelScheduledPoll();
-    if (!mounted || !_isLifecycleActive()) return;
-
-    final sync = context.read<SyncService>();
-    final request = sync.cached(widget.requestId);
-    if (request != null &&
-        StudentRidePollingPolicy.isTerminalStatus(request.status)) {
-      return;
-    }
-
-    final delay = StudentRidePollingPolicy.nextDelay(
-      request: request,
-      now: DateTime.now(),
-      unchangedSince: request == null
-          ? null
-          : sync.rideStatusObservedSince(widget.requestId, request),
-    );
-    _pollTimer = Timer(delay, () {
-      unawaited(_runScheduledPoll());
-    });
-  }
-
-  void _cancelScheduledPoll() {
-    _pollTimer?.cancel();
-    _pollTimer = null;
-  }
-
-  bool _isLifecycleActive([AppLifecycleState? state]) {
-    final current = state ?? WidgetsBinding.instance.lifecycleState;
-    return current == null || current == AppLifecycleState.resumed;
   }
 
   void _scheduleMissingRequestRecovery() {
@@ -370,7 +404,9 @@ class _WaitingForDriverScreenState extends State<WaitingForDriverScreen>
         if (recovered == null || !mounted) return;
         final sessions = context.read<RideSessionService>();
         final navigator = Navigator.of(context);
-        if (recovered.status == RideRequest.statusWaiting) {
+        if (shouldUseScheduledRideStatusScreen(recovered)) {
+          await sessions.saveStudentScheduledStatus(recovered.id);
+        } else if (_isStudentWaitingStatus(recovered.status)) {
           await sessions.saveStudentWaiting(recovered.id);
         } else {
           await sessions.saveStudentMatched(recovered.id);
@@ -378,23 +414,14 @@ class _WaitingForDriverScreenState extends State<WaitingForDriverScreen>
         if (!mounted) return;
         await navigator.pushReplacement(
           MaterialPageRoute(
-            builder: (_) => recovered.status == RideRequest.statusWaiting
+            builder: (_) => shouldUseScheduledRideStatusScreen(recovered)
+                ? ScheduledRideStatusScreen(requestId: recovered.id)
+                : _isStudentWaitingStatus(recovered.status)
                 ? WaitingForDriverScreen(requestId: recovered.id)
                 : RideMatchedScreen(requestId: recovered.id),
           ),
         );
         return;
-      }
-
-      final entitlement = context.read<RideEntitlementService>();
-      final latest = await entitlement.refresh();
-      if (!mounted) return;
-      if (latest?.blocked ?? entitlement.isBlocked) {
-        await context.read<RideSessionService>().clear();
-        if (!mounted) return;
-        await Navigator.of(context).pushReplacement(
-          MaterialPageRoute(builder: (_) => const PaywallPlaceholderScreen()),
-        );
       }
     } finally {
       _resolvingMissingRequest = false;
@@ -434,6 +461,33 @@ class _WaitingForDriverScreenState extends State<WaitingForDriverScreen>
     if (!mounted) return;
 
     final sessions = context.read<RideSessionService>();
+    final rideService = context.read<RideService>();
+    final current = sync.cached(requestId) ?? await sync.load(requestId);
+    if (current != null && current.shouldCancelViaSharedSeatEndpoint) {
+      try {
+        final snapshot = await rideService.cancelSharedSeat(rideId: requestId);
+        if (current.isScheduled && snapshot != null) {
+          await sync.upsertRemoteRide(snapshot);
+        }
+      } catch (e) {
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(UserFacingMessages.forNetworkException(e))),
+        );
+        return;
+      }
+      if (current.isScheduled &&
+          sync.cached(requestId)?.status != RideRequest.statusCancelled) {
+        await sync.setStatus(
+          requestId: requestId,
+          status: RideRequest.statusCancelled,
+        );
+      }
+      await sessions.clear();
+      if (!mounted) return;
+      Navigator.of(context).maybePop();
+      return;
+    }
     await sync.setStatus(
       requestId: requestId,
       status: RideRequest.statusCancelled,
@@ -444,14 +498,54 @@ class _WaitingForDriverScreenState extends State<WaitingForDriverScreen>
   static _WaitingPresentation _buildPresentation({
     required RideRequest request,
     required bool isOnline,
+    required String displayStatus,
   }) {
     final pickupName = request.pickupName.trim().isEmpty
         ? 'your pickup point'
         : request.pickupName;
     final isQueued = !request.synced;
 
-    switch (request.status) {
+    switch (displayStatus) {
+      case RideRequest.statusWaitingForMatch:
+        if (request.isScheduled) {
+          return _WaitingPresentation(
+            headline: 'Scheduled shared ride',
+            subtitle:
+                'Your seat is reserved while we check for students going from ${request.pickupName} to ${request.destinationName} at the same time.',
+            statusLine:
+                'Seats booked: ${request.seatCount}/${request.seatCapacity}',
+          );
+        }
+        return _WaitingPresentation(
+          headline: 'Matching shared ride',
+          subtitle:
+              'We are matching students going from ${request.pickupName} to ${request.destinationName}.',
+          statusLine:
+              'Seats booked: ${request.seatCount}/${request.seatCapacity}',
+        );
+      case RideRequest.statusScheduledConfirmed:
+        return const _WaitingPresentation(
+          headline: 'Shared ride scheduled',
+          subtitle:
+              'Your scheduled shared ride is confirmed. Driver assignment starts close to pickup time.',
+          statusLine: 'Driver search has not opened yet.',
+        );
+      case RideRequest.statusScheduledDispatching:
+        return const _WaitingPresentation(
+          headline: 'Preparing driver search',
+          subtitle:
+              'Your scheduled pickup window is close. We are preparing to notify available drivers.',
+          statusLine: 'Driver assignment is starting.',
+        );
       case RideRequest.statusWaiting:
+        if (request.isScheduled) {
+          return const _WaitingPresentation(
+            headline: 'Finding driver',
+            subtitle:
+                'Your scheduled shared ride is ready for dispatch. We are notifying available drivers.',
+            statusLine: 'Looking for an available driver.',
+          );
+        }
         if (isQueued) {
           return _WaitingPresentation(
             headline: 'Sending your ride request',
@@ -476,8 +570,8 @@ class _WaitingForDriverScreenState extends State<WaitingForDriverScreen>
             maxStep != null;
 
         final subtitle = hasSearchSummary
-            ? 'Your request is live. We are notifying available drivers near $pickupName and checking regularly for updates.'
-            : 'Your request is live on the server. We are checking regularly for updates.';
+            ? 'Your request is live. We are notifying available drivers near $pickupName and listening for updates.'
+            : 'Your request is live on the server. We are listening for updates.';
         final statusLine = notifiedCount != null && notifiedCount > 0
             ? '$notifiedCount driver${notifiedCount == 1 ? '' : 's'} notified so far.'
             : 'Looking for an available driver.';
@@ -528,6 +622,92 @@ class _WaitingForDriverScreenState extends State<WaitingForDriverScreen>
           subtitle: 'Current ride status: ${request.status}',
           statusLine: 'Waiting for the latest update.',
         );
+    }
+  }
+
+  static String _studentDisplayStatus(RideRequest request) {
+    final status = request.status.trim().toLowerCase();
+    if (status != RideRequest.statusWaiting || !request.isScheduled) {
+      return status;
+    }
+
+    final matchingStatus = request.matchingStatus?.trim().toLowerCase();
+    return switch (matchingStatus) {
+      RideRequest.statusScheduledConfirmed =>
+        RideRequest.statusScheduledConfirmed,
+      RideRequest.statusScheduledDispatching =>
+        RideRequest.statusScheduledDispatching,
+      _ => status,
+    };
+  }
+
+  static bool _isStudentWaitingStatus(String status) {
+    return isLegacyStudentWaitingStatus(status);
+  }
+
+  static bool _usesScheduledConfirmationLayout(
+    RideRequest request,
+    String displayStatus,
+  ) {
+    if (!request.isScheduled) return false;
+    return displayStatus == RideRequest.statusWaitingForMatch ||
+        displayStatus == RideRequest.statusScheduledConfirmed ||
+        displayStatus == RideRequest.statusScheduledDispatching;
+  }
+
+  void _scheduleScheduledRouteRedirect(String requestId) {
+    if (_redirectingScheduledRoute) return;
+    _redirectingScheduledRoute = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      unawaited(_redirectToScheduledStatus(requestId));
+    });
+  }
+
+  Future<void> _redirectToScheduledStatus(String requestId) async {
+    final sessions = context.read<RideSessionService>();
+    await sessions.saveStudentScheduledStatus(requestId);
+    if (!mounted) return;
+    await Navigator.of(context).pushReplacement(
+      MaterialPageRoute(
+        builder: (_) => ScheduledRideStatusScreen(requestId: requestId),
+      ),
+    );
+  }
+
+  Future<void> _switchSharedToPrivate(String requestId) async {
+    if (_refreshInFlight) return;
+    setState(() => _refreshInFlight = true);
+    try {
+      final rideService = context.read<RideService>();
+      final sync = context.read<SyncService>();
+      final sessions = context.read<RideSessionService>();
+      final snapshot = await rideService.switchSharedSeatToPrivate(
+        rideId: requestId,
+      );
+      if (snapshot == null || !mounted) return;
+      final request = await sync.upsertRemoteRide(snapshot);
+      if (request == null || !mounted) return;
+      if (shouldUseScheduledRideStatusScreen(request)) {
+        await sessions.saveStudentScheduledStatus(request.id);
+      } else {
+        await sessions.saveStudentWaiting(request.id);
+      }
+      if (!mounted) return;
+      await Navigator.of(context).pushReplacement(
+        MaterialPageRoute(
+          builder: (_) => shouldUseScheduledRideStatusScreen(request)
+              ? ScheduledRideStatusScreen(requestId: request.id)
+              : WaitingForDriverScreen(requestId: request.id),
+        ),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(UserFacingMessages.forNetworkException(e))),
+      );
+    } finally {
+      if (mounted) setState(() => _refreshInFlight = false);
     }
   }
 }
@@ -672,6 +852,412 @@ class _RideRequestScaffold extends StatelessWidget {
   }
 }
 
+class _ScheduledConfirmationScaffold extends StatelessWidget {
+  const _ScheduledConfirmationScaffold({
+    required this.request,
+    required this.onBack,
+  });
+
+  final RideRequest request;
+  final VoidCallback onBack;
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      backgroundColor: const Color(0xFFF7F8FC),
+      appBar: AppBar(
+        backgroundColor: const Color(0xFFF7F8FC),
+        surfaceTintColor: Colors.transparent,
+        elevation: 0,
+        centerTitle: true,
+        leading: IconButton(
+          onPressed: onBack,
+          icon: const Icon(Icons.arrow_back_ios_new_rounded, size: 20),
+          color: const Color(0xFF1D2A44),
+        ),
+        title: const Text(
+          'Schedule Confirmed',
+          style: TextStyle(
+            color: Color(0xFF223458),
+            fontSize: 21,
+            fontWeight: FontWeight.w800,
+            letterSpacing: 0,
+          ),
+        ),
+      ),
+      body: SafeArea(
+        top: false,
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
+          child: Center(
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 560),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  _ScheduledConfirmationHero(request: request),
+                  const SizedBox(height: 14),
+                  _ScheduledRideDetailsCard(request: request),
+                  const SizedBox(height: 12),
+                  const _ScheduledInfoCard(
+                    icon: Icons.notifications_none_rounded,
+                    iconBackground: Color(0xFFE2EBFF),
+                    iconColor: Color(0xFF4A79F6),
+                    background: Color(0xFFEFF4FF),
+                    message:
+                        "We'll notify you if anything changes about your ride.",
+                  ),
+                  const SizedBox(height: 12),
+                  _ScheduledInfoCard(
+                    icon: Icons.access_time_rounded,
+                    iconBackground: Color(0xFFFFE8C8),
+                    iconColor: Color(0xFFFFA52A),
+                    background: const Color(0xFFFFF5E6),
+                    message:
+                        'Your driver will be assigned ${_dispatchLeadLabel(request)} before your pickup time.',
+                  ),
+                  const SizedBox(height: 12),
+                  const _ScheduledInfoCard(
+                    icon: Icons.warning_amber_rounded,
+                    iconBackground: Color(0xFFFBD1D8),
+                    iconColor: Color(0xFFE85A72),
+                    background: Color(0xFFFFEEF1),
+                    message:
+                        'Please be at your pickup point on or before your pickup time to avoid missing the ride which will incur penalty charges to cover for the empty seat.',
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  static String _dispatchLeadLabel(RideRequest request) {
+    final departureAt = request.scheduledDepartureAt;
+    final dispatchAt = request.dispatchAt;
+    if (departureAt == null || dispatchAt == null) return 'before';
+    final minutes = ((departureAt - dispatchAt) / 60000).round();
+    if (minutes <= 0) return 'before';
+    return '$minutes minute${minutes == 1 ? '' : 's'}';
+  }
+}
+
+class _ScheduledConfirmationHero extends StatelessWidget {
+  const _ScheduledConfirmationHero({required this.request});
+
+  final RideRequest request;
+
+  @override
+  Widget build(BuildContext context) {
+    final subtitle = _buildSubtitle(request);
+
+    return Container(
+      padding: const EdgeInsets.fromLTRB(16, 18, 16, 18),
+      decoration: BoxDecoration(
+        gradient: const LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: [Color(0xFFF3FBF5), Color(0xFFF8FCF8)],
+        ),
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: const Color(0xFFE2EFE6)),
+        boxShadow: const [
+          BoxShadow(
+            color: Color(0x120F172A),
+            blurRadius: 20,
+            offset: Offset(0, 8),
+          ),
+        ],
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.center,
+        children: [
+          Container(
+            width: 48,
+            height: 48,
+            decoration: const BoxDecoration(
+              color: Color(0xFF23A34E),
+              shape: BoxShape.circle,
+            ),
+            child: const Icon(
+              Icons.check_rounded,
+              color: Colors.white,
+              size: 28,
+            ),
+          ),
+          const SizedBox(width: 14),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text(
+                  'Your seat has been reserved',
+                  style: TextStyle(
+                    color: Color(0xFF1F7A32),
+                    fontSize: 16,
+                    fontWeight: FontWeight.w800,
+                    height: 1.2,
+                  ),
+                ),
+                const SizedBox(height: 6),
+                Text(
+                  subtitle,
+                  style: const TextStyle(
+                    color: Color(0xFF55735D),
+                    fontSize: 13,
+                    fontWeight: FontWeight.w500,
+                    height: 1.35,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(width: 8),
+          const _ScheduledHeroSparkles(),
+        ],
+      ),
+    );
+  }
+
+  static String _buildSubtitle(RideRequest request) {
+    final seatWord = request.seatCount == 1 ? 'seat' : 'seats';
+    if (request.status == RideRequest.statusScheduledDispatching) {
+      return 'Driver assignment is starting soon. Your $seatWord will stay reserved until pickup.';
+    }
+    if (request.status == RideRequest.statusScheduledConfirmed) {
+      return 'Your ride has been confirmed. We look forward to having you on board.';
+    }
+    return 'You\'re all set! We look forward to having you all on board.';
+  }
+}
+
+class _ScheduledHeroSparkles extends StatelessWidget {
+  const _ScheduledHeroSparkles();
+
+  @override
+  Widget build(BuildContext context) {
+    return SizedBox(
+      width: 24,
+      height: 24,
+      child: Stack(
+        children: const [
+          Positioned(
+            top: 1,
+            right: 1,
+            child: Icon(Icons.star_rounded, color: Color(0xFF89DA9A), size: 9),
+          ),
+          Positioned(
+            left: 2,
+            top: 8,
+            child: Icon(Icons.circle, color: Color(0xFFBFE7C8), size: 3),
+          ),
+          Positioned(
+            right: 5,
+            bottom: 2,
+            child: Icon(Icons.circle, color: Color(0xFF99D8A7), size: 4),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+String? _formatTimeOnly(BuildContext context, int? epochMs) {
+  if (epochMs == null) return null;
+  final lagosTime = DateTime.fromMillisecondsSinceEpoch(
+    epochMs,
+    isUtc: true,
+  ).add(kAfricaLagosUtcOffset);
+  final hour12Base = lagosTime.hour % 12;
+  final hour12 = hour12Base == 0 ? 12 : hour12Base;
+  final minute = lagosTime.minute.toString().padLeft(2, '0');
+  final period = lagosTime.hour < 12 ? 'am' : 'pm';
+  return '$hour12:$minute$period';
+}
+
+class _ScheduledRideDetailsCard extends StatelessWidget {
+  const _ScheduledRideDetailsCard({required this.request});
+
+  final RideRequest request;
+
+  @override
+  Widget build(BuildContext context) {
+    final departure =
+        _formatTimeOnly(context, request.scheduledDepartureAt) ??
+        request.scheduledTimeLabel ??
+        'Pending';
+
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: const Color(0xFFE9EDF6)),
+        boxShadow: const [
+          BoxShadow(
+            color: Color(0x100F172A),
+            blurRadius: 18,
+            offset: Offset(0, 8),
+          ),
+        ],
+      ),
+      child: Column(
+        children: [
+          _ScheduledDetailRow(
+            icon: Icons.location_on_rounded,
+            label: 'Pickup:',
+            value: request.pickupName,
+          ),
+          const _ScheduledDetailDivider(),
+          _ScheduledDetailRow(
+            icon: Icons.flag_rounded,
+            label: 'Destination:',
+            value: request.destinationName,
+          ),
+          const _ScheduledDetailDivider(),
+          _ScheduledDetailRow(
+            icon: Icons.access_time_filled_rounded,
+            label: 'Departure:',
+            value: departure,
+          ),
+          const _ScheduledDetailDivider(),
+          const _ScheduledDetailRow(
+            icon: Icons.groups_rounded,
+            label: 'Ride type:',
+            value: 'Shared Scheduled Ride',
+          ),
+          const _ScheduledDetailDivider(),
+          _ScheduledDetailRow(
+            icon: Icons.event_seat_rounded,
+            label: 'Seats:',
+            value: request.seatCount.toString(),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _ScheduledDetailRow extends StatelessWidget {
+  const _ScheduledDetailRow({
+    required this.icon,
+    required this.label,
+    required this.value,
+  });
+
+  final IconData icon;
+  final String label;
+  final String value;
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 12),
+      child: Row(
+        children: [
+          Container(
+            width: 28,
+            height: 28,
+            decoration: BoxDecoration(
+              color: const Color(0xFFF0F5FF),
+              borderRadius: BorderRadius.circular(8),
+            ),
+            child: Icon(icon, color: const Color(0xFF2F67E8), size: 18),
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Text(
+              label,
+              style: const TextStyle(
+                color: Color(0xFF2F3951),
+                fontSize: 14,
+                fontWeight: FontWeight.w500,
+              ),
+            ),
+          ),
+          const SizedBox(width: 12),
+          Flexible(
+            child: Text(
+              value,
+              textAlign: TextAlign.right,
+              style: const TextStyle(
+                color: Color(0xFF2A3552),
+                fontSize: 14,
+                fontWeight: FontWeight.w700,
+                height: 1.25,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _ScheduledDetailDivider extends StatelessWidget {
+  const _ScheduledDetailDivider();
+
+  @override
+  Widget build(BuildContext context) {
+    return const Divider(height: 1, thickness: 1, color: Color(0xFFF0F2F7));
+  }
+}
+
+class _ScheduledInfoCard extends StatelessWidget {
+  const _ScheduledInfoCard({
+    required this.icon,
+    required this.iconBackground,
+    required this.iconColor,
+    required this.background,
+    required this.message,
+  });
+
+  final IconData icon;
+  final Color iconBackground;
+  final Color iconColor;
+  final Color background;
+  final String message;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 14),
+      decoration: BoxDecoration(
+        color: background,
+        borderRadius: BorderRadius.circular(14),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Container(
+            width: 38,
+            height: 38,
+            decoration: BoxDecoration(
+              color: iconBackground,
+              shape: BoxShape.circle,
+            ),
+            child: Icon(icon, color: iconColor, size: 20),
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Text(
+              message,
+              style: const TextStyle(
+                color: Color(0xFF2D3550),
+                fontSize: 14,
+                fontWeight: FontWeight.w500,
+                height: 1.35,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
 class _StatusBanner extends StatelessWidget {
   const _StatusBanner({required this.status, required this.message});
 
@@ -682,6 +1268,9 @@ class _StatusBanner extends StatelessWidget {
   Widget build(BuildContext context) {
     final indicatorColor = switch (status) {
       RideRequest.statusWaiting => UnirideTheme.splashGold,
+      RideRequest.statusWaitingForMatch => UnirideTheme.splashGold,
+      RideRequest.statusScheduledConfirmed => UnirideTheme.splashGold,
+      RideRequest.statusScheduledDispatching => UnirideTheme.splashGold,
       RideRequest.statusAccepted => const Color(0xFF41B349),
       RideRequest.statusArriving => const Color(0xFF41B349),
       RideRequest.statusPickedUp => const Color(0xFF41B349),
@@ -693,11 +1282,18 @@ class _StatusBanner extends StatelessWidget {
 
     final indicator = switch (status) {
       RideRequest.statusWaiting ||
+      RideRequest.statusWaitingForMatch ||
+      RideRequest.statusScheduledDispatching ||
       RideRequest.statusArriving ||
       RideRequest.statusPickedUp ||
       RideRequest.statusInProgress => CircularProgressIndicator(
         strokeWidth: 2.2,
         color: indicatorColor,
+      ),
+      RideRequest.statusScheduledConfirmed => Icon(
+        Icons.event_available,
+        color: indicatorColor,
+        size: 20,
       ),
       RideRequest.statusAccepted => Icon(
         Icons.check_circle,
@@ -922,7 +1518,7 @@ class _SearchActivityCard extends StatelessWidget {
           ),
           const SizedBox(height: 12),
           Text(
-            'This screen checks often when your ride is new and slows down if nothing changes.',
+            'Realtime updates this screen automatically. Use refresh if you want an immediate server snapshot.',
             style: Theme.of(context).textTheme.bodySmall?.copyWith(
               color: Colors.white.withValues(alpha: 0.76),
               fontWeight: FontWeight.w700,
@@ -1058,6 +1654,144 @@ class _RouteSummaryCard extends StatelessWidget {
         ],
       ),
     );
+  }
+}
+
+class _SharedMatchCard extends StatelessWidget {
+  const _SharedMatchCard({required this.request});
+
+  final RideRequest request;
+
+  @override
+  Widget build(BuildContext context) {
+    final seatCapacity = request.seatCapacity <= 0 ? 5 : request.seatCapacity;
+    final progress = (request.seatCount / seatCapacity).clamp(0.0, 1.0);
+
+    return Container(
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: Colors.white.withValues(alpha: 0.08),
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(color: Colors.white.withValues(alpha: 0.14)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            'Shared ride match',
+            style: Theme.of(context).textTheme.titleMedium?.copyWith(
+              color: Colors.white,
+              fontWeight: FontWeight.w900,
+            ),
+          ),
+          const SizedBox(height: 8),
+          Text(
+            'Seats booked: ${request.seatCount}/$seatCapacity',
+            style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+              color: Colors.white.withValues(alpha: 0.9),
+              fontWeight: FontWeight.w800,
+            ),
+          ),
+          const SizedBox(height: 10),
+          ClipRRect(
+            borderRadius: BorderRadius.circular(999),
+            child: LinearProgressIndicator(
+              value: progress,
+              minHeight: 8,
+              color: UnirideTheme.splashGold,
+              backgroundColor: Colors.white.withValues(alpha: 0.14),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _ScheduledRideCard extends StatelessWidget {
+  const _ScheduledRideCard({required this.request});
+
+  final RideRequest request;
+
+  @override
+  Widget build(BuildContext context) {
+    final departureLabel = scheduleDateTimeLabel(
+      scheduledDate: request.scheduledDate,
+      scheduledTimeLabel: request.scheduledTimeLabel,
+    );
+    final latestArrival = _formatLagosTime(context, request.latestArrivalAt);
+    final dispatchStart = _formatLagosTime(context, request.dispatchAt);
+    final seatCapacity = request.seatCapacity <= 0 ? 5 : request.seatCapacity;
+
+    return Container(
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: Colors.white.withValues(alpha: 0.08),
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(color: Colors.white.withValues(alpha: 0.14)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              const Icon(
+                Icons.event_available,
+                color: UnirideTheme.splashGold,
+                size: 20,
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Text(
+                  'Scheduled pickup',
+                  style: Theme.of(context).textTheme.titleMedium?.copyWith(
+                    color: Colors.white,
+                    fontWeight: FontWeight.w900,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 12),
+          Wrap(
+            spacing: 10,
+            runSpacing: 10,
+            children: [
+              _FactTile(
+                label: 'Departure',
+                value: departureLabel.isEmpty ? 'Scheduled' : departureLabel,
+              ),
+              _FactTile(
+                label: 'Latest arrival',
+                value: latestArrival ?? 'Pending',
+              ),
+              _FactTile(
+                label: 'Driver search',
+                value: dispatchStart == null
+                    ? 'Pending'
+                    : 'Around $dispatchStart',
+              ),
+              _FactTile(
+                label: 'Passengers',
+                value: '${request.passengerCount}/$seatCapacity',
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  static String? _formatLagosTime(BuildContext context, int? epochMs) {
+    if (epochMs == null) return null;
+    final lagosTime = DateTime.fromMillisecondsSinceEpoch(
+      epochMs,
+      isUtc: true,
+    ).add(kAfricaLagosUtcOffset);
+    return TimeOfDay(
+      hour: lagosTime.hour,
+      minute: lagosTime.minute,
+    ).format(context);
   }
 }
 

@@ -14,12 +14,22 @@ class DestinationSelector extends StatefulWidget {
     required this.onSelected,
     this.destinations,
     this.assetPath = 'assets/data/destination_hubs.json',
+    this.fieldIconExtent = 50,
+    this.fieldVerticalPadding = 12,
+    this.fieldIconSize = 25,
+    this.fieldLabelFontSize = 14,
+    this.fieldValueFontSize = 16,
   });
 
   final MapLocation? selected;
   final ValueChanged<MapLocation> onSelected;
   final List<MapLocation>? destinations;
   final String assetPath;
+  final double fieldIconExtent;
+  final double fieldVerticalPadding;
+  final double fieldIconSize;
+  final double fieldLabelFontSize;
+  final double fieldValueFontSize;
 
   @override
   State<DestinationSelector> createState() => _DestinationSelectorState();
@@ -31,17 +41,33 @@ class _DestinationSelectorState extends State<DestinationSelector> {
   @override
   void initState() {
     super.initState();
-    final provided = widget.destinations;
-    if (provided != null) {
-      _destinations = List<MapLocation>.unmodifiable(provided);
-    } else {
-      _load();
+    _syncDestinationsFromWidget();
+  }
+
+  @override
+  void didUpdateWidget(covariant DestinationSelector oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.destinations != widget.destinations ||
+        oldWidget.assetPath != widget.assetPath) {
+      _syncDestinationsFromWidget();
     }
   }
 
+  void _syncDestinationsFromWidget() {
+    final provided = widget.destinations;
+    if (provided != null) {
+      _destinations = List<MapLocation>.unmodifiable(provided);
+      return;
+    }
+
+    _destinations = null;
+    _load();
+  }
+
   Future<void> _load() async {
+    final assetPath = widget.assetPath;
     try {
-      final raw = await rootBundle.loadString(widget.assetPath);
+      final raw = await rootBundle.loadString(assetPath);
       final decoded = jsonDecode(raw);
       if (decoded is! List) return;
       final items = decoded
@@ -49,10 +75,18 @@ class _DestinationSelectorState extends State<DestinationSelector> {
           .map((m) => _parse(m.cast<String, dynamic>()))
           .where((l) => l.id.trim().isNotEmpty && l.name.trim().isNotEmpty)
           .toList();
-      if (!mounted) return;
+      if (!mounted ||
+          widget.destinations != null ||
+          widget.assetPath != assetPath) {
+        return;
+      }
       setState(() => _destinations = items);
     } catch (_) {
-      if (!mounted) return;
+      if (!mounted ||
+          widget.destinations != null ||
+          widget.assetPath != assetPath) {
+        return;
+      }
       setState(() => _destinations = const []);
     }
   }
@@ -70,6 +104,11 @@ class _DestinationSelectorState extends State<DestinationSelector> {
       value: value,
       enabled: enabled,
       onTap: enabled ? () => _openSheet(context) : null,
+      iconExtent: widget.fieldIconExtent,
+      verticalPadding: widget.fieldVerticalPadding,
+      iconSize: widget.fieldIconSize,
+      labelFontSize: widget.fieldLabelFontSize,
+      valueFontSize: widget.fieldValueFontSize,
       trailing: enabled
           ? null
           : const SizedBox(
@@ -94,7 +133,8 @@ class _DestinationSelectorState extends State<DestinationSelector> {
             child: StatePanel(
               icon: Icons.flag_outlined,
               title: 'No destinations found',
-              message: 'Destination hubs are missing or failed to load on this device.',
+              message:
+                  'Destination hubs are missing or failed to load on this device.',
               action: TextButton(
                 onPressed: () => Navigator.of(context).pop(),
                 child: const Text('Close'),
@@ -136,7 +176,8 @@ class _DestinationSearchSheet extends StatefulWidget {
   final String? selectedId;
 
   @override
-  State<_DestinationSearchSheet> createState() => _DestinationSearchSheetState();
+  State<_DestinationSearchSheet> createState() =>
+      _DestinationSearchSheetState();
 }
 
 class _DestinationSearchSheetState extends State<_DestinationSearchSheet> {
@@ -147,7 +188,9 @@ class _DestinationSearchSheetState extends State<_DestinationSearchSheet> {
     final query = _controller.text.trim().toLowerCase();
     final filtered = query.isEmpty
         ? widget.destinations
-        : widget.destinations.where((d) => d.name.toLowerCase().contains(query)).toList();
+        : widget.destinations
+              .where((d) => d.name.toLowerCase().contains(query))
+              .toList();
 
     return SafeArea(
       child: Padding(
@@ -166,7 +209,6 @@ class _DestinationSearchSheetState extends State<_DestinationSearchSheet> {
                 prefixIcon: Icon(Icons.search),
                 hintText: 'Search destinations…',
               ),
-              autofocus: true,
               onChanged: (_) => setState(() {}),
             ),
             const SizedBox(height: 12),
@@ -179,7 +221,9 @@ class _DestinationSearchSheetState extends State<_DestinationSearchSheet> {
                   final d = filtered[index];
                   final isSelected = d.id == widget.selectedId;
                   return ListTile(
-                    leading: Icon(isSelected ? Icons.check_circle : Icons.place),
+                    leading: Icon(
+                      isSelected ? Icons.check_circle : Icons.place,
+                    ),
                     title: Text(d.name),
                     onTap: () => Navigator.of(context).pop(d),
                   );

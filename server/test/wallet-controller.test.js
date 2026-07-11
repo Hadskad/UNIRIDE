@@ -1,0 +1,2254 @@
+const test = require("node:test");
+const assert = require("node:assert/strict");
+
+const walletController = require("../walletController");
+const { encryptBankAccountNumber } = require("../bankAccountCrypto");
+const { createTestLogger } = require("../test-support/helpers");
+
+function createJsonResponseCapture() {
+  return {
+    statusCode: 200,
+    body: undefined,
+    status(code) {
+      this.statusCode = code;
+      return this;
+    },
+    json(payload) {
+      this.body = payload;
+      return this;
+    },
+  };
+}
+
+function createCapturingLogger() {
+  const entries = [];
+  return {
+    entries,
+    info(payload) {
+      entries.push({ level: "info", ...payload });
+    },
+    debug(payload) {
+      entries.push({ level: "debug", ...payload });
+    },
+    warn(payload) {
+      entries.push({ level: "warn", ...payload });
+    },
+    error(payload) {
+      entries.push({ level: "error", ...payload });
+    },
+  };
+}
+
+test("getWallet requires an authenticated Firebase user", async () => {
+  const handler = walletController.getWallet({
+    wallets: {
+      async ensureWallet() {
+        throw new Error("should not be called");
+      },
+    },
+    logger: createTestLogger(),
+  });
+  const res = createJsonResponseCapture();
+
+  await handler({ auth: null }, res);
+
+  assert.equal(res.statusCode, 401);
+  assert.deepEqual(res.body, { error: "Authentication required." });
+});
+
+test("createWithdrawalReference returns an alphanumeric Flutterwave-safe reference", () => {
+  const reference = walletController.createWithdrawalReference({
+    driverId: "BkbcnydAexgwYFsARKhN2KdaeNl2",
+    nowMs: Date.parse("2026-06-01T10:15:00.000Z"),
+    randomToken: "73913a50bb",
+  });
+
+  assert.equal(reference, "UNIRIDEWDBkbcnydA2026060173913a50bb");
+  assert.match(reference, /^[A-Za-z0-9]+$/);
+});
+
+test("getDriverQrProfile returns 404 when driver has not generated a QR profile", async () => {
+  const handler = walletController.getDriverQrProfile({
+    wallets: {
+      async getDriverPaymentProfile(userId) {
+        assert.equal(userId, "driver_1");
+        return null;
+      },
+    },
+    logger: createTestLogger(),
+  });
+  const res = createJsonResponseCapture();
+
+  await handler({ auth: { uid: "driver_1" } }, res);
+
+  assert.equal(res.statusCode, 404);
+  assert.deepEqual(res.body, {
+    error: "Driver QR code has not been generated.",
+    code: "DRIVER_QR_NOT_GENERATED",
+  });
+});
+
+test("getDriverQrProfile returns only safe driver QR profile fields", async () => {
+  const handler = walletController.getDriverQrProfile({
+    wallets: {
+      async getDriverPaymentProfile(userId) {
+        assert.equal(userId, "driver_1");
+        return {
+          driverId: "driver_1",
+          qrPayload: "uniride://pay/driver/driver_1",
+          displayName: "Ada Driver",
+          vehicleLabel: "Toyota Corolla",
+          plateNumberLast4: "1234",
+          photoUrl: null,
+          isActive: true,
+          canReceivePayment: true,
+          createdAt: "server-time",
+          updatedAt: "server-time",
+          phone: "+2348012345678",
+        };
+      },
+    },
+    logger: createTestLogger(),
+  });
+  const res = createJsonResponseCapture();
+
+  await handler({ auth: { uid: "driver_1" } }, res);
+
+  assert.equal(res.statusCode, 200);
+  assert.deepEqual(res.body, {
+    profile: {
+      driverId: "driver_1",
+      qrPayload: "uniride://pay/driver/driver_1",
+      displayName: "Ada Driver",
+      vehicleLabel: "Toyota Corolla",
+      plateNumberLast4: "1234",
+      photoUrl: null,
+      isActive: true,
+      canReceivePayment: true,
+    },
+  });
+});
+
+test("generateDriverQrProfile creates a rider-owned safe QR profile", async () => {
+  let createdProfileInput;
+  const handler = walletController.generateDriverQrProfile({
+    wallets: {
+      async getUserProfile(userId) {
+        assert.equal(userId, "driver_1");
+        return {
+          name: "Ada Driver",
+          role: "rider",
+          plateNumber: "ABC-1234",
+          vehicleLabel: "Toyota Corolla",
+          photoUrl: null,
+        };
+      },
+      async getDriverPaymentProfile(userId) {
+        assert.equal(userId, "driver_1");
+        return null;
+      },
+      async ensureDriverPaymentProfile(input) {
+        createdProfileInput = input;
+        return {
+          driverId: input.driverId,
+          qrPayload: "uniride://pay/driver/driver_1",
+          displayName: input.displayName,
+          vehicleLabel: input.vehicleLabel,
+          plateNumberLast4: "1234",
+          photoUrl: input.photoUrl,
+          isActive: true,
+          canReceivePayment: true,
+        };
+      },
+    },
+    logger: createTestLogger(),
+  });
+  const res = createJsonResponseCapture();
+
+  await handler({ auth: { uid: "driver_1", appRole: "rider" } }, res);
+
+  assert.equal(res.statusCode, 201);
+  assert.deepEqual(createdProfileInput, {
+    driverId: "driver_1",
+    displayName: "Ada Driver",
+    vehicleLabel: "Toyota Corolla",
+    plateNumber: "ABC-1234",
+    photoUrl: null,
+  });
+  assert.deepEqual(res.body, {
+    profile: {
+      driverId: "driver_1",
+      qrPayload: "uniride://pay/driver/driver_1",
+      displayName: "Ada Driver",
+      vehicleLabel: "Toyota Corolla",
+      plateNumberLast4: "1234",
+      photoUrl: null,
+      isActive: true,
+      canReceivePayment: true,
+    },
+  });
+});
+
+test("generateDriverQrProfile rejects disabled existing payment profiles", async () => {
+  const handler = walletController.generateDriverQrProfile({
+    wallets: {
+      async getDriverPaymentProfile(userId) {
+        assert.equal(userId, "driver_1");
+        return {
+          driverId: "driver_1",
+          qrPayload: "uniride://pay/driver/driver_1",
+          displayName: "Ada Driver",
+          isActive: false,
+          canReceivePayment: false,
+        };
+      },
+      async getUserProfile() {
+        throw new Error("should not load profile for disabled driver payment");
+      },
+      async ensureDriverPaymentProfile() {
+        throw new Error("should not regenerate disabled driver payment");
+      },
+    },
+    logger: createTestLogger(),
+  });
+  const res = createJsonResponseCapture();
+
+  await handler({ auth: { uid: "driver_1", appRole: "rider" } }, res);
+
+  assert.equal(res.statusCode, 403);
+  assert.deepEqual(res.body, {
+    error: "Driver payment receiving is disabled.",
+    code: "DRIVER_PAYMENT_DISABLED",
+  });
+});
+
+test("getDriverPaymentProfile returns safe profile fields for scanned QR", async () => {
+  const handler = walletController.getDriverPaymentProfile({
+    wallets: {
+      async getDriverPaymentProfile(driverId) {
+        assert.equal(driverId, "driver_1");
+        return {
+          driverId: "driver_1",
+          qrPayload: "uniride://pay/driver/driver_1",
+          displayName: "Ada Driver",
+          vehicleLabel: "Toyota Corolla",
+          plateNumberLast4: "1234",
+          photoUrl: null,
+          isActive: true,
+          canReceivePayment: true,
+        };
+      },
+    },
+    logger: createTestLogger(),
+  });
+  const res = createJsonResponseCapture();
+
+  await handler(
+    { auth: { uid: "student_1" }, params: { driverId: "driver_1" } },
+    res
+  );
+
+  assert.equal(res.statusCode, 200);
+  assert.deepEqual(res.body, {
+    profile: {
+      driverId: "driver_1",
+      displayName: "Ada Driver",
+      photoUrl: null,
+      vehicleLabel: "Toyota Corolla",
+      plateNumberLast4: "1234",
+      canReceivePayment: true,
+    },
+  });
+});
+
+test("wallet PIN setup stores a hash and payDriver verifies PIN before charging", async () => {
+  let storedSecurity;
+  const setupHandler = walletController.setupWalletPin({
+    wallets: {
+      async getWalletSecurity(userId) {
+        assert.equal(userId, "student_1");
+        return null;
+      },
+      async recordWalletPinFailure() {
+        throw new Error("should not record failures during first PIN setup");
+      },
+      async setWalletPin(input) {
+        storedSecurity = input;
+        return input;
+      },
+    },
+    logger: createTestLogger(),
+  });
+  const setupRes = createJsonResponseCapture();
+
+  await setupHandler(
+    {
+      auth: { uid: "student_1", appRole: "student" },
+      body: { pin: "1234" },
+    },
+    setupRes
+  );
+
+  assert.equal(setupRes.statusCode, 200);
+  assert.equal(setupRes.body.pinSet, true);
+  assert.equal(storedSecurity.userId, "student_1");
+  assert.notEqual(storedSecurity.walletPinHash, "1234");
+  assert.equal(storedSecurity.walletPinAlgorithm, "scrypt_v1");
+
+  let paymentInput;
+  const payHandler = walletController.payDriver({
+    wallets: {
+      async getWalletSecurity(userId) {
+        assert.equal(userId, "student_1");
+        return storedSecurity;
+      },
+      async recordWalletPinFailure() {
+        throw new Error("should not record failures with correct PIN");
+      },
+      async payDriverWithWallet(input) {
+        paymentInput = input;
+        return {
+          idempotent: false,
+          txId: input.txId,
+          amount: input.amount,
+          driverAmount: input.amount - input.commissionAmount,
+          commissionAmount: input.commissionAmount,
+          walletBalance: 1200,
+        };
+      },
+      async resetWalletPinFailures(userId) {
+        assert.equal(userId, "student_1");
+      },
+    },
+    logger: createTestLogger(),
+    now: () => 123456789,
+    randomToken: () => "abcdef12",
+  });
+  const payRes = createJsonResponseCapture();
+
+  await payHandler(
+    {
+      auth: { uid: "student_1", appRole: "student" },
+      body: {
+        driverId: "driver_1",
+        amount: 300,
+        clientRequestId: "qrpay_student_123",
+        pin: "1234",
+      },
+    },
+    payRes
+  );
+
+  assert.equal(payRes.statusCode, 200);
+  assert.equal(payRes.body.success, true);
+  assert.equal(paymentInput.studentId, "student_1");
+  assert.equal(paymentInput.driverId, "driver_1");
+  assert.equal(paymentInput.amount, 300);
+  assert.equal(paymentInput.clientRequestId, "qrpay_student_123");
+  assert.equal(paymentInput.commissionAmount, 20);
+});
+
+test("payDriver rejects wrong wallet PIN before moving money", async () => {
+  const storedSecurity = await walletController.createWalletPinHash("1234");
+  const handler = walletController.payDriver({
+    wallets: {
+      async getWalletSecurity() {
+        return storedSecurity;
+      },
+      async recordWalletPinFailure(input) {
+        assert.equal(input.userId, "student_1");
+        assert.equal(input.maxAttempts, 5);
+        assert.equal(input.lockDurationMs, 15 * 60 * 1000);
+        return { ...storedSecurity, pinFailedAttempts: 1 };
+      },
+      async resetWalletPinFailures() {
+        throw new Error("should not reset failures with wrong PIN");
+      },
+      async payDriverWithWallet() {
+        throw new Error("should not move money with wrong PIN");
+      },
+    },
+    logger: createTestLogger(),
+  });
+  const res = createJsonResponseCapture();
+
+  await handler(
+    {
+      auth: { uid: "student_1", appRole: "student" },
+      body: {
+        driverId: "driver_1",
+        amount: 300,
+        clientRequestId: "qrpay_student_123",
+        pin: "9999",
+      },
+    },
+    res
+  );
+
+  assert.equal(res.statusCode, 403);
+  assert.deepEqual(res.body, {
+    error: "Wallet PIN is incorrect.",
+    code: "INVALID_WALLET_PIN",
+  });
+});
+
+test("getPayDriverStatus returns an idempotent successful QR payment", async () => {
+  const handler = walletController.getPayDriverStatus({
+    wallets: {
+      async getPayDriverPaymentStatus(input) {
+        assert.deepEqual(input, {
+          studentId: "student_1",
+          clientRequestId: "qrpay_student_123",
+          driverId: "driver_1",
+          amount: 300,
+        });
+        return {
+          status: "successful",
+          txId: "wtx_qr_123",
+          clientRequestId: "qrpay_student_123",
+          driverId: "driver_1",
+          amount: 300,
+          driverAmount: 280,
+          commissionAmount: 20,
+          walletBalance: 1200,
+          currency: "NGN",
+        };
+      },
+    },
+    logger: createTestLogger(),
+  });
+  const res = createJsonResponseCapture();
+
+  await handler(
+    {
+      auth: { uid: "student_1", appRole: "student" },
+      params: { clientRequestId: "qrpay_student_123" },
+      query: { driverId: "driver_1", amount: "300" },
+    },
+    res
+  );
+
+  assert.equal(res.statusCode, 200);
+  assert.deepEqual(res.body, {
+    status: "successful",
+    txId: "wtx_qr_123",
+    clientRequestId: "qrpay_student_123",
+    driverId: "driver_1",
+    amount: 300,
+    driverAmount: 280,
+    commissionAmount: 20,
+    walletBalance: 1200,
+    currency: "NGN",
+  });
+});
+
+test("getPayDriverStatus returns not_found for unresolved QR payment attempts", async () => {
+  const handler = walletController.getPayDriverStatus({
+    wallets: {
+      async getPayDriverPaymentStatus(input) {
+        assert.equal(input.studentId, "student_1");
+        assert.equal(input.clientRequestId, "qrpay_student_123");
+        return {
+          status: "not_found",
+          clientRequestId: "qrpay_student_123",
+        };
+      },
+    },
+    logger: createTestLogger(),
+  });
+  const res = createJsonResponseCapture();
+
+  await handler(
+    {
+      auth: { uid: "student_1", appRole: "student" },
+      params: { clientRequestId: "qrpay_student_123" },
+      query: {},
+    },
+    res
+  );
+
+  assert.equal(res.statusCode, 200);
+  assert.deepEqual(res.body, {
+    status: "not_found",
+    clientRequestId: "qrpay_student_123",
+  });
+});
+
+test("setupWalletPin requires current PIN before replacing an existing PIN", async () => {
+  let storedSecurity = await walletController.createWalletPinHash("1234");
+  storedSecurity = {
+    userId: "student_1",
+    ...storedSecurity,
+    pinFailedAttempts: 0,
+    pinLockedUntil: null,
+  };
+  const handler = walletController.setupWalletPin({
+    wallets: {
+      async getWalletSecurity(userId) {
+        assert.equal(userId, "student_1");
+        return storedSecurity;
+      },
+      async recordWalletPinFailure() {
+        throw new Error("should not record failures with correct current PIN");
+      },
+      async setWalletPin(input) {
+        storedSecurity = { ...storedSecurity, ...input };
+        return storedSecurity;
+      },
+    },
+    logger: createTestLogger(),
+  });
+
+  const overwriteRes = createJsonResponseCapture();
+  await handler(
+    {
+      auth: { uid: "student_1", appRole: "student" },
+      body: { pin: "5678" },
+    },
+    overwriteRes
+  );
+  assert.equal(overwriteRes.statusCode, 409);
+  assert.deepEqual(overwriteRes.body, {
+    error: "Current PIN is required to change wallet PIN.",
+    code: "WALLET_PIN_ALREADY_SET",
+  });
+
+  const changeRes = createJsonResponseCapture();
+  await handler(
+    {
+      auth: { uid: "student_1", appRole: "student" },
+      body: { currentPin: "1234", newPin: "5678" },
+    },
+    changeRes
+  );
+
+  assert.equal(changeRes.statusCode, 200);
+  assert.equal(changeRes.body.pinSet, true);
+  assert.equal(await walletController.verifyWalletPin("5678", storedSecurity), true);
+});
+
+test("payDriver locks wallet PIN after repeated failed attempts", async () => {
+  const storedSecurity = {
+    userId: "student_1",
+    ...(await walletController.createWalletPinHash("1234")),
+    pinFailedAttempts: 4,
+    pinLockedUntil: null,
+  };
+  const handler = walletController.payDriver({
+    wallets: {
+      async getWalletSecurity() {
+        return storedSecurity;
+      },
+      async recordWalletPinFailure(input) {
+        assert.equal(input.userId, "student_1");
+        return {
+          ...storedSecurity,
+          pinFailedAttempts: 5,
+          pinLockedUntil: new Date(input.nowMs + input.lockDurationMs),
+        };
+      },
+      async resetWalletPinFailures() {
+        throw new Error("should not reset failures with wrong PIN");
+      },
+      async payDriverWithWallet() {
+        throw new Error("should not move money with wrong PIN");
+      },
+    },
+    logger: createTestLogger(),
+    now: () => 123456789,
+  });
+  const res = createJsonResponseCapture();
+
+  await handler(
+    {
+      auth: { uid: "student_1", appRole: "student" },
+      body: {
+        driverId: "driver_1",
+        amount: 300,
+        clientRequestId: "qrpay_student_123",
+        pin: "9999",
+      },
+    },
+    res
+  );
+
+  assert.equal(res.statusCode, 423);
+  assert.deepEqual(res.body, {
+    error: "Wallet PIN is temporarily locked. Try again later.",
+    code: "WALLET_PIN_LOCKED",
+  });
+});
+
+test("getWallet ensures and returns the authenticated user's wallet", async () => {
+  const calls = [];
+  const expectedWallet = {
+    userId: "student_1",
+    role: "student",
+    currency: "NGN",
+    availableBalance: 0,
+  };
+  const handler = walletController.getWallet({
+    wallets: {
+      async ensureWallet(input) {
+        calls.push(input);
+        return expectedWallet;
+      },
+    },
+    logger: createTestLogger(),
+  });
+  const res = createJsonResponseCapture();
+
+  await handler(
+    {
+      auth: {
+        uid: "student_1",
+        appRole: "student",
+      },
+    },
+    res
+  );
+
+  assert.equal(res.statusCode, 200);
+  assert.deepEqual(calls, [{ userId: "student_1", role: "student" }]);
+  assert.deepEqual(res.body, { wallet: expectedWallet });
+});
+
+test("createDepositReference creates traceable transaction identifiers", () => {
+  const reference = walletController.createDepositReference({
+    userId: "student:1",
+    nowMs: 1770000000000,
+    randomToken: "abc123",
+  });
+
+  assert.deepEqual(reference, {
+    txId: "dep_1770000000000_abc123",
+    txRef: "UNIRIDE_DEP_student_1_1770000000000_abc123",
+  });
+});
+
+test("buildDepositResultDeepLink forwards Flutterwave redirect parameters", () => {
+  const deepLink = walletController.buildDepositResultDeepLink({
+    baseUrl: "uniride://deposit-result",
+    status: "successful",
+    txRef: "UNIRIDE_DEP_student_1_123",
+    transactionId: "123456789",
+  });
+
+  assert.equal(
+    deepLink,
+    "uniride://deposit-result?status=successful&tx_ref=UNIRIDE_DEP_student_1_123&transaction_id=123456789"
+  );
+});
+
+test("initiateDeposit creates a pending deposit for the authenticated user", async () => {
+  const calls = [];
+  const storedLinks = [];
+  const flutterwaveCalls = [];
+  const logger = createCapturingLogger();
+  const handler = walletController.initiateDeposit({
+    wallets: {
+      async createPendingDeposit(input) {
+        calls.push(input);
+        return {
+          txId: input.txId,
+          txRef: input.txRef,
+          amount: input.amount,
+          currency: "NGN",
+          status: "pending",
+          credited: false,
+        };
+      },
+      async getUserProfile(userId) {
+        assert.equal(userId, "student_1");
+        return {
+          name: "Student One",
+          phone: "+2348012345678",
+        };
+      },
+      async setDepositPaymentLink(input) {
+        storedLinks.push(input);
+      },
+    },
+    flutterwave: {
+      async initializeWalletDepositPayment(input) {
+        flutterwaveCalls.push(input);
+        return {
+          paymentLink: "https://checkout.flutterwave.com/v3/hosted/pay/test",
+        };
+      },
+    },
+    logger,
+    minDepositNgn: 100,
+    maxDepositNgn: 20000,
+    redirectUrl: "https://api.uniride.app/payments/flutterwave/redirect",
+    now: () => 1770000000000,
+    randomToken: () => "abc123",
+  });
+  const res = createJsonResponseCapture();
+
+  await handler(
+    {
+      auth: {
+        uid: "student_1",
+        appRole: "student",
+      },
+      user: {
+        email: "student@example.com",
+      },
+      body: {
+        amount: 1500,
+      },
+    },
+    res
+  );
+
+  assert.equal(res.statusCode, 201);
+  assert.deepEqual(calls, [
+    {
+      txId: "dep_1770000000000_abc123",
+      txRef: "UNIRIDE_DEP_student_1_1770000000000_abc123",
+      userId: "student_1",
+      role: "student",
+      amount: 1500,
+      source: "wallet_screen",
+    },
+  ]);
+  assert.deepEqual(flutterwaveCalls, [
+    {
+      txRef: "UNIRIDE_DEP_student_1_1770000000000_abc123",
+      amountNaira: 1500,
+      redirectUrl: "https://api.uniride.app/payments/flutterwave/redirect",
+      customerEmail: "student@example.com",
+      customerName: "Student One",
+      customerPhone: "+2348012345678",
+      meta: {
+        userId: "student_1",
+        purpose: "wallet_deposit",
+        walletTransactionId: "dep_1770000000000_abc123",
+      },
+      paymentOptions: "card, banktransfer, ussd",
+    },
+  ]);
+  assert.deepEqual(storedLinks, [
+    {
+      txId: "dep_1770000000000_abc123",
+      userId: "student_1",
+      txRef: "UNIRIDE_DEP_student_1_1770000000000_abc123",
+      paymentLink: "https://checkout.flutterwave.com/v3/hosted/pay/test",
+    },
+  ]);
+  assert.deepEqual(res.body, {
+    success: true,
+    txRef: "UNIRIDE_DEP_student_1_1770000000000_abc123",
+    paymentLink: "https://checkout.flutterwave.com/v3/hosted/pay/test",
+    amount: 1500,
+    commissionAmount: 0,
+    creditedAmount: 1500,
+    currency: "NGN",
+  });
+  assert.deepEqual(
+    logger.entries.filter((entry) =>
+      [
+        "wallet_deposit_initiated",
+        "wallet_deposit_checkout_created",
+      ].includes(entry.event)
+    ),
+    [
+      {
+        level: "info",
+        event: "wallet_deposit_initiated",
+        userId: "student_1",
+        txId: "dep_1770000000000_abc123",
+        txRef: "UNIRIDE_DEP_student_1_1770000000000_abc123",
+        amount: 1500,
+        grossAmount: 1500,
+        commissionAmount: 0,
+        creditedAmount: 1500,
+        currency: "NGN",
+      },
+      {
+        level: "info",
+        event: "wallet_deposit_checkout_created",
+        userId: "student_1",
+        txId: "dep_1770000000000_abc123",
+        txRef: "UNIRIDE_DEP_student_1_1770000000000_abc123",
+        amount: 1500,
+        grossAmount: 1500,
+        commissionAmount: 0,
+        creditedAmount: 1500,
+        currency: "NGN",
+        provider: "flutterwave",
+      },
+    ]
+  );
+});
+
+test("initiateDeposit rejects unauthenticated users", async () => {
+  const handler = walletController.initiateDeposit({
+    wallets: {
+      async createPendingDeposit() {
+        throw new Error("should not be called");
+      },
+    },
+    flutterwave: {
+      async initializeWalletDepositPayment() {
+        throw new Error("should not be called");
+      },
+    },
+    logger: createTestLogger(),
+    redirectUrl: "https://api.uniride.app/payments/flutterwave/redirect",
+  });
+  const res = createJsonResponseCapture();
+
+  await handler({ auth: null, body: { amount: 1000 } }, res);
+
+  assert.equal(res.statusCode, 401);
+  assert.deepEqual(res.body, { error: "Authentication required." });
+});
+
+test("initiateDeposit rejects users without deposit roles", async () => {
+  const handler = walletController.initiateDeposit({
+    wallets: {
+      async createPendingDeposit() {
+        throw new Error("should not be called");
+      },
+    },
+    flutterwave: {
+      async initializeWalletDepositPayment() {
+        throw new Error("should not be called");
+      },
+    },
+    logger: createTestLogger(),
+    redirectUrl: "https://api.uniride.app/payments/flutterwave/redirect",
+  });
+  const res = createJsonResponseCapture();
+
+  await handler(
+    {
+      auth: {
+        uid: "user_1",
+        appRole: null,
+      },
+      body: { amount: 1000 },
+    },
+    res
+  );
+
+  assert.equal(res.statusCode, 403);
+  assert.deepEqual(res.body, { error: "User is not allowed to deposit." });
+});
+
+test("initiateDeposit rejects extra request fields", async () => {
+  const handler = walletController.initiateDeposit({
+    wallets: {
+      async createPendingDeposit() {
+        throw new Error("should not be called");
+      },
+    },
+    flutterwave: {
+      async initializeWalletDepositPayment() {
+        throw new Error("should not be called");
+      },
+    },
+    logger: createTestLogger(),
+    redirectUrl: "https://api.uniride.app/payments/flutterwave/redirect",
+  });
+  const res = createJsonResponseCapture();
+
+  await handler(
+    {
+      auth: {
+        uid: "student_1",
+        appRole: "student",
+      },
+      body: {
+        amount: 1000,
+        currency: "NGN",
+      },
+    },
+    res
+  );
+
+  assert.equal(res.statusCode, 400);
+  assert.deepEqual(res.body, { error: "Only amount is accepted." });
+});
+
+test("initiateDeposit enforces configured deposit limits", async () => {
+  const handler = walletController.initiateDeposit({
+    wallets: {
+      async createPendingDeposit() {
+        throw new Error("should not be called");
+      },
+    },
+    flutterwave: {
+      async initializeWalletDepositPayment() {
+        throw new Error("should not be called");
+      },
+    },
+    logger: createTestLogger(),
+    minDepositNgn: 500,
+    maxDepositNgn: 2000,
+    redirectUrl: "https://api.uniride.app/payments/flutterwave/redirect",
+  });
+
+  const low = createJsonResponseCapture();
+  await handler(
+    {
+      auth: {
+        uid: "student_1",
+        appRole: "student",
+      },
+      body: { amount: 499 },
+    },
+    low
+  );
+
+  const high = createJsonResponseCapture();
+  await handler(
+    {
+      auth: {
+        uid: "student_1",
+        appRole: "student",
+      },
+      body: { amount: 2001 },
+    },
+    high
+  );
+
+  assert.equal(low.statusCode, 400);
+  assert.deepEqual(low.body, { error: "Minimum deposit is 500 NGN." });
+  assert.equal(high.statusCode, 400);
+  assert.deepEqual(high.body, { error: "Maximum deposit is 2000 NGN." });
+});
+
+test("initiateDeposit rejects checkout creation when customer email is missing", async () => {
+  const handler = walletController.initiateDeposit({
+    wallets: {
+      async createPendingDeposit() {
+        throw new Error("should not be called");
+      },
+    },
+    flutterwave: {
+      async initializeWalletDepositPayment() {
+        throw new Error("should not be called");
+      },
+    },
+    logger: createTestLogger(),
+    redirectUrl: "https://api.uniride.app/payments/flutterwave/redirect",
+  });
+  const res = createJsonResponseCapture();
+
+  await handler(
+    {
+      auth: {
+        uid: "student_1",
+        appRole: "student",
+      },
+      user: {},
+      body: { amount: 1000 },
+    },
+    res
+  );
+
+  assert.equal(res.statusCode, 400);
+  assert.deepEqual(res.body, {
+    error: "A customer email is required to start a Flutterwave checkout.",
+  });
+});
+
+test("initiateDeposit rejects checkout creation when payment provider is not configured", async () => {
+  const handler = walletController.initiateDeposit({
+    wallets: {
+      async createPendingDeposit() {
+        throw new Error("should not be called");
+      },
+    },
+    logger: createTestLogger(),
+    redirectUrl: "https://api.uniride.app/payments/flutterwave/redirect",
+  });
+  const res = createJsonResponseCapture();
+
+  await handler(
+    {
+      auth: {
+        uid: "student_1",
+        appRole: "student",
+      },
+      user: {
+        email: "student@example.com",
+      },
+      body: { amount: 1000 },
+    },
+    res
+  );
+
+  assert.equal(res.statusCode, 503);
+  assert.deepEqual(res.body, { error: "Payment provider is not configured." });
+});
+
+test("verifyDeposit confirms the authenticated user's deposit and returns wallet balance", async () => {
+  const confirmCalls = [];
+  const handler = walletController.verifyDeposit({
+    wallets: {
+      async findDepositByTxRef(txRef) {
+        assert.equal(txRef, "UNIRIDE_DEP_student_1_123");
+        return {
+          txId: "dep_123",
+          userId: "student_1",
+          txRef,
+        };
+      },
+      async getWallet() {
+        throw new Error("should not be called when result includes balance");
+      },
+    },
+    flutterwave: {
+      async verifyTransactionById() {},
+      async verifyTransactionByReference() {},
+    },
+    logger: createTestLogger(),
+    async confirmDeposit(input) {
+      confirmCalls.push(input);
+      return {
+        status: "successful",
+        walletBalance: 2500,
+      };
+    },
+  });
+  const res = createJsonResponseCapture();
+
+  await handler(
+    {
+      auth: {
+        uid: "student_1",
+      },
+      body: {
+        txRef: "UNIRIDE_DEP_student_1_123",
+        transactionId: "123456789",
+      },
+    },
+    res
+  );
+
+  assert.equal(res.statusCode, 200);
+  assert.equal(confirmCalls.length, 1);
+  assert.equal(confirmCalls[0].txRef, "UNIRIDE_DEP_student_1_123");
+  assert.equal(confirmCalls[0].transactionId, "123456789");
+  assert.deepEqual(res.body, {
+    success: true,
+    status: "successful",
+    walletBalance: 2500,
+  });
+});
+
+test("verifyDeposit returns pending without wallet balance while provider is still confirming", async () => {
+  const handler = walletController.verifyDeposit({
+    wallets: {
+      async findDepositByTxRef(txRef) {
+        return {
+          txId: "dep_123",
+          userId: "student_1",
+          txRef,
+        };
+      },
+    },
+    flutterwave: {
+      async verifyTransactionById() {},
+      async verifyTransactionByReference() {},
+    },
+    logger: createTestLogger(),
+    async confirmDeposit() {
+      return {
+        status: "pending",
+        message: "Payment is still being confirmed.",
+      };
+    },
+  });
+  const res = createJsonResponseCapture();
+
+  await handler(
+    {
+      auth: {
+        uid: "student_1",
+      },
+      body: {
+        txRef: "UNIRIDE_DEP_student_1_123",
+        transactionId: "123456789",
+      },
+    },
+    res
+  );
+
+  assert.equal(res.statusCode, 200);
+  assert.deepEqual(res.body, {
+    success: false,
+    status: "pending",
+    message: "Payment is still being confirmed.",
+  });
+});
+
+test("verifyDeposit hides deposits owned by another user", async () => {
+  const handler = walletController.verifyDeposit({
+    wallets: {
+      async findDepositByTxRef(txRef) {
+        return {
+          txId: "dep_123",
+          userId: "student_2",
+          txRef,
+        };
+      },
+    },
+    flutterwave: {
+      async verifyTransactionById() {
+        throw new Error("should not be called");
+      },
+      async verifyTransactionByReference() {
+        throw new Error("should not be called");
+      },
+    },
+    logger: createTestLogger(),
+    async confirmDeposit() {
+      throw new Error("should not be called");
+    },
+  });
+  const res = createJsonResponseCapture();
+
+  await handler(
+    {
+      auth: {
+        uid: "student_1",
+      },
+      body: {
+        txRef: "UNIRIDE_DEP_student_2_123",
+        transactionId: "123456789",
+      },
+    },
+    res
+  );
+
+  assert.equal(res.statusCode, 404);
+  assert.deepEqual(res.body, { error: "Deposit not found." });
+});
+
+test("verifyDeposit rejects invalid request bodies", async () => {
+  const handler = walletController.verifyDeposit({
+    wallets: {
+      async findDepositByTxRef() {
+        throw new Error("should not be called");
+      },
+    },
+    flutterwave: {
+      async verifyTransactionById() {},
+      async verifyTransactionByReference() {},
+    },
+    logger: createTestLogger(),
+  });
+  const res = createJsonResponseCapture();
+
+  await handler(
+    {
+      auth: {
+        uid: "student_1",
+      },
+      body: {
+        txRef: "UNIRIDE_DEP_student_1_123",
+        transactionId: "123456789",
+        amount: 1500,
+      },
+    },
+    res
+  );
+
+  assert.equal(res.statusCode, 400);
+  assert.deepEqual(res.body, {
+    error: "Only txRef and transactionId are accepted.",
+  });
+});
+
+test("verifyDeposit rejects missing payment provider configuration", async () => {
+  const handler = walletController.verifyDeposit({
+    wallets: {
+      async findDepositByTxRef() {
+        throw new Error("should not be called");
+      },
+    },
+    logger: createTestLogger(),
+  });
+  const res = createJsonResponseCapture();
+
+  await handler(
+    {
+      auth: {
+        uid: "student_1",
+      },
+      body: {
+        txRef: "UNIRIDE_DEP_student_1_123",
+        transactionId: "123456789",
+      },
+    },
+    res
+  );
+
+  assert.equal(res.statusCode, 503);
+  assert.deepEqual(res.body, { error: "Payment provider is not configured." });
+});
+
+test("extractFlutterwaveWebhookDepositReference reads common webhook fields", () => {
+  assert.deepEqual(
+    walletController.extractFlutterwaveWebhookDepositReference({
+      data: {
+        id: "chg_123",
+        reference: "UNIRIDE_DEP_student_1_123",
+      },
+    }),
+    {
+      txRef: "UNIRIDE_DEP_student_1_123",
+      transactionId: "chg_123",
+    }
+  );
+});
+
+test("handleFlutterwaveDepositWebhook rejects invalid signatures", async () => {
+  const handler = walletController.handleFlutterwaveDepositWebhook({
+    wallets: {},
+    flutterwave: {
+      async verifyTransactionById() {},
+      async verifyTransactionByReference() {},
+    },
+    logger: createTestLogger(),
+    verifyWebhookSignature: () => false,
+    async confirmDeposit() {
+      throw new Error("should not be called");
+    },
+  });
+  const res = createJsonResponseCapture();
+
+  await handler(
+    {
+      headers: {},
+      body: {
+        data: {
+          id: 123456789,
+          tx_ref: "UNIRIDE_DEP_student_1_123",
+        },
+      },
+    },
+    res
+  );
+
+  assert.equal(res.statusCode, 401);
+  assert.deepEqual(res.body, { error: "Invalid webhook signature." });
+});
+
+test("handleFlutterwaveDepositWebhook verifies and confirms valid wallet deposits", async () => {
+  const confirmCalls = [];
+  const logger = createCapturingLogger();
+  const handler = walletController.handleFlutterwaveDepositWebhook({
+    wallets: {},
+    flutterwave: {
+      async verifyTransactionById() {},
+      async verifyTransactionByReference() {},
+    },
+    logger,
+    verifyWebhookSignature: () => true,
+    async confirmDeposit(input) {
+      confirmCalls.push(input);
+      return {
+        status: "successful",
+        alreadyCredited: false,
+      };
+    },
+  });
+  const res = createJsonResponseCapture();
+
+  await handler(
+    {
+      headers: {},
+      body: {
+        event: "charge.completed",
+        data: {
+          id: 123456789,
+          tx_ref: "UNIRIDE_DEP_student_1_123",
+        },
+      },
+    },
+    res
+  );
+
+  assert.equal(res.statusCode, 200);
+  assert.equal(confirmCalls.length, 1);
+  assert.equal(confirmCalls[0].txRef, "UNIRIDE_DEP_student_1_123");
+  assert.equal(confirmCalls[0].transactionId, "123456789");
+  assert.deepEqual(res.body, {
+    success: true,
+    status: "successful",
+    alreadyCredited: false,
+  });
+  assert.deepEqual(
+    logger.entries.filter((entry) =>
+      [
+        "wallet_deposit_webhook_received",
+        "wallet_deposit_webhook_confirmed",
+      ].includes(entry.event)
+    ),
+    [
+      {
+        level: "info",
+        event: "wallet_deposit_webhook_received",
+        txRef: "UNIRIDE_DEP_student_1_123",
+        transactionId: "123456789",
+        provider: "flutterwave",
+      },
+      {
+        level: "info",
+        event: "wallet_deposit_webhook_confirmed",
+        txRef: "UNIRIDE_DEP_student_1_123",
+        transactionId: "123456789",
+        status: "successful",
+        alreadyCredited: false,
+      },
+    ]
+  );
+});
+
+test("handleFlutterwaveDepositWebhook returns 200 for already credited deposits", async () => {
+  const handler = walletController.handleFlutterwaveDepositWebhook({
+    wallets: {},
+    flutterwave: {
+      async verifyTransactionById() {},
+      async verifyTransactionByReference() {},
+    },
+    logger: createTestLogger(),
+    verifyWebhookSignature: () => true,
+    async confirmDeposit() {
+      return {
+        status: "successful",
+        alreadyCredited: true,
+      };
+    },
+  });
+  const res = createJsonResponseCapture();
+
+  await handler(
+    {
+      headers: {},
+      body: {
+        data: {
+          id: 123456789,
+          tx_ref: "UNIRIDE_DEP_student_1_123",
+        },
+      },
+    },
+    res
+  );
+
+  assert.equal(res.statusCode, 200);
+  assert.deepEqual(res.body, {
+    success: true,
+    status: "successful",
+    alreadyCredited: true,
+  });
+});
+
+test("handleFlutterwaveDepositWebhook auto-reverses verified failed transfer webhooks", async () => {
+  const calls = [];
+  const handler = walletController.handleFlutterwaveDepositWebhook({
+    wallets: {
+      async findWithdrawalAttemptByReference(reference) {
+        assert.equal(reference, "UNIRIDE_WD_drv_20260531_a");
+        return {
+          attemptId: "wd_1_attempt_1",
+          withdrawalId: "wd_1",
+          providerTransferId: "trf_1",
+          providerReference: "UNIRIDE_WD_drv_20260531_a",
+          providerIdempotencyKey: "idem_1",
+          traceId: "trace_1",
+        };
+      },
+      async findWithdrawalAttemptByTransferId() {
+        throw new Error("should not look up by transfer id when reference matches");
+      },
+      async getWithdrawalForAdmin(id) {
+        assert.equal(id, "wd_1");
+        return {
+          withdrawalId: "wd_1",
+          driverId: "driver_1",
+          amount: 1000,
+          currency: "NGN",
+        };
+      },
+      async recordWithdrawalAttemptProviderStatus(input) {
+        calls.push(["record", input.providerStatus, input.providerTransferId]);
+      },
+      async finalizeWithdrawal(input) {
+        calls.push(["finalize", input.providerStatus, input.attemptId]);
+        return { withdrawal: { status: "failed" }, alreadyFinalized: false };
+      },
+    },
+    flutterwave: {
+      async retrieveTransfer(id) {
+        assert.equal(id, "trf_1");
+        return {
+          id: "trf_1",
+          reference: "UNIRIDE_WD_drv_20260531_a",
+          status: "FAILED",
+          amount: { value: 1000 },
+          currency: "NGN",
+        };
+      },
+      async verifyTransactionById() {},
+      async verifyTransactionByReference() {},
+    },
+    logger: createTestLogger(),
+    verifyWebhookSignature: () => true,
+  });
+  const res = createJsonResponseCapture();
+
+  await handler(
+    {
+      headers: {},
+      body: {
+        event: "transfer.completed",
+        data: {
+          id: "trf_1",
+          reference: "UNIRIDE_WD_drv_20260531_a",
+          status: "FAILED",
+        },
+      },
+    },
+    res
+  );
+
+  assert.equal(res.statusCode, 200);
+  assert.deepEqual(res.body, {
+    success: false,
+    status: "failed",
+    alreadyFinalized: false,
+  });
+  assert.deepEqual(calls, [
+    ["record", "failed", "trf_1"],
+    ["finalize", "failed", "wd_1_attempt_1"],
+  ]);
+});
+
+test("handleFlutterwaveDepositWebhook ignores signed payloads without deposit identifiers", async () => {
+  const handler = walletController.handleFlutterwaveDepositWebhook({
+    wallets: {},
+    flutterwave: {
+      async verifyTransactionById() {},
+      async verifyTransactionByReference() {},
+    },
+    logger: createTestLogger(),
+    verifyWebhookSignature: () => true,
+    async confirmDeposit() {
+      throw new Error("should not be called");
+    },
+  });
+  const res = createJsonResponseCapture();
+
+  await handler(
+    {
+      headers: {},
+      body: {
+        event: "transfer.completed",
+        data: {},
+      },
+    },
+    res
+  );
+
+  assert.equal(res.statusCode, 200);
+  assert.deepEqual(res.body, {
+    success: true,
+    ignored: true,
+    reason: "missing_reference",
+  });
+});
+
+test("retryAdminWithdrawal blocks retry while provider transfer is pending", async () => {
+  const calls = [];
+  const handler = walletController.retryAdminWithdrawal({
+    wallets: {
+      async getWithdrawalForAdmin(id) {
+        assert.equal(id, "wd_1");
+        return {
+          withdrawalId: "wd_1",
+          driverId: "driver_1",
+          amount: 1000,
+          currency: "NGN",
+          status: "review_required",
+          activeAttemptId: "wd_1_attempt_1",
+          finalizedAttemptId: null,
+        };
+      },
+      async getWithdrawalAttempt(id) {
+        assert.equal(id, "wd_1_attempt_1");
+        return {
+          attemptId: "wd_1_attempt_1",
+          withdrawalId: "wd_1",
+          providerTransferId: "trf_1",
+          providerReference: "UNIRIDE_WD_drv_20260531_a",
+          providerIdempotencyKey: "idem_1",
+          traceId: "trace_1",
+        };
+      },
+      async recordWithdrawalAttemptProviderStatus(input) {
+        calls.push(["record", input.providerStatus]);
+      },
+      async markWithdrawalReview(input) {
+        calls.push(["review", input.reason]);
+      },
+      async markWithdrawalAttemptDispatchFailed() {
+        throw new Error("should not mark dispatch failed");
+      },
+      async createWithdrawalRetryAttempt() {
+        throw new Error("should not create retry");
+      },
+      async reverseWithdrawalPending() {
+        throw new Error("should not reverse pending transfer");
+      },
+    },
+    flutterwave: {
+      async retrieveTransfer(id) {
+        assert.equal(id, "trf_1");
+        return {
+          id: "trf_1",
+          reference: "UNIRIDE_WD_drv_20260531_a",
+          status: "NEW",
+          amount: { value: 1000 },
+          currency: "NGN",
+        };
+      },
+      async createDirectBankTransfer() {},
+    },
+    logger: createTestLogger(),
+  });
+  const res = createJsonResponseCapture();
+
+  await handler({ auth: { uid: "admin_1" }, params: { id: "wd_1" }, body: {} }, res);
+
+  assert.equal(res.statusCode, 409);
+  assert.equal(calls.some((call) => call[0] === "review"), true);
+});
+
+test("retryAdminWithdrawal creates a new attempt only after verified failed transfer", async () => {
+  const previousCallback = process.env.FLW_TRANSFER_CALLBACK_URL;
+  process.env.FLW_TRANSFER_CALLBACK_URL = "https://api.uniride.app/webhooks/flutterwave";
+  const calls = [];
+  const retryAttempt = {
+    withdrawal: {
+      withdrawalId: "wd_1",
+      driverId: "driver_1",
+      amount: 1000,
+      currency: "NGN",
+      status: "processing",
+      activeAttemptId: "wd_1_attempt_2",
+    },
+    attempt: {
+      attemptId: "wd_1_attempt_2",
+      withdrawalId: "wd_1",
+      driverId: "driver_1",
+      providerReference: "UNIRIDE_WD_drv_20260531_b",
+      providerIdempotencyKey: "idem_2",
+      traceId: "trace_2",
+    },
+    retryOfAttempt: {
+      attemptId: "wd_1_attempt_1",
+      providerTransferId: "trf_1",
+    },
+  };
+  const handler = walletController.retryAdminWithdrawal({
+    wallets: {
+      async getWithdrawalForAdmin() {
+        return {
+          withdrawalId: "wd_1",
+          driverId: "driver_1",
+          amount: 1000,
+          currency: "NGN",
+          status: "review_required",
+          activeAttemptId: "wd_1_attempt_1",
+          finalizedAttemptId: null,
+          retryCount: 0,
+        };
+      },
+      async getWithdrawalAttempt() {
+        return {
+          attemptId: "wd_1_attempt_1",
+          withdrawalId: "wd_1",
+          providerTransferId: "trf_1",
+          providerReference: "UNIRIDE_WD_drv_20260531_a",
+          providerIdempotencyKey: "idem_1",
+          traceId: "trace_1",
+        };
+      },
+      async recordWithdrawalAttemptProviderStatus(input) {
+        calls.push(["record", input.providerStatus]);
+      },
+      async createWithdrawalRetryAttempt(input) {
+        calls.push(["create", input.providerReference, input.adminId]);
+        return retryAttempt;
+      },
+      async setWithdrawalTransferDispatch(input) {
+        calls.push(["dispatch", input.attemptId, input.flutterwaveTransferId]);
+      },
+      async markWithdrawalReview() {
+        throw new Error("should not mark review");
+      },
+      async markWithdrawalAttemptDispatchFailed(input) {
+        calls.push(["dispatch_failed", input.attemptId]);
+      },
+      async reverseWithdrawalPending() {
+        throw new Error("should not reverse successful retry dispatch");
+      },
+    },
+    flutterwave: {
+      async retrieveTransfer() {
+        return {
+          id: "trf_1",
+          reference: "UNIRIDE_WD_drv_20260531_a",
+          status: "FAILED",
+          amount: { value: 1000 },
+          currency: "NGN",
+        };
+      },
+      async retryTransfer(input) {
+        calls.push(["provider_retry", input.transferId, input.reference]);
+        return {
+          id: "trf_2",
+          reference: input.reference,
+          status: "NEW",
+        };
+      },
+      async createDirectBankTransfer() {},
+    },
+    logger: createTestLogger(),
+    now: () => Date.parse("2026-05-31T12:00:00Z"),
+    randomToken: () => "abcdef123456",
+  });
+  const res = createJsonResponseCapture();
+
+  try {
+    await handler(
+      { auth: { uid: "admin_1" }, params: { id: "wd_1" }, body: { reason: "bank failed" } },
+      res
+    );
+  } finally {
+    if (previousCallback == null) delete process.env.FLW_TRANSFER_CALLBACK_URL;
+    else process.env.FLW_TRANSFER_CALLBACK_URL = previousCallback;
+  }
+
+  assert.equal(res.statusCode, 200);
+  assert.equal(calls.some((call) => call[0] === "record" && call[1] === "failed"), true);
+  assert.equal(calls.some((call) => call[0] === "create" && call[2] === "admin_1"), true);
+  assert.equal(
+    calls.some(
+      (call) =>
+        call[0] === "provider_retry" &&
+        call[1] === "trf_1" &&
+        call[2] === "UNIRIDE_WD_drv_20260531_b"
+    ),
+    true
+  );
+  assert.equal(calls.some((call) => call[0] === "dispatch" && call[1] === "wd_1_attempt_2"), true);
+});
+
+test("retryAdminWithdrawal finalizes instead of retrying successful provider transfer", async () => {
+  const calls = [];
+  const handler = walletController.retryAdminWithdrawal({
+    wallets: {
+      async getWithdrawalForAdmin() {
+        return {
+          withdrawalId: "wd_1",
+          driverId: "driver_1",
+          amount: 1000,
+          currency: "NGN",
+          status: "review_required",
+          activeAttemptId: "wd_1_attempt_1",
+          finalizedAttemptId: null,
+        };
+      },
+      async getWithdrawalAttempt() {
+        return {
+          attemptId: "wd_1_attempt_1",
+          withdrawalId: "wd_1",
+          providerTransferId: "trf_1",
+          providerReference: "UNIRIDE_WD_drv_20260531_a",
+          providerIdempotencyKey: "idem_1",
+          traceId: "trace_1",
+        };
+      },
+      async recordWithdrawalAttemptProviderStatus(input) {
+        calls.push(["record", input.providerStatus]);
+      },
+      async finalizeWithdrawal(input) {
+        calls.push(["finalize", input.withdrawalId, input.attemptId]);
+        return { withdrawal: { status: "successful" } };
+      },
+      async createWithdrawalRetryAttempt() {
+        throw new Error("should not create retry");
+      },
+      async markWithdrawalAttemptDispatchFailed() {
+        throw new Error("should not mark dispatch failed");
+      },
+      async reverseWithdrawalPending() {
+        throw new Error("should not reverse successful transfer");
+      },
+    },
+    flutterwave: {
+      async retrieveTransfer() {
+        return {
+          id: "trf_1",
+          reference: "UNIRIDE_WD_drv_20260531_a",
+          status: "SUCCESSFUL",
+          amount: { value: 1000 },
+          currency: "NGN",
+        };
+      },
+      async createDirectBankTransfer() {},
+    },
+    logger: createTestLogger(),
+  });
+  const res = createJsonResponseCapture();
+
+  await handler({ auth: { uid: "admin_1" }, params: { id: "wd_1" }, body: {} }, res);
+
+  assert.equal(res.statusCode, 409);
+  assert.equal(calls.some((call) => call[0] === "record" && call[1] === "successful"), true);
+  assert.equal(
+    calls.some((call) => call[0] === "finalize" && call[2] === "wd_1_attempt_1"),
+    true
+  );
+});
+
+test("requestWithdrawal returns dispatch failure with reviewed withdrawal state", async () => {
+  const previousCallback = process.env.FLW_TRANSFER_CALLBACK_URL;
+  const previousKey = process.env.WALLET_BANK_ACCOUNT_ENCRYPTION_KEY;
+  process.env.FLW_TRANSFER_CALLBACK_URL = "https://api.uniride.app/webhooks/flutterwave";
+  process.env.WALLET_BANK_ACCOUNT_ENCRYPTION_KEY =
+    "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+  const storedSecurity = await walletController.createWalletPinHash("1234");
+  const encryptedAccountNumber = encryptBankAccountNumber("0123456789");
+  const calls = [];
+  const handler = walletController.requestWithdrawal({
+    wallets: {
+      async getWalletSecurity() {
+        return storedSecurity;
+      },
+      async recordWalletPinFailure() {
+        throw new Error("should not record failure");
+      },
+      async resetWalletPinFailures() {},
+      async lockWithdrawalRequest() {
+        return {
+          idempotent: false,
+          withdrawal: {
+            withdrawalId: "wd_1",
+            driverId: "driver_1",
+            bankAccountId: "ba_1",
+            amount: 1000,
+            currency: "NGN",
+            status: "processing",
+            activeAttemptId: "wd_1_attempt_1",
+            flutterwaveReference: "UNIRIDE_WD_drv_20260531_a",
+            idempotencyKey: "idem_1",
+          },
+          attempt: {
+            attemptId: "wd_1_attempt_1",
+            providerReference: "UNIRIDE_WD_drv_20260531_a",
+            providerIdempotencyKey: "idem_1",
+            traceId: "trace_1",
+          },
+          bankAccount: {
+            bankCode: "058",
+            encryptedAccountNumber,
+          },
+        };
+      },
+      async setWithdrawalTransferDispatch() {
+        throw new Error("should not store provider dispatch");
+      },
+      async markWithdrawalAttemptDispatchFailed(input) {
+        calls.push(["dispatch_failed", input.beforeProvider]);
+        return {
+          withdrawal: {
+            withdrawalId: input.withdrawalId,
+            status: "review_required",
+            reviewReason: input.reason,
+          },
+        };
+      },
+      async reverseWithdrawalPending() {
+        throw new Error("should not reverse ambiguous dispatch");
+      },
+    },
+    flutterwave: {
+      async createDirectBankTransfer() {
+        throw new Error("provider unavailable");
+      },
+    },
+    logger: createTestLogger(),
+  });
+  const res = createJsonResponseCapture();
+
+  try {
+    await handler(
+      {
+        auth: { uid: "driver_1", appRole: "rider" },
+        body: {
+          amount: 1000,
+          bankAccountId: "ba_1",
+          clientRequestId: "withdraw_123",
+          pin: "1234",
+        },
+      },
+      res
+    );
+  } finally {
+    if (previousCallback == null) delete process.env.FLW_TRANSFER_CALLBACK_URL;
+    else process.env.FLW_TRANSFER_CALLBACK_URL = previousCallback;
+    if (previousKey == null) delete process.env.WALLET_BANK_ACCOUNT_ENCRYPTION_KEY;
+    else process.env.WALLET_BANK_ACCOUNT_ENCRYPTION_KEY = previousKey;
+  }
+
+  assert.equal(res.statusCode, 502);
+  assert.equal(res.body.code, "WITHDRAWAL_DISPATCH_FAILED");
+  assert.equal(res.body.withdrawal.status, "review_required");
+  assert.deepEqual(calls, [["dispatch_failed", false]]);
+});
+
+test("requestWithdrawal returns funds immediately when dispatch fails before provider", async () => {
+  const previousCallback = process.env.FLW_TRANSFER_CALLBACK_URL;
+  const previousKey = process.env.WALLET_BANK_ACCOUNT_ENCRYPTION_KEY;
+  process.env.FLW_TRANSFER_CALLBACK_URL = "https://api.uniride.app/webhooks/flutterwave";
+  process.env.WALLET_BANK_ACCOUNT_ENCRYPTION_KEY =
+    "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+  const storedSecurity = await walletController.createWalletPinHash("1234");
+  const encryptedAccountNumber = encryptBankAccountNumber("0123456789");
+  const calls = [];
+  const handler = walletController.requestWithdrawal({
+    wallets: {
+      async getWalletSecurity() {
+        return storedSecurity;
+      },
+      async recordWalletPinFailure() {
+        throw new Error("should not record failure");
+      },
+      async resetWalletPinFailures() {},
+      async lockWithdrawalRequest() {
+        return {
+          idempotent: false,
+          withdrawal: {
+            withdrawalId: "wd_1",
+            driverId: "driver_1",
+            bankAccountId: "ba_1",
+            amount: 1000,
+            currency: "NGN",
+            status: "processing",
+            activeAttemptId: "wd_1_attempt_1",
+            flutterwaveReference: "UNIRIDE_WD_drv_20260531_a",
+            idempotencyKey: "idem_1",
+          },
+          attempt: {
+            attemptId: "wd_1_attempt_1",
+            providerReference: "UNIRIDE_WD_drv_20260531_a",
+            providerIdempotencyKey: "idem_1",
+            traceId: "trace_1",
+          },
+          bankAccount: {
+            bankCode: "058",
+            encryptedAccountNumber,
+          },
+        };
+      },
+      async setWithdrawalTransferDispatch() {
+        throw new Error("should not store provider dispatch");
+      },
+      async markWithdrawalAttemptDispatchFailed(input) {
+        calls.push(["dispatch_failed", input.beforeProvider]);
+        return {
+          withdrawal: {
+            withdrawalId: input.withdrawalId,
+            status: "review_required",
+          },
+        };
+      },
+      async reverseWithdrawalPending(input) {
+        calls.push(["reverse", input.withdrawalId, input.attemptId]);
+        return {
+          withdrawal: {
+            withdrawalId: input.withdrawalId,
+            status: "failed",
+            failureReason: input.failureReason,
+          },
+        };
+      },
+    },
+    flutterwave: {
+      async createDirectBankTransfer() {
+        throw new Error("Flutterwave transfer callback URL is not configured.");
+      },
+    },
+    logger: createTestLogger(),
+  });
+  const res = createJsonResponseCapture();
+
+  try {
+    await handler(
+      {
+        auth: { uid: "driver_1", appRole: "rider" },
+        body: {
+          amount: 1000,
+          bankAccountId: "ba_1",
+          clientRequestId: "withdraw_123",
+          pin: "1234",
+        },
+      },
+      res
+    );
+  } finally {
+    if (previousCallback == null) delete process.env.FLW_TRANSFER_CALLBACK_URL;
+    else process.env.FLW_TRANSFER_CALLBACK_URL = previousCallback;
+    if (previousKey == null) delete process.env.WALLET_BANK_ACCOUNT_ENCRYPTION_KEY;
+    else process.env.WALLET_BANK_ACCOUNT_ENCRYPTION_KEY = previousKey;
+  }
+
+  assert.equal(res.statusCode, 503);
+  assert.equal(res.body.code, "WITHDRAWAL_DISPATCH_FAILED_FUNDS_RETURNED");
+  assert.equal(res.body.withdrawal.status, "failed");
+  assert.deepEqual(calls, [
+    ["dispatch_failed", true],
+    ["reverse", "wd_1", "wd_1_attempt_1"],
+  ]);
+});
+
+test("requestWithdrawal auto-reverses when Flutterwave rejects the request as invalid", async () => {
+  const previousCallback = process.env.FLW_TRANSFER_CALLBACK_URL;
+  const previousKey = process.env.WALLET_BANK_ACCOUNT_ENCRYPTION_KEY;
+  process.env.FLW_TRANSFER_CALLBACK_URL = "https://api.uniride.app/webhooks/flutterwave";
+  process.env.WALLET_BANK_ACCOUNT_ENCRYPTION_KEY =
+    "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+  const storedSecurity = await walletController.createWalletPinHash("1234");
+  const encryptedAccountNumber = encryptBankAccountNumber("0123456789");
+  const calls = [];
+  const handler = walletController.requestWithdrawal({
+    wallets: {
+      async getWalletSecurity() {
+        return storedSecurity;
+      },
+      async recordWalletPinFailure() {
+        throw new Error("should not record failure");
+      },
+      async resetWalletPinFailures() {},
+      async lockWithdrawalRequest() {
+        return {
+          idempotent: false,
+          withdrawal: {
+            withdrawalId: "wd_1",
+            driverId: "driver_1",
+            bankAccountId: "ba_1",
+            amount: 1000,
+            currency: "NGN",
+            status: "processing",
+            activeAttemptId: "wd_1_attempt_1",
+            flutterwaveReference: "UNIRIDEWDdrv20260531a",
+            idempotencyKey: "idem_1",
+          },
+          attempt: {
+            attemptId: "wd_1_attempt_1",
+            providerReference: "UNIRIDEWDdrv20260531a",
+            providerIdempotencyKey: "idem_1",
+            traceId: "trace_1",
+          },
+          bankAccount: {
+            bankCode: "058",
+            encryptedAccountNumber,
+          },
+        };
+      },
+      async setWithdrawalTransferDispatch() {
+        throw new Error("should not store provider dispatch");
+      },
+      async markWithdrawalAttemptDispatchFailed(input) {
+        calls.push(["dispatch_failed", input.beforeProvider]);
+        return {
+          withdrawal: {
+            withdrawalId: input.withdrawalId,
+            status: "review_required",
+          },
+        };
+      },
+      async reverseWithdrawalPending(input) {
+        calls.push(["reverse", input.withdrawalId, input.attemptId]);
+        return {
+          withdrawal: {
+            withdrawalId: input.withdrawalId,
+            status: "failed",
+            failureReason: input.failureReason,
+          },
+        };
+      },
+    },
+    flutterwave: {
+      async createDirectBankTransfer() {
+        const error = new Error("Request is not valid");
+        error.statusCode = 400;
+        error.responseBody = {
+          status: "failed",
+          error: {
+            type: "REQUEST_NOT_VALID",
+            code: "10400",
+            message: "Request is not valid",
+            validation_errors: [
+              {
+                field_name: "reference",
+                message: "must be an alphanumeric string",
+              },
+            ],
+          },
+        };
+        throw error;
+      },
+    },
+    logger: createTestLogger(),
+  });
+  const res = createJsonResponseCapture();
+
+  try {
+    await handler(
+      {
+        auth: { uid: "driver_1", appRole: "rider" },
+        body: {
+          amount: 1000,
+          bankAccountId: "ba_1",
+          clientRequestId: "withdraw_123",
+          pin: "1234",
+        },
+      },
+      res
+    );
+  } finally {
+    if (previousCallback == null) delete process.env.FLW_TRANSFER_CALLBACK_URL;
+    else process.env.FLW_TRANSFER_CALLBACK_URL = previousCallback;
+    if (previousKey == null) delete process.env.WALLET_BANK_ACCOUNT_ENCRYPTION_KEY;
+    else process.env.WALLET_BANK_ACCOUNT_ENCRYPTION_KEY = previousKey;
+  }
+
+  assert.equal(res.statusCode, 503);
+  assert.equal(res.body.code, "WITHDRAWAL_DISPATCH_FAILED_FUNDS_RETURNED");
+  assert.equal(res.body.withdrawal.status, "failed");
+  assert.deepEqual(calls, [
+    ["dispatch_failed", true],
+    ["reverse", "wd_1", "wd_1_attempt_1"],
+  ]);
+});
+
+test("returnAdminWithdrawalFunds verifies provider failure before returning funds", async () => {
+  const calls = [];
+  const handler = walletController.returnAdminWithdrawalFunds({
+    wallets: {
+      async getWithdrawalForAdmin(id) {
+        assert.equal(id, "wd_1");
+        return {
+          withdrawalId: "wd_1",
+          driverId: "driver_1",
+          amount: 1000,
+          currency: "NGN",
+          status: "review_required",
+          activeAttemptId: "wd_1_attempt_1",
+          finalizedAttemptId: null,
+        };
+      },
+      async getWithdrawalAttempt(id) {
+        assert.equal(id, "wd_1_attempt_1");
+        return {
+          attemptId: "wd_1_attempt_1",
+          withdrawalId: "wd_1",
+          providerTransferId: "trf_1",
+          providerReference: "UNIRIDE_WD_drv_20260531_a",
+          providerIdempotencyKey: "idem_1",
+          traceId: "trace_1",
+          status: "failed",
+          dispatchStatus: "sent",
+        };
+      },
+      async recordWithdrawalAttemptProviderStatus(input) {
+        calls.push(["record", input.providerStatus, input.providerTransferId]);
+      },
+      async reverseWithdrawalPending(input) {
+        calls.push(["reverse", input.adminId, input.providerStatus]);
+        return {
+          withdrawal: {
+            withdrawalId: input.withdrawalId,
+            status: "failed",
+            reversedAt: "now",
+          },
+        };
+      },
+    },
+    flutterwave: {
+      async retrieveTransfer(id) {
+        assert.equal(id, "trf_1");
+        return {
+          id: "trf_1",
+          reference: "UNIRIDE_WD_drv_20260531_a",
+          status: "FAILED",
+          amount: { value: 1000 },
+          currency: "NGN",
+        };
+      },
+    },
+    logger: createTestLogger(),
+  });
+  const res = createJsonResponseCapture();
+
+  await handler(
+    {
+      auth: { uid: "admin_1" },
+      params: { id: "wd_1" },
+      body: { reason: "Provider confirmed failed." },
+    },
+    res
+  );
+
+  assert.equal(res.statusCode, 200);
+  assert.equal(res.body.withdrawal.status, "failed");
+  assert.deepEqual(calls, [
+    ["record", "failed", "trf_1"],
+    ["reverse", "admin_1", "failed"],
+  ]);
+});
+
+test("returnAdminWithdrawalFunds blocks pending provider transfers", async () => {
+  const calls = [];
+  const handler = walletController.returnAdminWithdrawalFunds({
+    wallets: {
+      async getWithdrawalForAdmin() {
+        return {
+          withdrawalId: "wd_1",
+          driverId: "driver_1",
+          amount: 1000,
+          currency: "NGN",
+          status: "review_required",
+          activeAttemptId: "wd_1_attempt_1",
+          finalizedAttemptId: null,
+        };
+      },
+      async getWithdrawalAttempt() {
+        return {
+          attemptId: "wd_1_attempt_1",
+          withdrawalId: "wd_1",
+          providerTransferId: "trf_1",
+          providerReference: "UNIRIDE_WD_drv_20260531_a",
+          providerIdempotencyKey: "idem_1",
+          traceId: "trace_1",
+        };
+      },
+      async recordWithdrawalAttemptProviderStatus(input) {
+        calls.push(["record", input.providerStatus]);
+      },
+      async markWithdrawalReview(input) {
+        calls.push(["review", input.reason]);
+      },
+      async reverseWithdrawalPending() {
+        throw new Error("should not reverse pending provider transfer");
+      },
+    },
+    flutterwave: {
+      async retrieveTransfer() {
+        return {
+          id: "trf_1",
+          reference: "UNIRIDE_WD_drv_20260531_a",
+          status: "NEW",
+          amount: { value: 1000 },
+          currency: "NGN",
+        };
+      },
+    },
+    logger: createTestLogger(),
+  });
+  const res = createJsonResponseCapture();
+
+  await handler({ auth: { uid: "admin_1" }, params: { id: "wd_1" }, body: {} }, res);
+
+  assert.equal(res.statusCode, 409);
+  assert.deepEqual(calls, [
+    ["record", "processing"],
+    ["review", "Return funds blocked because provider transfer is not terminal failed."],
+  ]);
+});
+
+test("admin withdrawal list and detail include safe attempt context", async () => {
+  const withdrawal = {
+    withdrawalId: "wd_1",
+    driverId: "driver_1",
+    amount: 1000,
+    currency: "NGN",
+    status: "review_required",
+    activeAttemptId: "wd_1_attempt_1",
+    finalizedAttemptId: null,
+  };
+  const attempt = {
+    attemptId: "wd_1_attempt_1",
+    withdrawalId: "wd_1",
+    attemptNumber: 1,
+    provider: "flutterwave",
+    providerTransferId: "trf_1",
+    providerReference: "UNIRIDE_WD_drv_20260531_a",
+    providerStatus: "failed",
+    status: "failed",
+    dispatchStatus: "sent",
+    verifiedAt: "verified",
+  };
+  const wallets = {
+    async listAdminWithdrawals() {
+      return [withdrawal];
+    },
+    async getWithdrawalForAdmin(id) {
+      assert.equal(id, "wd_1");
+      return withdrawal;
+    },
+    async getWithdrawalAttempt(id) {
+      assert.equal(id, "wd_1_attempt_1");
+      return attempt;
+    },
+    async listWithdrawalAttemptsForWithdrawal(input) {
+      assert.equal(input.withdrawalId, "wd_1");
+      return [attempt];
+    },
+  };
+
+  const listHandler = walletController.listAdminWithdrawals({
+    wallets,
+    logger: createTestLogger(),
+  });
+  const listRes = createJsonResponseCapture();
+  await listHandler({ query: {} }, listRes);
+
+  assert.equal(listRes.statusCode, 200);
+  assert.equal(listRes.body.withdrawals[0].activeAttempt.attemptId, "wd_1_attempt_1");
+  assert.deepEqual(listRes.body.withdrawals[0].retryEligibility, {
+    canRetry: true,
+    reason: "active_attempt_verified_failed",
+  });
+  assert.equal(
+    Object.hasOwn(listRes.body.withdrawals[0].activeAttempt, "providerIdempotencyKey"),
+    false
+  );
+
+  const detailHandler = walletController.getAdminWithdrawal({
+    wallets,
+    logger: createTestLogger(),
+  });
+  const detailRes = createJsonResponseCapture();
+  await detailHandler({ params: { id: "wd_1" } }, detailRes);
+
+  assert.equal(detailRes.statusCode, 200);
+  assert.equal(detailRes.body.withdrawal.attempts.length, 1);
+  assert.equal(detailRes.body.withdrawal.attempts[0].providerTransferId, "trf_1");
+});
+
+
+
+
+
+

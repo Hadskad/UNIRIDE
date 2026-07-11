@@ -106,9 +106,9 @@ class DriverLocation {
       lat: lat,
       lng: lng,
       available: available,
-      sampledAtMs: asInt(json['sampledAtMs']),
+      sampledAtMs: asInt(json['sampledAtMs'] ?? json['sampledAt']),
       accuracyMeters: asDouble(json['accuracyMeters']),
-      receivedAtMs: asInt(json['receivedAtMs']),
+      receivedAtMs: asInt(json['receivedAtMs'] ?? json['updatedAt']),
       isKeepalive: switch (json['isKeepalive']) {
         bool value => value,
         String value => value.trim().toLowerCase() == 'true',

@@ -50,6 +50,7 @@ async function invokeHandler(handler, { body, params, query, user, headers } = {
 function createTestLogger() {
   return {
     info() {},
+    debug() {},
     warn() {},
     error() {},
   };
@@ -64,7 +65,9 @@ function createTestNotificationService() {
     },
     async notifyDriverAvailabilityCatchUp() {},
     async notifyStudentRideAccepted() {},
+    async notifyStudentGraceWindowStarted() {},
     async notifyStudentRideStatus() {},
+    async notifyStudentScheduledRideEvent() {},
   };
 }
 

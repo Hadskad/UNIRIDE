@@ -1,0 +1,39 @@
+{
+  "project_info": {
+    "project_number": "906194516602",
+    "project_id": "uniride-staging",
+    "storage_bucket": "uniride-staging.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:906194516602:android:9730a30315c43380bd59c3",
+        "android_client_info": {
+          "package_name": "com.neurax.uniride"
+        }
+      },
+      "oauth_client": [
+        {
+          "client_id": "906194516602-1hh194hl07i6n3mge3lm527c904g3ofk.apps.googleusercontent.com",
+          "client_type": 3
+        }
+      ],
+      "api_key": [
+        {
+          "current_key": "AIzaSyCtXM9T0iR96Ul11zpCqmthJOKnzyv2T-I"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": [
+            {
+              "client_id": "906194516602-1hh194hl07i6n3mge3lm527c904g3ofk.apps.googleusercontent.com",
+              "client_type": 3
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

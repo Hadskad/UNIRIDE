@@ -1,7 +1,9 @@
 const EARTH_RADIUS_METERS = 6371000;
-const MATCH_STEP_METERS_DEFAULT = 1000;
+const MATCH_STEP_METERS_DEFAULT = 10000000000000;
 const MATCH_MAX_METERS_DEFAULT = 20000;
 const MATCH_STEP_INTERVAL_MS_DEFAULT = 10000;
+const DISPATCH_MAX_DRIVER_OFFERS_PER_RIDE_DEFAULT = 50;
+const DISPATCH_FALLBACK_DELAY_MS_DEFAULT = 15000;
 
 function toRadians(degrees) {
   return (degrees * Math.PI) / 180;
@@ -49,6 +51,32 @@ function readMatchingConfigFromEnv(env = process.env) {
     maxMeters: env?.MATCH_MAX_METERS,
     stepIntervalMs: env?.MATCH_STEP_INTERVAL_MS,
   });
+}
+
+function readDispatchPolicyFromEnv(env = process.env) {
+  return {
+    maxDriverOffersPerRide: Math.max(
+      1,
+      Math.trunc(
+        asPositiveNumber(
+          env?.MAX_DRIVER_OFFERS_PER_RIDE,
+          DISPATCH_MAX_DRIVER_OFFERS_PER_RIDE_DEFAULT
+        )
+      )
+    ),
+    fallbackDelayMs: Math.max(
+      1000,
+      Math.trunc(
+        asPositiveNumber(
+          env?.DRIVER_OFFER_FALLBACK_DELAY_MS,
+          DISPATCH_FALLBACK_DELAY_MS_DEFAULT
+        )
+      )
+    ),
+    // Iterative radius expansion has been retired. Keep the field for
+    // compatibility with existing search-state and payload shapes.
+    enableIterativeRadiusDispatch: false,
+  };
 }
 
 function findNearbyRides({
@@ -152,6 +180,7 @@ module.exports = {
   haversineMeters,
   findNearbyRides,
   normalizeMatchingConfig,
+  readDispatchPolicyFromEnv,
   readMatchingConfigFromEnv,
   radiusForRideAgeMs,
   radiusStepForRideAgeMs,

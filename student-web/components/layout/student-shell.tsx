@@ -8,7 +8,6 @@ import { Button } from "@/components/ui/button";
 
 const NAV_ITEMS = [
   { href: "/request", label: "Request" },
-  { href: "/subscription", label: "Subscription" },
   { href: "/settings", label: "Settings" },
 ];
 

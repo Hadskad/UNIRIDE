@@ -5,25 +5,55 @@ const rideController = require("./rideController");
 const accountController = require("./accountController");
 const billingController = require("./billingController");
 const adminController = require("./adminController");
+const walletController = require("./walletController");
 const driverController = require("./driverController");
 const pickupController = require("./pickupController");
 const fcmTokenController = require("./fcmTokenController");
-const verifyToken = require("./authMiddleware");
+const firebase = require("./firebase");
+const {
+  requireVerifiedToken,
+  requireRevocationCheckedToken,
+} = require("./authMiddleware");
+const {
+  requireAuthenticated,
+  requireAdmin,
+  requireStudent,
+  requireRider,
+} = require("./authz");
+const {
+  createHealthHandler,
+  createProcessHealthHandler,
+} = require("./healthService");
+const { toErrorLogFields } = require("./errorUtils");
 const logger = require("./logger");
 const notificationService = require("./notificationService");
+const { readHybridFlags, shouldRunLegacySideEffects } = require("./hybridFlags");
 const { createStores } = require("./storage");
+const { createWalletStore } = require("./walletStore");
 const { createFlutterwaveClient } = require("./flutterwaveClient");
+const { createRealtimePublisher } = require("./services/realtimePublisher");
+const { apiObservability } = require("./services/apiObservability");
+const { createRequestObservabilityMiddleware } = require("./services/requestObservability");
+const { createFirestoreDriverDirectory } = require("./services/driverDirectory");
+const {
+  createSharedScheduledPolicyReader,
+} = require("./services/sharedScheduledPolicy");
 
 const ONE_MINUTE_MS = 60 * 1000;
 
 function isPublicRoutePath(path) {
   return (
     path === "/health" ||
+    path === "/health/deep" ||
+    path === "/ride-config" ||
     path === "/billing/flutterwave-webhook" ||
     path === "/billing/flutterwave-return" ||
+    path === "/payments/flutterwave/redirect" ||
+    path === "/webhooks/flutterwave" ||
     path === "/admin/rides" ||
     path === "/admin/drivers" ||
-    path.startsWith("/admin/rides/")
+    path.startsWith("/admin/rides/") ||
+    path.startsWith("/admin/test/rides/")
   );
 }
 
@@ -51,20 +81,43 @@ function createRateLimiter({ max, keyGenerator }) {
 
 async function main() {
   const { mode, stores } = await createStores({ logger });
+  const firestore = firebase.firestore();
+  const walletStore = createWalletStore({ firestore });
+  const driverDirectory = createFirestoreDriverDirectory({ firestore });
+  const hybridFlags = readHybridFlags();
+  const sharedScheduledPolicyReader = createSharedScheduledPolicyReader({
+    configStore: stores.entitlements,
+  });
+  const realtimePublisher = await createRealtimePublisher({
+    supabaseUrl: process.env.SUPABASE_URL,
+    serviceKey: process.env.SUPABASE_SERVICE_ROLE_KEY,
+    logger,
+    enabled:
+      hybridFlags.broadcastPublishEnabled &&
+      hybridFlags.rideStateRealtimeServerEnabled,
+  });
   const flutterwave =
-    (process.env.FLW_SECRET_KEY ?? "").toString().trim().length > 0
+    (process.env.FLW_SECRET_KEY ?? "").toString().trim().length > 0 ||
+    ((process.env.FLW_CLIENT_ID ?? "").toString().trim().length > 0 &&
+      (process.env.FLW_CLIENT_SECRET ?? "").toString().trim().length > 0)
       ? createFlutterwaveClient({
           secretKey: process.env.FLW_SECRET_KEY,
+          clientId: process.env.FLW_CLIENT_ID,
+          clientSecret: process.env.FLW_CLIENT_SECRET,
+          transferApiBaseUrl: process.env.FLW_TRANSFER_API_BASE_URL,
+          idpBaseUrl: process.env.FLW_IDP_BASE_URL,
           logger,
         })
       : null;
-  const stopRideNotificationSweep = notificationService.startRideRequestNotificationSweep({
-    rides: stores.rides,
-    rideNotifications: stores.rideNotifications,
-    driverLocations: stores.driverLocations,
-    fcmTokens: stores.fcmTokens,
-    logger,
-  });
+  const stopRideNotificationSweep = shouldRunLegacySideEffects(hybridFlags)
+    ? notificationService.startRideRequestNotificationSweep({
+        rides: stores.rides,
+        rideNotifications: stores.rideNotifications,
+        driverLocations: stores.driverLocations,
+        fcmTokens: stores.fcmTokens,
+        logger,
+      })
+    : () => {};
 
   const app = express();
   app.set("trust proxy", true);
@@ -83,6 +136,22 @@ async function main() {
   });
   const authWriteLimiter = createRateLimiter({
     max: 60,
+    keyGenerator: userOrIpKeyGenerator,
+  });
+  const walletPinSetupLimiter = createRateLimiter({
+    max: 5,
+    keyGenerator: userOrIpKeyGenerator,
+  });
+  const walletPayDriverLimiter = createRateLimiter({
+    max: 10,
+    keyGenerator: userOrIpKeyGenerator,
+  });
+  const depositInitiateLimiter = createRateLimiter({
+    max: 5,
+    keyGenerator: userOrIpKeyGenerator,
+  });
+  const depositVerifyLimiter = createRateLimiter({
+    max: 10,
     keyGenerator: userOrIpKeyGenerator,
   });
   const rideStatusLimiter = createRateLimiter({
@@ -115,41 +184,63 @@ async function main() {
     next();
   });
 
-  app.use((req, res, next) => {
-    const startedAt = Date.now();
-    res.on("finish", () => {
-      const elapsedMs = Date.now() - startedAt;
-      logger.info({
-        event: "http_request",
-        method: req.method,
-        path: req.path,
-        statusCode: res.statusCode,
-        elapsedMs,
-      });
-    });
-    next();
-  });
+  app.use(
+    createRequestObservabilityMiddleware({
+      logger,
+      releaseEnv: process.env.RELEASE_ENV,
+    })
+  );
 
-  app.get("/health", publicReadLimiter, (req, res) => {
-    res.status(200).json({ status: "ok", storage: mode });
-  });
+  app.get(
+    "/health",
+    publicReadLimiter,
+    createProcessHealthHandler({
+      mode,
+    })
+  );
+  app.get(
+    "/health/deep",
+    publicReadLimiter,
+    createHealthHandler({
+      stores,
+      mode,
+      hybridFlags,
+      logger,
+    })
+  );
+  app.get(
+    "/ride-config",
+    publicReadLimiter,
+    rideController.getRideConfig({
+      entitlements: stores.entitlements,
+      policyReader: sharedScheduledPolicyReader,
+    })
+  );
 
   app.post(
     "/billing/flutterwave-webhook",
     publicWriteLimiter,
     billingController.handleFlutterwaveWebhook({
-      subscriptions: stores.subscriptions,
       billingEvents: stores.billingEvents,
-      entitlements: stores.entitlements,
-      flutterwave,
       logger,
     })
   );
   app.get(
     "/billing/flutterwave-return",
     publicReadLimiter,
-    billingController.handleFlutterwaveReturn({
-      entitlements: stores.entitlements,
+    billingController.handleFlutterwaveReturn()
+  );
+  app.get(
+    "/payments/flutterwave/redirect",
+    publicReadLimiter,
+    walletController.handleFlutterwaveDepositRedirect({ logger })
+  );
+  app.post(
+    "/webhooks/flutterwave",
+    walletController.handleFlutterwaveDepositWebhook({
+      wallets: walletStore,
+      flutterwave,
+      logger,
     })
   );
   app.get(
@@ -168,14 +259,108 @@ async function main() {
       logger,
     })
   );
+  app.get(
+    "/admin/withdrawals",
+    requireVerifiedToken,
+    authReadLimiter,
+    requireAdmin,
+    walletController.listAdminWithdrawals({
+      wallets: walletStore,
+      logger,
+    })
+  );
+  app.get(
+    "/admin/withdrawals/:id",
+    requireVerifiedToken,
+    authReadLimiter,
+    requireAdmin,
+    walletController.getAdminWithdrawal({
+      wallets: walletStore,
+      logger,
+    })
+  );
+  app.post(
+    "/admin/withdrawals/:id/retry",
+    requireVerifiedToken,
+    authWriteLimiter,
+    requireAdmin,
+    walletController.retryAdminWithdrawal({
+      wallets: walletStore,
+      flutterwave,
+      logger,
+    })
+  );
+  app.post(
+    "/admin/withdrawals/:id/mark-review",
+    requireVerifiedToken,
+    authWriteLimiter,
+    requireAdmin,
+    walletController.markAdminWithdrawalReview({
+      wallets: walletStore,
+      logger,
+    })
+  );
+  app.post(
+    "/admin/withdrawals/:id/return-funds",
+    requireVerifiedToken,
+    authWriteLimiter,
+    requireAdmin,
+    walletController.returnAdminWithdrawalFunds({
+      wallets: walletStore,
+      flutterwave,
+      logger,
+    })
+  );
   app.post(
     "/admin/rides/:rideId/status",
     publicWriteLimiter,
     adminController.updateAdminRideStatus({
       rides: stores.rides,
+      workflow: stores.workflow,
+      ridePassengers: stores.ridePassengers,
       logger,
       notificationService,
       fcmTokens: stores.fcmTokens,
+      hybridFlags,
+    })
+  );
+  app.post(
+    "/admin/test/rides/:rideId/scheduled-phase",
+    publicWriteLimiter,
+    adminController.advanceAdminScheduledRidePhase({
+      rides: stores.rides,
+      workflow: stores.workflow,
+      logger,
+    })
+  );
+  app.post(
+    "/admin/test/rides/:rideId/real-dispatch",
+    publicWriteLimiter,
+    adminController.openAdminScheduledRealDispatch({
+      rides: stores.rides,
+      workflow: stores.workflow,
+      driverLocations: stores.driverLocations,
+      driverDirectory,
+      logger,
+      realtimePublisher,
+    })
+  );
+  app.get(
+    "/admin/test/notifications/scheduled",
+    publicReadLimiter,
+    adminController.inspectAdminScheduledNotification({
+      workflow: stores.workflow,
+      fcmTokens: stores.fcmTokens,
+      logger,
+    })
+  );
+  app.get(
+    "/admin/test/notifications/driver-offer",
+    publicReadLimiter,
+    adminController.inspectAdminDriverOfferNotification({
+      workflow: stores.workflow,
+      fcmTokens: stores.fcmTokens,
+      logger,
     })
   );
 
@@ -183,93 +368,189 @@ async function main() {
     if (isPublicRoutePath(req.path)) {
       return next();
     }
-    return verifyToken(req, res, next);
+    return requireVerifiedToken(req, res, next);
   });
 
   app.post(
     "/fcm-tokens",
     authWriteLimiter,
+    requireAuthenticated,
     fcmTokenController.registerFcmToken({ fcmTokens: stores.fcmTokens, logger })
+  );
+
+  app.get(
+    "/wallet/me",
+    authReadLimiter,
+    requireAuthenticated,
+    walletController.getWallet({ wallets: walletStore, logger })
+  );
+  app.post(
+    "/wallet/deposit/initiate",
+    depositInitiateLimiter,
+    requireRevocationCheckedToken,
+    requireAuthenticated,
+    walletController.initiateDeposit({ wallets: walletStore, flutterwave, logger })
+  );
+  app.post(
+    "/wallet/deposit/verify",
+    depositVerifyLimiter,
+    requireRevocationCheckedToken,
+    requireAuthenticated,
+    walletController.verifyDeposit({ wallets: walletStore, flutterwave, logger })
+  );
+  app.get(
+    "/banks/ng",
+    authReadLimiter,
+    requireRider,
+    walletController.listBanks({ flutterwave, logger })
+  );
+  app.post(
+    "/drivers/bank-accounts/resolve",
+    authWriteLimiter,
+    requireRider,
+    walletController.resolveDriverBankAccount({ flutterwave, logger })
+  );
+  app.post(
+    "/drivers/bank-accounts",
+    authWriteLimiter,
+    requireRider,
+    walletController.createDriverBankAccount({ wallets: walletStore, flutterwave, logger })
+  );
+  app.get(
+    "/drivers/bank-accounts",
+    authReadLimiter,
+    requireRider,
+    walletController.listDriverBankAccounts({ wallets: walletStore, logger })
+  );
+  app.delete(
+    "/drivers/bank-accounts/:id",
+    authWriteLimiter,
+    requireRider,
+    walletController.deleteDriverBankAccount({ wallets: walletStore, logger })
+  );
+  app.post(
+    "/wallet/withdrawals/request",
+    authWriteLimiter,
+    requireRevocationCheckedToken,
+    requireRider,
+    walletController.requestWithdrawal({ wallets: walletStore, flutterwave, logger })
+  );
+  app.get(
+    "/wallet/withdrawals",
+    authReadLimiter,
+    requireRider,
+    walletController.listWithdrawals({ wallets: walletStore, logger })
+  );
+  app.get(
+    "/wallet/withdrawals/:id",
+    authReadLimiter,
+    requireRider,
+    walletController.getWithdrawal({ wallets: walletStore, logger })
+  );
+  app.get(
+    "/payments/driver-profile/:driverId",
+    authReadLimiter,
+    requireAuthenticated,
+    walletController.getDriverPaymentProfile({ wallets: walletStore, logger })
+  );
+  app.get(
+    "/wallet/pin/status",
+    authReadLimiter,
+    requireAuthenticated,
+    walletController.getWalletPinStatus({ wallets: walletStore, logger })
+  );
+  app.get(
+    "/wallet/pay-driver/status/:clientRequestId",
+    authReadLimiter,
+    requireStudent,
+    walletController.getPayDriverStatus({ wallets: walletStore, logger })
+  );
+  app.post(
+    "/wallet/pin/setup",
+    walletPinSetupLimiter,
+    requireAuthenticated,
+    walletController.setupWalletPin({ wallets: walletStore, logger })
+  );
+  app.post(
+    "/wallet/pay-driver",
+    walletPayDriverLimiter,
+    requireRevocationCheckedToken,
+    requireStudent,
+    walletController.payDriver({ wallets: walletStore, logger })
+  );
+  app.get(
+    "/payments/driver-qr/me",
+    authReadLimiter,
+    requireRider,
+    walletController.getDriverQrProfile({ wallets: walletStore, logger })
+  );
+  app.post(
+    "/payments/driver-qr/generate",
+    authWriteLimiter,
+    requireRider,
+    walletController.generateDriverQrProfile({ wallets: walletStore, logger })
   );
 
   app.post(
     "/ride-requests",
     authWriteLimiter,
+    requireStudent,
     rideController.createRideRequest({
       rides: stores.rides,
-      entitlements: stores.entitlements,
-      subscriptions: stores.subscriptions,
+      workflow: stores.workflow,
       logger,
       notificationService,
       driverLocations: stores.driverLocations,
       rideNotifications: stores.rideNotifications,
       fcmTokens: stores.fcmTokens,
-    })
-  );
-  app.get(
-    "/ride-entitlement",
-    authReadLimiter,
-    rideController.getRideEntitlement({
-      rides: stores.rides,
       entitlements: stores.entitlements,
-      subscriptions: stores.subscriptions,
+      policyReader: sharedScheduledPolicyReader,
+      hybridFlags,
     })
   );
   app.get(
     "/rides/current",
     rideStatusLimiter,
+    requireStudent,
     rideController.getCurrentRide({
       rides: stores.rides,
+      driverLocations: stores.driverLocations,
+    })
+  );
+  app.get(
+    "/rides/current-or-latest-scheduled",
+    rideStatusLimiter,
+    requireStudent,
+    rideController.getCurrentOrLatestScheduledRide({
+      rides: stores.rides,
+      driverLocations: stores.driverLocations,
     })
   );
   app.get(
     "/rides/current-driver",
     rideStatusLimiter,
+    requireRider,
     rideController.getCurrentDriverRide({
       rides: stores.rides,
-    })
-  );
-  app.post(
-    "/billing/subscribe-session",
-    authWriteLimiter,
-    billingController.createSubscribeSession({
-      subscriptions: stores.subscriptions,
-      entitlements: stores.entitlements,
-      flutterwave,
-      logger,
-    })
-  );
-  app.post(
-    "/billing/cancel",
-    authWriteLimiter,
-    billingController.cancelSubscription({
-      subscriptions: stores.subscriptions,
-      entitlements: stores.entitlements,
-      flutterwave,
-      logger,
-    })
-  );
-  app.post(
-    "/billing/refresh",
-    authWriteLimiter,
-    billingController.refreshSubscription({
-      subscriptions: stores.subscriptions,
-      entitlements: stores.entitlements,
-      flutterwave,
-      logger,
+      ridePassengers: stores.ridePassengers,
+      driverLocations: stores.driverLocations,
     })
   );
   app.get(
-    "/billing/status",
-    authReadLimiter,
-    billingController.getBillingStatus({
-      subscriptions: stores.subscriptions,
-      entitlements: stores.entitlements,
+    "/rides/current-driver/accepted",
+    rideStatusLimiter,
+    requireRider,
+    rideController.getCurrentDriverAcceptedRides({
+      rides: stores.rides,
+      ridePassengers: stores.ridePassengers,
+      driverLocations: stores.driverLocations,
     })
   );
   app.post(
     "/account/delete",
     authWriteLimiter,
+    requireRevocationCheckedToken,
+    requireAuthenticated,
     accountController.deleteAccount({
       fcmTokens: stores.fcmTokens,
       driverLocations: stores.driverLocations,
@@ -281,65 +562,126 @@ async function main() {
   app.get(
     "/ride-status/:rideId",
     rideStatusLimiter,
+    requireAuthenticated,
     rideController.getRideStatus({
       rides: stores.rides,
+      ridePassengers: stores.ridePassengers,
       rideNotifications: stores.rideNotifications,
+      workflow: stores.workflow,
+      hybridFlags,
+      driverLocations: stores.driverLocations,
     })
   );
   app.post(
+    "/rides/:rideId/cancel-shared-seat",
+    authWriteLimiter,
+    requireStudent,
+    rideController.cancelSharedSeat({
+      rides: stores.rides,
+      ridePassengers: stores.ridePassengers,
+      workflow: stores.workflow,
+      logger,
+    })
+  );
+  app.post(
+    "/rides/:rideId/switch-to-private",
+    authWriteLimiter,
+    requireStudent,
+    rideController.switchSharedSeatToPrivate({
+      rides: stores.rides,
+      workflow: stores.workflow,
+      logger,
+    })
+  );
+  app.post(
+    "/rides/:rideId/mark-student-no-show",
+    authWriteLimiter,
+    requireRider,
+    rideController.markStudentNoShow({
+      rides: stores.rides,
+      workflow: stores.workflow,
+      logger,
+      notificationService,
+      fcmTokens: stores.fcmTokens,
+      hybridFlags,
+    })
+  );
+
+  app.post(
     "/accept-ride",
     authWriteLimiter,
+    requireRider,
     rideController.acceptRide({
       rides: stores.rides,
+      workflow: stores.workflow,
+      ridePassengers: stores.ridePassengers,
       routeFares: stores.routeFares,
       driverLocations: stores.driverLocations,
       logger,
       notificationService,
       fcmTokens: stores.fcmTokens,
+      hybridFlags,
     })
   );
   app.post(
     "/ride-status-update",
     authWriteLimiter,
+    requireAuthenticated,
     rideController.updateRideStatus({
       rides: stores.rides,
+      workflow: stores.workflow,
+      ridePassengers: stores.ridePassengers,
       logger,
       notificationService,
       fcmTokens: stores.fcmTokens,
+      hybridFlags,
     })
   );
 
   app.post(
     "/driver-location",
     driverLocationLimiter,
+    requireRider,
     driverController.postDriverLocation({
       driverLocations: stores.driverLocations,
       rides: stores.rides,
+      workflow: stores.workflow,
       rideNotifications: stores.rideNotifications,
       logger,
       notificationService,
       fcmTokens: stores.fcmTokens,
+      hybridFlags,
+      realtimePublisher,
     })
   );
   app.get(
     "/available-rides",
     availableRidesLimiter,
-    driverController.getAvailableRides({ rides: stores.rides })
+    requireRider,
+    driverController.getAvailableRides({
+      rides: stores.rides,
+      workflow: stores.workflow,
+      hybridFlags,
+      logger,
+    })
   );
 
   app.post(
     "/pickup-points",
     authWriteLimiter,
+    requireAuthenticated,
     pickupController.postPickupPoint({ pickupPoints: stores.pickupPoints, logger })
   );
   app.get(
     "/pickup-points",
     authReadLimiter,
+    requireAuthenticated,
     pickupController.getPickupPoints({ pickupPoints: stores.pickupPoints })
   );
   app.get(
     "/managed-locations",
     authReadLimiter,
+    requireAuthenticated,
     pickupController.getManagedLocations({ managedLocations: stores.managedLocations })
   );
 
@@ -349,7 +691,7 @@ async function main() {
 
   const port = Number(process.env.PORT) || 3000;
   const server = app.listen(port, () => {
-    logger.info({ event: "server_started", port, storage: mode });
+    logger.info({ event: "server_started", port, storage: mode, flagState: hybridFlags });
   });
 
   const close = () => {
@@ -371,6 +713,8 @@ async function main() {
 }
 
 main().catch((e) => {
-  logger.error({ event: "server_bootstrap_failed", err: String(e) });
+  logger.error({ event: "server_bootstrap_failed", ...toErrorLogFields(e) });
   process.exit(1);
 });
+
+

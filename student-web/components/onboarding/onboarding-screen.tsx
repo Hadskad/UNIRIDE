@@ -9,16 +9,26 @@ import { LoadingScreen } from "@/components/screens/loading-screen";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { friendlyFirebaseError } from "@/lib/firebase/errors";
-import { upsertStudentUserDoc } from "@/lib/firebase/user-doc";
+import { completeStudentUserProfile } from "@/lib/firebase/user-doc";
 import { normalizePhone, validateE164Phone } from "@/lib/validation/phone";
 
 export function OnboardingScreen() {
   const router = useRouter();
-  const { user, userDoc, isInitializing, isStudentReady, roleMismatch, signOut } = useAuth();
+  const {
+    user,
+    userDoc,
+    claimsDebugSummary,
+    isInitializing,
+    isStudentReady,
+    claimsSyncPending,
+    roleMismatch,
+    signOut,
+  } = useAuth();
   const [name, setName] = useState("");
   const [phone, setPhone] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [awaitingStudentReady, setAwaitingStudentReady] = useState(false);
 
   const lockedPhone = useMemo(() => {
     const authedPhone = user?.phoneNumber?.trim();
@@ -59,6 +69,18 @@ export function OnboardingScreen() {
     }
   }, [lockedPhone, phone.length, userDoc?.phone]);
 
+  useEffect(() => {
+    if (!awaitingStudentReady) return;
+    const timeoutId = window.setTimeout(() => {
+      setAwaitingStudentReady(false);
+      setError(`Observed student-ready state did not arrive in time. ${claimsDebugSummary}`);
+    }, 12_000);
+
+    return () => {
+      window.clearTimeout(timeoutId);
+    };
+  }, [awaitingStudentReady, claimsDebugSummary]);
+
   if (isInitializing) {
     return (
       <LoadingScreen
@@ -81,6 +103,24 @@ export function OnboardingScreen() {
     return <RoleMismatchScreen onSignOut={signOut} />;
   }
 
+  if (claimsSyncPending) {
+    return (
+      <LoadingScreen
+        title="Finishing account setup"
+        message={`Your student role is still syncing. ${claimsDebugSummary}`}
+      />
+    );
+  }
+
+  if (awaitingStudentReady) {
+    return (
+      <LoadingScreen
+        title="Finishing account setup"
+        message={`Waiting for observed student-ready state. ${claimsDebugSummary}`}
+      />
+    );
+  }
+
   return (
     <main className="flex min-h-screen items-center justify-center px-4 py-10">
       <div className="page-shell max-w-3xl">
@@ -94,8 +134,8 @@ export function OnboardingScreen() {
                 Finish your student profile.
               </h1>
               <p className="mt-5 max-w-md text-base leading-7 text-white/70">
-                The web app writes the same <code>users/{'{uid}'}</code> Firestore document shape
-                as the mobile app. Role selection is removed here and forced to <code>student</code>.
+                The web app completes onboarding through the same trusted Firebase-admin path
+                as mobile. Role selection is removed here and forced to <code>student</code>.
               </p>
               <div className="mt-6 rounded-[1.5rem] border border-white/10 bg-white/4 p-5">
                 <p className="font-mono text-[11px] uppercase tracking-[0.24em] text-white/60">
@@ -128,15 +168,17 @@ export function OnboardingScreen() {
                 }
 
                 setBusy(true);
+                setAwaitingStudentReady(false);
                 try {
-                  await upsertStudentUserDoc({
+                  await completeStudentUserProfile({
                     uid: user.uid,
                     name: normalizedName,
                     phone: normalizedPhone,
                   });
-                  router.replace("/request");
+                  setAwaitingStudentReady(true);
                 } catch (nextError) {
                   setError(friendlyFirebaseError(nextError));
+                  setAwaitingStudentReady(false);
                 } finally {
                   setBusy(false);
                 }

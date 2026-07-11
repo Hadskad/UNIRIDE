@@ -17,9 +17,7 @@ class NotificationSettingsService {
     try {
       return await _channel.invokeMethod<bool>(
             'openRideRequestChannelSettings',
-            <String, Object?>{
-              'channelId': kRideRequestsChannelId,
-            },
+            <String, Object?>{'channelId': kHighUrgencyNotificationsChannelId},
           ) ??
           false;
     } on PlatformException {
@@ -28,19 +26,19 @@ class NotificationSettingsService {
   }
 
   Future<bool> openAppNotificationSettings() async {
-    if (!_isAndroid) return false;
+    if (_isWeb) return false;
     try {
-      return await _channel.invokeMethod<bool>(
-            'openAppNotificationSettings',
-          ) ??
+      return await _channel.invokeMethod<bool>('openAppNotificationSettings') ??
           false;
     } on PlatformException {
       return false;
     }
   }
 
+  bool get _isWeb => kIsWeb;
+
   bool get _isAndroid {
-    if (kIsWeb) return false;
+    if (_isWeb) return false;
     return Platform.isAndroid;
   }
 }

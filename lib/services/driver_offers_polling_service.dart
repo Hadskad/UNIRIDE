@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter/widgets.dart';
 import 'package:latlong2/latlong.dart';
@@ -38,6 +39,7 @@ class DriverOffersPollingService extends ChangeNotifier
   final DriverRequestService _driverRequestService;
   final RideSessionService _rideSessionService;
   final Distance _distance = const Distance();
+  final math.Random _pollJitter = math.Random();
 
   Timer? _pollTimer;
   List<RideOffer> _offers = const [];
@@ -46,25 +48,35 @@ class DriverOffersPollingService extends ChangeNotifier
   bool _homeVisible = false;
   bool _sheetVisible = false;
   bool _refreshInFlight = false;
+  Future<void>? _refreshInFlightFuture;
+  bool _activeRefreshSchedulesNext = false;
   bool _refreshQueued = false;
   bool _queuedResetBackoff = false;
+  bool _queuedRequireVisibleConsumer = true;
+  bool _queuedScheduleNext = false;
   int _emptyResponseStreak = 0;
   double? _lastFetchLat;
   double? _lastFetchLng;
   bool _lastDriverAvailable = true;
   bool _lastOnline = true;
   bool _lastHasActiveRide = false;
+  DateTime? _lastPollingDeliveryAt;
+  String _lastPollingDeliveryMessage = 'no_polling_delivery_observed';
 
   List<RideOffer> get offers => _offers;
   bool get loading => _loading;
   String? get error => _error;
   int get emptyResponseStreak => _emptyResponseStreak;
   bool get sheetVisible => _sheetVisible;
+  DateTime? get lastPollingDeliveryAt => _lastPollingDeliveryAt;
+  String get lastPollingDeliveryMessage => _lastPollingDeliveryMessage;
 
   void attachHomeView() {
     if (_homeVisible) return;
     _homeVisible = true;
-    _triggerImmediateRefresh(resetBackoff: true, showLoading: !_hasData);
+    unawaited(
+      _triggerImmediateRefresh(resetBackoff: true, showLoading: !_hasData),
+    );
   }
 
   void detachHomeView() {
@@ -76,7 +88,9 @@ class DriverOffersPollingService extends ChangeNotifier
   void attachSheetView() {
     if (_sheetVisible) return;
     _sheetVisible = true;
-    _triggerImmediateRefresh(resetBackoff: true, showLoading: !_hasData);
+    unawaited(
+      _triggerImmediateRefresh(resetBackoff: true, showLoading: !_hasData),
+    );
   }
 
   void detachSheetView() {
@@ -86,16 +100,65 @@ class DriverOffersPollingService extends ChangeNotifier
   }
 
   Future<void> refreshNow({bool resetBackoff = true}) async {
-    _triggerImmediateRefresh(resetBackoff: resetBackoff, showLoading: true);
-    if (_refreshInFlight || _refreshQueued) {
-      return;
+    await _triggerImmediateRefresh(
+      resetBackoff: resetBackoff,
+      showLoading: true,
+    );
+  }
+
+  Future<void> refreshSnapshotNow({
+    bool resetBackoff = true,
+    bool showLoading = true,
+  }) async {
+    await _triggerImmediateRefresh(
+      resetBackoff: resetBackoff,
+      showLoading: showLoading,
+      requireVisibleConsumer: false,
+      scheduleNext: false,
+    );
+  }
+
+  Future<bool> refreshSnapshotWhenReady({
+    bool resetBackoff = true,
+    bool showLoading = true,
+    Duration timeout = const Duration(seconds: 15),
+    Duration retryDelay = const Duration(milliseconds: 500),
+  }) async {
+    final deadline = DateTime.now().add(timeout);
+    var loadingSet = false;
+
+    while (!_canFetchSnapshot(requireVisibleConsumer: false)) {
+      if (DateTime.now().isAfter(deadline)) {
+        if (loadingSet && _loading) {
+          _loading = false;
+          notifyListeners();
+        }
+        return false;
+      }
+
+      if (showLoading && !_loading) {
+        _loading = true;
+        _error = null;
+        loadingSet = true;
+        notifyListeners();
+      }
+
+      await Future<void>.delayed(retryDelay);
     }
+
+    await refreshSnapshotNow(
+      resetBackoff: resetBackoff,
+      showLoading: showLoading,
+    );
+    return true;
   }
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (_isLifecycleActive(state)) {
-      _triggerImmediateRefresh(resetBackoff: true, showLoading: !_hasData);
+      unawaited(
+        _triggerImmediateRefresh(resetBackoff: true, showLoading: !_hasData),
+      );
       return;
     }
 
@@ -110,7 +173,9 @@ class DriverOffersPollingService extends ChangeNotifier
     _lastOnline = _controller.isOnline;
 
     if (becameAvailable || cameOnline) {
-      _triggerImmediateRefresh(resetBackoff: true, showLoading: !_hasData);
+      unawaited(
+        _triggerImmediateRefresh(resetBackoff: true, showLoading: !_hasData),
+      );
       return;
     }
 
@@ -123,7 +188,9 @@ class DriverOffersPollingService extends ChangeNotifier
     _lastHasActiveRide = hasActiveRide;
 
     if (endedActiveRide) {
-      _triggerImmediateRefresh(resetBackoff: true, showLoading: !_hasData);
+      unawaited(
+        _triggerImmediateRefresh(resetBackoff: true, showLoading: !_hasData),
+      );
       return;
     }
 
@@ -149,7 +216,9 @@ class DriverOffersPollingService extends ChangeNotifier
     final lastFetchLat = _lastFetchLat;
     final lastFetchLng = _lastFetchLng;
     if (lastFetchLat == null || lastFetchLng == null) {
-      _triggerImmediateRefresh(resetBackoff: true, showLoading: !_hasData);
+      unawaited(
+        _triggerImmediateRefresh(resetBackoff: true, showLoading: !_hasData),
+      );
       return;
     }
 
@@ -162,7 +231,7 @@ class DriverOffersPollingService extends ChangeNotifier
       return;
     }
 
-    _triggerImmediateRefresh(resetBackoff: true, showLoading: false);
+    unawaited(_triggerImmediateRefresh(resetBackoff: true, showLoading: false));
   }
 
   void _reconcilePolling() {
@@ -187,14 +256,16 @@ class DriverOffersPollingService extends ChangeNotifier
     _scheduleNextPoll();
   }
 
-  void _triggerImmediateRefresh({
+  Future<void> _triggerImmediateRefresh({
     required bool resetBackoff,
     required bool showLoading,
+    bool requireVisibleConsumer = true,
+    bool scheduleNext = true,
   }) {
-    if (!_shouldPoll) {
+    if (!_canFetchSnapshot(requireVisibleConsumer: requireVisibleConsumer)) {
       _cancelScheduledPoll();
       _clearOffersState();
-      return;
+      return Future<void>.value();
     }
 
     if (resetBackoff) {
@@ -205,40 +276,63 @@ class DriverOffersPollingService extends ChangeNotifier
     if (_refreshInFlight) {
       _refreshQueued = true;
       _queuedResetBackoff = _queuedResetBackoff || resetBackoff;
-      return;
+      _queuedRequireVisibleConsumer =
+          _queuedRequireVisibleConsumer && requireVisibleConsumer;
+      _queuedScheduleNext =
+          _queuedScheduleNext || scheduleNext || _activeRefreshSchedulesNext;
+      return _refreshInFlightFuture ?? Future<void>.value();
     }
-    unawaited(_fetchOffers(showLoading: showLoading));
+    final future = _fetchOffers(
+      showLoading: showLoading,
+      requireVisibleConsumer: requireVisibleConsumer,
+      scheduleNext: scheduleNext,
+    );
+    _refreshInFlightFuture = future;
+    unawaited(
+      future.whenComplete(() {
+        if (identical(_refreshInFlightFuture, future)) {
+          _refreshInFlightFuture = null;
+        }
+      }),
+    );
+    return future;
   }
 
-  Future<void> _fetchOffers({required bool showLoading}) async {
-    if (!_shouldPoll) {
+  Future<void> _fetchOffers({
+    required bool showLoading,
+    bool requireVisibleConsumer = true,
+    bool scheduleNext = true,
+  }) async {
+    if (!_canFetchSnapshot(requireVisibleConsumer: requireVisibleConsumer)) {
+      _activeRefreshSchedulesNext = false;
       _clearOffersState();
       return;
     }
 
     final location = _driverLocationService.location;
-    if (location == null) {
-      _clearOffersState();
-      return;
-    }
 
     _refreshInFlight = true;
-    _lastFetchLat = location.lat;
-    _lastFetchLng = location.lng;
+    _activeRefreshSchedulesNext = scheduleNext;
+    _lastFetchLat = location?.lat;
+    _lastFetchLng = location?.lng;
     if (showLoading && !_loading) {
       _loading = true;
       notifyListeners();
     }
 
     try {
-      final nextOffers = await _driverRequestService.fetchAvailableRides(
-        lat: location.lat,
-        lng: location.lng,
-      );
+      final previousOffers = _offers;
+      final nextOffers = await _driverRequestService.fetchAvailableRides();
+      final offersChanged = !_sameOffers(previousOffers, nextOffers);
       _offers = nextOffers;
       _error = null;
       _loading = false;
       _emptyResponseStreak = nextOffers.isEmpty ? _emptyResponseStreak + 1 : 0;
+      if (offersChanged) {
+        _recordPollingDelivery(
+          'polling_refresh_succeeded offers=${nextOffers.length}',
+        );
+      }
       notifyListeners();
     } catch (e) {
       _offers = const [];
@@ -251,27 +345,46 @@ class DriverOffersPollingService extends ChangeNotifier
 
     if (_refreshQueued) {
       final resetBackoff = _queuedResetBackoff;
+      final requireVisibleConsumer = _queuedRequireVisibleConsumer;
+      final shouldScheduleNext = _queuedScheduleNext;
       _refreshQueued = false;
       _queuedResetBackoff = false;
+      _queuedRequireVisibleConsumer = true;
+      _queuedScheduleNext = false;
       if (resetBackoff) {
         _emptyResponseStreak = 0;
       }
-      if (_shouldPoll) {
-        unawaited(_fetchOffers(showLoading: false));
+      if (_canFetchSnapshot(requireVisibleConsumer: requireVisibleConsumer)) {
+        unawaited(
+          _fetchOffers(
+            showLoading: false,
+            requireVisibleConsumer: requireVisibleConsumer,
+            scheduleNext: shouldScheduleNext,
+          ),
+        );
         return;
       }
     }
 
-    _scheduleNextPoll();
+    if (scheduleNext) {
+      _scheduleNextPoll();
+    } else {
+      _cancelScheduledPoll();
+    }
+    _activeRefreshSchedulesNext = false;
   }
 
   void _scheduleNextPoll() {
     _cancelScheduledPoll();
     if (!_shouldPoll) return;
 
-    final delay = DriverOffersPollingPolicy.nextDelayForEmptyStreak(
+    final baseDelay = DriverOffersPollingPolicy.nextDelayForEmptyStreak(
       _emptyResponseStreak,
     );
+    final jitterMs = _pollJitter.nextInt(
+      DriverOffersPollingPolicy.maxJitter.inMilliseconds + 1,
+    );
+    final delay = baseDelay + Duration(milliseconds: jitterMs);
     _pollTimer = Timer(delay, () {
       _pollTimer = null;
       if (!_shouldPoll) {
@@ -309,17 +422,58 @@ class DriverOffersPollingService extends ChangeNotifier
 
   bool get _shouldPoll {
     return _hasVisibleConsumer &&
+        _canFetchSnapshot(requireVisibleConsumer: false);
+  }
+
+  bool _canFetchSnapshot({required bool requireVisibleConsumer}) {
+    return (!requireVisibleConsumer || _hasVisibleConsumer) &&
         _isLifecycleActive() &&
         _controller.driverAvailable &&
         _controller.isOnline &&
-        !_hasActiveRide &&
-        _driverRequestService.isConfigured &&
-        _driverLocationService.location != null;
+        _driverRequestService.isConfigured;
   }
 
   bool _isLifecycleActive([AppLifecycleState? state]) {
     final current = state ?? WidgetsBinding.instance.lifecycleState;
     return current == null || current == AppLifecycleState.resumed;
+  }
+
+  bool _sameOffers(List<RideOffer> previous, List<RideOffer> next) {
+    if (identical(previous, next)) return true;
+    if (previous.length != next.length) return false;
+    for (var index = 0; index < previous.length; index += 1) {
+      final left = previous[index];
+      final right = next[index];
+      if (left.id != right.id ||
+          left.pickupName != right.pickupName ||
+          left.pickupLat != right.pickupLat ||
+          left.pickupLng != right.pickupLng ||
+          left.destLat != right.destLat ||
+          left.destLng != right.destLng ||
+          left.destinationName != right.destinationName ||
+          left.scheduledTimeLabel != right.scheduledTimeLabel ||
+          left.scheduleType != right.scheduleType ||
+          left.scheduledDate != right.scheduledDate ||
+          left.scheduledDepartureAt != right.scheduledDepartureAt ||
+          left.latestArrivalAt != right.latestArrivalAt ||
+          left.dispatchAt != right.dispatchAt ||
+          left.scheduleGroupKey != right.scheduleGroupKey) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  void _recordPollingDelivery(String message) {
+    final normalized = message.trim().isEmpty
+        ? 'polling_delivery_observed'
+        : message.trim();
+    if (_lastPollingDeliveryMessage == normalized) {
+      _lastPollingDeliveryAt = DateTime.now();
+      return;
+    }
+    _lastPollingDeliveryAt = DateTime.now();
+    _lastPollingDeliveryMessage = normalized;
   }
 
   @override

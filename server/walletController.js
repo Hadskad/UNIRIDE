@@ -1,0 +1,2796 @@
+const crypto = require("crypto");
+
+const {
+  DepositConfirmationError,
+  confirmDeposit: confirmWalletDeposit,
+} = require("./walletDepositConfirmation");
+const {
+  verifyFlutterwaveWebhookSignature,
+} = require("./flutterwaveWebhook");
+const { calculateDepositCommission } = require("./walletStore");
+const { toErrorLogFields } = require("./errorUtils");
+const {
+  accountNumberLast4,
+  decryptBankAccountNumber,
+  encryptBankAccountNumber,
+} = require("./bankAccountCrypto");
+
+const DEFAULT_MIN_DEPOSIT_NGN = 100;
+const DEFAULT_MAX_DEPOSIT_NGN = 20000;
+const DEFAULT_WALLET_DEPOSIT_DEEP_LINK = "uniride://deposit-result";
+const QR_PAYMENT_SERVICE_FEE_NGN = 20;
+const WALLET_PIN_ALGORITHM = "scrypt_v1";
+const WALLET_PIN_KEY_LENGTH = 32;
+const WALLET_PIN_MAX_FAILED_ATTEMPTS = 5;
+const WALLET_PIN_LOCK_DURATION_MS = 15 * 60 * 1000;
+const MIN_QR_PAYMENT_NGN = 50;
+const MAX_QR_PAYMENT_NGN = 5000;
+const DEFAULT_MIN_WITHDRAWAL_NGN = 500;
+const DEFAULT_MAX_WITHDRAWAL_NGN = 20000;
+const DEFAULT_DAILY_WITHDRAWAL_LIMIT_NGN = 50000;
+const ALLOWED_DEPOSIT_ROLES = new Set(["student", "rider"]);
+
+function readPositiveIntegerEnv(key, fallback) {
+  const raw = process.env[key];
+  if (raw == null || raw === "") return fallback;
+
+  const parsed = Number(raw);
+  if (!Number.isInteger(parsed) || parsed <= 0) {
+    return fallback;
+  }
+  return parsed;
+}
+
+function getDepositLimits() {
+  const minDepositNgn = readPositiveIntegerEnv("MIN_DEPOSIT_NGN", DEFAULT_MIN_DEPOSIT_NGN);
+  const maxFallback = Math.max(DEFAULT_MAX_DEPOSIT_NGN, minDepositNgn);
+  const maxDepositNgn = readPositiveIntegerEnv("MAX_DEPOSIT_NGN", maxFallback);
+
+  return {
+    minDepositNgn,
+    maxDepositNgn: Math.max(maxDepositNgn, minDepositNgn),
+  };
+}
+
+function getWithdrawalLimits() {
+  const minWithdrawalNgn = readPositiveIntegerEnv(
+    "MIN_WITHDRAWAL_NGN",
+    DEFAULT_MIN_WITHDRAWAL_NGN
+  );
+  const maxWithdrawalNgn = readPositiveIntegerEnv(
+    "MAX_WITHDRAWAL_NGN",
+    Math.max(DEFAULT_MAX_WITHDRAWAL_NGN, minWithdrawalNgn)
+  );
+  const dailyWithdrawalLimitNgn = readPositiveIntegerEnv(
+    "DAILY_WITHDRAWAL_LIMIT_NGN",
+    DEFAULT_DAILY_WITHDRAWAL_LIMIT_NGN
+  );
+  return {
+    minWithdrawalNgn,
+    maxWithdrawalNgn: Math.max(maxWithdrawalNgn, minWithdrawalNgn),
+    dailyWithdrawalLimitNgn: Math.max(dailyWithdrawalLimitNgn, minWithdrawalNgn),
+  };
+}
+
+function getFlutterwaveTransferCallbackUrl() {
+  const explicit = process.env.FLW_TRANSFER_CALLBACK_URL?.toString().trim();
+  if (explicit) return explicit;
+  const base = process.env.UNIRIDE_PUBLIC_API_BASE_URL?.toString().trim();
+  if (!base) return null;
+  return `${base.replace(/\/+$/, "")}/webhooks/flutterwave`;
+}
+
+function scryptAsync(secret, salt, keyLength = WALLET_PIN_KEY_LENGTH) {
+  return new Promise((resolve, reject) => {
+    crypto.scrypt(secret, salt, keyLength, (error, derivedKey) => {
+      if (error) {
+        reject(error);
+        return;
+      }
+      resolve(derivedKey);
+    });
+  });
+}
+
+function joinUrlPath(baseUrl, path) {
+  const base = baseUrl.toString().trim().replace(/\/+$/, "");
+  const suffix = path.startsWith("/") ? path : `/${path}`;
+  return `${base}${suffix}`;
+}
+
+function getWalletRedirectUrl() {
+  const explicit = process.env.FLW_REDIRECT_URL?.toString().trim();
+  if (explicit) return explicit;
+
+  const apiBaseUrl = process.env.UNIRIDE_PUBLIC_API_BASE_URL?.toString().trim();
+  if (!apiBaseUrl) return null;
+
+  return joinUrlPath(apiBaseUrl, "/payments/flutterwave/redirect");
+}
+
+function getWalletDepositDeepLinkBase() {
+  const configured = process.env.WALLET_DEPOSIT_DEEP_LINK_BASE?.toString().trim();
+  return configured || DEFAULT_WALLET_DEPOSIT_DEEP_LINK;
+}
+
+function buildDepositResultDeepLink({
+  status,
+  txRef,
+  transactionId,
+  baseUrl = getWalletDepositDeepLinkBase(),
+}) {
+  const url = new URL(baseUrl);
+  const normalizedStatus = status?.toString().trim();
+  const normalizedTxRef = txRef?.toString().trim();
+  const normalizedTransactionId = transactionId?.toString().trim();
+
+  if (normalizedStatus) url.searchParams.set("status", normalizedStatus);
+  if (normalizedTxRef) url.searchParams.set("tx_ref", normalizedTxRef);
+  if (normalizedTransactionId) {
+    url.searchParams.set("transaction_id", normalizedTransactionId);
+  }
+
+  return url.toString();
+}
+
+function parseDepositAmount(body) {
+  const payload = body && typeof body === "object" && !Array.isArray(body) ? body : null;
+  if (payload == null) {
+    return { ok: false, error: "Request body must be a JSON object." };
+  }
+
+  const keys = Object.keys(payload);
+  if (keys.length !== 1 || keys[0] !== "amount") {
+    return { ok: false, error: "Only amount is accepted." };
+  }
+
+  const amount = Number(payload.amount);
+  if (!Number.isFinite(amount) || !Number.isInteger(amount)) {
+    return { ok: false, error: "Deposit amount must be a whole number." };
+  }
+
+  return { ok: true, amount };
+}
+
+function parseDepositVerificationBody(body) {
+  const payload = body && typeof body === "object" && !Array.isArray(body) ? body : null;
+  if (payload == null) {
+    return { ok: false, error: "Request body must be a JSON object." };
+  }
+
+  const keys = Object.keys(payload);
+  if (
+    keys.length !== 2 ||
+    !keys.includes("txRef") ||
+    !keys.includes("transactionId")
+  ) {
+    return { ok: false, error: "Only txRef and transactionId are accepted." };
+  }
+
+  const txRef = payload.txRef?.toString().trim();
+  const transactionId = payload.transactionId?.toString().trim();
+  if (!txRef || !transactionId) {
+    return { ok: false, error: "txRef and transactionId are required." };
+  }
+
+  return { ok: true, txRef, transactionId };
+}
+
+function parseWalletPinBody(body) {
+  const payload = body && typeof body === "object" && !Array.isArray(body) ? body : null;
+  if (payload == null) {
+    return { ok: false, error: "Request body must be a JSON object." };
+  }
+
+  const keys = Object.keys(payload);
+  const hasPinOnly = keys.length === 1 && keys[0] === "pin";
+  const hasChangePins =
+    keys.length === 2 && keys.includes("currentPin") && keys.includes("newPin");
+  if (!hasPinOnly && !hasChangePins) {
+    return {
+      ok: false,
+      error: "Only pin, or currentPin and newPin, are accepted.",
+    };
+  }
+
+  const pin = hasPinOnly ? payload.pin?.toString().trim() : null;
+  const currentPin = hasChangePins ? payload.currentPin?.toString().trim() : null;
+  const newPin = hasChangePins ? payload.newPin?.toString().trim() : null;
+  if (!/^[0-9]{4}$/.test(pin ?? "")) {
+    if (hasPinOnly) {
+      return { ok: false, error: "Wallet PIN must be exactly 4 digits." };
+    }
+  }
+  if (hasChangePins && !/^[0-9]{4}$/.test(currentPin ?? "")) {
+    return { ok: false, error: "Current wallet PIN must be exactly 4 digits." };
+  }
+  if (hasChangePins && !/^[0-9]{4}$/.test(newPin ?? "")) {
+    return { ok: false, error: "New wallet PIN must be exactly 4 digits." };
+  }
+
+  if (hasPinOnly) return { ok: true, mode: "setup", pin };
+
+  return { ok: true, mode: "change", currentPin, newPin };
+}
+
+function parsePayDriverBody(body) {
+  const payload = body && typeof body === "object" && !Array.isArray(body) ? body : null;
+  if (payload == null) {
+    return { ok: false, error: "Request body must be a JSON object." };
+  }
+
+  const allowed = ["driverId", "amount", "clientRequestId", "pin"];
+  const keys = Object.keys(payload);
+  if (keys.length !== allowed.length || keys.some((key) => !allowed.includes(key))) {
+    return {
+      ok: false,
+      error: "Only driverId, amount, clientRequestId, and pin are accepted.",
+    };
+  }
+
+  const driverId = payload.driverId?.toString().trim();
+  const clientRequestId = payload.clientRequestId?.toString().trim();
+  const pin = payload.pin?.toString().trim();
+  const amount = Number(payload.amount);
+
+  if (!driverId) {
+    return { ok: false, error: "driverId is required." };
+  }
+  if (!/^[A-Za-z0-9_-]{8,128}$/.test(clientRequestId ?? "")) {
+    return {
+      ok: false,
+      error:
+        "clientRequestId must be 8 to 128 characters of letters, numbers, underscores, or hyphens.",
+    };
+  }
+  if (!/^[0-9]{4}$/.test(pin ?? "")) {
+    return { ok: false, error: "Wallet PIN must be exactly 4 digits." };
+  }
+  if (!Number.isFinite(amount) || !Number.isInteger(amount)) {
+    return { ok: false, error: "Payment amount must be a whole number." };
+  }
+  if (amount < MIN_QR_PAYMENT_NGN) {
+    return { ok: false, error: `Minimum QR payment is ${MIN_QR_PAYMENT_NGN} NGN.` };
+  }
+  if (amount > MAX_QR_PAYMENT_NGN) {
+    return { ok: false, error: `Maximum QR payment is ${MAX_QR_PAYMENT_NGN} NGN.` };
+  }
+
+  return { ok: true, driverId, clientRequestId, pin, amount };
+}
+
+function parsePayDriverStatusRequest(req) {
+  const clientRequestId = req.params?.clientRequestId?.toString().trim();
+  if (!/^[A-Za-z0-9_-]{8,128}$/.test(clientRequestId ?? "")) {
+    return {
+      ok: false,
+      error:
+        "clientRequestId must be 8 to 128 characters of letters, numbers, underscores, or hyphens.",
+    };
+  }
+
+  const driverId = req.query?.driverId?.toString().trim() || null;
+  const rawAmount = req.query?.amount;
+  const amount =
+    rawAmount == null || rawAmount === "" ? null : Number(rawAmount);
+  if (rawAmount != null && rawAmount !== "") {
+    if (!Number.isFinite(amount) || !Number.isInteger(amount) || amount <= 0) {
+      return { ok: false, error: "Payment amount must be a positive whole number." };
+    }
+  }
+
+  return {
+    ok: true,
+    clientRequestId,
+    driverId,
+    amount,
+  };
+}
+
+function parseResolveBankAccountBody(body) {
+  const payload = body && typeof body === "object" && !Array.isArray(body) ? body : null;
+  if (payload == null) {
+    return { ok: false, error: "Request body must be a JSON object." };
+  }
+  const allowed = ["bankCode", "accountNumber"];
+  const keys = Object.keys(payload);
+  if (keys.length !== allowed.length || keys.some((key) => !allowed.includes(key))) {
+    return { ok: false, error: "Only bankCode and accountNumber are accepted." };
+  }
+  const bankCode = payload.bankCode?.toString().trim();
+  const accountNumber = payload.accountNumber?.toString().replace(/\s+/g, "");
+  if (!bankCode) return { ok: false, error: "bankCode is required." };
+  if (!/^[0-9]{10,20}$/.test(accountNumber ?? "")) {
+    return { ok: false, error: "Account number must be 10 to 20 digits." };
+  }
+  return { ok: true, bankCode, accountNumber };
+}
+
+function parseCreateBankAccountBody(body) {
+  const payload = body && typeof body === "object" && !Array.isArray(body) ? body : null;
+  if (payload == null) {
+    return { ok: false, error: "Request body must be a JSON object." };
+  }
+  const allowed = ["bankName", "bankCode", "accountNumber", "accountName", "isDefault"];
+  const keys = Object.keys(payload);
+  if (keys.some((key) => !allowed.includes(key))) {
+    return {
+      ok: false,
+      error: "Only bankName, bankCode, accountNumber, accountName, and isDefault are accepted.",
+    };
+  }
+  const bankName = payload.bankName?.toString().trim();
+  const bankCode = payload.bankCode?.toString().trim();
+  const accountNumber = payload.accountNumber?.toString().replace(/\s+/g, "");
+  const accountName = payload.accountName?.toString().trim();
+  if (!bankName) return { ok: false, error: "bankName is required." };
+  if (!bankCode) return { ok: false, error: "bankCode is required." };
+  if (!/^[0-9]{10,20}$/.test(accountNumber ?? "")) {
+    return { ok: false, error: "Account number must be 10 to 20 digits." };
+  }
+  if (!accountName) return { ok: false, error: "accountName is required." };
+  return {
+    ok: true,
+    bankName,
+    bankCode,
+    accountNumber,
+    accountName,
+    isDefault: payload.isDefault !== false,
+  };
+}
+
+function parseWithdrawalRequestBody(body, limits = getWithdrawalLimits()) {
+  const payload = body && typeof body === "object" && !Array.isArray(body) ? body : null;
+  if (payload == null) {
+    return { ok: false, error: "Request body must be a JSON object." };
+  }
+  const allowed = ["amount", "bankAccountId", "clientRequestId", "pin"];
+  const keys = Object.keys(payload);
+  if (keys.length !== allowed.length || keys.some((key) => !allowed.includes(key))) {
+    return {
+      ok: false,
+      error: "Only amount, bankAccountId, clientRequestId, and pin are accepted.",
+    };
+  }
+  const amount = Number(payload.amount);
+  const bankAccountId = payload.bankAccountId?.toString().trim();
+  const clientRequestId = payload.clientRequestId?.toString().trim();
+  const pin = payload.pin?.toString().trim();
+  if (!bankAccountId) return { ok: false, error: "bankAccountId is required." };
+  if (!/^[A-Za-z0-9_-]{8,128}$/.test(clientRequestId ?? "")) {
+    return {
+      ok: false,
+      error:
+        "clientRequestId must be 8 to 128 characters of letters, numbers, underscores, or hyphens.",
+    };
+  }
+  if (!/^[0-9]{4}$/.test(pin ?? "")) {
+    return { ok: false, error: "Wallet PIN must be exactly 4 digits." };
+  }
+  if (!Number.isFinite(amount) || !Number.isInteger(amount)) {
+    return { ok: false, error: "Withdrawal amount must be a whole number." };
+  }
+  if (amount < limits.minWithdrawalNgn) {
+    return {
+      ok: false,
+      error: `Minimum withdrawal is ${limits.minWithdrawalNgn} NGN.`,
+    };
+  }
+  if (amount > limits.maxWithdrawalNgn) {
+    return {
+      ok: false,
+      error: `Maximum withdrawal is ${limits.maxWithdrawalNgn} NGN.`,
+    };
+  }
+  return { ok: true, amount, bankAccountId, clientRequestId, pin };
+}
+
+function extractFlutterwaveWebhookDepositReference(payload) {
+  const body = payload && typeof payload === "object" && !Array.isArray(payload) ? payload : {};
+  const data = body.data && typeof body.data === "object" ? body.data : {};
+
+  const txRef =
+    asOptionalString(data.tx_ref) ??
+    asOptionalString(data.reference) ??
+    asOptionalString(data.txRef) ??
+    asOptionalString(body.tx_ref) ??
+    asOptionalString(body.reference) ??
+    asOptionalString(body.txRef);
+  const transactionId =
+    asOptionalString(data.id) ??
+    asOptionalString(data.transaction_id) ??
+    asOptionalString(data.transactionId) ??
+    asOptionalString(body.transaction_id) ??
+    asOptionalString(body.transactionId) ??
+    asOptionalString(body.id);
+
+  return {
+    txRef,
+    transactionId,
+  };
+}
+
+function asOptionalString(value) {
+  const normalized = value?.toString().trim();
+  return normalized == null || normalized.length === 0 ? null : normalized;
+}
+
+function normalizeAccountName(value) {
+  return value?.toString().trim().replace(/\s+/g, " ").toUpperCase() ?? "";
+}
+
+function withdrawalDayKey(nowMs = Date.now()) {
+  return new Date(nowMs).toISOString().slice(0, 10);
+}
+
+function sanitizeFlutterwaveTransferData(value) {
+  if (Array.isArray(value)) return value.map((item) => sanitizeFlutterwaveTransferData(item));
+  if (value == null || typeof value !== "object") return value;
+  const safe = {};
+  for (const [key, entry] of Object.entries(value)) {
+    const normalized = key.toLowerCase();
+    if (
+      normalized.includes("account_number") ||
+      normalized.includes("accountnumber") ||
+      normalized.includes("authorization") ||
+      normalized.includes("secret")
+    ) {
+      safe[key] = "[redacted]";
+    } else {
+      safe[key] = sanitizeFlutterwaveTransferData(entry);
+    }
+  }
+  return safe;
+}
+
+function withdrawalDispatchLogContext({
+  withdrawal,
+  attempt = null,
+  bankAccount,
+  callbackUrl,
+}) {
+  return {
+    withdrawalId: withdrawal.withdrawalId,
+    driverId: withdrawal.driverId,
+    attemptId: attempt?.attemptId ?? withdrawal.activeAttemptId ?? null,
+    bankAccountId: bankAccount.bankAccountId,
+    bankCode: bankAccount.bankCode,
+    accountNumberLast4: bankAccount.accountNumberLast4,
+    amount: withdrawal.amount,
+    currency: withdrawal.currency,
+    providerReference: attempt?.providerReference ?? withdrawal.flutterwaveReference,
+    providerIdempotencyKey:
+      attempt?.providerIdempotencyKey ?? withdrawal.idempotencyKey,
+    traceId: attempt?.traceId ?? withdrawal.withdrawalId,
+    callbackUrl,
+  };
+}
+
+function sanitizeDispatchErrorResponse(error) {
+  const responseBody = error?.responseBody;
+  return responseBody == null ? null : sanitizeFlutterwaveTransferData(responseBody);
+}
+
+function extractFlutterwaveTransferReference(payload) {
+  const body = payload && typeof payload === "object" && !Array.isArray(payload) ? payload : {};
+  const data = body.data && typeof body.data === "object" ? body.data : {};
+  const paymentInstruction =
+    data.payment_instruction && typeof data.payment_instruction === "object"
+      ? data.payment_instruction
+      : {};
+  const amountObject =
+    data.amount && typeof data.amount === "object" ? data.amount : paymentInstruction.amount;
+  const amountRaw =
+    amountObject && typeof amountObject === "object"
+      ? amountObject.value
+      : data.amount ?? body.amount;
+
+  return {
+    reference:
+      asOptionalString(data.reference) ??
+      asOptionalString(data.tx_ref) ??
+      asOptionalString(data.txRef) ??
+      asOptionalString(body.reference) ??
+      asOptionalString(body.tx_ref) ??
+      asOptionalString(body.txRef),
+    transferId:
+      asOptionalString(data.id) ??
+      asOptionalString(data.transfer_id) ??
+      asOptionalString(data.transferId) ??
+      asOptionalString(body.id) ??
+      asOptionalString(body.transfer_id) ??
+      asOptionalString(body.transferId),
+    status:
+      asOptionalString(data.status) ??
+      asOptionalString(data.transfer_status) ??
+      asOptionalString(body.status) ??
+      asOptionalString(body.transfer_status),
+    amount: Number.isFinite(Number(amountRaw)) ? Number(amountRaw) : null,
+    currency:
+      asOptionalString(data.currency) ??
+      asOptionalString(data.destination_currency) ??
+      asOptionalString(paymentInstruction.destination_currency) ??
+      asOptionalString(body.currency),
+    event: asOptionalString(body.event) ?? asOptionalString(body.type),
+    data,
+  };
+}
+
+function isFlutterwaveTransferWebhook(payload) {
+  const transfer = extractFlutterwaveTransferReference(payload);
+  return (
+    transfer.reference?.startsWith("UNIRIDE_WD_") ||
+    transfer.reference?.startsWith("UNIRIDEWD") ||
+    transfer.event?.toLowerCase().includes("transfer") === true
+  );
+}
+
+function normalizeFlutterwaveTransferStatus(status) {
+  const normalized = status?.toString().trim().toLowerCase();
+  if (!normalized) return "processing";
+  if (["successful", "success", "completed", "complete"].includes(normalized)) {
+    return "successful";
+  }
+  if (["failed", "failure", "cancelled", "canceled", "reversed"].includes(normalized)) {
+    return "failed";
+  }
+  return "processing";
+}
+
+function extractDirectTransferProviderFields(response) {
+  const data = response && typeof response === "object" ? response : {};
+  return {
+    transferId:
+      asOptionalString(data.id) ??
+      asOptionalString(data.transfer_id) ??
+      asOptionalString(data.transferId),
+    status:
+      asOptionalString(data.status) ??
+      asOptionalString(data.transfer_status) ??
+      asOptionalString(data.state),
+  };
+}
+
+function sanitizeTxRefSegment(value) {
+  return value.toString().replace(/[^A-Za-z0-9_-]/g, "_");
+}
+
+function sanitizeAlphaNumericSegment(value) {
+  return value.toString().replace(/[^A-Za-z0-9]/g, "");
+}
+
+function createRandomToken() {
+  return crypto.randomBytes(8).toString("hex");
+}
+
+function createWalletPaymentReference({
+  userId,
+  nowMs = Date.now(),
+  randomToken = createRandomToken(),
+}) {
+  const timestamp = Number.isFinite(Number(nowMs)) ? Math.trunc(Number(nowMs)) : Date.now();
+  const safeUserId = sanitizeTxRefSegment(userId);
+  const safeRandom = sanitizeTxRefSegment(randomToken);
+
+  return `wtx_qr_${safeUserId}_${timestamp}_${safeRandom}`;
+}
+
+function createWithdrawalReference({
+  driverId,
+  nowMs = Date.now(),
+  randomToken = createRandomToken(),
+} = {}) {
+  const safeDriverId = sanitizeAlphaNumericSegment(driverId).slice(0, 8);
+  const date = new Date(nowMs).toISOString().slice(0, 10).replace(/-/g, "");
+  const safeRandom = sanitizeAlphaNumericSegment(randomToken).slice(0, 10);
+  return `UNIRIDEWD${safeDriverId}${date}${safeRandom}`;
+}
+
+function createDepositReference({ userId, nowMs = Date.now(), randomToken = createRandomToken() }) {
+  const timestamp = Number.isFinite(Number(nowMs)) ? Math.trunc(Number(nowMs)) : Date.now();
+  const safeUserId = sanitizeTxRefSegment(userId);
+  const safeRandom = sanitizeTxRefSegment(randomToken);
+
+  return {
+    txId: `dep_${timestamp}_${safeRandom}`,
+    txRef: `UNIRIDE_DEP_${safeUserId}_${timestamp}_${safeRandom}`,
+  };
+}
+
+function getWallet({ wallets, logger }) {
+  return async (req, res) => {
+    const userId = req.auth?.uid;
+    if (!userId) {
+      return res.status(401).json({ error: "Authentication required." });
+    }
+
+    try {
+      const wallet = await wallets.ensureWallet({
+        userId,
+        role: req.auth?.appRole ?? null,
+      });
+
+      return res.status(200).json({
+        wallet,
+      });
+    } catch (error) {
+      logger?.error?.({
+        event: "wallet_get_failed",
+        userId,
+        err: String(error),
+      });
+      return res.status(500).json({ error: "Unable to load wallet." });
+    }
+  };
+}
+
+function toDriverPaymentProfileResponse(profile) {
+  return {
+    driverId: profile.driverId,
+    qrPayload: profile.qrPayload,
+    displayName: profile.displayName,
+    vehicleLabel: profile.vehicleLabel ?? null,
+    plateNumberLast4: profile.plateNumberLast4 ?? null,
+    photoUrl: profile.photoUrl ?? null,
+    isActive: profile.isActive === true,
+    canReceivePayment: profile.canReceivePayment === true,
+  };
+}
+
+function toPublicDriverPaymentProfileResponse(profile) {
+  return {
+    driverId: profile.driverId,
+    displayName: profile.displayName,
+    photoUrl: profile.photoUrl ?? null,
+    vehicleLabel: profile.vehicleLabel ?? null,
+    plateNumberLast4: profile.plateNumberLast4 ?? null,
+    canReceivePayment:
+      profile.isActive === true && profile.canReceivePayment === true,
+  };
+}
+
+function getDriverQrProfile({ wallets, logger }) {
+  return async (req, res) => {
+    const userId = req.auth?.uid;
+    if (!userId) {
+      return res.status(401).json({ error: "Authentication required." });
+    }
+
+    if (!wallets?.getDriverPaymentProfile) {
+      logger?.error?.({
+        event: "driver_qr_profile_store_missing",
+        userId,
+      });
+      return res.status(503).json({ error: "Driver QR profile service is unavailable." });
+    }
+
+    try {
+      const profile = await wallets.getDriverPaymentProfile(userId);
+      if (!profile) {
+        return res.status(404).json({
+          error: "Driver QR code has not been generated.",
+          code: "DRIVER_QR_NOT_GENERATED",
+        });
+      }
+
+      return res.status(200).json({
+        profile: toDriverPaymentProfileResponse(profile),
+      });
+    } catch (error) {
+      logger?.error?.({
+        event: "driver_qr_profile_get_failed",
+        userId,
+        err: String(error),
+      });
+      return res.status(500).json({ error: "Unable to load driver QR profile." });
+    }
+  };
+}
+
+function generateDriverQrProfile({ wallets, logger }) {
+  return async (req, res) => {
+    const userId = req.auth?.uid;
+    if (!userId) {
+      return res.status(401).json({ error: "Authentication required." });
+    }
+
+    if (
+      !wallets?.ensureDriverPaymentProfile ||
+      !wallets?.getDriverPaymentProfile ||
+      !wallets?.getUserProfile
+    ) {
+      logger?.error?.({
+        event: "driver_qr_profile_store_missing",
+        userId,
+      });
+      return res.status(503).json({ error: "Driver QR profile service is unavailable." });
+    }
+
+    try {
+      const existingProfile = await wallets.getDriverPaymentProfile(userId);
+      if (
+        existingProfile &&
+        (existingProfile.isActive !== true ||
+          existingProfile.canReceivePayment !== true)
+      ) {
+        return res.status(403).json({
+          error: "Driver payment receiving is disabled.",
+          code: "DRIVER_PAYMENT_DISABLED",
+        });
+      }
+
+      const userProfile = await wallets.getUserProfile(userId);
+      if (!userProfile || userProfile.role !== "rider" || !userProfile.name) {
+        return res.status(409).json({
+          error: "Driver profile is incomplete.",
+          code: "DRIVER_PROFILE_INCOMPLETE",
+        });
+      }
+
+      const profile = await wallets.ensureDriverPaymentProfile({
+        driverId: userId,
+        displayName: userProfile.name,
+        vehicleLabel: userProfile.vehicleLabel,
+        plateNumber: userProfile.plateNumber,
+        photoUrl: userProfile.photoUrl,
+      });
+
+      logger?.info?.({
+        event: "driver_qr_profile_generated",
+        userId,
+      });
+
+      return res.status(201).json({
+        profile: toDriverPaymentProfileResponse(profile),
+      });
+    } catch (error) {
+      logger?.error?.({
+        event: "driver_qr_profile_generate_failed",
+        userId,
+        err: String(error),
+      });
+      return res.status(500).json({ error: "Unable to generate driver QR profile." });
+    }
+  };
+}
+
+function getDriverPaymentProfile({ wallets, logger }) {
+  return async (req, res) => {
+    const userId = req.auth?.uid;
+    const driverId = req.params?.driverId?.toString().trim();
+    if (!userId) {
+      return res.status(401).json({ error: "Authentication required." });
+    }
+    if (!driverId) {
+      return res.status(400).json({
+        error: "driverId is required.",
+        code: "INVALID_DRIVER_ID",
+      });
+    }
+
+    if (!wallets?.getDriverPaymentProfile) {
+      logger?.error?.({
+        event: "driver_payment_profile_store_missing",
+        userId,
+        driverId,
+      });
+      return res.status(503).json({ error: "Driver payment profile service is unavailable." });
+    }
+
+    try {
+      const profile = await wallets.getDriverPaymentProfile(driverId);
+      if (!profile) {
+        return res.status(404).json({
+          error: "Driver payment profile not found.",
+          code: "DRIVER_PROFILE_NOT_FOUND",
+        });
+      }
+      if (profile.isActive !== true || profile.canReceivePayment !== true) {
+        return res.status(403).json({
+          error: "Driver payment receiving is disabled.",
+          code: "DRIVER_PAYMENT_DISABLED",
+        });
+      }
+
+      return res.status(200).json({
+        profile: toPublicDriverPaymentProfileResponse(profile),
+      });
+    } catch (error) {
+      logger?.error?.({
+        event: "driver_payment_profile_get_failed",
+        userId,
+        driverId,
+        err: String(error),
+      });
+      return res.status(500).json({ error: "Unable to load driver payment profile." });
+    }
+  };
+}
+
+async function createWalletPinHash(pin) {
+  const salt = crypto.randomBytes(16).toString("hex");
+  const derivedKey = await scryptAsync(pin, salt);
+  return {
+    walletPinAlgorithm: WALLET_PIN_ALGORITHM,
+    walletPinSalt: salt,
+    walletPinHash: derivedKey.toString("hex"),
+  };
+}
+
+async function verifyWalletPin(pin, security) {
+  if (
+    !security ||
+    security.walletPinAlgorithm !== WALLET_PIN_ALGORITHM ||
+    !security.walletPinSalt ||
+    !security.walletPinHash
+  ) {
+    return false;
+  }
+
+  const expected = Buffer.from(security.walletPinHash, "hex");
+  const actual = await scryptAsync(pin, security.walletPinSalt, expected.length);
+  if (expected.length !== actual.length) return false;
+  return crypto.timingSafeEqual(expected, actual);
+}
+
+function hasWalletPin(security) {
+  return (
+    security?.walletPinAlgorithm === WALLET_PIN_ALGORITHM &&
+    typeof security.walletPinHash === "string" &&
+    security.walletPinHash.length > 0
+  );
+}
+
+function toMillis(value) {
+  if (value == null) return null;
+  if (value instanceof Date) return value.getTime();
+  if (typeof value.toMillis === "function") return value.toMillis();
+  const parsed = Number(value);
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
+function isWalletPinLocked(security, nowMs = Date.now()) {
+  const lockedUntilMs = toMillis(security?.pinLockedUntil);
+  return lockedUntilMs != null && lockedUntilMs > Number(nowMs);
+}
+
+function walletPinLockedResponse(res) {
+  return res.status(423).json({
+    error: "Wallet PIN is temporarily locked. Try again later.",
+    code: "WALLET_PIN_LOCKED",
+  });
+}
+
+async function recordWalletPinFailure({
+  wallets,
+  userId,
+  nowMs,
+}) {
+  if (!wallets?.recordWalletPinFailure) return null;
+  return wallets.recordWalletPinFailure({
+    userId,
+    maxAttempts: WALLET_PIN_MAX_FAILED_ATTEMPTS,
+    lockDurationMs: WALLET_PIN_LOCK_DURATION_MS,
+    nowMs,
+  });
+}
+
+function getWalletPinStatus({ wallets, logger }) {
+  return async (req, res) => {
+    const userId = req.auth?.uid;
+    if (!userId) {
+      return res.status(401).json({ error: "Authentication required." });
+    }
+    if (!wallets?.getWalletSecurity) {
+      logger?.error?.({
+        event: "wallet_pin_status_store_missing",
+        userId,
+      });
+      return res.status(503).json({ error: "Wallet PIN service is unavailable." });
+    }
+
+    try {
+      const security = await wallets.getWalletSecurity(userId);
+      return res.status(200).json({
+        pinSet: hasWalletPin(security),
+      });
+    } catch (error) {
+      logger?.error?.({
+        event: "wallet_pin_status_failed",
+        userId,
+        err: String(error),
+      });
+      return res.status(500).json({ error: "Unable to load wallet PIN status." });
+    }
+  };
+}
+
+function setupWalletPin({ wallets, logger }) {
+  return async (req, res) => {
+    const userId = req.auth?.uid;
+    if (!userId) {
+      return res.status(401).json({ error: "Authentication required." });
+    }
+    if (
+      !wallets?.setWalletPin ||
+      !wallets?.getWalletSecurity ||
+      !wallets?.recordWalletPinFailure
+    ) {
+      logger?.error?.({
+        event: "wallet_pin_setup_store_missing",
+        userId,
+      });
+      return res.status(503).json({ error: "Wallet PIN service is unavailable." });
+    }
+
+    const parsed = parseWalletPinBody(req.body);
+    if (!parsed.ok) {
+      return res.status(400).json({ error: parsed.error });
+    }
+
+    try {
+      const security = await wallets.getWalletSecurity(userId);
+      const pinAlreadySet = hasWalletPin(security);
+
+      if (!pinAlreadySet && parsed.mode !== "setup") {
+        return res.status(409).json({
+          error: "Wallet PIN is not set.",
+          code: "WALLET_PIN_NOT_SET",
+        });
+      }
+
+      if (pinAlreadySet) {
+        if (parsed.mode !== "change") {
+          return res.status(409).json({
+            error: "Current PIN is required to change wallet PIN.",
+            code: "WALLET_PIN_ALREADY_SET",
+          });
+        }
+        if (isWalletPinLocked(security)) {
+          return walletPinLockedResponse(res);
+        }
+
+        const currentPinOk = await verifyWalletPin(parsed.currentPin, security);
+        if (!currentPinOk) {
+          const nextSecurity = await recordWalletPinFailure({
+            wallets,
+            userId,
+            nowMs: Date.now(),
+          });
+          if (isWalletPinLocked(nextSecurity)) {
+            return walletPinLockedResponse(res);
+          }
+          return res.status(403).json({
+            error: "Wallet PIN is incorrect.",
+            code: "INVALID_WALLET_PIN",
+          });
+        }
+      }
+
+      const hash = await createWalletPinHash(
+        parsed.mode === "change" ? parsed.newPin : parsed.pin
+      );
+      await wallets.setWalletPin({
+        userId,
+        ...hash,
+      });
+      return res.status(200).json({ success: true, pinSet: true });
+    } catch (error) {
+      logger?.error?.({
+        event: "wallet_pin_setup_failed",
+        userId,
+        err: String(error),
+      });
+      return res.status(500).json({ error: "Unable to set wallet PIN." });
+    }
+  };
+}
+
+function qrPaymentErrorResponse(error) {
+  switch (error?.code) {
+    case "wallet/self-payment":
+      return [400, "SELF_PAYMENT_NOT_ALLOWED", "Student cannot pay self."];
+    case "wallet/student-wallet-not-found":
+      return [404, "WALLET_NOT_FOUND", "Student wallet not found."];
+    case "wallet/driver-not-found":
+      return [404, "DRIVER_PROFILE_NOT_FOUND", "Driver payment profile not found."];
+    case "wallet/driver-payment-disabled":
+      return [403, "DRIVER_PAYMENT_DISABLED", "Driver payment receiving is disabled."];
+    case "wallet/insufficient-balance":
+      return [409, "INSUFFICIENT_BALANCE", "Insufficient wallet balance."];
+    case "wallet/idempotency-conflict":
+      return [409, "IDEMPOTENCY_CONFLICT", "Payment request conflicts with a previous request."];
+    default:
+      return [500, "PAY_DRIVER_FAILED", "Unable to pay driver."];
+  }
+}
+
+function payDriver({ wallets, logger, now = Date.now, randomToken = createRandomToken } = {}) {
+  return async (req, res) => {
+    const userId = req.auth?.uid;
+    if (!userId) {
+      return res.status(401).json({ error: "Authentication required." });
+    }
+    if (
+      !wallets?.getWalletSecurity ||
+      !wallets?.recordWalletPinFailure ||
+      !wallets?.resetWalletPinFailures ||
+      !wallets?.payDriverWithWallet
+    ) {
+      logger?.error?.({
+        event: "wallet_pay_driver_store_missing",
+        userId,
+      });
+      return res.status(503).json({ error: "Wallet payment service is unavailable." });
+    }
+
+    const parsed = parsePayDriverBody(req.body);
+    if (!parsed.ok) {
+      return res.status(400).json({ error: parsed.error });
+    }
+
+    try {
+      const security = await wallets.getWalletSecurity(userId);
+      if (!security) {
+        return res.status(409).json({
+          error: "Wallet PIN is not set.",
+          code: "WALLET_PIN_NOT_SET",
+        });
+      }
+      const nowMs = now();
+      if (isWalletPinLocked(security, nowMs)) {
+        return walletPinLockedResponse(res);
+      }
+
+      const pinOk = await verifyWalletPin(parsed.pin, security);
+      if (!pinOk) {
+        const nextSecurity = await recordWalletPinFailure({
+          wallets,
+          userId,
+          nowMs,
+        });
+        if (isWalletPinLocked(nextSecurity, nowMs)) {
+          return walletPinLockedResponse(res);
+        }
+        return res.status(403).json({
+          error: "Wallet PIN is incorrect.",
+          code: "INVALID_WALLET_PIN",
+        });
+      }
+      await wallets.resetWalletPinFailures(userId);
+
+      const txId = createWalletPaymentReference({
+        userId,
+        nowMs,
+        randomToken: randomToken(),
+      });
+      const result = await wallets.payDriverWithWallet({
+        txId,
+        studentId: userId,
+        driverId: parsed.driverId,
+        amount: parsed.amount,
+        clientRequestId: parsed.clientRequestId,
+        commissionAmount: QR_PAYMENT_SERVICE_FEE_NGN,
+      });
+
+      logger?.info?.({
+        event: result.idempotent ? "wallet_pay_driver_idempotent" : "wallet_pay_driver_success",
+        userId,
+        driverId: parsed.driverId,
+        txId: result.txId,
+        amount: result.amount,
+      });
+
+      return res.status(200).json({
+        success: true,
+        idempotent: result.idempotent === true,
+        txId: result.txId,
+        amount: result.amount,
+        driverAmount: result.driverAmount,
+        commissionAmount: result.commissionAmount,
+        currency: "NGN",
+        walletBalance: result.walletBalance,
+      });
+    } catch (error) {
+      const [statusCode, code, message] = qrPaymentErrorResponse(error);
+      logger?.error?.({
+        event: "wallet_pay_driver_failed",
+        userId,
+        driverId: parsed.driverId,
+        code,
+        err: String(error),
+      });
+      return res.status(statusCode).json({ error: message, code });
+    }
+  };
+}
+
+function getPayDriverStatus({ wallets, logger } = {}) {
+  return async (req, res) => {
+    const userId = req.auth?.uid;
+    if (!userId) {
+      return res.status(401).json({ error: "Authentication required." });
+    }
+    if (!wallets?.getPayDriverPaymentStatus) {
+      logger?.error?.({
+        event: "wallet_pay_driver_status_store_missing",
+        userId,
+      });
+      return res.status(503).json({ error: "Wallet payment status service is unavailable." });
+    }
+
+    const parsed = parsePayDriverStatusRequest(req);
+    if (!parsed.ok) {
+      return res.status(400).json({ error: parsed.error });
+    }
+
+    try {
+      const result = await wallets.getPayDriverPaymentStatus({
+        studentId: userId,
+        clientRequestId: parsed.clientRequestId,
+        driverId: parsed.driverId,
+        amount: parsed.amount,
+      });
+      return res.status(200).json(result);
+    } catch (error) {
+      const [statusCode, code, message] = qrPaymentErrorResponse(error);
+      logger?.error?.({
+        event: "wallet_pay_driver_status_failed",
+        userId,
+        clientRequestId: parsed.clientRequestId,
+        code,
+        err: String(error),
+      });
+      return res.status(statusCode).json({ error: message, code });
+    }
+  };
+}
+
+function listBanks({ flutterwave, logger } = {}) {
+  return async (_req, res) => {
+    if (!flutterwave?.listBanks) {
+      logger?.error?.({ event: "wallet_bank_list_provider_missing" });
+      return res.status(503).json({ error: "Bank list service is unavailable." });
+    }
+    try {
+      const banks = await flutterwave.listBanks({ country: "NG" });
+      return res.status(200).json({
+        banks: banks
+          .map((bank) => ({
+            id: asOptionalString(bank.id),
+            name: asOptionalString(bank.name),
+            code: asOptionalString(bank.code),
+          }))
+          .filter((bank) => bank.name && bank.code),
+      });
+    } catch (error) {
+      logger?.error?.({ event: "wallet_bank_list_failed", err: String(error) });
+      return res.status(500).json({ error: "Unable to load banks." });
+    }
+  };
+}
+
+function resolveDriverBankAccount({ flutterwave, logger } = {}) {
+  return async (req, res) => {
+    if (!flutterwave?.resolveBankAccount) {
+      logger?.error?.({ event: "wallet_bank_resolve_provider_missing" });
+      return res.status(503).json({ error: "Bank account verification is unavailable." });
+    }
+    const parsed = parseResolveBankAccountBody(req.body);
+    if (!parsed.ok) return res.status(400).json({ error: parsed.error });
+
+    try {
+      const resolved = await flutterwave.resolveBankAccount({
+        accountNumber: parsed.accountNumber,
+        accountBank: parsed.bankCode,
+      });
+      const accountName = asOptionalString(resolved?.account_name);
+      if (!accountName) {
+        return res.status(422).json({ error: "Unable to verify account name." });
+      }
+      return res.status(200).json({
+        accountName,
+        accountNumberLast4: accountNumberLast4(parsed.accountNumber),
+        bankCode: parsed.bankCode,
+      });
+    } catch (error) {
+      logger?.warn?.({ event: "wallet_bank_resolve_failed", err: String(error) });
+      return res.status(422).json({ error: "Unable to verify account details." });
+    }
+  };
+}
+
+function createDriverBankAccount({ wallets, flutterwave, logger, randomToken = createRandomToken } = {}) {
+  return async (req, res) => {
+    const driverId = req.auth?.uid;
+    if (!driverId) return res.status(401).json({ error: "Authentication required." });
+    if (!wallets?.createDriverBankAccount || !flutterwave?.resolveBankAccount) {
+      logger?.error?.({ event: "wallet_bank_create_service_missing", driverId });
+      return res.status(503).json({ error: "Bank account service is unavailable." });
+    }
+    const parsed = parseCreateBankAccountBody(req.body);
+    if (!parsed.ok) return res.status(400).json({ error: parsed.error });
+
+    try {
+      const resolved = await flutterwave.resolveBankAccount({
+        accountNumber: parsed.accountNumber,
+        accountBank: parsed.bankCode,
+      });
+      const resolvedName = asOptionalString(resolved?.account_name);
+      if (
+        !resolvedName ||
+        normalizeAccountName(resolvedName) !== normalizeAccountName(parsed.accountName)
+      ) {
+        return res.status(409).json({ error: "Confirmed account name does not match." });
+      }
+      const account = await wallets.createDriverBankAccount({
+        bankAccountId: `ba_${driverId}_${Date.now()}_${randomToken()}`,
+        driverId,
+        bankName: parsed.bankName,
+        bankCode: parsed.bankCode,
+        encryptedAccountNumber: encryptBankAccountNumber(parsed.accountNumber),
+        accountNumberLast4: accountNumberLast4(parsed.accountNumber),
+        accountName: resolvedName,
+        isDefault: parsed.isDefault,
+      });
+      return res.status(201).json({ account });
+    } catch (error) {
+      logger?.error?.({ event: "wallet_bank_create_failed", driverId, err: String(error) });
+      return res.status(500).json({ error: "Unable to save bank account." });
+    }
+  };
+}
+
+function listDriverBankAccounts({ wallets, logger } = {}) {
+  return async (req, res) => {
+    const driverId = req.auth?.uid;
+    if (!driverId) return res.status(401).json({ error: "Authentication required." });
+    if (!wallets?.listDriverBankAccounts) {
+      logger?.error?.({ event: "wallet_bank_list_store_missing", driverId });
+      return res.status(503).json({ error: "Bank account service is unavailable." });
+    }
+    try {
+      const accounts = await wallets.listDriverBankAccounts(driverId);
+      return res.status(200).json({ accounts });
+    } catch (error) {
+      logger?.error?.({ event: "wallet_bank_list_driver_failed", driverId, err: String(error) });
+      return res.status(500).json({ error: "Unable to load bank accounts." });
+    }
+  };
+}
+
+function deleteDriverBankAccount({ wallets, logger } = {}) {
+  return async (req, res) => {
+    const driverId = req.auth?.uid;
+    if (!driverId) return res.status(401).json({ error: "Authentication required." });
+    if (!wallets?.deleteDriverBankAccount) {
+      logger?.error?.({ event: "wallet_bank_delete_store_missing", driverId });
+      return res.status(503).json({ error: "Bank account service is unavailable." });
+    }
+    try {
+      await wallets.deleteDriverBankAccount({
+        driverId,
+        bankAccountId: req.params?.id,
+      });
+      return res.status(200).json({ success: true });
+    } catch (error) {
+      logger?.warn?.({ event: "wallet_bank_delete_failed", driverId, err: String(error) });
+      return res.status(404).json({ error: "Bank account not found." });
+    }
+  };
+}
+
+function withdrawalErrorResponse(error) {
+  switch (error?.code) {
+    case "wallet/bank-account-not-verified":
+      return [409, "BANK_ACCOUNT_NOT_VERIFIED", "Choose a verified bank account."];
+    case "wallet/driver-withdrawal-disabled":
+      return [403, "DRIVER_WITHDRAWAL_DISABLED", "Driver account is not active for withdrawals."];
+    case "wallet/driver-wallet-not-found":
+      return [404, "WALLET_NOT_FOUND", "Driver wallet not found."];
+    case "wallet/negative-balance":
+      return [409, "WALLET_REVIEW_REQUIRED", "Wallet balance requires review."];
+    case "wallet/insufficient-balance":
+      return [409, "INSUFFICIENT_BALANCE", "Insufficient wallet balance."];
+    case "wallet/daily-withdrawal-limit":
+      return [409, "DAILY_WITHDRAWAL_LIMIT", "Daily withdrawal limit exceeded."];
+    case "wallet/withdrawal-idempotency-conflict":
+      return [409, "IDEMPOTENCY_CONFLICT", "Withdrawal request conflicts with a previous request."];
+    default:
+      return [500, "WITHDRAWAL_FAILED", "Unable to request withdrawal."];
+  }
+}
+
+async function verifyWalletPinForRequest({ wallets, userId, pin, nowMs, res }) {
+  const security = await wallets.getWalletSecurity(userId);
+  if (!security) {
+    res.status(409).json({
+      error: "Wallet PIN is not set.",
+      code: "WALLET_PIN_NOT_SET",
+    });
+    return false;
+  }
+  if (isWalletPinLocked(security, nowMs)) {
+    walletPinLockedResponse(res);
+    return false;
+  }
+  const pinOk = await verifyWalletPin(pin, security);
+  if (!pinOk) {
+    const nextSecurity = await recordWalletPinFailure({ wallets, userId, nowMs });
+    if (isWalletPinLocked(nextSecurity, nowMs)) {
+      walletPinLockedResponse(res);
+      return false;
+    }
+    res.status(403).json({
+      error: "Wallet PIN is incorrect.",
+      code: "INVALID_WALLET_PIN",
+    });
+    return false;
+  }
+  await wallets.resetWalletPinFailures(userId);
+  return true;
+}
+
+async function dispatchWithdrawalTransfer({
+  withdrawal,
+  attempt = null,
+  bankAccount,
+  accountNumber,
+  flutterwave,
+  wallets,
+  logger,
+}) {
+  const callbackUrl = getFlutterwaveTransferCallbackUrl();
+  if (!callbackUrl) {
+    throw new Error("Flutterwave transfer callback URL is not configured.");
+  }
+  logger?.info?.({
+    event: "wallet_withdrawal_transfer_dispatch_started",
+    ...withdrawalDispatchLogContext({
+      withdrawal,
+      attempt,
+      bankAccount,
+      callbackUrl,
+    }),
+  });
+  const response = await flutterwave.createDirectBankTransfer({
+    accountBank: bankAccount.bankCode,
+    accountNumber,
+    amountNaira: withdrawal.amount,
+    currency: withdrawal.currency,
+    callbackUrl,
+    narration: "UniRide Driver Withdrawal",
+    reference: attempt?.providerReference ?? withdrawal.flutterwaveReference,
+    idempotencyKey: attempt?.providerIdempotencyKey ?? withdrawal.idempotencyKey,
+    traceId: attempt?.traceId ?? withdrawal.withdrawalId,
+    meta: {
+      withdrawalId: withdrawal.withdrawalId,
+      driverId: withdrawal.driverId,
+      attemptId: attempt?.attemptId ?? withdrawal.activeAttemptId ?? null,
+    },
+  });
+  const provider = extractDirectTransferProviderFields(response);
+  await wallets.setWithdrawalTransferDispatch({
+    withdrawalId: withdrawal.withdrawalId,
+    driverId: withdrawal.driverId,
+    attemptId: attempt?.attemptId ?? withdrawal.activeAttemptId,
+    flutterwaveTransferId: provider.transferId,
+    flutterwaveStatus: provider.status,
+    providerResponse: sanitizeFlutterwaveTransferData(response),
+  });
+  logger?.info?.({
+    event: "wallet_withdrawal_transfer_dispatched",
+    withdrawalId: withdrawal.withdrawalId,
+    driverId: withdrawal.driverId,
+    providerTransferId: provider.transferId,
+    providerStatus: provider.status,
+  });
+  return { providerTransferId: provider.transferId, providerStatus: provider.status };
+}
+
+async function dispatchWithdrawalRetry({
+  withdrawal,
+  attempt,
+  retryOfAttempt,
+  flutterwave,
+  wallets,
+  logger,
+}) {
+  const callbackUrl = getFlutterwaveTransferCallbackUrl();
+  if (!callbackUrl) {
+    throw new Error("Flutterwave transfer callback URL is not configured.");
+  }
+  const response = await flutterwave.retryTransfer({
+    transferId: retryOfAttempt.providerTransferId,
+    reference: attempt.providerReference,
+    callbackUrl,
+    idempotencyKey: attempt.providerIdempotencyKey,
+    traceId: attempt.traceId,
+    meta: {
+      withdrawalId: withdrawal.withdrawalId,
+      driverId: withdrawal.driverId,
+      attemptId: attempt.attemptId,
+      retryOfAttemptId: retryOfAttempt.attemptId,
+    },
+  });
+  const provider = extractDirectTransferProviderFields(response);
+  await wallets.setWithdrawalTransferDispatch({
+    withdrawalId: withdrawal.withdrawalId,
+    driverId: withdrawal.driverId,
+    attemptId: attempt.attemptId,
+    flutterwaveTransferId: provider.transferId,
+    flutterwaveStatus: provider.status,
+    providerResponse: sanitizeFlutterwaveTransferData(response),
+  });
+  logger?.info?.({
+    event: "wallet_withdrawal_retry_dispatched",
+    withdrawalId: withdrawal.withdrawalId,
+    driverId: withdrawal.driverId,
+    attemptId: attempt.attemptId,
+    retryOfAttemptId: retryOfAttempt.attemptId,
+    providerTransferId: provider.transferId,
+    providerStatus: provider.status,
+  });
+  return { providerTransferId: provider.transferId, providerStatus: provider.status };
+}
+
+function isPreProviderDispatchError(error) {
+  const message = error?.message?.toString?.() ?? "";
+  const statusCode = Number(error?.statusCode);
+  const responseBody = error?.responseBody;
+  const providerError =
+    responseBody?.error && typeof responseBody.error === "object"
+      ? responseBody.error
+      : null;
+  const providerErrorType = providerError?.type?.toString?.().trim?.() ?? "";
+  const providerErrorCode = providerError?.code?.toString?.().trim?.() ?? "";
+  const validationErrors = Array.isArray(providerError?.validation_errors)
+    ? providerError.validation_errors
+    : [];
+  const isDeterministicProviderValidationReject =
+    statusCode === 400 &&
+    (
+      providerErrorType === "REQUEST_NOT_VALID" ||
+      providerErrorCode === "10400" ||
+      validationErrors.length > 0
+    );
+  return (
+    message.includes("callback URL is not configured") ||
+    message.includes("Invalid Flutterwave transfer") ||
+    message.includes("Missing Flutterwave transfer client credentials") ||
+    message.includes("Missing Flutterwave credentials") ||
+    isDeterministicProviderValidationReject
+  );
+}
+
+function requestWithdrawal({ wallets, flutterwave, logger, now = Date.now, randomToken = createRandomToken } = {}) {
+  return async (req, res) => {
+    const driverId = req.auth?.uid;
+    if (!driverId) return res.status(401).json({ error: "Authentication required." });
+    if (
+      !wallets?.getWalletSecurity ||
+      !wallets?.recordWalletPinFailure ||
+      !wallets?.resetWalletPinFailures ||
+      !wallets?.lockWithdrawalRequest ||
+      !wallets?.setWithdrawalTransferDispatch ||
+      !wallets?.markWithdrawalAttemptDispatchFailed ||
+      !wallets?.reverseWithdrawalPending
+    ) {
+      logger?.error?.({ event: "wallet_withdrawal_store_missing", driverId });
+      return res.status(503).json({ error: "Withdrawal service is unavailable." });
+    }
+    if (!flutterwave?.createDirectBankTransfer) {
+      logger?.error?.({ event: "wallet_withdrawal_provider_missing", driverId });
+      return res.status(503).json({ error: "Withdrawal provider is unavailable." });
+    }
+
+    const limits = getWithdrawalLimits();
+    const parsed = parseWithdrawalRequestBody(req.body, limits);
+    if (!parsed.ok) return res.status(400).json({ error: parsed.error });
+
+    const nowMs = now();
+      try {
+        logger?.info?.({
+          event: "wallet_withdrawal_request_received",
+          driverId,
+          bankAccountId: parsed.bankAccountId,
+          amount: parsed.amount,
+          clientRequestId: parsed.clientRequestId,
+          minWithdrawalNgn: limits.minWithdrawalNgn,
+          maxWithdrawalNgn: limits.maxWithdrawalNgn,
+          dailyWithdrawalLimitNgn: limits.dailyWithdrawalLimitNgn,
+        });
+        const pinOk = await verifyWalletPinForRequest({
+          wallets,
+          userId: driverId,
+        pin: parsed.pin,
+        nowMs,
+        res,
+      });
+      if (!pinOk) return;
+
+      const withdrawalId = createWithdrawalReference({
+        driverId,
+        nowMs,
+        randomToken: randomToken(),
+      });
+      const flutterwaveReference = withdrawalId;
+      const result = await wallets.lockWithdrawalRequest({
+        withdrawalId,
+        driverId,
+        bankAccountId: parsed.bankAccountId,
+        amount: parsed.amount,
+        clientRequestId: parsed.clientRequestId,
+        flutterwaveReference,
+        idempotencyKey: `${driverId}_${parsed.clientRequestId}`,
+        dayKey: withdrawalDayKey(nowMs),
+        dailyLimitAmount: limits.dailyWithdrawalLimitNgn,
+      });
+
+      logger?.info?.({
+        event: "wallet_withdrawal_lock_committed",
+        driverId,
+        withdrawalId,
+        attemptId: result.attempt?.attemptId ?? result.withdrawal.activeAttemptId ?? null,
+        bankAccountId: parsed.bankAccountId,
+        amount: parsed.amount,
+        idempotent: result.idempotent === true,
+        withdrawalStatus: result.withdrawal?.status ?? null,
+        pendingWithdrawalBalance:
+          result.withdrawal?.pendingWithdrawalBalance ?? null,
+      });
+
+      if (result.idempotent === true) {
+        return res.status(200).json({
+          success: true,
+          idempotent: true,
+          withdrawal: result.withdrawal,
+          message: "Withdrawal processing. Most bank transfers complete shortly.",
+        });
+      }
+
+      try {
+        const accountNumber = decryptBankAccountNumber(
+          result.bankAccount.encryptedAccountNumber
+        );
+        await dispatchWithdrawalTransfer({
+          withdrawal: result.withdrawal,
+          attempt: result.attempt,
+          bankAccount: result.bankAccount,
+          accountNumber,
+          flutterwave,
+          wallets,
+          logger,
+        });
+      } catch (dispatchError) {
+        const beforeProvider = isPreProviderDispatchError(dispatchError);
+        const review = await wallets.markWithdrawalAttemptDispatchFailed({
+          withdrawalId: result.withdrawal.withdrawalId,
+          attemptId: result.attempt?.attemptId ?? result.withdrawal.activeAttemptId,
+          reason: "Transfer dispatch did not return a provider confirmation.",
+          beforeProvider,
+        });
+        logger?.error?.({
+          event: "wallet_withdrawal_dispatch_failed",
+          driverId,
+          withdrawalId: result.withdrawal.withdrawalId,
+          attemptId: result.attempt?.attemptId ?? result.withdrawal.activeAttemptId ?? null,
+          beforeProvider,
+          providerErrorStatus: dispatchError?.statusCode ?? null,
+          providerErrorResponse: sanitizeDispatchErrorResponse(dispatchError),
+          ...toErrorLogFields(dispatchError, "dispatchError"),
+        });
+        if (beforeProvider) {
+          try {
+            const reversed = await wallets.reverseWithdrawalPending({
+              withdrawalId: result.withdrawal.withdrawalId,
+              attemptId: result.attempt?.attemptId ?? result.withdrawal.activeAttemptId,
+              reason: "Transfer dispatch failed before reaching Flutterwave.",
+              failureReason: "Withdrawal could not be sent. Funds were returned to wallet.",
+            });
+            return res.status(503).json({
+              error: "Withdrawal could not be sent. Your funds have been returned to your wallet.",
+              code: "WITHDRAWAL_DISPATCH_FAILED_FUNDS_RETURNED",
+              withdrawal: reversed.withdrawal,
+              message: "Withdrawal could not be sent. Your funds have been returned to your wallet.",
+            });
+          } catch (reverseError) {
+            logger?.error?.({
+              event: "wallet_withdrawal_pre_provider_reverse_failed",
+              driverId,
+              withdrawalId: result.withdrawal.withdrawalId,
+              err: String(reverseError),
+            });
+          }
+        }
+        return res.status(beforeProvider ? 503 : 502).json({
+          error: "Withdrawal could not be sent. Your funds are held safely while support reviews it.",
+          code: "WITHDRAWAL_DISPATCH_FAILED",
+          withdrawal: review.withdrawal,
+          message: "Withdrawal could not be sent. Your funds are held safely while support reviews it.",
+        });
+      }
+
+      return res.status(201).json({
+        success: true,
+        idempotent: false,
+        withdrawal: result.withdrawal,
+        message: "Withdrawal processing. Most bank transfers complete shortly.",
+      });
+    } catch (error) {
+      const [statusCode, code, message] = withdrawalErrorResponse(error);
+      logger?.error?.({
+        event: "wallet_withdrawal_request_failed",
+        driverId,
+        code,
+        err: String(error),
+      });
+      return res.status(statusCode).json({ error: message, code });
+    }
+  };
+}
+
+function listWithdrawals({ wallets, logger } = {}) {
+  return async (req, res) => {
+    const driverId = req.auth?.uid;
+    if (!driverId) return res.status(401).json({ error: "Authentication required." });
+    try {
+      const withdrawals = await wallets.listWithdrawalsForDriver({ driverId, limit: 25 });
+      return res.status(200).json({ withdrawals });
+    } catch (error) {
+      logger?.error?.({ event: "wallet_withdrawal_list_failed", driverId, err: String(error) });
+      return res.status(500).json({ error: "Unable to load withdrawals." });
+    }
+  };
+}
+
+function getWithdrawal({ wallets, logger } = {}) {
+  return async (req, res) => {
+    const driverId = req.auth?.uid;
+    if (!driverId) return res.status(401).json({ error: "Authentication required." });
+    try {
+      const withdrawal = await wallets.getWithdrawalForDriver({
+        driverId,
+        withdrawalId: req.params?.id,
+      });
+      if (!withdrawal) return res.status(404).json({ error: "Withdrawal not found." });
+      return res.status(200).json({ withdrawal });
+    } catch (error) {
+      logger?.error?.({ event: "wallet_withdrawal_get_failed", driverId, err: String(error) });
+      return res.status(500).json({ error: "Unable to load withdrawal." });
+    }
+  };
+}
+
+function handleFlutterwaveDepositRedirect({ logger } = {}) {
+  return async (req, res) => {
+    const status = req.query?.status;
+    const txRef = req.query?.tx_ref;
+    const transactionId = req.query?.transaction_id;
+    const deepLink = buildDepositResultDeepLink({
+      status,
+      txRef,
+      transactionId,
+    });
+
+    logger?.info?.({
+      event: "wallet_deposit_redirect_received",
+      status: status?.toString?.() ?? null,
+      txRef: txRef?.toString?.() ?? null,
+      transactionId: transactionId?.toString?.() ?? null,
+    });
+
+    return res.redirect(302, deepLink);
+  };
+}
+
+function initiateDeposit({
+  wallets,
+  flutterwave,
+  logger,
+  minDepositNgn,
+  maxDepositNgn,
+  redirectUrl,
+  now = Date.now,
+  randomToken = createRandomToken,
+} = {}) {
+  const envLimits = getDepositLimits();
+  const minAmount = Number.isInteger(minDepositNgn) ? minDepositNgn : envLimits.minDepositNgn;
+  const configuredMaxAmount = Number.isInteger(maxDepositNgn)
+    ? maxDepositNgn
+    : envLimits.maxDepositNgn;
+  const maxAmount = Math.max(configuredMaxAmount, minAmount);
+
+  return async (req, res) => {
+    const userId = req.auth?.uid;
+    if (!userId) {
+      return res.status(401).json({ error: "Authentication required." });
+    }
+
+    const role = req.auth?.appRole ?? null;
+    if (!ALLOWED_DEPOSIT_ROLES.has(role)) {
+      return res.status(403).json({ error: "User is not allowed to deposit." });
+    }
+
+    const parsed = parseDepositAmount(req.body);
+    if (!parsed.ok) {
+      return res.status(400).json({ error: parsed.error });
+    }
+
+    if (parsed.amount < minAmount) {
+      return res.status(400).json({
+        error: `Minimum deposit is ${minAmount} NGN.`,
+      });
+    }
+
+    if (parsed.amount > maxAmount) {
+      return res.status(400).json({
+        error: `Maximum deposit is ${maxAmount} NGN.`,
+      });
+    }
+
+    const reference = createDepositReference({
+      userId,
+      nowMs: now(),
+      randomToken: randomToken(),
+    });
+    const checkoutRedirectUrl = redirectUrl ?? getWalletRedirectUrl();
+    if (!checkoutRedirectUrl) {
+      logger?.error?.({
+        event: "wallet_deposit_redirect_url_missing",
+        userId,
+      });
+      return res.status(503).json({ error: "Payment redirect URL is not configured." });
+    }
+
+    if (!flutterwave?.initializeWalletDepositPayment) {
+      logger?.error?.({
+        event: "wallet_deposit_provider_missing",
+        userId,
+      });
+      return res.status(503).json({ error: "Payment provider is not configured." });
+    }
+
+    const customerEmail =
+      req.user?.email?.toString().trim() || req.auth?.email?.toString().trim() || null;
+    if (!customerEmail) {
+      return res.status(400).json({
+        error: "A customer email is required to start a Flutterwave checkout.",
+      });
+    }
+
+    try {
+      const deposit = await wallets.createPendingDeposit({
+        ...reference,
+        userId,
+        role,
+        amount: parsed.amount,
+        source: "wallet_screen",
+      });
+      const commission = calculateDepositCommission(deposit.amount);
+      logger?.info?.({
+        event: "wallet_deposit_initiated",
+        userId,
+        txId: deposit.txId,
+        txRef: deposit.txRef,
+        amount: deposit.amount,
+        grossAmount: deposit.grossAmount ?? commission.grossAmount,
+        commissionAmount: deposit.commissionAmount ?? commission.commissionAmount,
+        creditedAmount: deposit.creditedAmount ?? commission.creditedAmount,
+        currency: deposit.currency,
+      });
+      const profile = await wallets.getUserProfile?.(userId);
+      const checkout = await flutterwave.initializeWalletDepositPayment({
+        txRef: deposit.txRef,
+        amountNaira: deposit.amount,
+        redirectUrl: checkoutRedirectUrl,
+        customerEmail,
+        customerName: profile?.name ?? req.user?.name ?? null,
+        customerPhone: profile?.phone ?? req.user?.phone_number ?? null,
+        meta: {
+          userId,
+          purpose: "wallet_deposit",
+          walletTransactionId: deposit.txId,
+        },
+        paymentOptions: "card, banktransfer, ussd",
+      });
+
+      await wallets.setDepositPaymentLink({
+        txId: deposit.txId,
+        userId,
+        txRef: deposit.txRef,
+        paymentLink: checkout.paymentLink,
+      });
+      logger?.info?.({
+        event: "wallet_deposit_checkout_created",
+        userId,
+        txId: deposit.txId,
+        txRef: deposit.txRef,
+        amount: deposit.amount,
+        grossAmount: deposit.grossAmount ?? commission.grossAmount,
+        commissionAmount: deposit.commissionAmount ?? commission.commissionAmount,
+        creditedAmount: deposit.creditedAmount ?? commission.creditedAmount,
+        currency: deposit.currency,
+        provider: "flutterwave",
+      });
+
+      return res.status(201).json({
+        success: true,
+        txRef: deposit.txRef,
+        paymentLink: checkout.paymentLink,
+        amount: deposit.amount,
+        commissionAmount: deposit.commissionAmount ?? commission.commissionAmount,
+        creditedAmount: deposit.creditedAmount ?? commission.creditedAmount,
+        currency: deposit.currency,
+      });
+    } catch (error) {
+      logger?.error?.({
+        event: "wallet_deposit_initiate_failed",
+        userId,
+        txRef: reference.txRef,
+        err: String(error),
+      });
+      return res.status(500).json({ error: "Unable to initiate deposit." });
+    }
+  };
+}
+
+function verifyDeposit({
+  wallets,
+  flutterwave,
+  logger,
+  confirmDeposit = confirmWalletDeposit,
+} = {}) {
+  return async (req, res) => {
+    const userId = req.auth?.uid;
+    if (!userId) {
+      return res.status(401).json({ error: "Authentication required." });
+    }
+
+    const parsed = parseDepositVerificationBody(req.body);
+    if (!parsed.ok) {
+      return res.status(400).json({ error: parsed.error });
+    }
+
+    if (!flutterwave?.verifyTransactionById || !flutterwave?.verifyTransactionByReference) {
+      logger?.error?.({
+        event: "wallet_deposit_verify_provider_missing",
+        userId,
+        txRef: parsed.txRef,
+      });
+      return res.status(503).json({ error: "Payment provider is not configured." });
+    }
+
+    try {
+      const deposit = await wallets.findDepositByTxRef(parsed.txRef);
+      if (!deposit || deposit.userId !== userId) {
+        return res.status(404).json({ error: "Deposit not found." });
+      }
+
+      const result = await confirmDeposit({
+        wallets,
+        flutterwave,
+        txRef: parsed.txRef,
+        transactionId: parsed.transactionId,
+        logger,
+      });
+
+      if (result.status === "successful") {
+        const wallet =
+          result.walletBalance == null ? await wallets.getWallet(userId) : null;
+        const walletBalance =
+          result.walletBalance ?? Number(wallet?.availableBalance ?? 0);
+
+        return res.status(200).json({
+          success: true,
+          status: "successful",
+          walletBalance,
+        });
+      }
+
+      if (result.status === "pending") {
+        return res.status(200).json({
+          success: false,
+          status: "pending",
+          message: result.message ?? "Payment is still being confirmed.",
+        });
+      }
+
+      return res.status(200).json({
+        success: false,
+        status: result.status,
+        message:
+          result.reason ??
+          result.message ??
+          "Deposit could not be confirmed automatically.",
+      });
+    } catch (error) {
+      logger?.error?.({
+        event: "wallet_deposit_verify_failed",
+        userId,
+        txRef: parsed.txRef,
+        err: String(error),
+      });
+      return res.status(500).json({ error: "Unable to verify deposit." });
+    }
+  };
+}
+
+function handleFlutterwaveDepositWebhook({
+  wallets,
+  flutterwave,
+  logger,
+  confirmDeposit = confirmWalletDeposit,
+  verifyWebhookSignature = verifyFlutterwaveWebhookSignature,
+} = {}) {
+  return async (req, res) => {
+    try {
+      if (!verifyWebhookSignature(req)) {
+        return res.status(401).json({ error: "Invalid webhook signature." });
+      }
+    } catch (error) {
+      logger?.error?.({
+        event: "wallet_deposit_webhook_signature_failed",
+        err: String(error),
+      });
+      return res.status(503).json({ error: "Webhook verification is not configured." });
+    }
+
+    if (isFlutterwaveTransferWebhook(req.body)) {
+      const transfer = extractFlutterwaveTransferReference(req.body);
+      if (!transfer.reference) {
+        return res.status(200).json({
+          success: true,
+          ignored: true,
+          reason: "missing_reference",
+        });
+      }
+      if (
+        !wallets?.findWithdrawalAttemptByReference ||
+        !wallets?.findWithdrawalAttemptByTransferId ||
+        !wallets?.getWithdrawalForAdmin ||
+        !wallets?.recordWithdrawalAttemptProviderStatus ||
+        !wallets?.finalizeWithdrawal
+      ) {
+        logger?.error?.({ event: "wallet_withdrawal_webhook_store_missing" });
+        return res.status(503).json({ error: "Withdrawal webhook service is unavailable." });
+      }
+      logger?.info?.({
+        event: "wallet_withdrawal_webhook_received",
+        reference: transfer.reference,
+        transferId: transfer.transferId,
+        status: transfer.status,
+      });
+
+      try {
+        let attempt = await wallets.findWithdrawalAttemptByReference(transfer.reference);
+        if (!attempt && transfer.transferId) {
+          attempt = await wallets.findWithdrawalAttemptByTransferId(transfer.transferId);
+        }
+        const withdrawal = attempt
+          ? await wallets.getWithdrawalForAdmin(attempt.withdrawalId)
+          : null;
+        if (!withdrawal) {
+          logger?.warn?.({
+            event: "wallet_withdrawal_webhook_ignored",
+            reference: transfer.reference,
+            reason: "withdrawal_not_found",
+          });
+          return res.status(200).json({
+            success: true,
+            ignored: true,
+            reason: "withdrawal_not_found",
+          });
+        }
+
+        let verifiedTransfer = null;
+        const providerTransferId = transfer.transferId ?? attempt.providerTransferId;
+        if (flutterwave?.retrieveTransfer && providerTransferId) {
+          verifiedTransfer = await flutterwave.retrieveTransfer(
+            providerTransferId,
+            {
+              idempotencyKey: attempt.providerIdempotencyKey,
+              traceId: attempt.traceId,
+            }
+          );
+        }
+        if (!verifiedTransfer) {
+          await wallets.markWithdrawalReview?.({
+            withdrawalId: withdrawal.withdrawalId,
+            reason: "Transfer webhook could not be verified with Flutterwave.",
+          });
+          return res.status(200).json({ success: true, status: "review_required" });
+        }
+        const verified = verifiedTransfer
+          ? extractFlutterwaveTransferReference({ data: verifiedTransfer })
+          : transfer;
+        const finalStatus = normalizeFlutterwaveTransferStatus(
+          verified.status ?? transfer.status
+        );
+        if (finalStatus === "processing") {
+          return res.status(200).json({ success: true, status: "processing" });
+        }
+        await wallets.recordWithdrawalAttemptProviderStatus({
+          attemptId: attempt.attemptId,
+          providerTransferId: verified.transferId ?? providerTransferId,
+          providerReference: verified.reference ?? transfer.reference,
+          providerStatus: finalStatus,
+          amount: verified.amount ?? transfer.amount ?? withdrawal.amount,
+          currency: verified.currency ?? transfer.currency ?? withdrawal.currency,
+          providerResponse: sanitizeFlutterwaveTransferData(verifiedTransfer),
+          failureReason: finalStatus === "failed" ? "Flutterwave transfer failed." : null,
+        });
+        const result = await wallets.finalizeWithdrawal({
+          withdrawalId: withdrawal.withdrawalId,
+          attemptId: attempt.attemptId,
+          flutterwaveReference: transfer.reference,
+          providerTransferId: verified.transferId ?? providerTransferId,
+          providerStatus: finalStatus,
+          amount: verified.amount ?? transfer.amount ?? withdrawal.amount,
+          currency: verified.currency ?? transfer.currency ?? withdrawal.currency,
+          failureReason: finalStatus === "failed" ? "Flutterwave transfer failed." : null,
+        });
+        return res.status(200).json({
+          success: result.withdrawal?.status === "successful",
+          status: result.withdrawal?.status ?? finalStatus,
+          alreadyFinalized: result.alreadyFinalized === true,
+        });
+      } catch (error) {
+        logger?.error?.({
+          event: "wallet_withdrawal_webhook_failed",
+          reference: transfer.reference,
+          transferId: transfer.transferId,
+          err: String(error),
+        });
+        return res.status(500).json({ error: "Unable to process withdrawal webhook." });
+      }
+    }
+
+    const { txRef, transactionId } = extractFlutterwaveWebhookDepositReference(req.body);
+    logger?.info?.({
+      event: "wallet_deposit_webhook_received",
+      txRef,
+      transactionId,
+      provider: "flutterwave",
+    });
+    if (!txRef && !transactionId) {
+      logger?.warn?.({
+        event: "wallet_deposit_webhook_missing_reference",
+      });
+      return res.status(200).json({
+        success: true,
+        ignored: true,
+        reason: "missing_reference",
+      });
+    }
+
+    if (!flutterwave?.verifyTransactionById || !flutterwave?.verifyTransactionByReference) {
+      logger?.error?.({
+        event: "wallet_deposit_webhook_provider_missing",
+      });
+      return res.status(503).json({ error: "Payment provider is not configured." });
+    }
+
+    try {
+      const result = await confirmDeposit({
+        wallets,
+        flutterwave,
+        txRef,
+        transactionId,
+        logger,
+      });
+      if (result.status === "successful") {
+        logger?.info?.({
+          event: "wallet_deposit_webhook_confirmed",
+          txRef,
+          transactionId,
+          status: result.status,
+          alreadyCredited: result.alreadyCredited === true,
+        });
+      }
+
+      return res.status(200).json({
+        success: result.status === "successful",
+        status: result.status,
+        alreadyCredited: result.alreadyCredited === true,
+      });
+    } catch (error) {
+      if (
+        error instanceof DepositConfirmationError &&
+        (error.code === "wallet/deposit-not-found" ||
+          error.code === "wallet/provider-tx-ref-missing")
+      ) {
+        logger?.warn?.({
+          event: "wallet_deposit_webhook_ignored",
+          txRef,
+          transactionId,
+          code: error.code,
+        });
+        return res.status(200).json({
+          success: true,
+          ignored: true,
+          reason: error.code,
+        });
+      }
+
+      logger?.error?.({
+        event: "wallet_deposit_webhook_failed",
+        txRef,
+        transactionId,
+        err: String(error),
+      });
+      return res.status(500).json({ error: "Unable to process webhook." });
+    }
+  };
+}
+
+function listAdminWithdrawals({ wallets, logger } = {}) {
+  return async (req, res) => {
+    try {
+      const limit = Number(req.query?.limit);
+      const withdrawals = await wallets.listAdminWithdrawals({
+        limit: Number.isInteger(limit) && limit > 0 ? Math.min(limit, 100) : 50,
+        status: asOptionalString(req.query?.status),
+      });
+      const enriched = await Promise.all(
+        withdrawals.map(async (withdrawal) => {
+          const activeAttempt = withdrawal.activeAttemptId
+            ? await wallets.getWithdrawalAttempt?.(withdrawal.activeAttemptId)
+            : null;
+          return toAdminWithdrawalResponse(withdrawal, {
+            activeAttempt,
+            includeAttempts: false,
+          });
+        })
+      );
+      return res.status(200).json({ withdrawals: enriched });
+    } catch (error) {
+      logger?.error?.({ event: "wallet_admin_withdrawals_failed", err: String(error) });
+      return res.status(500).json({ error: "Unable to load withdrawals." });
+    }
+  };
+}
+
+function toAdminAttemptResponse(attempt) {
+  if (!attempt) return null;
+  return {
+    attemptId: attempt.attemptId,
+    withdrawalId: attempt.withdrawalId,
+    attemptNumber: attempt.attemptNumber,
+    provider: attempt.provider,
+    providerTransferId: attempt.providerTransferId,
+    providerReference: attempt.providerReference,
+    providerStatus: attempt.providerStatus,
+    status: attempt.status,
+    dispatchStatus: attempt.dispatchStatus,
+    failureReason: attempt.failureReason,
+    reviewReason: attempt.reviewReason,
+    retryOfAttemptId: attempt.retryOfAttemptId,
+    createdBy: attempt.createdBy,
+    createdByAdminId: attempt.createdByAdminId,
+    createdAt: attempt.createdAt,
+    sentAt: attempt.sentAt,
+    verifiedAt: attempt.verifiedAt,
+    terminalAt: attempt.terminalAt,
+  };
+}
+
+function retryEligibilityForWithdrawal(withdrawal, activeAttempt) {
+  if (!withdrawal) {
+    return { canRetry: false, reason: "withdrawal_not_found" };
+  }
+  if (withdrawal.status === "successful" || withdrawal.finalizedAttemptId != null) {
+    return { canRetry: false, reason: "withdrawal_finalized" };
+  }
+  if (["failed", "reversed"].includes(withdrawal.status)) {
+    return { canRetry: false, reason: "withdrawal_closed" };
+  }
+  if (!activeAttempt) {
+    return { canRetry: false, reason: "active_attempt_missing" };
+  }
+  if (
+    activeAttempt.status === "failed" &&
+    (activeAttempt.verifiedAt != null ||
+      activeAttempt.dispatchStatus === "failed_before_provider")
+  ) {
+    return { canRetry: true, reason: "active_attempt_verified_failed" };
+  }
+  if (activeAttempt.dispatchStatus === "dispatch_unknown") {
+    return { canRetry: false, reason: "provider_state_unknown" };
+  }
+  return { canRetry: false, reason: "active_attempt_not_terminal_failed" };
+}
+
+function returnFundsEligibilityForWithdrawal(withdrawal, activeAttempt) {
+  if (!withdrawal) {
+    return { canReturnFunds: false, reason: "withdrawal_not_found" };
+  }
+  if (withdrawal.status === "successful" || withdrawal.finalizedAttemptId != null) {
+    return { canReturnFunds: false, reason: "withdrawal_successful" };
+  }
+  if (["failed", "reversed"].includes(withdrawal.status) && withdrawal.reversedAt != null) {
+    return { canReturnFunds: false, reason: "funds_already_returned" };
+  }
+  if (!activeAttempt) {
+    return { canReturnFunds: false, reason: "active_attempt_missing" };
+  }
+  if (
+    activeAttempt.status === "failed" &&
+    activeAttempt.dispatchStatus === "failed_before_provider"
+  ) {
+    return { canReturnFunds: true, reason: "failed_before_provider" };
+  }
+  if (
+    activeAttempt.status === "failed" &&
+    activeAttempt.verifiedAt != null &&
+    activeAttempt.providerTransferId != null
+  ) {
+    return { canReturnFunds: true, reason: "provider_verified_failed" };
+  }
+  if (activeAttempt.dispatchStatus === "dispatch_unknown") {
+    return { canReturnFunds: false, reason: "provider_state_unknown" };
+  }
+  return { canReturnFunds: false, reason: "active_attempt_not_terminal_failed" };
+}
+
+function toAdminWithdrawalResponse(
+  withdrawal,
+  { activeAttempt = null, attempts = null, includeAttempts = false } = {}
+) {
+  const response = {
+    ...withdrawal,
+    activeAttempt: toAdminAttemptResponse(activeAttempt),
+    retryEligibility: retryEligibilityForWithdrawal(withdrawal, activeAttempt),
+    returnFundsEligibility: returnFundsEligibilityForWithdrawal(withdrawal, activeAttempt),
+  };
+  if (includeAttempts) {
+    response.attempts = Array.isArray(attempts)
+      ? attempts.map((attempt) => toAdminAttemptResponse(attempt)).filter(Boolean)
+      : [];
+  }
+  return response;
+}
+
+function getAdminWithdrawal({ wallets, logger } = {}) {
+  return async (req, res) => {
+    try {
+      const withdrawal = await wallets.getWithdrawalForAdmin?.(req.params?.id);
+      if (!withdrawal) return res.status(404).json({ error: "Withdrawal not found." });
+      const attempts = await wallets.listWithdrawalAttemptsForWithdrawal?.({
+        withdrawalId: withdrawal.withdrawalId,
+      });
+      const activeAttempt = withdrawal.activeAttemptId
+        ? attempts?.find((attempt) => attempt.attemptId === withdrawal.activeAttemptId) ??
+          (await wallets.getWithdrawalAttempt?.(withdrawal.activeAttemptId))
+        : null;
+      return res.status(200).json({
+        withdrawal: toAdminWithdrawalResponse(withdrawal, {
+          activeAttempt,
+          attempts,
+          includeAttempts: true,
+        }),
+      });
+    } catch (error) {
+      logger?.error?.({
+        event: "wallet_admin_withdrawal_get_failed",
+        withdrawalId: req.params?.id,
+        err: String(error),
+      });
+      return res.status(500).json({ error: "Unable to load withdrawal." });
+    }
+  };
+}
+
+function markAdminWithdrawalReview({ wallets, logger } = {}) {
+  return async (req, res) => {
+    try {
+      const withdrawal = await wallets.markWithdrawalReview({
+        withdrawalId: req.params?.id,
+        reason: asOptionalString(req.body?.reason) ?? "Marked for review by admin.",
+        adminId: req.auth?.uid,
+      });
+      return res.status(200).json({ withdrawal });
+    } catch (error) {
+      if (error?.code === "wallet/withdrawal-not-found") {
+        return res.status(404).json({ error: "Withdrawal not found." });
+      }
+      if (error?.code === "wallet/withdrawal-terminal") {
+        return res.status(409).json({ error: error.message });
+      }
+      logger?.error?.({
+        event: "wallet_admin_mark_review_failed",
+        withdrawalId: req.params?.id,
+        err: String(error),
+      });
+      return res.status(500).json({ error: "Unable to mark withdrawal for review." });
+    }
+  };
+}
+
+function returnAdminWithdrawalFunds({ wallets, flutterwave, logger } = {}) {
+  return async (req, res) => {
+    if (!wallets?.getWithdrawalForAdmin || !wallets?.getWithdrawalAttempt) {
+      logger?.error?.({ event: "wallet_admin_return_store_missing" });
+      return res.status(503).json({ error: "Withdrawal service is unavailable." });
+    }
+    if (!wallets?.reverseWithdrawalPending || !wallets?.recordWithdrawalAttemptProviderStatus) {
+      logger?.error?.({ event: "wallet_admin_return_resolution_store_missing" });
+      return res.status(503).json({ error: "Withdrawal resolution service is unavailable." });
+    }
+
+    try {
+      const withdrawal = await wallets.getWithdrawalForAdmin(req.params?.id);
+      if (!withdrawal) return res.status(404).json({ error: "Withdrawal not found." });
+      if (withdrawal.status === "successful" || withdrawal.finalizedAttemptId != null) {
+        return res.status(409).json({ error: "Withdrawal has already been finalized." });
+      }
+      if (["failed", "reversed"].includes(withdrawal.status) && withdrawal.reversedAt != null) {
+        return res.status(409).json({ error: "Withdrawal funds have already been returned." });
+      }
+
+      const activeAttempt = withdrawal.activeAttemptId
+        ? await wallets.getWithdrawalAttempt(withdrawal.activeAttemptId)
+        : null;
+      if (!activeAttempt) {
+        await wallets.markWithdrawalReview?.({
+          withdrawalId: withdrawal.withdrawalId,
+          reason: "Return funds blocked because the withdrawal has no active payout attempt.",
+        });
+        return res.status(409).json({
+          error: "Withdrawal cannot be closed until the active payout attempt is known.",
+        });
+      }
+
+      let providerStatus = activeAttempt.providerStatus;
+      let providerTransferId = activeAttempt.providerTransferId;
+      let providerReference = activeAttempt.providerReference;
+      let providerAmount = withdrawal.amount;
+      let providerCurrency = withdrawal.currency;
+
+      if (activeAttempt.providerTransferId) {
+        if (!flutterwave?.retrieveTransfer) {
+          return res.status(503).json({ error: "Withdrawal provider verifier is unavailable." });
+        }
+        let providerResponse;
+        try {
+          providerResponse = await flutterwave.retrieveTransfer(activeAttempt.providerTransferId, {
+            idempotencyKey: activeAttempt.providerIdempotencyKey,
+            traceId: activeAttempt.traceId,
+          });
+        } catch (providerError) {
+          await wallets.markWithdrawalReview?.({
+            withdrawalId: withdrawal.withdrawalId,
+            reason: "Return funds blocked because provider transfer verification failed.",
+          });
+          logger?.warn?.({
+            event: "wallet_admin_return_provider_verify_failed",
+            withdrawalId: withdrawal.withdrawalId,
+            attemptId: activeAttempt.attemptId,
+            err: String(providerError),
+          });
+          return res.status(409).json({
+            error: "Withdrawal funds cannot be returned until provider verification succeeds.",
+          });
+        }
+
+        const verified = extractFlutterwaveTransferReference({ data: providerResponse });
+        const verifiedStatus = normalizeFlutterwaveTransferStatus(verified.status);
+        providerStatus = verifiedStatus;
+        providerTransferId = verified.transferId ?? activeAttempt.providerTransferId;
+        providerReference = verified.reference ?? activeAttempt.providerReference;
+        providerAmount = verified.amount == null ? withdrawal.amount : verified.amount;
+        providerCurrency = verified.currency ?? withdrawal.currency;
+
+        const mismatched =
+          Number(providerAmount) !== withdrawal.amount ||
+          providerCurrency !== withdrawal.currency ||
+          providerReference !== activeAttempt.providerReference;
+        if (mismatched) {
+          await wallets.markWithdrawalReview?.({
+            withdrawalId: withdrawal.withdrawalId,
+            reason: "Return funds blocked because provider transfer details did not match.",
+          });
+          return res.status(409).json({
+            error: "Withdrawal funds cannot be returned because provider details do not match.",
+          });
+        }
+
+        await wallets.recordWithdrawalAttemptProviderStatus({
+          attemptId: activeAttempt.attemptId,
+          providerTransferId,
+          providerReference,
+          providerStatus: verifiedStatus,
+          amount: providerAmount,
+          currency: providerCurrency,
+          providerResponse: sanitizeFlutterwaveTransferData(providerResponse),
+          failureReason: verifiedStatus === "failed" ? "Flutterwave transfer failed." : null,
+        });
+
+        if (verifiedStatus === "successful") {
+          await wallets.finalizeWithdrawal?.({
+            withdrawalId: withdrawal.withdrawalId,
+            attemptId: activeAttempt.attemptId,
+            flutterwaveReference: providerReference,
+            providerTransferId,
+            providerStatus: verifiedStatus,
+            amount: providerAmount,
+            currency: providerCurrency,
+          });
+          return res.status(409).json({
+            error: "Withdrawal was already successful at the provider.",
+          });
+        }
+        if (verifiedStatus !== "failed") {
+          await wallets.markWithdrawalReview?.({
+            withdrawalId: withdrawal.withdrawalId,
+            reason: "Return funds blocked because provider transfer is not terminal failed.",
+          });
+          return res.status(409).json({
+            error: "Withdrawal funds cannot be returned while provider transfer is still pending.",
+          });
+        }
+      } else if (
+        activeAttempt.status !== "failed" ||
+        activeAttempt.dispatchStatus !== "failed_before_provider"
+      ) {
+        await wallets.markWithdrawalReview?.({
+          withdrawalId: withdrawal.withdrawalId,
+          reason: "Return funds blocked because provider transfer state is unknown.",
+        });
+        return res.status(409).json({
+          error: "Withdrawal funds cannot be returned because provider state is unknown.",
+        });
+      }
+
+      const result = await wallets.reverseWithdrawalPending({
+        withdrawalId: withdrawal.withdrawalId,
+        attemptId: activeAttempt.attemptId,
+        reason: asOptionalString(req.body?.reason) ?? "Funds returned by admin.",
+        adminId: req.auth?.uid,
+        providerStatus,
+        providerTransferId,
+        failureReason:
+          asOptionalString(req.body?.failureReason) ??
+          "Withdrawal failed and funds were returned to wallet.",
+      });
+      return res.status(200).json({
+        withdrawal: result.withdrawal,
+        alreadyReversed: result.alreadyReversed === true,
+      });
+    } catch (error) {
+      if (error?.code === "wallet/withdrawal-not-found") {
+        return res.status(404).json({ error: "Withdrawal not found." });
+      }
+      if (
+        [
+          "wallet/withdrawal-terminal",
+          "wallet/withdrawal-attempt-not-found",
+          "wallet/withdrawal-return-blocked",
+          "wallet/pending-withdrawal-invalid",
+        ].includes(error?.code)
+      ) {
+        return res.status(409).json({ error: error.message });
+      }
+      logger?.error?.({
+        event: "wallet_admin_return_failed",
+        withdrawalId: req.params?.id,
+        err: String(error),
+      });
+      return res.status(500).json({ error: "Unable to return withdrawal funds." });
+    }
+  };
+}
+
+function retryAdminWithdrawal({
+  wallets,
+  flutterwave,
+  logger,
+  now = Date.now,
+  randomToken = createRandomToken,
+} = {}) {
+  return async (req, res) => {
+    if (!flutterwave?.createDirectBankTransfer || !flutterwave?.retrieveTransfer) {
+      return res.status(503).json({ error: "Withdrawal provider is unavailable." });
+    }
+    if (
+      !wallets?.getWithdrawalForAdmin ||
+      !wallets?.getWithdrawalAttempt ||
+      !wallets?.createWithdrawalRetryAttempt ||
+      !wallets?.recordWithdrawalAttemptProviderStatus ||
+      !wallets?.markWithdrawalAttemptDispatchFailed ||
+      !wallets?.reverseWithdrawalPending
+    ) {
+      logger?.error?.({ event: "wallet_admin_retry_store_missing" });
+      return res.status(503).json({ error: "Withdrawal service is unavailable." });
+    }
+    try {
+      const current = await wallets.getWithdrawalForAdmin?.(req.params?.id);
+      if (!current) return res.status(404).json({ error: "Withdrawal not found." });
+      if (current.status === "successful" || current.finalizedAttemptId != null) {
+        return res.status(409).json({ error: "Withdrawal has already been finalized." });
+      }
+      const activeAttempt = current.activeAttemptId
+        ? await wallets.getWithdrawalAttempt?.(current.activeAttemptId)
+        : null;
+      if (!activeAttempt) {
+        await wallets.markWithdrawalReview({
+          withdrawalId: current.withdrawalId,
+          reason: "Retry blocked because the withdrawal has no active payout attempt.",
+        });
+        return res.status(409).json({
+          error: "Withdrawal cannot be retried until the active payout attempt is known.",
+        });
+      }
+
+      let retryByDirectTransfer = false;
+      let verified = null;
+      if (activeAttempt.providerTransferId) {
+        let providerResponse;
+        try {
+          providerResponse = await flutterwave.retrieveTransfer(
+            activeAttempt.providerTransferId,
+            {
+              idempotencyKey: activeAttempt.providerIdempotencyKey,
+              traceId: activeAttempt.traceId,
+            }
+          );
+        } catch (providerError) {
+          await wallets.markWithdrawalReview({
+            withdrawalId: current.withdrawalId,
+            reason: "Retry blocked because provider transfer verification failed.",
+          });
+          logger?.warn?.({
+            event: "wallet_admin_retry_provider_verify_failed",
+            withdrawalId: current.withdrawalId,
+            attemptId: activeAttempt.attemptId,
+            err: String(providerError),
+          });
+          return res.status(409).json({
+            error: "Withdrawal retry blocked because provider verification failed.",
+          });
+        }
+        verified = extractFlutterwaveTransferReference({ data: providerResponse });
+        const verifiedStatus = normalizeFlutterwaveTransferStatus(verified.status);
+        const providerAmount = verified.amount == null ? current.amount : verified.amount;
+        const providerCurrency = verified.currency ?? current.currency;
+        const providerReference = verified.reference ?? activeAttempt.providerReference;
+        const mismatched =
+          Number(providerAmount) !== current.amount ||
+          providerCurrency !== current.currency ||
+          providerReference !== activeAttempt.providerReference;
+        if (mismatched) {
+          await wallets.markWithdrawalReview({
+            withdrawalId: current.withdrawalId,
+            reason: "Retry blocked because provider transfer details did not match.",
+          });
+          return res.status(409).json({
+            error: "Withdrawal retry blocked because provider details do not match.",
+          });
+        }
+        await wallets.recordWithdrawalAttemptProviderStatus({
+          attemptId: activeAttempt.attemptId,
+          providerTransferId: verified.transferId ?? activeAttempt.providerTransferId,
+          providerReference,
+          providerStatus: verifiedStatus,
+          amount: providerAmount,
+          currency: providerCurrency,
+          providerResponse: sanitizeFlutterwaveTransferData(providerResponse),
+          failureReason: verifiedStatus === "failed" ? "Flutterwave transfer failed." : null,
+        });
+        if (verifiedStatus === "successful") {
+          await wallets.finalizeWithdrawal({
+            withdrawalId: current.withdrawalId,
+            attemptId: activeAttempt.attemptId,
+            flutterwaveReference: providerReference,
+            providerTransferId: verified.transferId ?? activeAttempt.providerTransferId,
+            providerStatus: verifiedStatus,
+            amount: providerAmount,
+            currency: providerCurrency,
+          });
+          return res.status(409).json({
+            error: "Withdrawal was already successful at the provider.",
+          });
+        }
+        if (verifiedStatus !== "failed") {
+          await wallets.markWithdrawalReview({
+            withdrawalId: current.withdrawalId,
+            reason: "Retry blocked because provider transfer is not terminal failed.",
+          });
+          return res.status(409).json({
+            error: "Withdrawal retry blocked while provider transfer is still pending.",
+          });
+        }
+      } else if (activeAttempt.dispatchStatus === "failed_before_provider") {
+        retryByDirectTransfer = true;
+      } else {
+        await wallets.markWithdrawalReview({
+          withdrawalId: current.withdrawalId,
+          reason: "Retry blocked because provider transfer state is unknown.",
+        });
+        return res.status(409).json({
+          error: "Withdrawal retry blocked because provider transfer state is unknown.",
+        });
+      }
+
+      const withdrawal = current;
+      const retryReference = createWithdrawalReference({
+        driverId: withdrawal.driverId,
+        nowMs: now(),
+        randomToken: randomToken(),
+      });
+      const retry = await wallets.createWithdrawalRetryAttempt({
+        withdrawalId: withdrawal.withdrawalId,
+        providerReference: retryReference,
+        idempotencyKey: `${withdrawal.withdrawalId}_${retryReference}`,
+        adminId: req.auth?.uid,
+        reason: asOptionalString(req.body?.reason) ?? "Retry created by admin.",
+      });
+      try {
+        if (retryByDirectTransfer) {
+          const bankAccount = await wallets.getDriverBankAccount({
+            driverId: withdrawal.driverId,
+            bankAccountId: withdrawal.bankAccountId,
+            includeSecret: true,
+          });
+          if (!bankAccount?.encryptedAccountNumber) {
+            await wallets.markWithdrawalAttemptDispatchFailed({
+              withdrawalId: retry.withdrawal.withdrawalId,
+              attemptId: retry.attempt.attemptId,
+              reason: "Retry dispatch blocked because withdrawal bank account is unavailable.",
+              beforeProvider: true,
+            });
+            const reversed = await wallets.reverseWithdrawalPending({
+              withdrawalId: retry.withdrawal.withdrawalId,
+              attemptId: retry.attempt.attemptId,
+              reason: "Retry dispatch blocked before provider because bank account is unavailable.",
+              adminId: req.auth?.uid,
+              failureReason:
+                "Withdrawal retry could not be sent. Funds were returned to wallet.",
+            });
+            return res.status(409).json({
+              error: "Withdrawal bank account is unavailable. Funds have been returned.",
+              withdrawal: reversed.withdrawal,
+            });
+          }
+          await dispatchWithdrawalTransfer({
+            withdrawal: retry.withdrawal,
+            attempt: retry.attempt,
+            bankAccount,
+            accountNumber: decryptBankAccountNumber(bankAccount.encryptedAccountNumber),
+            flutterwave,
+            wallets,
+            logger,
+          });
+        } else {
+          if (!flutterwave?.retryTransfer) {
+            await wallets.markWithdrawalAttemptDispatchFailed({
+              withdrawalId: retry.withdrawal.withdrawalId,
+              attemptId: retry.attempt.attemptId,
+              reason: "Flutterwave transfer retry API is unavailable.",
+              beforeProvider: true,
+            });
+            const reversed = await wallets.reverseWithdrawalPending({
+              withdrawalId: retry.withdrawal.withdrawalId,
+              attemptId: retry.attempt.attemptId,
+              reason: "Retry dispatch blocked before provider because retry API is unavailable.",
+              adminId: req.auth?.uid,
+              failureReason:
+                "Withdrawal retry could not be sent. Funds were returned to wallet.",
+            });
+            return res.status(503).json({
+              error: "Withdrawal retry provider is unavailable. Funds have been returned.",
+              withdrawal: reversed.withdrawal,
+            });
+          }
+          await dispatchWithdrawalRetry({
+            withdrawal: retry.withdrawal,
+            attempt: retry.attempt,
+            retryOfAttempt: retry.retryOfAttempt,
+            flutterwave,
+            wallets,
+            logger,
+          });
+        }
+      } catch (dispatchError) {
+        const beforeProvider = isPreProviderDispatchError(dispatchError);
+        await wallets.markWithdrawalAttemptDispatchFailed({
+          withdrawalId: retry.withdrawal.withdrawalId,
+          attemptId: retry.attempt.attemptId,
+          reason: "Retry dispatch did not return a provider confirmation.",
+          beforeProvider,
+        });
+        logger?.error?.({
+          event: "wallet_admin_retry_dispatch_failed",
+          withdrawalId: retry.withdrawal.withdrawalId,
+          attemptId: retry.attempt.attemptId,
+          err: String(dispatchError),
+        });
+        if (beforeProvider) {
+          const reversed = await wallets.reverseWithdrawalPending({
+            withdrawalId: retry.withdrawal.withdrawalId,
+            attemptId: retry.attempt.attemptId,
+            reason: "Retry dispatch failed before reaching Flutterwave.",
+            adminId: req.auth?.uid,
+            failureReason: "Withdrawal retry could not be sent. Funds were returned to wallet.",
+          });
+          return res.status(503).json({
+            error: "Withdrawal retry could not be sent. Funds have been returned.",
+            withdrawal: reversed.withdrawal,
+          });
+        }
+        return res.status(502).json({
+          error: "Withdrawal retry was created but provider dispatch failed.",
+        });
+      }
+      return res.status(200).json({
+        withdrawal: retry.withdrawal,
+        attempt: retry.attempt,
+      });
+    } catch (error) {
+      if (
+        [
+          "wallet/withdrawal-not-retryable",
+          "wallet/withdrawal-retry-blocked",
+          "wallet/withdrawal-attempt-not-found",
+        ].includes(error?.code)
+      ) {
+        return res.status(409).json({ error: error.message });
+      }
+      logger?.error?.({
+        event: "wallet_admin_retry_failed",
+        withdrawalId: req.params?.id,
+        err: String(error),
+      });
+      return res.status(500).json({ error: "Unable to retry withdrawal." });
+    }
+  };
+}
+
+module.exports = {
+  buildDepositResultDeepLink,
+  createWalletPaymentReference,
+  createWalletPinHash,
+  createDepositReference,
+  createWithdrawalReference,
+  extractDirectTransferProviderFields,
+  extractFlutterwaveWebhookDepositReference,
+  extractFlutterwaveTransferReference,
+  generateDriverQrProfile,
+  createDriverBankAccount,
+  deleteDriverBankAccount,
+  getWithdrawal,
+  getDriverQrProfile,
+  getDriverPaymentProfile,
+  getPayDriverStatus,
+  getAdminWithdrawal,
+  getWallet,
+  getWalletPinStatus,
+  handleFlutterwaveDepositWebhook,
+  handleFlutterwaveDepositRedirect,
+  getWalletRedirectUrl,
+  initiateDeposit,
+  isFlutterwaveTransferWebhook,
+  listAdminWithdrawals,
+  listBanks,
+  listDriverBankAccounts,
+  listWithdrawals,
+  markAdminWithdrawalReview,
+  normalizeFlutterwaveTransferStatus,
+  parsePayDriverBody,
+  parseDepositAmount,
+  parseDepositVerificationBody,
+  parseResolveBankAccountBody,
+  parseCreateBankAccountBody,
+  parseWithdrawalRequestBody,
+  parseWalletPinBody,
+  payDriver,
+  requestWithdrawal,
+  resolveDriverBankAccount,
+  returnAdminWithdrawalFunds,
+  retryAdminWithdrawal,
+  setupWalletPin,
+  verifyWalletPin,
+  verifyDeposit,
+};
+
+

@@ -18,7 +18,6 @@ Phases 1 through 9 are in place:
 - authenticated backend API layer
 - Firestore onboarding flow with forced `student` role
 - ride request flow with optional scheduling and ride tracking
-- browser-native billing and paywall flow for Flutterwave checkout
 
 PMTiles map integration and deployment hardening are still scheduled for later phases.
 
@@ -54,16 +53,6 @@ UNIRIDE_ADMIN_API_SECRET=
 
 Admin variables are server-only. `ADMIN_PANEL_PASSCODE` gates the `/admin` login page, `ADMIN_SESSION_SECRET` signs the `HttpOnly` admin cookie, and `UNIRIDE_ADMIN_API_SECRET` is the shared secret used by the web app's admin proxy when it calls the backend admin endpoints.
 
-## Billing Return
-
-For the best Flutterwave return experience, set this backend environment variable on Render:
-
-```bash
-UNIRIDE_STUDENT_WEB_BASE_URL=https://your-student-web-origin
-```
-
-If it is not set, the backend falls back to its existing `/billing/flutterwave-return` HTML page. When the web app calls billing directly from the browser, the backend can also fall back to the request `Origin` header to build the return URL.
-
 ## Run
 
 ```bash
@@ -78,7 +67,6 @@ Open `http://localhost:3000`.
 - `/login`
 - `/onboarding`
 - `/request`
-- `/subscription`
 - `/settings`
 - `/ride/[rideId]`
 - `/admin`

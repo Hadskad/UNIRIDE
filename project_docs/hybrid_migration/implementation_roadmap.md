@@ -274,7 +274,7 @@ After Stage 5, you have a very important checkpoint:
 - [async_worker+event_pipeline.md](/C:/Users/HP/flutter_projects/uniride/project_docs/hybrid_migration/async_worker+event_pipeline.md)
 
 ## Stage 6: Supabase Auth And Realtime Authorization
-
+        
 ### Why sixth
 
 Do not let the client subscribe to Realtime until:
@@ -390,9 +390,13 @@ Cut over driver offers first:
 Test before Stage 9:
 
 - offers appear correctly in home and requests sheet
-- reconnect falls back correctly
+- Realtime-only diagnostic can be run with `--dart-define=UNIRIDE_DRIVER_OFFERS_POLLING_FALLBACK_ENABLED=false`
+- subscribed driver-offer channels can stay quiet without triggering stale fallback
+- degraded driver-offer channels enter `degraded_recovery_polling` and keep polling with jittered backoff until Realtime subscribes again
+- reconnect attempts continue with capped jittered retry while fallback recovery polling is active
 - app resume refreshes correctly
 - no duplicate offer rows appear
+- duplicate FCM/realtime/snapshot delivery for the same offer identity does not create duplicate visible notifications
 - accepting an offer still works correctly
 
 ### Related docs

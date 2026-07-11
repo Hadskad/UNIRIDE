@@ -1,0 +1,295 @@
+const fs = require("node:fs");
+const express = require("express");
+const http = require("node:http");
+const path = require("node:path");
+const test = require("node:test");
+const assert = require("node:assert/strict");
+
+const { createVerifyTokenMiddleware } = require("../authMiddleware");
+const { requireAdmin } = require("../authz");
+
+function extractCallOptionsBlock(source, marker) {
+  const markerIndex = source.indexOf(marker);
+  assert.notEqual(markerIndex, -1, `Missing marker ${marker}`);
+
+  const openIndex = source.indexOf("{", markerIndex);
+  assert.notEqual(openIndex, -1, `Missing options object for ${marker}`);
+
+  let depth = 0;
+  for (let i = openIndex; i < source.length; i += 1) {
+    const char = source[i];
+    if (char === "{") depth += 1;
+    if (char === "}") {
+      depth -= 1;
+      if (depth === 0) return source.slice(openIndex, i + 1);
+    }
+  }
+
+  throw new Error(`Unclosed options object for ${marker}`);
+}
+
+function extractRouteRegistration(source, marker) {
+  let markerIndex = source.indexOf(marker);
+
+  while (markerIndex !== -1) {
+    const postStart = source.lastIndexOf("app.post(", markerIndex);
+    const getStart = source.lastIndexOf("app.get(", markerIndex);
+    const routeStart = Math.max(postStart, getStart);
+    if (routeStart !== -1) {
+      const previousRoute = source.lastIndexOf("\n  app.", markerIndex);
+      if (previousRoute <= routeStart) {
+        const nextRoute = source.indexOf("\n  app.", markerIndex + marker.length);
+        return source.slice(routeStart, nextRoute === -1 ? source.length : nextRoute);
+      }
+    }
+
+    markerIndex = source.indexOf(marker, markerIndex + marker.length);
+  }
+
+  throw new Error(`Missing route registration for ${marker}`);
+}
+
+test("server wires realtimePublisher to driver-location, not acceptRide", () => {
+  const source = fs.readFileSync(
+    path.join(__dirname, "..", "server.js"),
+    "utf8"
+  );
+
+  const driverLocationOptions = extractCallOptionsBlock(
+    source,
+    "driverController.postDriverLocation"
+  );
+  const acceptRideOptions = extractCallOptionsBlock(
+    source,
+    "rideController.acceptRide"
+  );
+
+  assert.match(driverLocationOptions, /\brealtimePublisher\b/);
+  assert.doesNotMatch(acceptRideOptions, /\brealtimePublisher\b/);
+});
+
+test("wallet Flutterwave webhook bypasses generic public write limiter", () => {
+  const source = fs.readFileSync(
+    path.join(__dirname, "..", "server.js"),
+    "utf8"
+  );
+
+  const walletWebhookRoute = extractRouteRegistration(
+    source,
+    '"/webhooks/flutterwave"'
+  );
+  const billingWebhookRoute = extractRouteRegistration(
+    source,
+    '"/billing/flutterwave-webhook"'
+  );
+
+  assert.doesNotMatch(walletWebhookRoute, /\bpublicWriteLimiter\b/);
+  assert.match(
+    walletWebhookRoute,
+    /walletController\.handleFlutterwaveDepositWebhook/
+  );
+  assert.match(billingWebhookRoute, /\bpublicWriteLimiter\b/);
+});
+
+test("admin withdrawal routes require Firebase admin auth and are not public", () => {
+  const source = fs.readFileSync(
+    path.join(__dirname, "..", "server.js"),
+    "utf8"
+  );
+
+  const publicRouteBlock = extractCallOptionsBlock(source, "function isPublicRoutePath");
+  assert.doesNotMatch(publicRouteBlock, /admin\/withdrawals/);
+
+  for (const marker of [
+    '"/admin/withdrawals"',
+    '"/admin/withdrawals/:id"',
+    '"/admin/withdrawals/:id/retry"',
+    '"/admin/withdrawals/:id/mark-review"',
+    '"/admin/withdrawals/:id/return-funds"',
+  ]) {
+    const route = extractRouteRegistration(source, marker);
+    assert.match(route, /\brequireVerifiedToken\b/, `${marker} must verify token`);
+    assert.match(route, /\brequireAdmin\b/, `${marker} must require admin`);
+    assert.doesNotMatch(route, /\bpublicReadLimiter\b/, `${marker} must not be public read`);
+    assert.doesNotMatch(route, /\bpublicWriteLimiter\b/, `${marker} must not be public write`);
+  }
+});
+
+test("fund movement routes require revocation-checked Firebase auth", () => {
+  const source = fs.readFileSync(
+    path.join(__dirname, "..", "server.js"),
+    "utf8"
+  );
+
+  for (const marker of [
+    '"/wallet/deposit/initiate"',
+    '"/wallet/deposit/verify"',
+    '"/wallet/pay-driver"',
+    '"/wallet/withdrawals/request"',
+  ]) {
+    const route = extractRouteRegistration(source, marker);
+    assert.match(
+      route,
+      /\brequireRevocationCheckedToken\b/,
+      `${marker} must reject revoked tokens before moving funds`
+    );
+  }
+});
+
+test("non-fund wallet routes keep normal token verification", () => {
+  const source = fs.readFileSync(
+    path.join(__dirname, "..", "server.js"),
+    "utf8"
+  );
+
+  for (const marker of [
+    '"/wallet/me"',
+    '"/drivers/bank-accounts/resolve"',
+    '"/drivers/bank-accounts"',
+    '"/wallet/withdrawals"',
+    '"/wallet/withdrawals/:id"',
+    '"/payments/driver-profile/:driverId"',
+    '"/wallet/pin/status"',
+    '"/wallet/pay-driver/status/:clientRequestId"',
+    '"/wallet/pin/setup"',
+    '"/payments/driver-qr/me"',
+    '"/payments/driver-qr/generate"',
+  ]) {
+    const route = extractRouteRegistration(source, marker);
+    assert.doesNotMatch(
+      route,
+      /\brequireRevocationCheckedToken\b/,
+      `${marker} should not use revocation checks in Phase 1`
+    );
+  }
+});
+
+test("Firestore rules keep accounting collections backend-owned", () => {
+  const rules = fs.readFileSync(path.join(__dirname, "..", "..", "firestore.rules"), "utf8");
+
+  for (const collection of [
+    "accounting_accounts",
+    "accounting_journals",
+    "accounting_entries",
+    "accounting_opening_balances",
+    "provider_settlements",
+  ]) {
+    const matchBlock = new RegExp(
+      `match /${collection}/\\{[^}]+\\} \\{\\s*allow read, write: if false;\\s*\\}`,
+      "m"
+    );
+    assert.match(rules, matchBlock, `${collection} must deny all client reads and writes`);
+  }
+});
+
+test("Firestore indexes cover wallet withdrawal production queries", () => {
+  const indexes = JSON.parse(
+    fs.readFileSync(path.join(__dirname, "..", "..", "firestore.indexes.json"), "utf8")
+  ).indexes;
+
+  function hasIndex(collectionGroup, fields) {
+    return indexes.some(
+      (index) =>
+        index.collectionGroup === collectionGroup &&
+        JSON.stringify(index.fields) === JSON.stringify(fields)
+    );
+  }
+
+  assert.equal(
+    hasIndex("withdrawals", [
+      { fieldPath: "status", order: "ASCENDING" },
+      { fieldPath: "createdAt", order: "DESCENDING" },
+    ]),
+    true
+  );
+  assert.equal(
+    hasIndex("withdrawals", [
+      { fieldPath: "status", order: "ASCENDING" },
+      { fieldPath: "updatedAt", order: "ASCENDING" },
+    ]),
+    true
+  );
+  assert.equal(
+    hasIndex("withdrawals", [
+      { fieldPath: "driverId", order: "ASCENDING" },
+      { fieldPath: "createdAt", order: "DESCENDING" },
+    ]),
+    true
+  );
+  assert.equal(
+    hasIndex("withdrawal_attempts", [
+      { fieldPath: "status", order: "ASCENDING" },
+      { fieldPath: "createdAt", order: "ASCENDING" },
+    ]),
+    true
+  );
+  assert.equal(
+    hasIndex("driver_bank_accounts", [
+      { fieldPath: "userId", order: "ASCENDING" },
+      { fieldPath: "isDeleted", order: "ASCENDING" },
+    ]),
+    true
+  );
+});
+
+test("admin withdrawal route middleware returns 401, 403, and 200 correctly", async () => {
+  const app = express();
+  app.use(express.json());
+  const calls = [];
+  const verifyToken = createVerifyTokenMiddleware({
+    firebaseAuth: {
+      async verifyIdToken(token) {
+        if (token === "admin-token") {
+          return { uid: "admin_1", is_admin: true };
+        }
+        if (token === "user-token") {
+          return { uid: "user_1", is_admin: false };
+        }
+        throw new Error("invalid token");
+      },
+    },
+  });
+  for (const [method, route] of [
+    ["get", "/admin/withdrawals"],
+    ["get", "/admin/withdrawals/:id"],
+    ["post", "/admin/withdrawals/:id/retry"],
+    ["post", "/admin/withdrawals/:id/mark-review"],
+    ["post", "/admin/withdrawals/:id/return-funds"],
+  ]) {
+    app[method](route, verifyToken, requireAdmin, (req, res) => {
+      calls.push(`${req.method} ${req.route.path}`);
+      res.status(200).json({ ok: true });
+    });
+  }
+
+  const server = http.createServer(app);
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const { port } = server.address();
+  const base = `http://127.0.0.1:${port}`;
+  async function request(method, route, token = null) {
+    const response = await fetch(`${base}${route}`, {
+      method,
+      headers: token == null ? {} : { Authorization: `Bearer ${token}` },
+    });
+    await response.arrayBuffer();
+    return response.status;
+  }
+
+  try {
+    for (const [method, route] of [
+      ["GET", "/admin/withdrawals"],
+      ["GET", "/admin/withdrawals/wd_1"],
+      ["POST", "/admin/withdrawals/wd_1/retry"],
+      ["POST", "/admin/withdrawals/wd_1/mark-review"],
+      ["POST", "/admin/withdrawals/wd_1/return-funds"],
+    ]) {
+      assert.equal(await request(method, route), 401);
+      assert.equal(await request(method, route, "user-token"), 403);
+      assert.equal(await request(method, route, "admin-token"), 200);
+    }
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+  }
+
+  assert.equal(calls.length, 5);
+});

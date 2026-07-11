@@ -1,61 +1,23 @@
-const firebase = require("./firebase");
+const { haversineMeters } = require("./matchingService");
 const {
-  haversineMeters,
-  readMatchingConfigFromEnv,
-  radiusForRideAgeMs,
-  radiusStepForRideAgeMs,
-} = require("./matchingService");
-
-const STALE_DRIVER_MS_DEFAULT = 90 * 1000;
-const NOTIFICATION_SWEEP_INTERVAL_MS_DEFAULT = 10000;
-const NOTIFICATION_SWEEP_RIDE_LIMIT_DEFAULT = 100;
-const NOTIFICATION_SWEEP_DRIVER_LIMIT_DEFAULT = 100;
-const NOTIFICATION_SEND_CONCURRENCY_DEFAULT = 20;
-
-function asNumber(value) {
-  if (typeof value === "number" && Number.isFinite(value)) return value;
-  const parsed = Number(value);
-  return Number.isFinite(parsed) ? parsed : null;
-}
-
-function asPositiveNumber(value, fallback) {
-  const parsed = asNumber(value);
-  return parsed != null && parsed > 0 ? parsed : fallback;
-}
-
-function buildNotificationSweepConfig(env = process.env) {
-  return {
-    staleDriverMs: asPositiveNumber(env?.DRIVER_STALE_MS, STALE_DRIVER_MS_DEFAULT),
-    sweepIntervalMs: asPositiveNumber(
-      env?.NOTIFICATION_SWEEP_INTERVAL_MS,
-      NOTIFICATION_SWEEP_INTERVAL_MS_DEFAULT
-    ),
-    rideLimit: Math.max(
-      1,
-      Math.trunc(
-        asPositiveNumber(env?.NOTIFICATION_SWEEP_RIDE_LIMIT, NOTIFICATION_SWEEP_RIDE_LIMIT_DEFAULT)
-      )
-    ),
-    maxDriversPerRide: Math.max(
-      1,
-      Math.trunc(
-        asPositiveNumber(
-          env?.NOTIFICATION_SWEEP_DRIVER_LIMIT,
-          NOTIFICATION_SWEEP_DRIVER_LIMIT_DEFAULT
-        )
-      )
-    ),
-    sendConcurrency: Math.max(
-      1,
-      Math.trunc(
-        asPositiveNumber(
-          env?.NOTIFICATION_SEND_CONCURRENCY,
-          NOTIFICATION_SEND_CONCURRENCY_DEFAULT
-        )
-      )
-    ),
-  };
-}
+  asNumber,
+  asPositiveNumber,
+  buildNotificationSweepConfig,
+  listAvailableDriversWithinRadius,
+  summarizeRideNotificationStep,
+} = require("./services/matchingPlanner");
+const {
+  notifyStudentRideAccepted,
+  notifyStudentGraceWindowStarted,
+  notifyStudentRideStatus,
+  notifyStudentScheduledRideEvent,
+  sendRideRequestNotificationToDriver,
+  sendToTokens,
+  sendToUser,
+  buildAndroidNotificationConfig,
+  buildRideRequestNotification,
+  buildRideRequestData,
+} = require("./services/fcmService");
 
 async function mapWithConcurrency(items, concurrency, mapper) {
   const safeItems = Array.isArray(items) ? items : [];
@@ -75,201 +37,6 @@ async function mapWithConcurrency(items, concurrency, mapper) {
   const workerCount = Math.min(limit, safeItems.length);
   await Promise.all(Array.from({ length: workerCount }, () => worker()));
   return results;
-}
-
-function degreesLatForMeters(meters) {
-  // ~111.32 km per degree latitude.
-  return meters / 111320;
-}
-
-function degreesLngForMeters(meters, atLatDegrees) {
-  const latRad = (atLatDegrees * Math.PI) / 180;
-  const denom = 111320 * Math.cos(latRad);
-  if (!Number.isFinite(denom) || denom <= 0) return meters / 111320;
-  return meters / denom;
-}
-
-function buildAndroidNotificationConfig({
-  channelId,
-  notificationPriority,
-  tag,
-  ticker,
-  sound,
-  useDefaultSound = true,
-  useDefaultVibration = false,
-}) {
-  return {
-    priority: "high",
-    notification: {
-      channelId,
-      priority: notificationPriority,
-      defaultSound: useDefaultSound,
-      ...(sound ? { sound } : {}),
-      defaultVibrateTimings: useDefaultVibration,
-      visibility: "public",
-      icon: "ic_stat_uniride",
-      ...(ticker ? { ticker } : {}),
-      ...(tag ? { tag } : {}),
-    },
-  };
-}
-
-async function sendToTokens({ tokens, notification, data, logger, fcmTokens, android }) {
-  const cleanTokens = (tokens ?? []).map((t) => t.toString().trim()).filter(Boolean);
-  if (cleanTokens.length === 0) return { ok: true, sent: 0 };
-
-  try {
-    const androidConfig = android ?? { priority: "high" };
-    const resp = await firebase.messaging().sendEachForMulticast({
-      tokens: cleanTokens,
-      notification,
-      data,
-      android: androidConfig,
-    });
-
-    if (resp.failureCount > 0) {
-      resp.responses.forEach((r, idx) => {
-        if (r.success) return;
-        const token = cleanTokens[idx];
-        const code = r.error?.code ?? "";
-        if (
-          code.includes("registration-token-not-registered") ||
-          code.includes("invalid-registration-token")
-        ) {
-          try {
-            fcmTokens?.deleteToken?.(token);
-          } catch (_) {}
-        }
-      });
-    }
-
-    logger?.info?.({
-      event: "fcm_multicast_sent",
-      successCount: resp.successCount,
-      failureCount: resp.failureCount,
-      type: data?.type ?? null,
-    });
-    return { ok: true, sent: resp.successCount };
-  } catch (e) {
-    logger?.error?.({ event: "fcm_send_failed", err: String(e), type: data?.type ?? null });
-    return { ok: false, sent: 0 };
-  }
-}
-
-async function sendToUser({ uid, notification, data, logger, fcmTokens, android }) {
-  if (!uid) return { ok: false, sent: 0 };
-  const tokens = await fcmTokens?.tokensForUid?.(uid);
-  return sendToTokens({ tokens, notification, data, logger, fcmTokens, android });
-}
-
-async function listAvailableDriversWithinRadius({
-  driverLocations,
-  pickupLat,
-  pickupLng,
-  radiusMeters,
-  nowMs,
-  staleDriverMs,
-  limit,
-}) {
-  if (!driverLocations) return [];
-
-  const now = Number.isFinite(nowMs) ? nowMs : Date.now();
-  const staleMs =
-    Number.isFinite(staleDriverMs) && staleDriverMs > 0
-      ? staleDriverMs
-      : STALE_DRIVER_MS_DEFAULT;
-  const safeRadius = asPositiveNumber(radiusMeters, 1000);
-  const safeLimit = Math.max(1, Math.trunc(asPositiveNumber(limit, 5000)));
-
-  const dLat = degreesLatForMeters(safeRadius);
-  const dLng = degreesLngForMeters(safeRadius, pickupLat);
-
-  const candidates = await driverLocations.listAvailableSinceInBounds({
-    sinceMs: now - staleMs,
-    minLat: pickupLat - dLat,
-    maxLat: pickupLat + dLat,
-    minLng: pickupLng - dLng,
-    maxLng: pickupLng + dLng,
-    limit: safeLimit,
-  });
-
-  const found = [];
-  for (const d of candidates) {
-    const lat = asNumber(d.lat);
-    const lng = asNumber(d.lng);
-    const driverId = (d.driverId ?? "").toString().trim();
-    if (!driverId || lat == null || lng == null) continue;
-    const distance = haversineMeters(pickupLat, pickupLng, lat, lng);
-    if (distance <= safeRadius) {
-      found.push({
-        driverId,
-        distanceMeters: distance,
-      });
-    }
-  }
-
-  found.sort((left, right) => left.distanceMeters - right.distanceMeters);
-  return found;
-}
-
-function buildRideRequestNotification({ pickupName, destinationName }) {
-  const pickup = (pickupName ?? "").toString().trim() || "Pickup";
-  const dest = (destinationName ?? "").toString().trim() || "Destination";
-  return {
-    title: "New ride request",
-    body: `Pickup at ${pickup} to ${dest}`,
-  };
-}
-
-function buildRideRequestData(rideId) {
-  return {
-    rideId: rideId.toString(),
-    type: "new_ride_request",
-  };
-}
-
-async function sendRideRequestNotificationToDriver({
-  driverId,
-  rideId,
-  pickupName,
-  destinationName,
-  logger,
-  fcmTokens,
-}) {
-  return sendToUser({
-    uid: driverId,
-    notification: buildRideRequestNotification({ pickupName, destinationName }),
-    data: buildRideRequestData(rideId),
-    logger,
-    fcmTokens,
-    android: buildAndroidNotificationConfig({
-      channelId: "ride_requests_v2",
-      notificationPriority: "high",
-      ticker: "New ride request",
-      sound: "ride_request_alert",
-      useDefaultSound: false,
-      tag: `ride_request_${rideId}`,
-      useDefaultVibration: true,
-    }),
-  });
-}
-
-function summarizeRideNotificationStep({ ride, nowMs }) {
-  const now = Number.isFinite(nowMs) ? nowMs : Date.now();
-  const matching = readMatchingConfigFromEnv();
-  const createdAt = asNumber(ride?.createdAt) ?? now;
-  const ageMs = Math.max(0, now - createdAt);
-  return {
-    ageMs,
-    step: radiusStepForRideAgeMs({
-      rideAgeMs: ageMs,
-      ...matching,
-    }),
-    radiusMeters: radiusForRideAgeMs({
-      rideAgeMs: ageMs,
-      ...matching,
-    }),
-  };
 }
 
 async function dispatchRideNotificationsForRide({
@@ -586,62 +353,6 @@ async function notifyDriverAvailabilityCatchUp({
   };
 }
 
-async function notifyStudentRideAccepted({ logger, studentId, rideId, fcmTokens }) {
-  if (!studentId) return;
-  await sendToUser({
-    uid: studentId,
-    notification: {
-      title: "Ride accepted",
-      body: "A rider is heading to your pickup point",
-    },
-    data: {
-      rideId: rideId.toString(),
-      type: "ride_accepted",
-      status: "accepted",
-    },
-    logger,
-    fcmTokens,
-    android: buildAndroidNotificationConfig({
-      channelId: "ride_updates_v2",
-      notificationPriority: "default",
-      sound: "ride_request_alert",
-      useDefaultSound: false,
-      tag: `ride_update_${rideId}_accepted`,
-    }),
-  });
-}
-
-async function notifyStudentRideStatus({ logger, studentId, rideId, status, fcmTokens }) {
-  if (!studentId) return;
-  const normalized = (status ?? "").toString().trim().toLowerCase();
-  if (normalized !== "completed" && normalized !== "cancelled") return;
-
-  const title = normalized === "completed" ? "Ride completed" : "Ride cancelled";
-  const body =
-    normalized === "completed"
-      ? "Your trip has been marked completed"
-      : "Your trip has been cancelled";
-
-  await sendToUser({
-    uid: studentId,
-    notification: { title, body },
-    data: {
-      rideId: rideId.toString(),
-      type: "ride_status",
-      status: normalized,
-    },
-    logger,
-    fcmTokens,
-    android: buildAndroidNotificationConfig({
-      channelId: "ride_updates_v2",
-      notificationPriority: "default",
-      sound: "ride_request_alert",
-      useDefaultSound: false,
-      tag: `ride_update_${rideId}_${normalized}`,
-    }),
-  });
-}
-
 module.exports = {
   sendToTokens,
   sendToUser,
@@ -650,5 +361,7 @@ module.exports = {
   startRideRequestNotificationSweep,
   notifyDriverAvailabilityCatchUp,
   notifyStudentRideAccepted,
+  notifyStudentGraceWindowStarted,
   notifyStudentRideStatus,
+  notifyStudentScheduledRideEvent,
 };

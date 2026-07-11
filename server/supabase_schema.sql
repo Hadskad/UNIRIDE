@@ -1,6 +1,8 @@
 -- UniRide Supabase schema (Postgres)
--- This schema mirrors the current SQLite storage model so API payloads remain unchanged.
--- Apply in Supabase SQL editor (Project > SQL > New query).
+-- This file mirrors the public baseline storage model so API payloads remain unchanged.
+-- The authoritative Stage 3 schema, including hybrid internal/api foundations, now
+-- lives under supabase/migrations/.
+-- Apply the migrations there for the complete database contract.
 
 create table if not exists public.rides (
   id text primary key,
@@ -116,14 +118,6 @@ create table if not exists public.app_config (
   value_int bigint,
   updated_at bigint not null
 );
-
-insert into public.app_config (key, value_int, updated_at)
-values ('free_completed_rides_limit', 10, extract(epoch from now())::bigint * 1000)
-on conflict (key) do nothing;
-
-insert into public.app_config (key, value_int, updated_at)
-values ('billing_monthly_amount_naira', 1000, extract(epoch from now())::bigint * 1000)
-on conflict (key) do nothing;
 
 create table if not exists public.user_entitlements (
   user_id text primary key,

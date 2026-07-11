@@ -1,5 +1,6 @@
 import { getApp, getApps, initializeApp } from "firebase/app";
 import { getAuth } from "firebase/auth";
+import { getFunctions, type Functions } from "firebase/functions";
 import {
   getFirestore,
   initializeFirestore,
@@ -11,6 +12,7 @@ import {
 import { getPublicEnv } from "@/lib/env";
 
 let firestoreInstance: Firestore | null = null;
+let functionsInstance: Functions | null = null;
 
 export function getFirebaseApp() {
   const config = getPublicEnv();
@@ -32,6 +34,15 @@ export function getFirebaseApp() {
 
 export function getFirebaseAuth() {
   return getAuth(getFirebaseApp());
+}
+
+export function getFirebaseFunctions() {
+  if (functionsInstance != null) {
+    return functionsInstance;
+  }
+
+  functionsInstance = getFunctions(getFirebaseApp());
+  return functionsInstance;
 }
 
 export function getFirebaseFirestore() {

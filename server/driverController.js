@@ -1,4 +1,13 @@
-const { findNearbyRidesExpanding, readMatchingConfigFromEnv } = require("./matchingService");
+const {
+  findNearbyRidesExpanding,
+  readMatchingConfigFromEnv,
+} = require("./matchingService");
+const {
+  readHybridFlags,
+} = require("./hybridFlags");
+
+const AVAILABLE_RIDES_SNAPSHOT_LIMIT_DEFAULT = 100;
+const AVAILABLE_RIDES_SNAPSHOT_LIMIT_MAX = 500;
 
 function asNumber(value) {
   if (typeof value === "number" && Number.isFinite(value)) return value;
@@ -26,13 +35,28 @@ function asBooleanOrDefault(value, fallback) {
   return fallback;
 }
 
-function postDriverLocation({ driverLocations, rides, rideNotifications, logger, notificationService, fcmTokens }) {
+function resolveHybridFlags(overrides) {
+  return overrides ?? readHybridFlags();
+}
+
+function postDriverLocation({
+  driverLocations,
+  rides,
+  workflow,
+  rideNotifications,
+  logger,
+  notificationService,
+  fcmTokens,
+  hybridFlags,
+  realtimePublisher,
+}) {
   return async (req, res) => {
     const body = req.body ?? {};
     const driverId = asNonEmptyString(body.driverId);
     const lat = asNumber(body.lat);
     const lng = asNumber(body.lng);
     const sampledAtMs = asPositiveInt(body.sampledAtMs);
+    const accuracyMeters = asNumber(body.accuracyMeters);
     const isKeepalive = asBooleanOrDefault(body.isKeepalive, false);
     const heartbeatAtMs = asPositiveInt(body.heartbeatAtMs);
     const available = asBooleanOrDefault(body.available, true);
@@ -70,6 +94,7 @@ function postDriverLocation({ driverLocations, rides, rideNotifications, logger,
 
     const receivedAt = Date.now();
     const effectiveSampledAtMs = sampledAtMs ?? receivedAt;
+    const flags = resolveHybridFlags(hybridFlags);
 
     let existing = null;
     try {
@@ -146,27 +171,57 @@ function postDriverLocation({ driverLocations, rides, rideNotifications, logger,
         : keepaliveAccepted
           ? persistedSampledAt
           : (existingSampledAt ?? effectiveSampledAtMs);
-    const catchUpLat = effectiveLat;
-    const catchUpLng = effectiveLng;
-
-    if (effectiveAvailable && catchUpLat != null && catchUpLng != null && freshnessUpdated) {
-      Promise.resolve(
-        notificationService?.notifyDriverAvailabilityCatchUp?.({
-          logger,
-          rides,
-          rideNotifications,
-          fcmTokens,
-          driverId,
-          lat: catchUpLat,
-          lng: catchUpLng,
-        })
-      ).catch((err) => {
-        logger?.error?.({
-          event: "driver_availability_catchup_failed",
+    if (
+      flags?.broadcastPublishEnabled === true &&
+      flags?.rideStateRealtimeServerEnabled === true &&
+      freshnessUpdated &&
+      effectiveAvailable &&
+      effectiveLat != null &&
+      effectiveLng != null &&
+      typeof realtimePublisher?.publishRideState === "function"
+    ) {
+      try {
+        const activeRide = await rides?.getLatestActiveRideByDriver?.(driverId, [
+          "accepted",
+          "picked_up",
+          "in_progress",
+          "__unmatched_status__",
+        ]);
+        if (activeRide?.id && activeRide.driverId === driverId) {
+          const payload = {
+            rideId: activeRide.id,
+            driverId,
+            lat: effectiveLat,
+            lng: effectiveLng,
+            accuracyMeters:
+              accuracyMeters != null && accuracyMeters >= 0
+                ? accuracyMeters
+                : null,
+            sampledAt: effectiveSampledAt ?? null,
+            updatedAt: effectiveReceivedAt ?? receivedAt,
+          };
+          const result = await realtimePublisher.publishRideState({
+            rideId: activeRide.id,
+            event: "driver.location_updated",
+            payload,
+          });
+          logger?.[result?.ok ? "info" : "warn"]?.({
+            event: result?.ok
+              ? "driver_location_realtime_published"
+              : "driver_location_realtime_publish_failed",
+            rideId: activeRide.id,
+            driverId,
+            realtimeEvent: "driver.location_updated",
+            error: result?.error ?? null,
+          });
+        }
+      } catch (err) {
+        logger?.warn?.({
+          event: "driver_location_realtime_publish_failed",
           driverId,
           err: String(err),
         });
-      });
+      }
     }
 
     return res.status(200).json({
@@ -185,6 +240,8 @@ function postDriverLocation({ driverLocations, rides, rideNotifications, logger,
       effectiveLat,
       effectiveLng,
       effectiveAvailable,
+      effectiveAccuracyMeters:
+        accuracyMeters != null && accuracyMeters >= 0 ? accuracyMeters : null,
       effectiveReceivedAt,
       effectiveSampledAtMs: effectiveSampledAt,
       effectiveIsKeepalive: isKeepalive,
@@ -193,8 +250,84 @@ function postDriverLocation({ driverLocations, rides, rideNotifications, logger,
   };
 }
 
-function getAvailableRides({ rides }) {
+function snapshotLimitFromQuery(value) {
+  const requested = asPositiveInt(value) ?? AVAILABLE_RIDES_SNAPSHOT_LIMIT_DEFAULT;
+  return Math.min(AVAILABLE_RIDES_SNAPSHOT_LIMIT_MAX, requested);
+}
+
+function driverOfferToAvailableRideSnapshot(offer) {
+  if (!offer) return null;
+  const rideId = asNonEmptyString(offer.rideId);
+  const offerId = asNonEmptyString(offer.id);
+  if (!rideId || !offerId) return null;
+
+  return {
+    id: rideId,
+    offerId,
+    pickupName: offer.pickupName,
+    pickupLat: offer.pickupLat,
+    pickupLng: offer.pickupLng,
+    destLat: offer.destLat,
+    destLng: offer.destLng,
+    destinationName: offer.destinationName,
+    scheduledTimeLabel: offer.scheduledTimeLabel ?? null,
+    rideType: offer.rideType ?? "private",
+    seatCount: offer.seatCount ?? 1,
+    passengerCount: offer.passengerCount ?? 1,
+    seatCapacity: offer.seatCapacity ?? 1,
+    scheduleType: offer.scheduleType ?? "on_demand",
+    scheduledDate: offer.scheduledDate ?? null,
+    scheduledDepartureAt: offer.scheduledDepartureAt ?? null,
+    latestArrivalAt: offer.latestArrivalAt ?? null,
+    dispatchAt: offer.dispatchAt ?? null,
+    scheduleGroupKey: offer.scheduleGroupKey ?? null,
+    driverId: offer.driverId ?? null,
+    eventId: `snapshot:${offerId}`,
+    notificationIdentity: offerId,
+    offerIdentitySource: "hybrid_snapshot",
+    createdAt: offer.createdAt ?? null,
+  };
+}
+
+function getAvailableRides({ rides, workflow, hybridFlags, logger }) {
   return async (req, res) => {
+    const driverId = (req.user?.uid ?? "").toString().trim();
+    const flags = resolveHybridFlags(hybridFlags);
+
+    if (flags?.driverOffersSnapshotSource === "hybrid") {
+      if (!driverId) {
+        return res.status(401).json({ error: "Authentication required." });
+      }
+
+      const listPendingByDriverId = workflow?.driverOffers?.listPendingByDriverId;
+      if (typeof listPendingByDriverId !== "function") {
+        logger?.error?.({
+          event: "available_rides_hybrid_snapshot_unavailable",
+          driverId,
+        });
+        return res.status(500).json({ error: "Driver offer snapshots are unavailable." });
+      }
+
+      try {
+        const offers = await listPendingByDriverId({
+          driverId,
+          limit: snapshotLimitFromQuery(req.query.limit),
+        });
+        return res.status(200).json(
+          (offers ?? [])
+            .map(driverOfferToAvailableRideSnapshot)
+            .filter(Boolean)
+        );
+      } catch (e) {
+        logger?.error?.({
+          event: "available_rides_hybrid_snapshot_failed",
+          driverId,
+          err: String(e),
+        });
+        return res.status(500).json({ error: "Failed to load available rides." });
+      }
+    }
+
     const lat = asNumber(req.query.lat);
     const lng = asNumber(req.query.lng);
 
@@ -223,16 +356,38 @@ function getAvailableRides({ rides }) {
       stepIntervalMs,
     });
 
-    const offers = nearby.map((ride) => ({
-      id: ride.id,
-      pickupName: ride.pickupName,
-      pickupLat: ride.pickupLat,
-      pickupLng: ride.pickupLng,
-      destLat: ride.destLat,
-      destLng: ride.destLng,
-      destinationName: ride.destinationName,
-      scheduledTimeLabel: ride.scheduledTimeLabel ?? null,
-    }));
+    const offers = nearby.map((ride) => {
+      const rideId = ride.id;
+      const notificationIdentity =
+        driverId && rideId ? `${driverId}:${rideId}` : rideId;
+      return {
+        id: rideId,
+        pickupName: ride.pickupName,
+        pickupLat: ride.pickupLat,
+        pickupLng: ride.pickupLng,
+        destLat: ride.destLat,
+        destLng: ride.destLng,
+        destinationName: ride.destinationName,
+        scheduledTimeLabel: ride.scheduledTimeLabel ?? null,
+        rideType: ride.rideType ?? "private",
+        seatCount: ride.seatCount ?? 1,
+        passengerCount: ride.passengerCount ?? 1,
+        seatCapacity: ride.seatCapacity ?? 1,
+        scheduleType: ride.scheduleType ?? "on_demand",
+        scheduledDate: ride.scheduledDate ?? null,
+        scheduledDepartureAt: ride.scheduledDepartureAt ?? null,
+        latestArrivalAt: ride.latestArrivalAt ?? null,
+        dispatchAt: ride.dispatchAt ?? null,
+        scheduleGroupKey: ride.scheduleGroupKey ?? null,
+        driverId: driverId || null,
+        eventId: notificationIdentity
+          ? `snapshot:${notificationIdentity}`
+          : null,
+        notificationIdentity: notificationIdentity || null,
+        offerIdentitySource: "legacy_snapshot",
+        createdAt: ride.createdAt ?? null,
+      };
+    });
 
     return res.status(200).json(offers);
   };
@@ -241,4 +396,5 @@ function getAvailableRides({ rides }) {
 module.exports = {
   postDriverLocation,
   getAvailableRides,
+  driverOfferToAvailableRideSnapshot,
 };

@@ -23,6 +23,14 @@ type ApiRequestInit = {
 
 const DEFAULT_API_TIMEOUT_MS = 10_000;
 
+function isStudentRole403(error: unknown) {
+  return (
+    error instanceof ApiError &&
+    error.status === 403 &&
+    error.payload?.error === "Student role required."
+  );
+}
+
 export async function apiRequest<TResponse>(
   path: string,
   init: ApiRequestInit = {},
@@ -44,7 +52,7 @@ export async function apiRequest<TResponse>(
     controller.abort(new DOMException("Request timed out.", "AbortError"));
   }, timeoutMs);
 
-  try {
+  const runRequest = async (token: string) => {
     const response = await fetch(url, {
       method: init.method ?? "GET",
       headers: {
@@ -71,6 +79,19 @@ export async function apiRequest<TResponse>(
     }
 
     return (payload as TResponse) ?? (text as TResponse);
+  };
+
+  try {
+    try {
+      return await runRequest(token);
+    } catch (error) {
+      if (!isStudentRole403(error)) {
+        throw error;
+      }
+
+      const refreshedToken = await user.getIdToken(true);
+      return await runRequest(refreshedToken);
+    }
   } catch (error) {
     if (error instanceof DOMException && error.name === "AbortError") {
       throw new ApiError("Backend request timed out.", 408, null);

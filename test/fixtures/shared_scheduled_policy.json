@@ -1,0 +1,23 @@
+{
+  "version": 2,
+  "sharedRide": {
+    "seatCapacity": 4
+  },
+  "sharedScheduledRide": {
+    "enabled": true,
+    "sharedOnly": true,
+    "timezone": "Africa/Lagos",
+    "utcOffsetMinutes": 60,
+    "startMinutes": 480,
+    "endMinutes": 600,
+    "intervalMinutes": 30,
+    "bookingDaysAhead": 2,
+    "dispatchLeadMinutes": 45,
+    "bookingCutoffBufferMinutes": 10,
+    "latestArrivalWindowMinutes": 35,
+    "maxDriversPerDeparture": 6,
+    "maxDriversPerBatch": 6,
+    "batchCapacity": 24,
+    "alternativeLimit": 4
+  }
+}

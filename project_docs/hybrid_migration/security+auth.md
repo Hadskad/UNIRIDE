@@ -71,7 +71,7 @@ These are the main gaps phase 5 must close:
 - The backend currently does not have a reusable `requireStudent` or `requireRider` authorization layer.
 - `student` and `rider` routing permissions are implicit in the UI, not consistently enforced by the backend.
 - `/available-rides`, `/driver-location`, and `/accept-ride` are effectively rider flows, but rider authorization is not currently enforced by claim-based middleware.
-- `/ride-requests` and `/ride-entitlement` are student flows, but student authorization is not currently enforced by claim-based middleware.
+- `/ride-requests` is a student flow, but student authorization is not currently enforced by claim-based middleware.
 - `admin/*` is exempt from Firebase auth in [server/server.js](/C:/Users/HP/flutter_projects/uniride/server/server.js), which is not the long-term security posture we want.
 - Clients currently write authorization-bearing role data directly into Firestore during onboarding.
 - Supabase has not yet been integrated into the auth model, so there is no Realtime policy layer yet.
@@ -317,7 +317,6 @@ Make the Render API enforce role and ownership consistently.
 Student-only:
 
 - `POST /ride-requests`
-- `GET /ride-entitlement`
 - `GET /rides/current`
 
 Rider-only:
@@ -333,7 +332,6 @@ Authenticated, but ownership-bound:
 - `POST /ride-status-update`
 - `POST /fcm-tokens`
 - `POST /account/delete`
-- billing endpoints tied to the authenticated user
 
 Admin-only:
 
@@ -368,7 +366,6 @@ Expected files:
 - [server/server.js](/C:/Users/HP/flutter_projects/uniride/server/server.js)
 - [server/rideController.js](/C:/Users/HP/flutter_projects/uniride/server/rideController.js)
 - [server/driverController.js](/C:/Users/HP/flutter_projects/uniride/server/driverController.js)
-- [server/billingController.js](/C:/Users/HP/flutter_projects/uniride/server/billingController.js)
 - [server/accountController.js](/C:/Users/HP/flutter_projects/uniride/server/accountController.js)
 - [server/adminController.js](/C:/Users/HP/flutter_projects/uniride/server/adminController.js)
 
@@ -617,7 +614,7 @@ These are out of scope here:
 
 - replacing Firebase Auth
 - moving profile data out of Firestore
-- redesigning ride or billing business logic
+- redesigning ride business logic
 - direct client table access to Supabase as a primary app architecture
 
 ## Implementation Summary
