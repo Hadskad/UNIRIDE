@@ -23,8 +23,12 @@ void main() {
         'lib/services/notification_permission_coordinator.dart',
       ).readAsStringSync();
 
-      expect(source, contains('notifications.startup_request_attempted_v1'));
-      expect(source, contains('AuthorizationStatus.notDetermined.name'));
+      expect(source, contains('AuthorizationStatus.authorized.name'));
+      expect(source, contains('AuthorizationStatus.provisional.name'));
+      expect(
+        source,
+        isNot(contains('notifications.startup_request_attempted_v1')),
+      );
     },
   );
 

@@ -20,6 +20,7 @@ import '../services/sync_service.dart';
 import '../services/wallet_read_model_service.dart';
 import '../state/app_controller.dart';
 import '../ui/ride_request_wallet_gate.dart';
+import '../ui/ride_request_blockers.dart';
 import '../ui/schedule_options.dart';
 import '../ui/user_facing_messages.dart';
 import '../widgets/ride_request_panel.dart';
@@ -197,6 +198,15 @@ class _RequestRideScreenState extends State<RequestRideScreen> {
         builder: (context, walletSnapshot) {
           final wallet =
               walletSnapshot.data ?? WalletBalanceReadModel.unavailable();
+          final requestRideBlockReasons = buildRideRequestBlockReasons(
+            wallet: wallet,
+            requesting: _requesting,
+            selectedPickup: _selectedPickup,
+            selectedDestination: _selectedDestination,
+            scheduleEnabled: effectiveScheduleEnabled,
+            selectedScheduleDate: panelScheduleDate,
+            selectedScheduleTime: selectedScheduleTime,
+          );
           final walletBlockMessage = rideRequestWalletBlockMessage(wallet);
           final localScheduleAdvisory =
               effectiveScheduleEnabled &&
@@ -209,7 +219,7 @@ class _RequestRideScreenState extends State<RequestRideScreen> {
               walletBlockMessage ??
               _scheduleSelectionNotice ??
               localScheduleAdvisory;
-          final canRequestRide = !_requesting && walletBlockMessage == null;
+          final canRequestRide = requestRideBlockReasons.isEmpty;
 
           return LayoutBuilder(
             builder: (context, constraints) {
@@ -334,6 +344,12 @@ class _RequestRideScreenState extends State<RequestRideScreen> {
                     onRequestRide: canRequestRide
                         ? () => _handleRequestRidePressed(context, wallet)
                         : null,
+                    onRequestRideBlocked: canRequestRide
+                        ? null
+                        : () => _showRequestRideBlockedDialog(
+                            context,
+                            requestRideBlockReasons,
+                          ),
                     compactLayout: metrics.compact,
                     veryCompactLayout: metrics.veryCompact,
                     requestButtonHeight: metrics.requestButtonHeight,
@@ -468,6 +484,41 @@ class _RequestRideScreenState extends State<RequestRideScreen> {
       builder: (dialogContext) {
         return AlertDialog(
           content: Text(message),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(dialogContext).pop(),
+              child: const Text('OK'),
+            ),
+          ],
+        );
+      },
+    );
+  }
+
+  Future<void> _showRequestRideBlockedDialog(
+    BuildContext context,
+    List<String> reasons,
+  ) {
+    return showDialog<void>(
+      context: context,
+      builder: (dialogContext) {
+        return AlertDialog(
+          title: const Text('Cannot request ride'),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text('Fix the following before continuing:'),
+                const SizedBox(height: 12),
+                for (final reason in reasons)
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 8),
+                    child: Text('• $reason'),
+                  ),
+              ],
+            ),
+          ),
           actions: [
             TextButton(
               onPressed: () => Navigator.of(dialogContext).pop(),

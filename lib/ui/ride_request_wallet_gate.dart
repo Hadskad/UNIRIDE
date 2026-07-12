@@ -1,7 +1,7 @@
 import '../services/wallet_read_model_service.dart';
 import 'formatters.dart';
 
-const int kMinRideRequestWalletBalanceNaira = 110;
+const int kMinRideRequestWalletBalanceNaira = 120;
 
 bool canRequestRideWithWalletBalance(WalletBalanceReadModel wallet) {
   return wallet.state == WalletReadModelState.ready &&

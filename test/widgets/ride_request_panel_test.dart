@@ -420,6 +420,60 @@ void main() {
       expect(button.onPressed, isNull);
     },
   );
+  testWidgets(
+    'tapping a disabled request button shows the blocker dialog',
+    (tester) async {
+      bool showedDialog = false;
+
+      await tester.pumpWidget(
+        _buildPanelApp(
+          child: RideRequestPanel(
+            selectedPickup: null,
+            selectedDestination: null,
+            destinationOptions: const [],
+            scheduleEnabled: true,
+            scheduleDateOptions: const [
+              ScheduleDateOption(label: 'Tomorrow', value: '2026-06-04'),
+            ],
+            selectedScheduleDate: null,
+            scheduleTimeOptions: const [],
+            selectedScheduleTime: null,
+            sharedRide: true,
+            seatCount: 1,
+            sharedSeatCapacity: 3,
+            onChangePickup: () {},
+            onSharedRideChanged: (_) {},
+            onSeatCountChanged: (_) {},
+            onScheduleEnabledChanged: (_) {},
+            onScheduleDateChanged: (_) {},
+            onScheduleTimeChanged: (_) {},
+            onSelectedDestination: (_) {},
+            onRequestRide: null,
+            onRequestRideBlocked: () {
+              showedDialog = true;
+              showDialog<void>(
+                context: tester.element(find.byType(RideRequestPanel)),
+                builder: (context) {
+                  return const AlertDialog(
+                    title: Text('Cannot request ride'),
+                    content: Text('Select a pickup point.'),
+                  );
+                },
+              );
+            },
+          ),
+        ),
+      );
+
+      await tester.tap(find.byKey(const ValueKey('request-ride-blocked-overlay')));
+      await tester.pumpAndSettle();
+
+      expect(showedDialog, isTrue);
+      expect(find.text('Cannot request ride'), findsOneWidget);
+      expect(find.text('Select a pickup point.'), findsOneWidget);
+    },
+  );
+
 }
 
 Widget _buildPanelApp({required Widget child}) {
@@ -457,3 +511,4 @@ ScheduleTimeOption _buildOption(
     unavailableMessage: unavailableMessage,
   );
 }
+

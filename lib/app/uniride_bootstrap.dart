@@ -165,7 +165,6 @@ class _UnirideBootstrapState extends State<UnirideBootstrap> {
     final localNotificationService = LocalNotificationService();
     final notificationSettingsService = NotificationSettingsService();
     final notificationPermissionCoordinator = NotificationPermissionCoordinator(
-      storage: storage,
       notificationSettings: notificationSettingsService,
     );
 

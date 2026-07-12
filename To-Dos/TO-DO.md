@@ -47,10 +47,10 @@ You just need to validate the phone number to +234, but it doesn't need to be di
 
 flutter run --release --dart-define=APP_ENV=staging --dart-define=UNIRIDE_API_BASE_URL=https://uniride-api-staging.onrender.com
 
-flutter build appbundle --release --dart-define=UNIRIDE_API_BASE_URL=
+flutter build appbundle --release --dart-define=UNIRIDE_API_BASE_URL=https://uniride-api-production.onrender.com
 
 
-flutter run --flavor staging --dart-define=APP_ENV=staging --dart-define=UNIRIDE_API_BASE_URL=https://uniride-api-staging-production.up.railway.app
+flutter run --flavor staging --dart-define=APP_ENV=production --dart-define=UNIRIDE_API_BASE_URL=https://uniride-api-production.onrender.com
 
 set SHARED_RIDE_SEAT_CAPACITY
 

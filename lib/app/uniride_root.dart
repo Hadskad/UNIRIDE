@@ -84,7 +84,6 @@ class _UnirideRootState extends State<UnirideRoot> with WidgetsBindingObserver {
       return;
     }
 
-    await permissionCoordinator.markStartupRequestAttempted();
     await fcm.requestNotificationPermission();
   }
 

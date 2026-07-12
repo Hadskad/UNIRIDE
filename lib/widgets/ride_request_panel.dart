@@ -29,6 +29,7 @@ class RideRequestPanel extends StatelessWidget {
     required this.onScheduleTimeChanged,
     required this.onSelectedDestination,
     required this.onRequestRide,
+    this.onRequestRideBlocked,
     this.compactLayout = false,
     this.veryCompactLayout = false,
     this.requestButtonHeight = 68,
@@ -56,6 +57,7 @@ class RideRequestPanel extends StatelessWidget {
   final ValueChanged<String?> onScheduleTimeChanged;
   final ValueChanged<MapLocation> onSelectedDestination;
   final VoidCallback? onRequestRide;
+  final VoidCallback? onRequestRideBlocked;
   final bool compactLayout;
   final bool veryCompactLayout;
   final double requestButtonHeight;
@@ -291,24 +293,39 @@ class RideRequestPanel extends StatelessWidget {
           SizedBox(height: panelGap),
           SizedBox(
             height: requestButtonHeight,
-            child: FilledButton(
-              onPressed: canRequest ? onRequestRide : null,
-              style: FilledButton.styleFrom(
-                backgroundColor: UnirideTheme.splashBlueTop,
-                foregroundColor: Colors.white,
-                disabledBackgroundColor: UnirideTheme.splashBlueTop.withValues(
-                  alpha: 0.42,
+            child: Stack(
+              fit: StackFit.expand,
+              children: [
+                FilledButton(
+                  onPressed: canRequest ? onRequestRide : null,
+                  style: FilledButton.styleFrom(
+                    backgroundColor: UnirideTheme.splashBlueTop,
+                    foregroundColor: Colors.white,
+                    disabledBackgroundColor: UnirideTheme.splashBlueTop
+                        .withValues(alpha: 0.42),
+                    disabledForegroundColor: Colors.white.withValues(
+                      alpha: 0.78,
+                    ),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(15),
+                    ),
+                    textStyle: const TextStyle(
+                      fontSize: 18,
+                      fontWeight: FontWeight.w900,
+                    ),
+                  ),
+                  child: Text(requestButtonLabel),
                 ),
-                disabledForegroundColor: Colors.white.withValues(alpha: 0.78),
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(15),
-                ),
-                textStyle: const TextStyle(
-                  fontSize: 18,
-                  fontWeight: FontWeight.w900,
-                ),
-              ),
-              child: Text(requestButtonLabel),
+                if (!canRequest && onRequestRideBlocked != null)
+                  Material(
+                    color: Colors.transparent,
+                    child: GestureDetector(
+                      key: const ValueKey('request-ride-blocked-overlay'),
+                      behavior: HitTestBehavior.opaque,
+                      onTap: onRequestRideBlocked,
+                    ),
+                  ),
+              ],
             ),
           ),
           if (requestButtonHelperText?.trim().isNotEmpty == true) ...[

@@ -1,4 +1,4 @@
-import 'dart:async';
+﻿import 'dart:async';
 
 import 'ride_recovery_host.dart';
 import 'package:flutter/material.dart';
@@ -8,7 +8,7 @@ import 'package:firebase_auth/firebase_auth.dart';
 import 'uniride_theme.dart';
 import '../features/auth/auth_service.dart';
 import '../features/auth/login_screen.dart';
-import '../features/auth/role_selection_screen.dart';
+import '../features/auth/role_selection_screen_nigeria.dart';
 import '../models/user_profile.dart';
 import '../ui/manual_retry_throttle.dart';
 import '../features/rider/rider_home.dart';
@@ -149,32 +149,10 @@ UserProfileState? _cachedCompleteProfileState({
   );
 }
 
-bool _controllerMatchesUserDoc({
-  required AppController controller,
-  required User user,
-  required UserDoc userDoc,
-}) {
-  final type = controller.userType;
-  final profile = controller.profile;
-  if (type == null || profile == null) return false;
-  return profile.id == user.uid &&
-      type == _userTypeFromAppRole(userDoc.role) &&
-      profile.name == userDoc.name &&
-      profile.phone == userDoc.phone &&
-      profile.plateNumber == userDoc.plateNumber;
-}
-
 AppRole _appRoleFromUserType(UserType type) {
   return switch (type) {
     UserType.student => AppRole.student,
     UserType.rider => AppRole.rider,
-  };
-}
-
-UserType _userTypeFromAppRole(AppRole role) {
-  return switch (role) {
-    AppRole.student => UserType.student,
-    AppRole.rider => UserType.rider,
   };
 }
 
@@ -818,3 +796,5 @@ class _AuthedShell extends StatelessWidget {
     }
   }
 }
+
+
