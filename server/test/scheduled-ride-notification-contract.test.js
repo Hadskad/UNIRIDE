@@ -6,7 +6,6 @@ const {
   buildScheduledRideNotificationPayload,
   getScheduledRideNotificationSpec,
   isHighUrgencyScheduledRideNotification,
-  isScheduledRideNotificationCurrent,
   scheduledRideNotificationAndroidChannelId,
   scheduledRideNotificationAndroidTag,
   scheduledRideNotificationDedupeKey,
@@ -75,67 +74,5 @@ test("scheduled notification contract owns short user-facing copy", () => {
       SCHEDULED_RIDE_NOTIFICATION_EVENTS.COMPLETED
     ),
     "ride_updates_v2"
-  );
-});
-
-test("scheduled notification current-state guard rejects stale lifecycle events", () => {
-  assert.equal(
-    isScheduledRideNotificationCurrent({
-      ride: {
-        scheduleType: "scheduled",
-        status: "accepted",
-        studentStatusDetail: "pickup_approaching_10m",
-      },
-      eventType: SCHEDULED_RIDE_NOTIFICATION_EVENTS.PICKUP_APPROACHING_10M,
-    }),
-    true
-  );
-
-  assert.equal(
-    isScheduledRideNotificationCurrent({
-      ride: {
-        scheduleType: "scheduled",
-        status: "accepted",
-        studentStatusDetail: "grace_window",
-      },
-      eventType: SCHEDULED_RIDE_NOTIFICATION_EVENTS.PICKUP_APPROACHING_10M,
-    }),
-    false
-  );
-
-  assert.equal(
-    isScheduledRideNotificationCurrent({
-      ride: {
-        scheduleType: "scheduled",
-        status: "accepted",
-        studentStatusDetail: null,
-      },
-      eventType: SCHEDULED_RIDE_NOTIFICATION_EVENTS.DRIVER_ASSIGNED,
-    }),
-    true
-  );
-
-  assert.equal(
-    isScheduledRideNotificationCurrent({
-      ride: {
-        scheduleType: "scheduled",
-        status: "accepted",
-        studentStatusDetail: "pickup_approaching_20m",
-      },
-      eventType: SCHEDULED_RIDE_NOTIFICATION_EVENTS.DRIVER_ASSIGNED,
-    }),
-    false
-  );
-
-  assert.equal(
-    isScheduledRideNotificationCurrent({
-      ride: {
-        scheduleType: "scheduled",
-        status: "completed",
-        studentStatusDetail: "ride_completed",
-      },
-      eventType: SCHEDULED_RIDE_NOTIFICATION_EVENTS.DRIVER_ASSIGNED,
-    }),
-    false
   );
 });

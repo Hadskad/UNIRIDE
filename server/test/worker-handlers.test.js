@@ -421,7 +421,7 @@ test("scheduled lifecycle event publishes state and sends scheduled FCM to activ
   }
 });
 
-test("scheduled lifecycle event skips FCM when the ride state has moved on", async () => {
+test("scheduled lifecycle reminder still sends FCM when the ride state has moved on", async () => {
   const ctx = createTempSqliteStores();
   const nowMs = 1_780_548_000_000;
   const fcmRecorder = createFcmRecorder();
@@ -498,13 +498,20 @@ test("scheduled lifecycle event skips FCM when the ride state has moved on", asy
       context
     );
 
+    assert.deepEqual(
+      fcmRecorder.scheduledNotifications.map((item) => item.studentId).sort(),
+      ["student_stale"]
+    );
+    assert.equal(
+      fcmRecorder.scheduledNotifications[0]?.eventType,
+      "scheduled.pickup_approaching_10m"
+    );
+    assert.equal(logs[0]?.event, "scheduled_ride_lifecycle_event_fcm_sent");
     assert.equal(realtimeRecorder.rideStates.length, 1);
     assert.equal(
       realtimeRecorder.rideStates[0].payload.studentStatusDetail,
       "grace_window"
     );
-    assert.deepEqual(fcmRecorder.scheduledNotifications, []);
-    assert.equal(logs[0]?.event, "scheduled_ride_lifecycle_event_stale_skipped");
   } finally {
     ctx.cleanup();
   }
@@ -1311,7 +1318,7 @@ test("ride.accepted sends scheduled driver-assigned FCM even after the student p
   }
 });
 
-test("ride.grace_window_started skips stale scheduled FCM after terminal completion", async () => {
+test("ride.grace_window_started still sends scheduled FCM after later state changes", async () => {
   const ctx = createTempSqliteStores();
   const nowMs = 1_780_548_000_000;
   const fcmRecorder = createFcmRecorder();
@@ -1391,8 +1398,15 @@ test("ride.grace_window_started skips stale scheduled FCM after terminal complet
       realtimeRecorder.rideStates[0].payload.studentStatusDetail,
       "ride_completed"
     );
-    assert.deepEqual(fcmRecorder.scheduledNotifications, []);
-    assert.equal(logs[0]?.event, "scheduled_ride_lifecycle_event_stale_skipped");
+    assert.deepEqual(
+      fcmRecorder.scheduledNotifications.map((item) => item.studentId).sort(),
+      ["student_grace_stale"]
+    );
+    assert.equal(
+      fcmRecorder.scheduledNotifications[0]?.eventType,
+      "scheduled.grace_window_started"
+    );
+    assert.equal(logs[0]?.event, "scheduled_ride_lifecycle_event_fcm_sent");
   } finally {
     ctx.cleanup();
   }
@@ -2221,3 +2235,7 @@ test("critical ride-state handlers prefer database broadcast when available", as
   assert.equal(workerPublishes.length, 0);
   assert.equal(fcmCount, 1);
 });
+
+
+
+

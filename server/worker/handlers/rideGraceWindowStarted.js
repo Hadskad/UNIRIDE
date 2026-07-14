@@ -8,7 +8,6 @@ const {
 } = require("../../services/studentRideNotificationFanout");
 const {
   SCHEDULED_RIDE_NOTIFICATION_EVENTS,
-  isScheduledRideNotificationCurrent,
 } = require("../../services/scheduledRideNotificationContract");
 
 async function rideGraceWindowStartedHandler(event, context) {
@@ -41,16 +40,6 @@ async function rideGraceWindowStartedHandler(event, context) {
     },
     fn: () => {
       if (isScheduledRide) {
-        if (!isScheduledRideNotificationCurrent({ ride, eventType: scheduledEvent })) {
-          context.logger?.info?.({
-            event: "scheduled_ride_lifecycle_event_stale_skipped",
-            rideId,
-            scheduledEvent,
-            currentStatus: ride.status ?? null,
-            currentStudentStatusDetail: ride.studentStatusDetail ?? null,
-          });
-          return { studentIds: [], count: 0, skipped: true };
-        }
         return notifyScheduledRideEventStudents({
           notifier: context.fcmService,
           logger: context.logger,
@@ -72,7 +61,7 @@ async function rideGraceWindowStartedHandler(event, context) {
       });
     },
   });
-  if (isScheduledRide && !fcmResult?.skipped) {
+  if (isScheduledRide) {
     context.logger?.info?.({
       event: "scheduled_ride_lifecycle_event_fcm_sent",
       rideId,

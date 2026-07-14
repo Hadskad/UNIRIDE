@@ -117,52 +117,6 @@ function scheduledRideNotificationAndroidChannelId(eventType) {
     : "ride_updates_v2";
 }
 
-function normalizedRideStatus(value) {
-  return (value ?? "").toString().trim().toLowerCase();
-}
-
-function expectedStudentStatusDetailForScheduledEvent(eventType) {
-  const normalizedEvent = normalizeScheduledRideNotificationEvent(eventType);
-  return normalizedEvent
-    ? STUDENT_STATUS_BY_NOTIFICATION_EVENT[normalizedEvent] ?? null
-    : null;
-}
-
-function isScheduledRideNotificationCurrent({ ride, eventType }) {
-  const normalizedEvent = normalizeScheduledRideNotificationEvent(eventType);
-  if (!ride || !normalizedEvent) return false;
-  if ((ride.scheduleType ?? "on_demand") !== "scheduled") return false;
-
-  const status = normalizedRideStatus(ride.status);
-  const detail = normalizedRideStatus(ride.studentStatusDetail);
-  const expectedDetail =
-    STUDENT_STATUS_BY_NOTIFICATION_EVENT[normalizedEvent] ?? null;
-
-  switch (normalizedEvent) {
-    case SCHEDULED_RIDE_NOTIFICATION_EVENTS.DRIVER_ASSIGNED:
-      return status === "accepted" && (!detail || detail === expectedDetail);
-    case SCHEDULED_RIDE_NOTIFICATION_EVENTS.PICKUP_APPROACHING_20M:
-    case SCHEDULED_RIDE_NOTIFICATION_EVENTS.PICKUP_APPROACHING_10M:
-    case SCHEDULED_RIDE_NOTIFICATION_EVENTS.GRACE_WINDOW_STARTED:
-      return status === "accepted" && detail === expectedDetail;
-    case SCHEDULED_RIDE_NOTIFICATION_EVENTS.MATCHING_FAILED:
-      return status === "waiting_for_match" && detail === expectedDetail;
-    case SCHEDULED_RIDE_NOTIFICATION_EVENTS.DRIVER_ASSIGNMENT_FAILED:
-      return (
-        (status === "scheduled_dispatching" || status === "waiting") &&
-        detail === expectedDetail
-      );
-    case SCHEDULED_RIDE_NOTIFICATION_EVENTS.COMPLETED:
-      return status === "completed";
-    case SCHEDULED_RIDE_NOTIFICATION_EVENTS.CANCELLED:
-      return status === "cancelled";
-    case SCHEDULED_RIDE_NOTIFICATION_EVENTS.MISSED:
-      return status === "missed";
-    default:
-      return false;
-  }
-}
-
 function buildScheduledRideNotificationPayload({
   rideId,
   eventType,
@@ -201,10 +155,8 @@ module.exports = {
   SCHEDULED_RIDE_NOTIFICATION_EVENTS,
   STUDENT_STATUS_BY_NOTIFICATION_EVENT,
   buildScheduledRideNotificationPayload,
-  expectedStudentStatusDetailForScheduledEvent,
   getScheduledRideNotificationSpec,
   isHighUrgencyScheduledRideNotification,
-  isScheduledRideNotificationCurrent,
   normalizeScheduledRideNotificationEvent,
   scheduledRideNotificationAndroidChannelId,
   scheduledRideNotificationAndroidTag,
