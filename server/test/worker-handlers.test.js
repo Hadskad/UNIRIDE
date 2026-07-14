@@ -547,9 +547,7 @@ test("ride.requested creates offers for every registered driver without location
       countOutboxEvents(ctx.dbPath, "driver_offer.created"),
       2
     );
-    assert.equal(realtimeRecorder.rideStates.length, 1);
-    assert.equal(realtimeRecorder.rideStates[0].event, "ride.search_progress");
-    assert.equal(realtimeRecorder.rideStates[0].payload.stateVersion, 1);
+    assert.ok(realtimeRecorder.rideStates.every((item) => item.event !== "ride.search_progress"));
 
     const offers = await ctx.stores.workflow.driverOffers.listByRideId("ride_requested_stage5");
     assert.equal(offers.length, 2);
@@ -584,30 +582,7 @@ test("ride.requested creates offers for every registered driver without location
       fcmRecorder.rideRequestNotifications.map((item) => item.driverId).sort(),
       ["driver_far", "driver_near"]
     );
-    assert.equal(realtimeRecorder.driverOffers.length, 2);
-    assert.ok(realtimeRecorder.driverOffers.every((item) => item.event === "offer.created"));
-    assert.ok(
-      realtimeRecorder.driverOffers.every(
-        (item) => item.payload.rideId === "ride_requested_stage5"
-      )
-    );
-    assert.deepEqual(
-      realtimeRecorder.driverOffers.map((item) => item.payload.driverId).sort(),
-      ["driver_far", "driver_near"]
-    );
-    assert.ok(
-      realtimeRecorder.driverOffers.every((item) => item.payload.offerId)
-    );
-    assert.ok(
-      realtimeRecorder.driverOffers.every(
-        (item) => item.payload.eventId === `offer.created:${item.payload.offerId}`
-      )
-    );
-    assert.ok(
-      realtimeRecorder.driverOffers.every(
-        (item) => item.payload.notificationIdentity === item.payload.offerId
-      )
-    );
+    assert.equal(realtimeRecorder.driverOffers.length, 0);
     assert.ok(
       fcmRecorder.rideRequestNotifications.every((item) => item.createdAt === nowMs)
     );
@@ -634,7 +609,7 @@ test("ride.requested creates offers for every registered driver without location
   }
 });
 
-test("driver_offer.created delivers FCM independently when driver-offer realtime fails", async () => {
+test("driver_offer.created delivers FCM without realtime offer publish", async () => {
   setMatchingEnv();
   const ctx = createTempSqliteStores();
   const nowMs = Date.now();
@@ -676,8 +651,7 @@ test("driver_offer.created delivers FCM independently when driver-offer realtime
       })
     );
 
-    assert.equal(realtimeRecorder.driverOffers.length, 1);
-    assert.equal(realtimeRecorder.driverOffers[0].event, "offer.created");
+    assert.equal(realtimeRecorder.driverOffers.length, 0);
     assert.equal(fcmRecorder.rideRequestNotifications.length, 1);
     assert.equal(
       fcmRecorder.rideRequestNotifications[0].driverId,
@@ -695,7 +669,7 @@ test("driver_offer.created delivers FCM independently when driver-offer realtime
   }
 });
 
-test("driver_offer.created keeps FCM enqueue failure retryable without blocking realtime", async () => {
+test("driver_offer.created keeps FCM enqueue failure retryable", async () => {
   setMatchingEnv();
   const ctx = createTempSqliteStores();
   const nowMs = Date.now();
@@ -741,8 +715,7 @@ test("driver_offer.created keeps FCM enqueue failure retryable without blocking 
       /forced ride-request FCM failure/
     );
 
-    assert.equal(realtimeRecorder.driverOffers.length, 1);
-    assert.equal(realtimeRecorder.driverOffers[0].event, "offer.created");
+    assert.equal(realtimeRecorder.driverOffers.length, 0);
     assert.equal(fcmRecorder.rideRequestNotifications.length, 0);
 
     const offers = await ctx.stores.workflow.driverOffers.listByRideId(
@@ -1246,7 +1219,7 @@ test("ride.accepted fans out shared ride pushes to active passengers", async () 
   }
 });
 
-test("ride.accepted skips stale scheduled FCM after the student phase has advanced", async () => {
+test("ride.accepted sends scheduled driver-assigned FCM even after the student phase has advanced", async () => {
   const ctx = createTempSqliteStores();
   const nowMs = 1_780_548_000_000;
   const fcmRecorder = createFcmRecorder();
@@ -1324,8 +1297,15 @@ test("ride.accepted skips stale scheduled FCM after the student phase has advanc
       realtimeRecorder.rideStates[0].payload.studentStatusDetail,
       "pickup_approaching_20m"
     );
-    assert.deepEqual(fcmRecorder.scheduledNotifications, []);
-    assert.equal(logs[0]?.event, "scheduled_ride_lifecycle_event_stale_skipped");
+    assert.deepEqual(
+      fcmRecorder.scheduledNotifications.map((item) => item.studentId).sort(),
+      ["student_accept_stale"]
+    );
+    assert.equal(
+      fcmRecorder.scheduledNotifications[0]?.eventType,
+      "scheduled.driver_assigned"
+    );
+    assert.equal(logs[0]?.event, "scheduled_ride_lifecycle_event_fcm_sent");
   } finally {
     ctx.cleanup();
   }

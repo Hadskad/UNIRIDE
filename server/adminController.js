@@ -22,7 +22,7 @@ const rideRequestedHandler = require("./worker/handlers/rideRequested");
 
 const ADMIN_SECRET_HEADER = "x-uniride-admin-secret";
 const DRIVER_ONLINE_WINDOW_MS = 90 * 1000;
-const SHARED_SCHEDULED_DISPATCH_LEAD_MINUTES_DEFAULT = 60;
+const SHARED_SCHEDULED_DISPATCH_LEAD_MINUTES_DEFAULT = 55;
 const SHARED_SCHEDULED_LATEST_ARRIVAL_WINDOW_MS = 40 * 60 * 1000;
 const SCHEDULED_GRACE_WINDOW_MS = 5 * 60 * 1000;
 const ADMIN_MUTABLE_RIDE_STATUSES = new Set(["cancelled", "completed"]);

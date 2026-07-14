@@ -258,20 +258,6 @@ async function dispatchSearchOffers({
   const insertedOffers = dispatchResult?.insertedOffers ?? [];
   const updatedSearchState = dispatchResult?.searchState ?? searchState;
 
-  await realtimePublisher.publishRideState({
-    rideId: ride.id,
-    event: "ride.search_progress",
-    payload: buildRideSearchProgressPayload({
-      ...ride,
-      stateVersion:
-        dispatchResult?.rideStateVersion ??
-        updatedSearchState?.rideStateVersion ??
-        ride.stateVersion,
-      updatedAt,
-    }, updatedSearchState, {
-      eventId: `ride.search_progress:${ride.id}:${updatedAt}`,
-    }),
-  });
 
   return {
     insertedOffers,

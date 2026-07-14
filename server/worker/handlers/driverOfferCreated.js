@@ -1,6 +1,5 @@
 const {
   buildOfferCreatedPayload,
-  publishDriverOfferStrict,
   runBestEffortSideEffect,
 } = require("./shared");
 
@@ -61,60 +60,40 @@ async function driverOfferCreatedHandler(event, context) {
     eventId: offerPayload.eventId,
   };
 
-  const [notificationOutcome] = await Promise.allSettled([
-    context.fcmService.notifyDriverRideRequest({
-      logger: context.logger,
-      driverId: offer.driverId,
-      rideId: offer.rideId,
-      offerId: offer.id,
-      eventId: offerPayload.eventId,
-      pickupName: offer.pickupName,
-      destinationName: offer.destinationName,
-      createdAt: offer.createdAt,
-      fcmTokens: context.fcmTokens,
-      notificationAttempts: context.stores.workflow.notificationAttempts,
-      nowMs: context.now?.() ?? Date.now(),
-    }),
-    runBestEffortSideEffect({
-      logger: context.logger,
-      event: "driver_offer_realtime_publish_failed",
-      details: logDetails,
-      fn: () =>
-        publishDriverOfferStrict(context.realtimePublisher, {
-          driverId: offer.driverId,
-          event: "offer.created",
-          payload: offerPayload,
-        }),
-    }),
-    runBestEffortSideEffect({
-      logger: context.logger,
-      event: "driver_offer_notification_tracking_failed",
-      details: logDetails,
-      fn: () =>
-        context.stores.rideNotifications.upsertMany([
-          {
-            rideId: offer.rideId,
-            driverId: offer.driverId,
-            lastNotifiedStep: offer.searchStep,
-            lastNotifiedAt: offer.createdAt ?? context.now(),
-          },
-        ]),
-    }),
-  ]);
+  const notificationOutcome = await context.fcmService.notifyDriverRideRequest({
+    logger: context.logger,
+    driverId: offer.driverId,
+    rideId: offer.rideId,
+    offerId: offer.id,
+    eventId: offerPayload.eventId,
+    pickupName: offer.pickupName,
+    destinationName: offer.destinationName,
+    createdAt: offer.createdAt,
+    fcmTokens: context.fcmTokens,
+    notificationAttempts: context.stores.workflow.notificationAttempts,
+    nowMs: context.now?.() ?? Date.now(),
+  });
 
-  if (notificationOutcome.status === "rejected") {
+  await runBestEffortSideEffect({
+    logger: context.logger,
+    event: "driver_offer_notification_tracking_failed",
+    details: logDetails,
+    fn: () =>
+      context.stores.rideNotifications.upsertMany([
+        {
+          rideId: offer.rideId,
+          driverId: offer.driverId,
+          lastNotifiedStep: offer.searchStep,
+          lastNotifiedAt: offer.createdAt ?? context.now(),
+        },
+      ]),
+  });
+
+  if (notificationOutcome?.ok !== true) {
     context.logger?.error?.({
       event: "driver_offer_notification_attempt_enqueue_failed",
       ...logDetails,
-      err: String(notificationOutcome.reason),
-    });
-    throw notificationOutcome.reason;
-  }
-  if (notificationOutcome.value?.ok !== true) {
-    context.logger?.error?.({
-      event: "driver_offer_notification_attempt_enqueue_failed",
-      ...logDetails,
-      result: notificationOutcome.value ?? null,
+      result: notificationOutcome ?? null,
     });
     throw new Error(
       `Failed to enqueue driver notification attempt for offer ${offer.id}.`
