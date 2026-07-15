@@ -22,6 +22,28 @@
   },
 
   {
+    "id": "faculty-of-engineering",
+    "name": "Faculty of Engineering",
+    "lat": 11.813390202921525, 
+    "lng": 13.206192420610874,
+    "enabled": true,
+    "pickupEnabled": false,
+    "destinationEnabled": true,
+    "sortOrder": 30
+  },
+
+  {
+    "id": "jaclt",
+    "name": "Jac LT",
+    "lat": 11.812165487914875,
+    "lng": 13.202668636995908,
+    "enabled": true,
+    "pickupEnabled": false,
+    "destinationEnabled": true,
+    "sortOrder": 31
+  },
+
+  {
     "id": "complex",
     "name": "Complex",
     "lat": 11.811501437064111,
@@ -29,7 +51,7 @@
     "enabled": true,
     "pickupEnabled": false,
     "destinationEnabled": true,
-    "sortOrder": 30
+    "sortOrder": 39
   },
 
   {
@@ -40,18 +62,9 @@
     "enabled": true,
     "pickupEnabled": true,
     "destinationEnabled": false,
-    "sortOrder": 70
+    "sortOrder": 35
   },
-  {
-    "id": "agric",
-    "name": "Faculty of Agric",
-    "lat": 11.811650698511842, 
-    "lng": 13.206972310193887,
-    "enabled": true,
-    "pickupEnabled": false,
-    "destinationEnabled": true,
-    "sortOrder": 75
-  },
+  
   {
     "id": "aisha_buhari",
     "name": "Aisha Buhari Hostel",
@@ -60,19 +73,16 @@
     "enabled": true,
     "pickupEnabled": true,
     "destinationEnabled": false,
-    "sortOrder": 80
+    "sortOrder": 45
   },
   {
-    "id": "aisha_hall",
-    "name": "Aisha Hall",
-    "lat": 11.801890723080541,
-    "lng": 13.200926151647495,
+    "id": "titanic_female",
+    "name": "Titanic Female",
     "enabled": true,
     "pickupEnabled": true,
     "destinationEnabled": false,
-    "sortOrder": 85
-  }
-   ,
+    "sortOrder": 55
+  },
   
   {
     "id": "etf_09",
@@ -92,7 +102,7 @@
     "enabled": true,
     "pickupEnabled": true,
     "destinationEnabled": false,
-    "sortOrder": 100
+    "sortOrder": 65
   },
   {
     "id": "d_block",
@@ -102,84 +112,11 @@
     "enabled": true,
     "pickupEnabled": true,
     "destinationEnabled": false,
-    "sortOrder": 110
-  },
+    "sortOrder": 75
+  }
  
   
-  
-  {
-    "id": "c_block",
-    "name": "C Block Male hostel",
-    "lat": 11.802433647617464,
-    "lng": 13.20564942812383,
-    "enabled": true,
-    "pickupEnabled": true,
-    "destinationEnabled": false,
-    "sortOrder": 150
-  },
 
-  {
-    "id": "post_graduate",
-    "name": "Post Graduate",
-    "enabled": true,
-    "pickupEnabled": true,
-    "destinationEnabled": true,
-    "sortOrder": 155
-  }, 
-
-  {
-    "id": "ali_monguno",
-    "name": "Ali Monguno",
-    "enabled": true,
-    "pickupEnabled": true,
-    "destinationEnabled": false,
-    "sortOrder": 156
-  },
-
-  {
-    "id": "engineering_workshop",
-    "name": "Engineering Workshop",
-    "enabled": true,
-    "pickupEnabled": false,
-    "destinationEnabled": true,
-    "sortOrder": 157
-  }, 
-
-  {
-    "id": "mlh",
-    "name": "MLH",
-    "enabled": true,
-    "pickupEnabled": false,
-    "destinationEnabled": true,
-    "sortOrder": 158
-  },
-
-  {
-    "id": "mbk",
-    "name": "MBK",
-    "enabled": true,
-    "pickupEnabled": false,
-    "destinationEnabled": true,
-    "sortOrder": 159
-  },
-
-  {
-    "id": "fbms",
-    "name": "Faculty of Basic Medical Sciences",
-    "enabled": true,
-    "pickupEnabled": false,
-    "destinationEnabled": true,
-    "sortOrder": 160
-  }, 
-
-  {
-    "id": "bot",
-    "name": "BOT Hostel",
-    "enabled": true,
-    "pickupEnabled": true,
-    "destinationEnabled": false,
-    "sortOrder": 161
-  }
   
   
   

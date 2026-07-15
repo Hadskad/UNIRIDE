@@ -5,6 +5,7 @@ class RidePassenger {
     this.studentId,
     this.studentName,
     this.studentPhone,
+    this.fareNaira,
     required this.seatCount,
     this.status,
     this.noShowGraceStartedAtMs,
@@ -16,6 +17,7 @@ class RidePassenger {
   final String? studentId;
   final String? studentName;
   final String? studentPhone;
+  final int? fareNaira;
   final int seatCount;
   final String? status;
   final int? noShowGraceStartedAtMs;
@@ -28,6 +30,7 @@ class RidePassenger {
       studentId: _asTrimmedString(json['studentId']),
       studentName: _asTrimmedString(json['studentName']),
       studentPhone: _asTrimmedString(json['studentPhone']),
+      fareNaira: _asInt(json['fareNaira']) ?? _asInt(json['assignedFareNaira']),
       seatCount: _asInt(json['seatCount']) ?? 1,
       status: _asTrimmedString(json['status']),
       noShowGraceStartedAtMs: _asInt(json['noShowGraceStartedAt']),
@@ -41,6 +44,7 @@ class RidePassenger {
     'studentId': studentId,
     'studentName': studentName,
     'studentPhone': studentPhone,
+    'fareNaira': fareNaira,
     'seatCount': seatCount,
     'status': status,
     'noShowGraceStartedAt': noShowGraceStartedAtMs,
@@ -53,6 +57,7 @@ class RidePassenger {
     String? studentId,
     String? studentName,
     String? studentPhone,
+    int? fareNaira,
     int? seatCount,
     String? status,
     int? noShowGraceStartedAtMs,
@@ -64,6 +69,7 @@ class RidePassenger {
       studentId: studentId ?? this.studentId,
       studentName: studentName ?? this.studentName,
       studentPhone: studentPhone ?? this.studentPhone,
+      fareNaira: fareNaira ?? this.fareNaira,
       seatCount: seatCount ?? this.seatCount,
       status: status ?? this.status,
       noShowGraceStartedAtMs:

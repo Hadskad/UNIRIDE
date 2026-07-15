@@ -1,11 +1,12 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
-import 'package:uniride/features/settings/settings_screen.dart';
 import 'package:uniride/features/auth/auth_service.dart';
+import 'package:uniride/features/settings/settings_screen.dart';
 import 'package:uniride/services/account_service.dart';
 import 'package:uniride/services/connectivity_service.dart';
 import 'package:uniride/services/fcm_service.dart';
@@ -143,5 +144,19 @@ void main() {
 
     expect(paymentService.changedPins, [(currentPin: '1234', newPin: '5678')]);
     expect(find.text('Wallet PIN changed successfully.'), findsOneWidget);
+  });
+
+  test('Notification diagnostics uses a high-level health panel', () {
+    final source = File(
+      'lib/features/settings/settings_screen.dart',
+    ).readAsStringSync();
+
+    expect(source, contains("label: 'Permissions'"));
+    expect(source, contains("label: 'Device token'"));
+    expect(source, contains("label: 'Delivery registration'"));
+    expect(source, contains("'Technical details'"));
+    expect(source, contains("'Next step'"));
+    expect(source, contains("return 'Backend issue';"));
+    expect(source, isNot(contains("return 'Firestore failed';")));
   });
 }

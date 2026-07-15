@@ -8,7 +8,7 @@ import 'package:firebase_auth/firebase_auth.dart';
 import 'uniride_theme.dart';
 import '../features/auth/auth_service.dart';
 import '../features/auth/login_screen.dart';
-import '../features/auth/role_selection_screen_nigeria.dart';
+import '../features/auth/role_selection_screen.dart';
 import '../models/user_profile.dart';
 import '../ui/manual_retry_throttle.dart';
 import '../features/rider/rider_home.dart';
@@ -796,5 +796,6 @@ class _AuthedShell extends StatelessWidget {
     }
   }
 }
+
 
 

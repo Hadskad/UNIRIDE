@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:firebase_auth/firebase_auth.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
@@ -30,6 +31,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
   );
   static const String _supportEmail = 'support.uniride@gmail.com';
   static const String _supportWhatsApp = '+2349167193299';
+  static const bool _showTechnicalNotificationDetails =
+      !kReleaseMode ||
+      String.fromEnvironment('APP_ENV') == 'staging' ||
+      String.fromEnvironment('APP_ENV') == 'development';
 
   bool _busy = false;
   StudentQrPaymentService? _walletPinService;
@@ -709,22 +714,241 @@ class _SettingsScreenState extends State<SettingsScreen> {
   String _diagnosticSummary(FcmDiagnostics diagnostics) {
     final token = (diagnostics.fcmToken ?? '').trim();
     if (diagnostics.permissionStatus == 'denied') return 'Permission denied';
+    if (diagnostics.permissionStatus == 'request_failed') {
+      return 'Permission issue';
+    }
     if (diagnostics.platform == 'ios' &&
         diagnostics.apnsStatus != 'available') {
       return 'Waiting for APNs';
     }
-    if (token.isEmpty) return 'No token';
+    if (token.isEmpty) return 'Pending';
     if (diagnostics.lastBackendRegistrationStatus == 'failed') {
-      return 'Backend failed';
-    }
-    if (diagnostics.lastFirestoreRegistrationStatus == 'failed') {
-      return 'Firestore failed';
+      return 'Backend issue';
     }
     if (diagnostics.lastBackendRegistrationStatus == 'success' ||
         diagnostics.lastBackendRegistrationStatus == 'not_configured') {
       return 'Ready';
     }
     return 'Pending';
+  }
+
+  String _notificationBlockerText(FcmDiagnostics diagnostics) {
+    final token = (diagnostics.fcmToken ?? '').trim();
+    if (diagnostics.permissionStatus == 'denied') {
+      return 'Notifications are turned off for this app.';
+    }
+    if (diagnostics.permissionStatus == 'request_failed') {
+      return 'The app could not complete the notification permission check.';
+    }
+    if (diagnostics.platform == 'ios' && diagnostics.apnsStatus == 'failed') {
+      return 'Apple push setup is not ready on this device yet.';
+    }
+    if (diagnostics.platform == 'ios' &&
+        diagnostics.apnsStatus != 'available') {
+      return 'Apple push setup is still pending on this device.';
+    }
+    if (token.isEmpty) {
+      return 'The device notification token is not ready yet.';
+    }
+    if (diagnostics.lastBackendRegistrationStatus == 'failed') {
+      return 'The app could not finish notification registration.';
+    }
+    if (diagnostics.lastBackendRegistrationStatus == 'pending') {
+      return 'Notification registration is still in progress.';
+    }
+    return 'Notifications look healthy on this device.';
+  }
+
+  String _notificationNextStepText(FcmDiagnostics diagnostics) {
+    final token = (diagnostics.fcmToken ?? '').trim();
+    if (diagnostics.permissionStatus == 'denied') {
+      return 'Open app notification settings and allow notifications.';
+    }
+    if (diagnostics.permissionStatus == 'request_failed') {
+      return 'Close and reopen the app, then allow notifications if prompted.';
+    }
+    if (diagnostics.platform == 'ios' &&
+        diagnostics.apnsStatus != 'available') {
+      return 'Keep the app open briefly, then check notification settings again.';
+    }
+    if (token.isEmpty) {
+      return 'Keep the device online and reopen the app after a few seconds.';
+    }
+    if (diagnostics.lastBackendRegistrationStatus == 'failed') {
+      return 'Stay signed in and online. The app will retry automatically.';
+    }
+    if (diagnostics.lastBackendRegistrationStatus == 'pending') {
+      return 'No action needed right now. The app is still completing setup.';
+    }
+    return 'No action needed.';
+  }
+
+  String _permissionStageValue(FcmDiagnostics diagnostics) {
+    return switch (diagnostics.permissionStatus) {
+      'authorized' || 'provisional' => 'Ready',
+      'denied' => 'Needs action',
+      'request_failed' => 'Issue',
+      _ => 'Pending',
+    };
+  }
+
+  String _deviceTokenStageValue(FcmDiagnostics diagnostics) {
+    final token = (diagnostics.fcmToken ?? '').trim();
+    if (token.isNotEmpty) return 'Ready';
+    if (diagnostics.permissionStatus == 'denied') return 'Blocked';
+    return 'Pending';
+  }
+
+  String _registrationStageValue(FcmDiagnostics diagnostics) {
+    return switch (diagnostics.lastBackendRegistrationStatus) {
+      'success' || 'not_configured' => 'Ready',
+      'failed' => 'Issue',
+      'pending' => 'Retrying',
+      _ => 'Pending',
+    };
+  }
+
+  String _platformStageValue(FcmDiagnostics diagnostics) {
+    if (diagnostics.platform != 'ios') return 'Ready';
+    return switch (diagnostics.apnsStatus) {
+      'available' => 'Ready',
+      'failed' => 'Issue',
+      _ => 'Pending',
+    };
+  }
+
+  Widget _buildNotificationStage({
+    required BuildContext context,
+    required String label,
+    required String value,
+  }) {
+    final color = switch (value) {
+      'Ready' => const Color(0xFF2E7D32),
+      'Needs action' || 'Issue' || 'Blocked' => const Color(0xFFD32F2F),
+      _ => const Color(0xFFF57C00),
+    };
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+      decoration: BoxDecoration(
+        color: color.withValues(alpha: 0.08),
+        borderRadius: BorderRadius.circular(14),
+      ),
+      child: Row(
+        children: [
+          Expanded(
+            child: Text(
+              label,
+              style: Theme.of(
+                context,
+              ).textTheme.bodyMedium?.copyWith(fontWeight: FontWeight.w800),
+            ),
+          ),
+          Text(
+            value,
+            style: Theme.of(context).textTheme.labelLarge?.copyWith(
+              color: color,
+              fontWeight: FontWeight.w900,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildTechnicalNotificationDetails(
+    BuildContext context,
+    FcmDiagnostics diagnostics,
+  ) {
+    final fcmToken = diagnostics.fcmToken?.trim() ?? '';
+    final apnsToken = diagnostics.apnsToken?.trim() ?? '';
+    return ExpansionTile(
+      tilePadding: EdgeInsets.zero,
+      childrenPadding: EdgeInsets.zero,
+      title: Text(
+        'Technical details',
+        style: Theme.of(
+          context,
+        ).textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w900),
+      ),
+      subtitle: const Text('Debug-only notification internals'),
+      children: [
+        _DiagnosticRow(label: 'Platform', value: diagnostics.platform),
+        _DiagnosticRow(
+          label: 'Initialized',
+          value: diagnostics.initialized ? 'yes' : 'no',
+        ),
+        _DiagnosticRow(
+          label: 'Permission',
+          value: diagnostics.permissionStatus,
+        ),
+        _DiagnosticRow(label: 'APNs', value: diagnostics.apnsStatus),
+        _DiagnosticRow(
+          label: 'Initial message',
+          value: diagnostics.hasInitialMessage ? 'available' : 'none',
+        ),
+        _DiagnosticRow(
+          label: 'Firestore sync',
+          value: diagnostics.lastFirestoreRegistrationStatus,
+          detail: diagnostics.lastFirestoreRegistrationDetail,
+        ),
+        _DiagnosticRow(
+          label: 'Backend sync',
+          value: diagnostics.lastBackendRegistrationStatus,
+          detail: diagnostics.lastBackendRegistrationDetail,
+        ),
+        if (diagnostics.lastRegistrationUid != null &&
+            diagnostics.lastRegistrationUid!.trim().isNotEmpty)
+          _DiagnosticRow(
+            label: 'Last UID',
+            value: diagnostics.lastRegistrationUid!,
+          ),
+        if (diagnostics.lastForegroundMessage != null)
+          _DiagnosticRow(
+            label: 'Last foreground',
+            value: diagnostics.lastForegroundMessage!,
+          ),
+        if (diagnostics.lastOpenedMessage != null)
+          _DiagnosticRow(
+            label: 'Last opened',
+            value: diagnostics.lastOpenedMessage!,
+          ),
+        const SizedBox(height: 12),
+        Text(
+          'FCM token',
+          style: Theme.of(
+            context,
+          ).textTheme.labelLarge?.copyWith(fontWeight: FontWeight.w900),
+        ),
+        const SizedBox(height: 4),
+        SelectableText(
+          fcmToken.isEmpty ? 'Not available yet.' : fcmToken,
+          style: Theme.of(context).textTheme.bodySmall,
+        ),
+        if (fcmToken.isNotEmpty)
+          Align(
+            alignment: Alignment.centerLeft,
+            child: TextButton.icon(
+              onPressed: () => _copyToClipboard(fcmToken),
+              icon: const Icon(Icons.copy, size: 18),
+              label: const Text('Copy FCM token'),
+            ),
+          ),
+        if (diagnostics.platform == 'ios') ...[
+          const SizedBox(height: 8),
+          Text(
+            'APNs token',
+            style: Theme.of(
+              context,
+            ).textTheme.labelLarge?.copyWith(fontWeight: FontWeight.w900),
+          ),
+          const SizedBox(height: 4),
+          SelectableText(
+            apnsToken.isEmpty ? 'Not available yet.' : apnsToken,
+            style: Theme.of(context).textTheme.bodySmall,
+          ),
+        ],
+      ],
+    );
   }
 
   Color _diagnosticSummaryColor(FcmDiagnostics diagnostics) {
@@ -747,93 +971,71 @@ class _SettingsScreenState extends State<SettingsScreen> {
             child: ValueListenableBuilder<FcmDiagnostics>(
               valueListenable: fcm.diagnosticsListenable,
               builder: (context, diagnostics, _) {
-                final fcmToken = diagnostics.fcmToken?.trim() ?? '';
-                final apnsToken = diagnostics.apnsToken?.trim() ?? '';
                 return SingleChildScrollView(
                   child: Column(
                     mainAxisSize: MainAxisSize.min,
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      _DiagnosticRow(
-                        label: 'Platform',
-                        value: diagnostics.platform,
-                      ),
-                      _DiagnosticRow(
-                        label: 'Initialized',
-                        value: diagnostics.initialized ? 'yes' : 'no',
-                      ),
-                      _DiagnosticRow(
-                        label: 'Permission',
-                        value: diagnostics.permissionStatus,
-                      ),
-                      _DiagnosticRow(
-                        label: 'APNs',
-                        value: diagnostics.apnsStatus,
-                      ),
-                      _DiagnosticRow(
-                        label: 'Initial message',
-                        value: diagnostics.hasInitialMessage
-                            ? 'available'
-                            : 'none',
-                      ),
-                      _DiagnosticRow(
-                        label: 'Firestore sync',
-                        value: diagnostics.lastFirestoreRegistrationStatus,
-                        detail: diagnostics.lastFirestoreRegistrationDetail,
-                      ),
-                      _DiagnosticRow(
-                        label: 'Backend sync',
-                        value: diagnostics.lastBackendRegistrationStatus,
-                        detail: diagnostics.lastBackendRegistrationDetail,
-                      ),
-                      if (diagnostics.lastRegistrationUid != null &&
-                          diagnostics.lastRegistrationUid!.trim().isNotEmpty)
-                        _DiagnosticRow(
-                          label: 'Last UID',
-                          value: diagnostics.lastRegistrationUid!,
+                      Text(
+                        _diagnosticSummary(diagnostics),
+                        style: Theme.of(context).textTheme.titleLarge?.copyWith(
+                          fontWeight: FontWeight.w900,
+                          color: _diagnosticSummaryColor(diagnostics),
                         ),
-                      if (diagnostics.lastForegroundMessage != null)
-                        _DiagnosticRow(
-                          label: 'Last foreground',
-                          value: diagnostics.lastForegroundMessage!,
+                      ),
+                      const SizedBox(height: 8),
+                      Text(
+                        _notificationBlockerText(diagnostics),
+                        style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                          fontWeight: FontWeight.w700,
                         ),
-                      if (diagnostics.lastOpenedMessage != null)
-                        _DiagnosticRow(
-                          label: 'Last opened',
-                          value: diagnostics.lastOpenedMessage!,
-                        ),
+                      ),
                       const SizedBox(height: 12),
                       Text(
-                        'FCM token',
+                        'Next step',
                         style: Theme.of(context).textTheme.labelLarge?.copyWith(
                           fontWeight: FontWeight.w900,
                         ),
                       ),
                       const SizedBox(height: 4),
-                      SelectableText(
-                        fcmToken.isEmpty ? 'Not available yet.' : fcmToken,
-                        style: Theme.of(context).textTheme.bodySmall,
-                      ),
-                      if (fcmToken.isNotEmpty)
-                        Align(
-                          alignment: Alignment.centerLeft,
-                          child: TextButton.icon(
-                            onPressed: () => _copyToClipboard(fcmToken),
-                            icon: const Icon(Icons.copy, size: 18),
-                            label: const Text('Copy FCM token'),
-                          ),
+                      Text(
+                        _notificationNextStepText(diagnostics),
+                        style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                          color: Colors.black.withValues(alpha: 0.72),
+                          fontWeight: FontWeight.w600,
                         ),
+                      ),
+                      const SizedBox(height: 16),
+                      _buildNotificationStage(
+                        context: context,
+                        label: 'Permissions',
+                        value: _permissionStageValue(diagnostics),
+                      ),
+                      const SizedBox(height: 8),
+                      _buildNotificationStage(
+                        context: context,
+                        label: 'Device token',
+                        value: _deviceTokenStageValue(diagnostics),
+                      ),
+                      const SizedBox(height: 8),
+                      _buildNotificationStage(
+                        context: context,
+                        label: 'Delivery registration',
+                        value: _registrationStageValue(diagnostics),
+                      ),
                       if (diagnostics.platform == 'ios') ...[
                         const SizedBox(height: 8),
-                        Text(
-                          'APNs token',
-                          style: Theme.of(context).textTheme.labelLarge
-                              ?.copyWith(fontWeight: FontWeight.w900),
+                        _buildNotificationStage(
+                          context: context,
+                          label: 'Apple push setup',
+                          value: _platformStageValue(diagnostics),
                         ),
-                        const SizedBox(height: 4),
-                        SelectableText(
-                          apnsToken.isEmpty ? 'Not available yet.' : apnsToken,
-                          style: Theme.of(context).textTheme.bodySmall,
+                      ],
+                      if (_showTechnicalNotificationDetails) ...[
+                        const SizedBox(height: 16),
+                        _buildTechnicalNotificationDetails(
+                          context,
+                          diagnostics,
                         ),
                       ],
                       const SizedBox(height: 8),

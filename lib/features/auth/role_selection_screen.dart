@@ -8,6 +8,7 @@ import 'auth_error_mapper.dart';
 import 'auth_scaffold.dart';
 import 'auth_service.dart';
 import 'error_banner.dart';
+import 'nigeria_phone_number.dart';
 
 class RoleSelectionScreen extends StatefulWidget {
   const RoleSelectionScreen({
@@ -31,8 +32,6 @@ class _RoleSelectionScreenState extends State<RoleSelectionScreen> {
   final _phone = TextEditingController();
   final _plateNumber = TextEditingController();
   AppRole? _role;
-
-  static final RegExp _e164 = RegExp(r'^\+[1-9]\d{7,14}$');
 
   bool _saving = false;
   String? _error;
@@ -117,15 +116,15 @@ class _RoleSelectionScreenState extends State<RoleSelectionScreen> {
               controller: _phone,
               decoration: const InputDecoration(
                 labelText: 'Phone number',
-                hintText: '+2348012345678',
+                hintText: '09167193299 or +2349167193299',
                 prefixIcon: Icon(Icons.phone),
               ),
               keyboardType: TextInputType.phone,
               enabled: !phoneLocked,
               validator: (v) {
-                final raw = _normalizePhone(v ?? '');
+                final raw = normalizeNigeriaPhoneNumber(v ?? '');
                 if (raw.isEmpty) return 'Enter your phone number.';
-                if (!_e164.hasMatch(raw)) return 'Use international format (e.g. +234...).';
+                if (!isE164PhoneNumber(raw)) return 'Enter a valid Nigerian phone number.';
                 return null;
               },
             ),
@@ -188,7 +187,6 @@ class _RoleSelectionScreenState extends State<RoleSelectionScreen> {
           ],
         ),
       ),
-     
     );
   }
 
@@ -207,8 +205,8 @@ class _RoleSelectionScreenState extends State<RoleSelectionScreen> {
 
     final name = _name.text.trim();
     final phone = (widget.user.phoneNumber?.trim().isNotEmpty ?? false)
-        ? _normalizePhone(widget.user.phoneNumber!)
-        : _normalizePhone(_phone.text);
+        ? normalizeNigeriaPhoneNumber(widget.user.phoneNumber!)
+        : normalizeNigeriaPhoneNumber(_phone.text);
     final plateNumber = _plateNumber.text.trim();
 
     try {
@@ -235,12 +233,6 @@ class _RoleSelectionScreenState extends State<RoleSelectionScreen> {
     } finally {
       if (mounted) setState(() => _saving = false);
     }
-  }
-
-  static String _normalizePhone(String input) {
-    return input
-        .trim()
-        .replaceAll(RegExp(r'[\s\-\(\)\.]'), '');
   }
 }
 

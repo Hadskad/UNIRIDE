@@ -19,7 +19,6 @@ import '../ui/formatters.dart';
 import '../ui/manual_retry_throttle.dart';
 import '../ui/schedule_options.dart';
 import '../ui/user_facing_messages.dart';
-import '../widgets/ride_realtime_diagnostics_banner.dart';
 
 // Temporary rollback: keep the unfinished passenger no-show flow unreachable
 // from the driver UI without changing surrounding ride contracts.
@@ -117,19 +116,38 @@ class _ActiveRideScreenState extends State<ActiveRideScreen> {
     required String fallbackName,
     required String fallbackPhone,
   }) {
+    final fallbackFareNaira = activeData?.fareNaira ?? _fareNaira;
     if (activeData?.passengers.isNotEmpty == true) {
-      return activeData!.passengers;
+      return _withPassengerFareFallback(
+        activeData!.passengers,
+        fallbackFareNaira,
+      );
     }
     if (widget.passengers.isNotEmpty) {
-      return widget.passengers;
+      return _withPassengerFareFallback(widget.passengers, fallbackFareNaira);
     }
     return [
       RidePassenger(
         studentName: fallbackName,
         studentPhone: fallbackPhone,
+        fareNaira: fallbackFareNaira,
         seatCount: 1,
       ),
     ];
+  }
+
+  List<RidePassenger> _withPassengerFareFallback(
+    List<RidePassenger> passengers,
+    int? fallbackFareNaira,
+  ) {
+    if (fallbackFareNaira == null) return passengers;
+    return passengers
+        .map(
+          (passenger) => passenger.fareNaira == null
+              ? passenger.copyWith(fareNaira: fallbackFareNaira)
+              : passenger,
+        )
+        .toList(growable: false);
   }
 
   @override
@@ -909,6 +927,11 @@ class _PassengerRow extends StatelessWidget {
     final phone = (passenger.studentPhone?.trim().isNotEmpty ?? false)
         ? passenger.studentPhone!.trim()
         : '';
+    final fareText = passenger.fareNaira == null
+        ? null
+        : formatNaira(passenger.fareNaira!);
+    final seatCount = passenger.seatCount < 1 ? 1 : passenger.seatCount;
+    final seatLabel = '$seatCount ${seatCount == 1 ? 'seat' : 'seats'}';
     final initials = _passengerInitials(name);
     final status = passenger.status?.trim().toLowerCase();
     final passengerId = passenger.id?.trim();
@@ -978,6 +1001,22 @@ class _PassengerRow extends StatelessWidget {
                     ),
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
+                  ),
+                  const SizedBox(height: 8),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      if (fareText != null)
+                        _PassengerMetaPill(
+                          icon: Icons.payments_outlined,
+                          label: fareText,
+                        ),
+                      _PassengerMetaPill(
+                        icon: Icons.event_seat_outlined,
+                        label: seatLabel,
+                      ),
+                    ],
                   ),
                 ],
               ),
@@ -1085,6 +1124,41 @@ class _PassengerRow extends StatelessWidget {
             ),
         ],
       ],
+    );
+  }
+}
+
+class _PassengerMetaPill extends StatelessWidget {
+  const _PassengerMetaPill({required this.icon, required this.label});
+
+  final IconData icon;
+  final String label;
+
+  @override
+  Widget build(BuildContext context) {
+    final base = Theme.of(context);
+
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+      decoration: BoxDecoration(
+        color: const Color(0xFFF5F7FB),
+        borderRadius: BorderRadius.circular(999),
+        border: Border.all(color: const Color(0xFFD9E2F0)),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(icon, size: 15, color: const Color(0xFF0B4F9B)),
+          const SizedBox(width: 6),
+          Text(
+            label,
+            style: base.textTheme.labelMedium?.copyWith(
+              color: const Color(0xFF163B67),
+              fontWeight: FontWeight.w800,
+            ),
+          ),
+        ],
+      ),
     );
   }
 }
