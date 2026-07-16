@@ -50,6 +50,7 @@ class _UnirideRootState extends State<UnirideRoot> with WidgetsBindingObserver {
   String? _lastFirestoreSyncKey;
   String? _lastBackendSyncKey;
   bool _registeringToken = false;
+  Timer? _registrationRetryTimer;
 
   @override
   void initState() {
@@ -503,6 +504,8 @@ class _UnirideRootState extends State<UnirideRoot> with WidgetsBindingObserver {
     _lastFirestoreSyncKey = null;
     _lastBackendSyncKey = null;
     fcm.clearRegistrationDiagnostics();
+    _registrationRetryTimer?.cancel();
+    _registrationRetryTimer = null;
   }
 
   Future<void> _registerTokenIfPossible() async {
@@ -550,6 +553,14 @@ class _UnirideRootState extends State<UnirideRoot> with WidgetsBindingObserver {
       );
       if (result.ok) {
         _lastBackendSyncKey = syncKey;
+        _registrationRetryTimer?.cancel();
+        _registrationRetryTimer = null;
+      } else {
+        _registrationRetryTimer?.cancel();
+        _registrationRetryTimer = Timer(const Duration(seconds: 30), () {
+          if (!mounted) return;
+          unawaited(_refreshTokenAndRegister());
+        });
       }
       fcm.recordBackendRegistration(
         configured: true,
@@ -572,6 +583,7 @@ class _UnirideRootState extends State<UnirideRoot> with WidgetsBindingObserver {
     _openedSub?.cancel();
     _localNotificationTapSub?.cancel();
     _authSub?.cancel();
+    _registrationRetryTimer?.cancel();
     super.dispose();
   }
 

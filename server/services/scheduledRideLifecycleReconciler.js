@@ -6,7 +6,7 @@ function createScheduledRideLifecycleReconciler({ limit = 100, policyReader } = 
   const readPolicy =
     policyReader ?? (() => Promise.resolve(normalizeSharedScheduledPolicy()));
 
-  return async function reconcile({ stores, logger, now } = {}) {
+  return async function reconcile({ stores, logger, now, workerId } = {}) {
     const currentNow = typeof now === "function" ? now() : Date.now();
     const policy = await readPolicy();
     const scheduledBatchCapacity =
@@ -23,6 +23,15 @@ function createScheduledRideLifecycleReconciler({ limit = 100, policyReader } = 
       };
     }
 
+    const durableReminderResult =
+      typeof stores.workflow.scheduledRideLifecycle.processDueReminderJobs === 'function'
+        ? await stores.workflow.scheduledRideLifecycle.processDueReminderJobs({
+            workerId: workerId ?? 'scheduled-lifecycle-reconciler',
+            now: currentNow,
+            limit,
+            processingLeaseMs: 120000,
+          })
+        : null;
     const result = await stores.workflow.scheduledRideLifecycle.advanceDue({
       now: currentNow,
       limit,
@@ -44,6 +53,8 @@ function createScheduledRideLifecycleReconciler({ limit = 100, policyReader } = 
       matchingFailedCount: Number(result?.matchingFailedCount ?? 0),
       driverAssignmentFailedCount: Number(result?.driverAssignmentFailedCount ?? 0),
       keepWaitingClosedCount: Number(result?.keepWaitingClosedCount ?? 0),
+      durableReminderEnqueuedCount: Number(durableReminderResult?.enqueuedCount ?? 0),
+      durableReminderExpiredCount: Number(durableReminderResult?.expiredCount ?? 0),
     });
     if (duplicateCount > 0) {
       logger?.info?.({

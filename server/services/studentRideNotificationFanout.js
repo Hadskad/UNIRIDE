@@ -114,9 +114,11 @@ async function notifyRideAcceptedStudents({
   notifier,
   logger,
   fcmTokens,
+  notificationAttempts,
   ride,
   ridePassengers,
   concurrency,
+  nowMs,
 }) {
   const studentIds = await resolveRideNotificationStudentIds({
     ride,
@@ -125,12 +127,18 @@ async function notifyRideAcceptedStudents({
   });
   await mapWithConcurrency(studentIds, concurrency, async (studentId) => {
     try {
-      await notifier?.notifyStudentRideAccepted?.({
+      const result = await notifier?.notifyStudentRideAccepted?.({
         logger,
         fcmTokens,
+        notificationAttempts,
         studentId,
         rideId: ride.id,
+        nowMs,
+        expiresAt: ride.scheduledDepartureAt ?? null,
       });
+      if (result?.ok !== true) {
+        throw new Error(`Failed to enqueue accepted notification for student ${studentId}.`);
+      }
     } catch (error) {
       logger?.warn?.({
         event: "student_ride_notification_fanout_failed",
@@ -139,6 +147,7 @@ async function notifyRideAcceptedStudents({
         status: "accepted",
         err: String(error),
       });
+      throw error;
     }
   });
   return { studentIds, count: studentIds.length };
@@ -234,7 +243,7 @@ async function notifyScheduledRideEventStudents({
   });
   await mapWithConcurrency(studentIds, concurrency, async (studentId) => {
     try {
-      await notifier?.notifyStudentScheduledRideEvent?.({
+      const result = await notifier?.notifyStudentScheduledRideEvent?.({
         logger,
         fcmTokens,
         notificationAttempts,
@@ -245,6 +254,11 @@ async function notifyScheduledRideEventStudents({
         scheduledDepartureAt: ride.scheduledDepartureAt ?? null,
         nowMs,
       });
+      if (result?.ok !== true) {
+        throw new Error(
+          `Failed to enqueue ${normalizedEventType} notification for student ${studentId}.`
+        );
+      }
     } catch (error) {
       logger?.warn?.({
         event: "scheduled_student_ride_notification_fanout_failed",
@@ -253,6 +267,7 @@ async function notifyScheduledRideEventStudents({
         scheduledEvent: normalizedEventType,
         err: String(error),
       });
+      throw error;
     }
   });
   return { studentIds, count: studentIds.length };

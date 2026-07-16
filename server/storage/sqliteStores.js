@@ -204,10 +204,11 @@ function notificationAttemptFromDb(row) {
     notification: parseJsonText(row.notificationJson, {}),
     data: parseJsonText(row.dataJson, {}),
     android: parseJsonText(row.androidJson, null),
+    apns: parseJsonText(row.apnsJson, null),
     targetTokens: parseJsonText(row.targetTokensJson, []),
     status: row.status,
     attemptCount: row.attemptCount ?? 0,
-    maxAttempts: row.maxAttempts ?? 5,
+    maxAttempts: row.maxAttempts ?? 20,
     availableAt: row.availableAt,
     lockedAt: row.lockedAt ?? null,
     lockedBy: row.lockedBy ?? null,
@@ -216,6 +217,7 @@ function notificationAttemptFromDb(row) {
     lastErrorCode: row.lastErrorCode ?? null,
     lastAttemptAt: row.lastAttemptAt ?? null,
     sentAt: row.sentAt ?? null,
+    expiresAt: row.expiresAt ?? null,
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,
   };
@@ -986,10 +988,12 @@ function createDb() {
       notificationJson TEXT NOT NULL,
       dataJson TEXT NOT NULL,
       androidJson TEXT NOT NULL,
+      apnsJson TEXT NOT NULL DEFAULT 'null',
       targetTokensJson TEXT NOT NULL DEFAULT '[]',
       status TEXT NOT NULL,
       attemptCount INTEGER NOT NULL DEFAULT 0,
-      maxAttempts INTEGER NOT NULL DEFAULT 5,
+      maxAttempts INTEGER NOT NULL DEFAULT 20,
+      expiresAt INTEGER,
       availableAt INTEGER NOT NULL,
       lockedAt INTEGER,
       lockedBy TEXT,
@@ -1131,6 +1135,9 @@ function createDb() {
   alterIfMissing("ALTER TABLE driver_locations ADD COLUMN sampledAt INTEGER;");
   alterIfMissing("ALTER TABLE outbox_events ADD COLUMN lockToken TEXT;");
   alterIfMissing("ALTER TABLE notification_attempts ADD COLUMN targetTokensJson TEXT NOT NULL DEFAULT '[]';");
+
+  alterIfMissing('ALTER TABLE notification_attempts ADD COLUMN apnsJson TEXT NOT NULL DEFAULT \'null\';');
+  alterIfMissing('ALTER TABLE notification_attempts ADD COLUMN expiresAt INTEGER;');
 
   const driverOfferDistanceColumn = db
     .prepare("PRAGMA table_info(driver_offers)")
@@ -2109,6 +2116,9 @@ function createSqliteStores({ logger } = {}) {
     "SELECT token FROM user_fcm_tokens WHERE uid = ? ORDER BY updatedAt DESC LIMIT 50"
   );
   const fcmDeleteToken = db.prepare("DELETE FROM user_fcm_tokens WHERE token = ?");
+  const fcmDeleteTokenForUid = db.prepare(
+    'DELETE FROM user_fcm_tokens WHERE uid = ? AND token = ?'
+  );
   const appConfigByKey = db.prepare(`
     SELECT key, valueText, valueInt, updatedAt
     FROM app_config
@@ -2502,10 +2512,12 @@ function createSqliteStores({ logger } = {}) {
       notificationJson,
       dataJson,
       androidJson,
+      apnsJson,
       targetTokensJson,
       status,
       attemptCount,
       maxAttempts,
+      expiresAt,
       availableAt,
       lockedAt,
       lockedBy,
@@ -2516,7 +2528,7 @@ function createSqliteStores({ logger } = {}) {
       sentAt,
       createdAt,
       updatedAt
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `);
   const notificationAttemptByDedupeKey = db.prepare(`
     SELECT *
@@ -2610,6 +2622,38 @@ function createSqliteStores({ logger } = {}) {
       AND status = 'processing'
       AND lockedBy = ?
       AND lockToken = ?
+  `);
+  const notificationAttemptMarkExpired = db.prepare(`
+    UPDATE notification_attempts
+    SET status = 'expired',
+        lockedAt = NULL,
+        lockedBy = NULL,
+        lockToken = NULL,
+        updatedAt = ?
+    WHERE id = ?
+      AND status = 'processing'
+      AND lockedBy = ?
+      AND lockToken = ?
+  `);
+  const notificationAttemptReactivateRecipient = db.prepare(`
+    UPDATE notification_attempts
+    SET status = 'pending',
+        availableAt = ?,
+        attemptCount = 0,
+        lockedAt = NULL,
+        lockedBy = NULL,
+        lockToken = NULL,
+        lastError = NULL,
+        lastErrorCode = NULL,
+        updatedAt = ?
+    WHERE recipientId = ?
+      AND status IN ('pending', 'failed')
+      AND lastErrorCode IN (
+        'no_tokens',
+        'messaging/registration-token-not-registered',
+        'messaging/invalid-registration-token'
+      )
+      AND (expiresAt IS NULL OR expiresAt > ?)
   `);
   const outboxClaimBatch = ({ workerId, now, limit, processingLeaseMs }) => {
     const safeWorkerId = (workerId ?? "").toString().trim();
@@ -2719,7 +2763,9 @@ function createSqliteStores({ logger } = {}) {
     notification,
     data,
     android,
+    apns,
     targetTokens,
+    expiresAt,
     availableAt,
     createdAt,
     maxAttempts,
@@ -2738,7 +2784,7 @@ function createSqliteStores({ logger } = {}) {
     const safeMaxAttempts =
       typeof maxAttempts === "number" && Number.isFinite(maxAttempts) && maxAttempts > 0
         ? Math.trunc(maxAttempts)
-        : 5;
+        : 20;
     const safeTargetTokens = Array.isArray(targetTokens)
       ? [...new Set(targetTokens.map((token) => (token ?? "").toString().trim()).filter(Boolean))]
       : [];
@@ -2758,10 +2804,12 @@ function createSqliteStores({ logger } = {}) {
         JSON.stringify(notification ?? {}),
         JSON.stringify(data ?? {}),
         JSON.stringify(android ?? null),
+        JSON.stringify(apns ?? null),
         JSON.stringify(safeTargetTokens),
         "pending",
         0,
         safeMaxAttempts,
+        Number.isFinite(Number(expiresAt)) ? Math.trunc(Number(expiresAt)) : null,
         safeAvailableAt,
         null,
         null,
@@ -3694,6 +3742,27 @@ function createSqliteStores({ logger } = {}) {
     GROUP BY eventType
     ORDER BY eventType ASC
   `);
+  const notificationDeliveryMetricsSummary = db.prepare(`
+    SELECT
+      SUM(CASE WHEN status = 'pending' THEN 1 ELSE 0 END) AS pendingCount,
+      SUM(CASE WHEN status = 'failed' THEN 1 ELSE 0 END) AS failedCount,
+      SUM(CASE WHEN status = 'processing' THEN 1 ELSE 0 END) AS processingCount,
+      SUM(CASE WHEN status = 'expired' AND updatedAt >= ? THEN 1 ELSE 0 END)
+        AS recentExpiredCount,
+      SUM(
+        CASE
+          WHEN status IN ('pending', 'failed') AND availableAt <= ? THEN 1
+          ELSE 0
+        END
+      ) AS readyCount,
+      MIN(
+        CASE
+          WHEN status IN ('pending', 'failed') AND availableAt <= ? THEN availableAt
+          ELSE NULL
+        END
+      ) AS oldestReadyAvailableAt
+    FROM notification_attempts
+  `);
   const outboxMetricsSummary = db.prepare(`
     SELECT
       SUM(CASE WHEN status = 'pending' THEN 1 ELSE 0 END) AS pendingCount,
@@ -4060,6 +4129,10 @@ function createSqliteStores({ logger } = {}) {
       fcmDeleteToken.run(token);
       return true;
     },
+    async deleteTokenForUid({ uid, token }) {
+      fcmDeleteTokenForUid.run(uid, token);
+      return true;
+    },
   };
 
   const entitlements = {
@@ -4269,6 +4342,28 @@ function createSqliteStores({ logger } = {}) {
           oldestUnprocessedCreatedAt == null
             ? null
             : Math.max(0, currentNow - oldestUnprocessedCreatedAt),
+      };
+    },
+    async getNotificationDeliveryMetrics({ now }) {
+      const currentNow = typeof now === "number" && Number.isFinite(now) ? now : Date.now();
+      const row =
+        notificationDeliveryMetricsSummary.get(
+          currentNow - 3_600_000,
+          currentNow,
+          currentNow
+        ) ?? {};
+      const oldestReadyAvailableAt = row.oldestReadyAvailableAt ?? null;
+      return {
+        pendingCount: row.pendingCount ?? 0,
+        failedCount: row.failedCount ?? 0,
+        processingCount: row.processingCount ?? 0,
+        recentExpiredCount: row.recentExpiredCount ?? 0,
+        readyCount: row.readyCount ?? 0,
+        oldestReadyAvailableAt,
+        oldestReadyAgeMs:
+          oldestReadyAvailableAt == null
+            ? null
+            : Math.max(0, currentNow - oldestReadyAvailableAt),
       };
     },
     async getWorkerHealthMetrics({ now, claimConflictWindowMs } = {}) {
@@ -5834,6 +5929,32 @@ function createSqliteStores({ logger } = {}) {
       async getByDedupeKey(dedupeKey) {
         if (!dedupeKey) return null;
         return notificationAttemptFromDb(notificationAttemptByDedupeKey.get(dedupeKey) ?? null);
+      },
+      async markExpired({ attemptId, workerId, lockToken, expiredAt }) {
+        const safeExpiredAt =
+          typeof expiredAt === 'number' && Number.isFinite(expiredAt)
+            ? Math.trunc(expiredAt)
+            : Date.now();
+        const result = notificationAttemptMarkExpired.run(
+          safeExpiredAt,
+          attemptId,
+          workerId,
+          lockToken ?? null
+        );
+        return result.changes > 0
+          ? { ok: true, attemptId }
+          : { ok: false, reason: 'not_claimed_by_worker', attemptId };
+      },
+      async reactivateRecipient({ recipientId, now }) {
+        const safeNow =
+          typeof now === 'number' && Number.isFinite(now) ? Math.trunc(now) : Date.now();
+        const result = notificationAttemptReactivateRecipient.run(
+          safeNow,
+          safeNow,
+          recipientId,
+          safeNow
+        );
+        return { ok: true, reactivatedCount: result.changes };
       },
     },
     driverOffers: {

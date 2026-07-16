@@ -228,10 +228,15 @@ class AuthService {
   final FirebaseFirestore _firestore;
   final FirebaseFunctions _functions;
   final GoogleSignIn _googleSignIn;
+  Future<void> Function()? _beforeSignOut;
 
   static Future<void>? _googleInitFuture;
 
   User? get currentUser => _auth.currentUser;
+
+  void setBeforeSignOut(Future<void> Function()? callback) {
+    _beforeSignOut = callback;
+  }
 
   Future<void> _ensureGoogleInitialized() {
     final existing = _googleInitFuture;
@@ -389,6 +394,11 @@ class AuthService {
   }
 
   Future<void> signOut() async {
+    try {
+      await _beforeSignOut?.call();
+    } catch (_) {
+      // Logout must remain available even if best-effort token cleanup fails.
+    }
     await _auth.signOut();
     if (kIsWeb) return;
     try {

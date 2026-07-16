@@ -1,7 +1,7 @@
 const {
   buildRideStatePayload,
   publishCriticalRideState,
-  runBestEffortSideEffect,
+  runCriticalSideEffect,
 } = require("./shared");
 const {
   notifyScheduledRideEventStudents,
@@ -22,7 +22,7 @@ async function scheduledRideLifecycleHandler(event, context) {
   if (!ride) return;
   if (!scheduledEvent) return;
 
-  const result = await runBestEffortSideEffect({
+  const result = await runCriticalSideEffect({
     logger: context.logger,
     event: "scheduled_ride_student_fcm_failed",
     details: {

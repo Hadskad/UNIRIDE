@@ -341,6 +341,7 @@ function notificationAttemptFromDb(row) {
     notification: row.notification_json ?? {},
     data: row.data_json ?? {},
     android: row.android_json ?? null,
+    apns: row.apns_json ?? null,
     targetTokens: Array.isArray(row.target_tokens_json) ? row.target_tokens_json : [],
     status: row.status,
     attemptCount: row.attempt_count ?? 0,
@@ -353,6 +354,7 @@ function notificationAttemptFromDb(row) {
     lastErrorCode: row.last_error_code ?? null,
     lastAttemptAt: row.last_attempt_at ?? null,
     sentAt: row.sent_at ?? null,
+    expiresAt: row.expires_at ?? null,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
@@ -1119,6 +1121,15 @@ async function createSupabaseStores({ supabaseUrl, serviceKey, logger } = {}) {
       if (error) throw error;
       return true;
     },
+    async deleteTokenForUid({ uid, token }) {
+      const { error } = await supabase
+        .from('user_fcm_tokens')
+        .delete()
+        .eq('uid', uid)
+        .eq('token', token);
+      if (error) throw error;
+      return true;
+    },
   };
 
   const driverLocations = {
@@ -1486,6 +1497,11 @@ async function createSupabaseStores({ supabaseUrl, serviceKey, logger } = {}) {
         p_now: now,
       });
     },
+    async getNotificationDeliveryMetrics({ now }) {
+      return callApiRpc("get_notification_delivery_metrics", {
+        p_now: now,
+      });
+    },
     async getWorkerHealthMetrics({ now, claimConflictWindowMs } = {}) {
       return callApiRpc("get_worker_health_metrics", {
         p_now: now,
@@ -1780,7 +1796,9 @@ async function createSupabaseStores({ supabaseUrl, serviceKey, logger } = {}) {
         notification,
         data,
         android,
+        apns,
         targetTokens,
+        expiresAt,
         availableAt,
         createdAt,
         maxAttempts,
@@ -1794,7 +1812,9 @@ async function createSupabaseStores({ supabaseUrl, serviceKey, logger } = {}) {
           p_notification_json: notification ?? {},
           p_data_json: data ?? {},
           p_android_json: android ?? null,
+          p_apns_json: apns ?? null,
           p_target_tokens_json: Array.isArray(targetTokens) ? targetTokens : [],
+          p_expires_at: expiresAt ?? null,
           p_available_at: availableAt,
           p_created_at: createdAt,
           p_max_attempts: maxAttempts ?? 5,
@@ -1845,6 +1865,20 @@ async function createSupabaseStores({ supabaseUrl, serviceKey, logger } = {}) {
           p_last_error: lastError ?? null,
           p_last_error_code: lastErrorCode ?? null,
           p_updated_at: updatedAt,
+        });
+      },
+      async markExpired({ attemptId, workerId, lockToken, expiredAt }) {
+        return callApiRpc('mark_notification_attempt_expired', {
+          p_attempt_id: attemptId,
+          p_worker_id: workerId,
+          p_lock_token: lockToken ?? null,
+          p_expired_at: expiredAt,
+        });
+      },
+      async reactivateRecipient({ recipientId, now }) {
+        return callApiRpc('reactivate_notification_attempts_for_recipient', {
+          p_recipient_id: recipientId,
+          p_now: now,
         });
       },
       async getByDedupeKey(dedupeKey) {
@@ -2004,6 +2038,26 @@ async function createSupabaseStores({ supabaseUrl, serviceKey, logger } = {}) {
       },
     },
     scheduledRideLifecycle: {
+      async scheduleReminderJobs({ rideId, scheduledDepartureAt, now }) {
+        return callApiRpc('schedule_ride_reminder_jobs', {
+          p_ride_id: rideId,
+          p_scheduled_departure_at: scheduledDepartureAt,
+          p_now: now,
+        });
+      },
+      async processDueReminderJobs({
+        workerId,
+        now,
+        limit,
+        processingLeaseMs,
+      }) {
+        return callApiRpc('process_due_ride_reminder_jobs', {
+          p_worker_id: workerId,
+          p_now: now,
+          p_limit: limit ?? 100,
+          p_processing_timeout_ms: processingLeaseMs ?? 120000,
+        });
+      },
       async advanceDue({
         now,
         limit,

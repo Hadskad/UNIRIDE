@@ -8,6 +8,7 @@ const {
 } = require("../services/notificationAttemptReconciler");
 const {
   notifyDriverRideRequest,
+  notifyStudentRideAccepted,
   notifyStudentScheduledRideEvent,
 } = require("../services/fcmService");
 const {
@@ -334,6 +335,12 @@ test("notification attempt reconciler marks successful sends as sent", async () 
   const sent = [];
 
   try {
+    await ctx.stores.fcmTokens.upsertToken({
+      uid: 'student_success',
+      token: 'student_success_token',
+      platform: 'android',
+      updatedAt: nowMs,
+    });
     await ctx.stores.workflow.notificationAttempts.enqueueAttempt({
       recipientId: "student_success",
       notificationType: "scheduled_ride_status",
@@ -392,6 +399,12 @@ test("notification attempt reconciler retries transient FCM failures with backof
   const dedupeKey = "notification:transient";
 
   try {
+    await ctx.stores.fcmTokens.upsertToken({
+      uid: 'student_retry',
+      token: 'student_retry_token',
+      platform: 'android',
+      updatedAt: nowMs,
+    });
     await ctx.stores.workflow.notificationAttempts.enqueueAttempt({
       recipientId: "student_retry",
       notificationType: "scheduled_ride_status",
@@ -448,7 +461,7 @@ test("notification attempt reconciler retries transient FCM failures with backof
   }
 });
 
-test("notification attempt reconciler permanently fails attempts with no registered tokens", async () => {
+test('notification attempt reconciler keeps no-token attempts retryable', async () => {
   const ctx = createTempSqliteStores();
   const nowMs = 1_780_900_000_000;
   const dedupeKey = "notification:no_tokens";
@@ -489,9 +502,167 @@ test("notification attempt reconciler permanently fails attempts with no registe
       dedupeKey
     );
 
-    assert.equal(summary.failed, 1);
-    assert.equal(attempt.status, "failed");
+    assert.equal(summary.retried, 1);
+    assert.equal(attempt.status, 'pending');
     assert.equal(attempt.lastErrorCode, "no_tokens");
+  } finally {
+    ctx.cleanup();
+  }
+});
+
+test("token registration reactivates a pending no-token attempt immediately", async () => {
+  const ctx = createTempSqliteStores();
+  const nowMs = 1_780_900_000_000;
+  const dedupeKey = "notification:late_token";
+  const sends = [];
+
+  try {
+    await ctx.stores.workflow.notificationAttempts.enqueueAttempt({
+      recipientId: "student_late_token",
+      notificationType: "ride_accepted",
+      rideId: "ride_late_token",
+      eventType: "ride.accepted",
+      dedupeKey,
+      notification: { title: "Driver accepted", body: "Your ride was accepted." },
+      data: { rideId: "ride_late_token", type: "ride_accepted" },
+      availableAt: nowMs,
+      expiresAt: nowMs + 60_000,
+      createdAt: nowMs,
+    });
+
+    const reconcile = createNotificationAttemptReconciler({
+      fcmService: {
+        async sendToUser() {
+          return { ok: false, sent: 0, failed: 0, noTokens: true, transient: true };
+        },
+        async sendToTokens(input) {
+          sends.push(input);
+          return { ok: true, sent: input.tokens.length, failed: 0, transient: false };
+        },
+      },
+      fcmTokens: ctx.stores.fcmTokens,
+      baseBackoffMs: 1_000,
+      random: () => 0,
+    });
+    await reconcile({
+      stores: ctx.stores,
+      logger: createTestLogger(),
+      workerId: "worker_late_token",
+      now: () => nowMs,
+    });
+    const waitingAttempt =
+      await ctx.stores.workflow.notificationAttempts.getByDedupeKey(dedupeKey);
+    assert.equal(waitingAttempt.status, "pending");
+    assert.equal(waitingAttempt.lastErrorCode, "no_tokens");
+
+    await ctx.stores.fcmTokens.upsertToken({
+      uid: "student_late_token",
+      token: "late_token",
+      platform: "android",
+      updatedAt: nowMs + 100,
+    });
+    const reactivated =
+      await ctx.stores.workflow.notificationAttempts.reactivateRecipient({
+        recipientId: "student_late_token",
+        now: nowMs + 100,
+      });
+    const summary = await reconcile({
+      stores: ctx.stores,
+      logger: createTestLogger(),
+      workerId: "worker_late_token",
+      now: () => nowMs + 100,
+    });
+    const attempt = await ctx.stores.workflow.notificationAttempts.getByDedupeKey(
+      dedupeKey
+    );
+
+    assert.equal(reactivated.reactivatedCount, 1);
+    assert.equal(summary.sent, 1);
+    assert.equal(attempt.status, "sent");
+    assert.deepEqual(sends[0].tokens, ["late_token"]);
+  } finally {
+    ctx.cleanup();
+  }
+});
+
+test("notification attempts are never delivered after their event expiry", async () => {
+  const ctx = createTempSqliteStores();
+  const nowMs = 1_780_900_000_000;
+  const dedupeKey = "notification:expired";
+  let sendCount = 0;
+
+  try {
+    await ctx.stores.fcmTokens.upsertToken({
+      uid: "student_expired",
+      token: "expired_token",
+      platform: "android",
+      updatedAt: nowMs,
+    });
+    await ctx.stores.workflow.notificationAttempts.enqueueAttempt({
+      recipientId: "student_expired",
+      notificationType: "scheduled_ride_status",
+      rideId: "ride_expired",
+      eventType: "scheduled.pickup_approaching_10m",
+      dedupeKey,
+      notification: { title: "Driver arriving", body: "Your driver is nearby." },
+      data: { rideId: "ride_expired", type: "scheduled_ride_status" },
+      availableAt: nowMs,
+      expiresAt: nowMs + 50,
+      createdAt: nowMs,
+    });
+    const reconcile = createNotificationAttemptReconciler({
+      fcmService: {
+        async sendToTokens() {
+          sendCount += 1;
+          return { ok: true, sent: 1, failed: 0, transient: false };
+        },
+      },
+    });
+    const summary = await reconcile({
+      stores: ctx.stores,
+      logger: createTestLogger(),
+      workerId: "worker_expired",
+      now: () => nowMs + 100,
+    });
+    const attempt = await ctx.stores.workflow.notificationAttempts.getByDedupeKey(
+      dedupeKey
+    );
+
+    assert.equal(summary.expired, 1);
+    assert.equal(sendCount, 0);
+    assert.equal(attempt.status, "expired");
+  } finally {
+    ctx.cleanup();
+  }
+});
+
+test("ride accepted notification is durable and deduplicated per passenger", async () => {
+  const ctx = createTempSqliteStores();
+  const nowMs = 1_780_900_000_000;
+  const input = {
+    logger: createTestLogger(),
+    studentId: "student_accepted",
+    rideId: "ride_accepted",
+    driverId: "driver_accepted",
+    notificationAttempts: ctx.stores.workflow.notificationAttempts,
+    nowMs,
+  };
+
+  try {
+    const first = await notifyStudentRideAccepted(input);
+    const duplicate = await notifyStudentRideAccepted(input);
+    const attempt = await ctx.stores.workflow.notificationAttempts.getByDedupeKey(
+      "ride.accepted:ride_accepted:student:student_accepted"
+    );
+
+    assert.equal(first.ok, true);
+    assert.equal(first.enqueued, true);
+    assert.equal(duplicate.ok, true);
+    assert.equal(duplicate.enqueued, true);
+    assert.equal(duplicate.duplicate, true);
+    assert.equal(attempt.status, "pending");
+    assert.equal(attempt.maxAttempts, 20);
+    assert.equal(attempt.expiresAt, nowMs + 4 * 60 * 60_000);
   } finally {
     ctx.cleanup();
   }

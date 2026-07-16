@@ -375,7 +375,20 @@ async function main() {
     "/fcm-tokens",
     authWriteLimiter,
     requireAuthenticated,
-    fcmTokenController.registerFcmToken({ fcmTokens: stores.fcmTokens, logger })
+    fcmTokenController.registerFcmToken({
+      fcmTokens: stores.fcmTokens,
+      notificationAttempts: stores.workflow.notificationAttempts,
+      logger,
+    })
+  );
+  app.delete(
+    '/fcm-tokens',
+    authWriteLimiter,
+    requireAuthenticated,
+    fcmTokenController.unregisterFcmToken({
+      fcmTokens: stores.fcmTokens,
+      logger,
+    })
   );
 
   app.get(

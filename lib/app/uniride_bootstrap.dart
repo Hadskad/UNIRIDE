@@ -150,8 +150,16 @@ class _UnirideBootstrapState extends State<UnirideBootstrap> {
     final rideRecoveryService = RideRecoveryService();
     final fcmRegistrationService = FcmRegistrationService(
       apiBaseUri: apiBaseUri,
+      storage: storage,
       auth: firebase?.auth,
     );
+    final fcmService = firebase == null ? null : FcmService();
+    authService?.setBeforeSignOut(() async {
+      await fcmService?.refreshToken();
+      final token = fcmService?.currentToken?.trim();
+      if (token == null || token.isEmpty) return;
+      await fcmRegistrationService.unregisterToken(token: token);
+    });
     final pickupService = PickupService(
       connectivity: connectivity,
       uploadService: uploadService,
@@ -207,7 +215,7 @@ class _UnirideBootstrapState extends State<UnirideBootstrap> {
       connectivity: connectivity,
       firebase: firebase,
       authService: authService,
-      fcmService: firebase == null ? null : FcmService(),
+      fcmService: fcmService,
       fcmRegistrationService: fcmRegistrationService,
       localNotificationService: localNotificationService,
       notificationPermissionCoordinator: notificationPermissionCoordinator,

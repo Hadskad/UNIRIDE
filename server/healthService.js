@@ -319,6 +319,10 @@ async function buildHealthSnapshot({
   const currentNow = now();
   const dbCheck = await stores.runtime.ping();
   const outboxMetrics = await stores.runtime.getOutboxMetrics({ now: currentNow });
+  const notificationDelivery =
+    typeof stores.runtime.getNotificationDeliveryMetrics === "function"
+      ? await stores.runtime.getNotificationDeliveryMetrics({ now: currentNow })
+      : null;
   const workerStatuses = await stores.runtime.listWorkerStatuses({ limit: 10 });
   const workers = summarizeWorkers(workerStatuses, currentNow, workerHeartbeatStaleMs);
   const rawWorkerHealth =
@@ -352,11 +356,20 @@ async function buildHealthSnapshot({
       claims: buildClaimsCheck(workerHealth.claims),
       reconcile: buildReconcileCheck(workerHealth.reconcile),
       handlers: buildHandlersCheck(workerHealth.handlers, currentNow),
+      notifications:
+        notificationDelivery == null
+          ? "unknown"
+          : Number(notificationDelivery.failedCount ?? 0) > 0 ||
+              Number(notificationDelivery.recentExpiredCount ?? 0) > 0 ||
+              Number(notificationDelivery.oldestReadyAgeMs ?? 0) > 60_000
+            ? "warning"
+            : "ok",
       apiWrites: apiWritesCheck,
     },
     flags: hybridFlags,
     apiHealth,
     outbox,
+    notificationDelivery,
     workerHealth,
     workers,
   };

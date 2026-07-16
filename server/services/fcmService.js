@@ -21,8 +21,12 @@ function buildAndroidNotificationConfig({
   sound,
   useDefaultSound = true,
   useDefaultVibration = false,
+  ttlMs,
 }) {
   return {
+    ...(Number.isFinite(Number(ttlMs)) && Number(ttlMs) > 0
+      ? { ttl: Math.trunc(Number(ttlMs)) }
+      : {}),
     priority: "high",
     ...(collapseKey ? { collapseKey } : {}),
     notification: {
@@ -35,6 +39,27 @@ function buildAndroidNotificationConfig({
       icon: "ic_stat_uniride",
       ...(ticker ? { ticker } : {}),
       ...(tag ? { tag } : {}),
+    },
+  };
+}
+
+function buildApnsNotificationConfig({ expiresAt, collapseId, highUrgency = false }) {
+  const expirationSeconds = Number.isFinite(Number(expiresAt))
+    ? Math.max(0, Math.trunc(Number(expiresAt) / 1000))
+    : null;
+  return {
+    headers: {
+      'apns-priority': '10',
+      ...(expirationSeconds != null
+        ? { 'apns-expiration': expirationSeconds.toString() }
+        : {}),
+      ...(collapseId ? { 'apns-collapse-id': collapseId.toString() } : {}),
+    },
+    payload: {
+      aps: {
+        sound: 'default',
+        ...(highUrgency ? { interruptionLevel: 'time-sensitive' } : {}),
+      },
     },
   };
 }
@@ -85,7 +110,7 @@ function isTransientFcmErrorCode(code) {
   );
 }
 
-async function sendToTokens({ tokens, notification, data, logger, fcmTokens, android }) {
+async function sendToTokens({ tokens, notification, data, logger, fcmTokens, android, apns }) {
   const cleanTokens = (tokens ?? []).map((token) => token.toString().trim()).filter(Boolean);
   if (cleanTokens.length === 0) {
     return { ok: true, sent: 0, failureCount: 0, failures: [], noTokens: true };
@@ -96,6 +121,7 @@ async function sendToTokens({ tokens, notification, data, logger, fcmTokens, and
       tokens: cleanTokens,
       notification,
       data,
+      ...(apns ? { apns } : {}),
       android: android ?? { priority: "high" },
     });
 
@@ -114,7 +140,7 @@ async function sendToTokens({ tokens, notification, data, logger, fcmTokens, and
         });
         if (isPermanentTokenErrorCode(code)) {
           try {
-            fcmTokens?.deleteToken?.(token);
+            void Promise.resolve(fcmTokens?.deleteToken?.(token)).catch(() => {});
           } catch (_) {}
         }
       });
@@ -165,10 +191,10 @@ async function sendToTokens({ tokens, notification, data, logger, fcmTokens, and
   }
 }
 
-async function sendToUser({ uid, notification, data, logger, fcmTokens, android }) {
+async function sendToUser({ uid, notification, data, logger, fcmTokens, android, apns }) {
   if (!uid) return { ok: false, sent: 0 };
   const tokens = await fcmTokens?.tokensForUid?.(uid);
-  return sendToTokens({ tokens, notification, data, logger, fcmTokens, android });
+  return sendToTokens({ tokens, notification, data, logger, fcmTokens, android, apns });
 }
 
 function normalizeTargetTokens(tokens) {
@@ -264,8 +290,92 @@ async function sendRideRequestNotificationToDriver({
   });
 }
 
-async function notifyStudentRideAccepted({ logger, studentId, rideId, fcmTokens }) {
+async function notifyStudentRideAccepted({
+  logger,
+  studentId,
+  rideId,
+  fcmTokens,
+  notificationAttempts,
+  nowMs,
+  expiresAt: requestedExpiresAt,
+  sendToUserForImmediateAttempt = sendToUser,
+  sendToTokensForImmediateAttempt = sendToTokens,
+}) {
   if (!studentId) return { ok: false, sent: 0 };
+  if (notificationAttempts?.enqueueAttempt) {
+    const createdAt =
+      typeof nowMs === 'number' && Number.isFinite(nowMs)
+        ? Math.trunc(nowMs)
+        : Date.now();
+    const requested = Number(requestedExpiresAt);
+    const expiresAt =
+      Number.isFinite(requested) && requested > createdAt
+        ? Math.trunc(requested)
+        : createdAt + (4 * 60 * 60 * 1000);
+    const notification = {
+      title: 'Ride accepted',
+      body: 'A rider is heading to your pickup point',
+    };
+    const data = {
+      rideId: rideId.toString(),
+      type: 'ride_accepted',
+      status: 'accepted',
+    };
+    const notificationKey = `ride_update_${rideId}_accepted`;
+    const android = buildAndroidNotificationConfig({
+      channelId: 'ride_requests_v2',
+      collapseKey: notificationKey,
+      notificationPriority: 'high',
+      sound: 'ride_request_alert',
+      useDefaultSound: false,
+      tag: notificationKey,
+      useDefaultVibration: true,
+      ttlMs: Math.max(1_000, expiresAt - createdAt),
+    });
+    const apns = buildApnsNotificationConfig({
+      expiresAt,
+      collapseId: notificationKey,
+      highUrgency: true,
+    });
+    const targetTokens = await resolveUserTargetTokens({ uid: studentId, fcmTokens });
+    const dedupeKey = `ride.accepted:${rideId}:student:${studentId}`;
+    const result = await notificationAttempts.enqueueAttempt({
+      recipientId: studentId,
+      notificationType: 'ride_accepted',
+      rideId,
+      eventType: 'ride.accepted',
+      dedupeKey,
+      notification,
+      data,
+      android,
+      apns,
+      targetTokens,
+      expiresAt,
+      availableAt: createdAt,
+      createdAt,
+      maxAttempts: 20,
+    });
+    let immediate = null;
+    if (result?.ok === true && result?.duplicate !== true && targetTokens.length > 0) {
+      immediate = await processHighUrgencyAttemptImmediately({
+        notificationAttempts,
+        fcmTokens,
+        logger,
+        dedupeKey,
+        nowMs: createdAt,
+        sendToUserForAttempt: sendToUserForImmediateAttempt,
+        sendToTokensForAttempt: sendToTokensForImmediateAttempt,
+      });
+    }
+    return {
+      ok: result?.ok === true,
+      enqueued: result?.ok === true,
+      duplicate: result?.duplicate === true,
+      sent: Number(immediate?.sent ?? 0),
+      immediate,
+      attemptId: result?.attemptId ?? null,
+    };
+  }
   return sendToUser({
     uid: studentId,
     notification: {
@@ -470,6 +580,17 @@ async function notifyDriverRideRequest({
     useDefaultSound: false,
     tag: notificationKey,
     useDefaultVibration: true,
+    ttlMs: 2 * 60 * 1000,
+  });
+  const deliveryCreatedAt =
+    typeof nowMs === 'number' && Number.isFinite(nowMs)
+      ? Math.trunc(nowMs)
+      : Date.now();
+  const expiresAt = deliveryCreatedAt + (2 * 60 * 1000);
+  const apns = buildApnsNotificationConfig({
+    expiresAt,
+    collapseId: notificationKey,
+    highUrgency: true,
   });
 
   if (notificationAttempts?.enqueueAttempt) {
@@ -487,10 +608,12 @@ async function notifyDriverRideRequest({
       notification,
       data,
       android,
+      apns,
       targetTokens,
+      expiresAt,
       availableAt: attemptCreatedAt,
       createdAt: attemptCreatedAt,
-      maxAttempts: 5,
+      maxAttempts: 20,
     });
     let immediate = null;
     if (result?.ok === true && result?.duplicate !== true && targetTokens.length > 0) {
@@ -533,6 +656,7 @@ async function notifyDriverRideRequest({
       logger,
       fcmTokens,
       android,
+      apns,
     });
   }
 
@@ -543,6 +667,7 @@ async function notifyDriverRideRequest({
     logger,
     fcmTokens,
     android,
+    apns,
   });
 }
 
@@ -574,6 +699,27 @@ async function notifyStudentScheduledRideEvent({
 
   if (!spec || !data) return { ok: false, sent: 0 };
 
+  const deliveryCreatedAt =
+    typeof nowMs === 'number' && Number.isFinite(nowMs)
+      ? Math.trunc(nowMs)
+      : Date.now();
+  const scheduledAt = Number(scheduledDepartureAt);
+  const expiresAt =
+    normalizedEvent === 'scheduled.pickup_approaching_20m'
+      ? (Number.isFinite(scheduledAt)
+          ? scheduledAt - (10 * 60 * 1000)
+          : deliveryCreatedAt + (10 * 60 * 1000))
+      : normalizedEvent === 'scheduled.pickup_approaching_10m'
+        ? (Number.isFinite(scheduledAt)
+            ? scheduledAt
+            : deliveryCreatedAt + (10 * 60 * 1000))
+        : Number.isFinite(scheduledAt) && scheduledAt > deliveryCreatedAt
+          ? scheduledAt
+          : deliveryCreatedAt + (4 * 60 * 60 * 1000);
+  const notificationTag = scheduledRideNotificationAndroidTag({
+    rideId,
+    eventType: normalizedEvent,
+  });
   const android = buildAndroidNotificationConfig({
     channelId: scheduledRideNotificationAndroidChannelId(normalizedEvent),
     collapseKey: scheduledRideNotificationAndroidTag({ rideId, eventType: normalizedEvent }),
@@ -582,6 +728,12 @@ async function notifyStudentScheduledRideEvent({
     useDefaultSound: false,
     tag: scheduledRideNotificationAndroidTag({ rideId, eventType: normalizedEvent }),
     useDefaultVibration: isHighUrgencyScheduledRideNotification(normalizedEvent),
+    ttlMs: Math.max(1_000, expiresAt - deliveryCreatedAt),
+  });
+  const apns = buildApnsNotificationConfig({
+    expiresAt,
+    collapseId: notificationTag,
+    highUrgency: isHighUrgencyScheduledRideNotification(normalizedEvent),
   });
   const notification = {
     title: spec.title,
@@ -605,10 +757,12 @@ async function notifyStudentScheduledRideEvent({
       notification,
       data,
       android,
+      apns,
       targetTokens,
+      expiresAt,
       availableAt: createdAt,
       createdAt,
-      maxAttempts: 5,
+      maxAttempts: 20,
     });
     let immediate = null;
     if (
@@ -656,6 +810,7 @@ async function notifyStudentScheduledRideEvent({
       logger,
       fcmTokens,
       android,
+      apns,
     });
   }
 
@@ -666,11 +821,13 @@ async function notifyStudentScheduledRideEvent({
     logger,
     fcmTokens,
     android,
+    apns,
   });
 }
 
 module.exports = {
   buildAndroidNotificationConfig,
+  buildApnsNotificationConfig,
   buildRideRequestData,
   buildRideRequestNotification,
   notifyDriverRideRequest,

@@ -221,6 +221,10 @@ async function runBestEffortSideEffect({ logger, event, details, fn }) {
   }
 }
 
+async function runCriticalSideEffect({ fn }) {
+  return fn();
+}
+
 async function dispatchSearchOffers({
   ride,
   searchState,
@@ -353,4 +357,5 @@ module.exports = {
   publishDriverOfferBestEffort,
   publishDriverOfferStrict,
   runBestEffortSideEffect,
+  runCriticalSideEffect,
 };

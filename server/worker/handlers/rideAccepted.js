@@ -4,7 +4,7 @@ const {
   mapWithConcurrency,
   publishCriticalRideState,
   publishDriverOfferBestEffort,
-  runBestEffortSideEffect,
+  runCriticalSideEffect,
 } = require("./shared");
 const {
   notifyRideAcceptedStudents,
@@ -24,7 +24,22 @@ async function rideAcceptedHandler(event, context) {
 
   const isScheduledRide = (ride.scheduleType ?? "on_demand") === "scheduled";
   const scheduledEvent = SCHEDULED_RIDE_NOTIFICATION_EVENTS.DRIVER_ASSIGNED;
-  const fcmResult = await runBestEffortSideEffect({
+  if (
+    isScheduledRide &&
+    ride.scheduledDepartureAt != null &&
+    typeof context.stores.workflow.scheduledRideLifecycle?.scheduleReminderJobs === 'function'
+  ) {
+    const scheduleResult =
+      await context.stores.workflow.scheduledRideLifecycle.scheduleReminderJobs({
+        rideId,
+        scheduledDepartureAt: ride.scheduledDepartureAt,
+        now: context.now?.() ?? Date.now(),
+      });
+    if (scheduleResult?.ok !== true) {
+      throw new Error(`Failed to schedule reminder jobs for ride ${rideId}.`);
+    }
+  }
+  const fcmResult = await runCriticalSideEffect({
     logger: context.logger,
     event: "ride_accepted_student_fcm_failed",
     details: {
@@ -50,11 +65,13 @@ async function rideAcceptedHandler(event, context) {
       return notifyRideAcceptedStudents({
         notifier: context.fcmService,
         logger: context.logger,
-        fcmTokens: context.fcmTokens,
-        ride,
+          fcmTokens: context.fcmTokens,
+          notificationAttempts: context.stores.workflow.notificationAttempts,
+          ride,
         ridePassengers: context.stores.ridePassengers,
-        concurrency: context.fcmConcurrency,
-      });
+          concurrency: context.fcmConcurrency,
+          nowMs: context.now?.() ?? Date.now(),
+        });
     },
   });
 

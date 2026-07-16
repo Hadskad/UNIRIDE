@@ -46,7 +46,7 @@ function summarizeSendFailure(result) {
     return {
       code: "no_tokens",
       message: "No FCM tokens are registered for this recipient.",
-      transient: false,
+      transient: true,
     };
   }
   if (result?.ok === false) {
@@ -82,7 +82,23 @@ async function processAttempt({
 }) {
   const currentNow = now();
   try {
-    const targetTokens = normalizeAttemptTargetTokens(attempt.targetTokens);
+    const expiresAt =
+      attempt.expiresAt == null ? null : Number(attempt.expiresAt);
+    if (expiresAt != null && Number.isFinite(expiresAt) && expiresAt <= currentNow) {
+      await attemptsStore.markExpired?.({
+        attemptId: attempt.id,
+        workerId,
+        lockToken: attempt.lockToken,
+        expiredAt: currentNow,
+      });
+      summary.expired += 1;
+      return;
+    }
+    const currentUserTokens =
+      typeof fcmTokens?.tokensForUid === 'function'
+        ? await fcmTokens.tokensForUid(attempt.recipientId)
+        : attempt.targetTokens;
+    const targetTokens = normalizeAttemptTargetTokens(currentUserTokens);
     const result =
       targetTokens.length > 0 && typeof fcmService.sendToTokens === "function"
         ? await fcmService.sendToTokens({
@@ -90,6 +106,7 @@ async function processAttempt({
             notification: attempt.notification,
             data: attempt.data,
             android: attempt.android,
+            apns: attempt.apns,
             logger,
             fcmTokens,
           })
@@ -98,6 +115,7 @@ async function processAttempt({
             notification: attempt.notification,
             data: attempt.data,
             android: attempt.android,
+            apns: attempt.apns,
             logger,
             fcmTokens,
           });
@@ -115,7 +133,8 @@ async function processAttempt({
 
     const failure = summarizeSendFailure(result);
     const shouldRetry =
-      failure.transient === true && Number(attempt.attemptCount ?? 0) < Number(attempt.maxAttempts ?? 5);
+      failure.transient === true &&
+      Number(attempt.attemptCount ?? 0) < Number(attempt.maxAttempts ?? 20);
 
     if (shouldRetry) {
       const availableAt =
@@ -126,6 +145,16 @@ async function processAttempt({
           maxBackoffMs,
           random,
         });
+      if (expiresAt != null && Number.isFinite(expiresAt) && availableAt >= expiresAt) {
+        await attemptsStore.markExpired?.({
+          attemptId: attempt.id,
+          workerId,
+          lockToken: attempt.lockToken,
+          expiredAt: currentNow,
+        });
+        summary.expired += 1;
+        return;
+      }
       await attemptsStore.scheduleRetry({
         attemptId: attempt.id,
         workerId,
@@ -215,6 +244,7 @@ async function processNotificationAttempt({
     sent: 0,
     retried: 0,
     failed: 0,
+    expired: 0,
   };
 
   if (!attempt || !attemptsStore || (!fcmService?.sendToUser && !fcmService?.sendToTokens)) {
@@ -270,6 +300,7 @@ function createNotificationAttemptReconciler({
       sent: 0,
       retried: 0,
       failed: 0,
+      expired: 0,
       errored: 0,
     };
 
