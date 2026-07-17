@@ -98,12 +98,15 @@ class _UnirideRootState extends State<UnirideRoot> with WidgetsBindingObserver {
         .read<NotificationPermissionCoordinator>();
     final pickupService = context.read<PickupService>();
 
+    // The Android channels are normally initialized during bootstrap. Keep this
+    // idempotent guard here so alternate/test bootstraps cannot initialize FCM
+    // before the high-urgency channel exists.
+    await localNotifications.init();
     await fcm.init();
     await _requestNotificationPermissionOnStartupIfNeeded(
       fcm: fcm,
       permissionCoordinator: permissionCoordinator,
     );
-    await localNotifications.init();
     if (!mounted) return;
 
     _latestFcmToken = fcm.currentToken?.trim();

@@ -1,5 +1,5 @@
 {
-  "version": 2,
+  "version": 3,
   "sharedRide": {
     "seatCapacity": 4
   },
@@ -13,6 +13,11 @@
     "intervalMinutes": 30,
     "bookingDaysAhead": 2,
     "dispatchLeadMinutes": 45,
+    "pickupReminderLeadMinutes": 30,
+    "finalReminderLeadMinutes": 10,
+    "matchingFailureLeadMinutes": 30,
+    "driverAssignmentFailureLeadMinutes": 30,
+    "keepWaitingEndLeadMinutes": 20,
     "bookingCutoffBufferMinutes": 10,
     "latestArrivalWindowMinutes": 35,
     "maxDriversPerDeparture": 6,

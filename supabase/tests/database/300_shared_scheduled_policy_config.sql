@@ -16,6 +16,11 @@ update public.app_config as config
       ('shared_scheduled_interval_minutes'::text, 30::bigint),
       ('shared_scheduled_booking_days_ahead'::text, 2::bigint),
       ('shared_scheduled_dispatch_lead_minutes'::text, 45::bigint),
+      ('shared_scheduled_pickup_reminder_lead_minutes'::text, 30::bigint),
+      ('shared_scheduled_final_reminder_lead_minutes'::text, 10::bigint),
+      ('shared_scheduled_matching_failure_lead_minutes'::text, 30::bigint),
+      ('shared_scheduled_driver_assignment_failure_lead_minutes'::text, 30::bigint),
+      ('shared_scheduled_keep_waiting_end_lead_minutes'::text, 20::bigint),
       ('shared_scheduled_booking_cutoff_buffer_minutes'::text, 10::bigint),
       ('shared_scheduled_latest_arrival_window_minutes'::text, 35::bigint),
       ('shared_scheduled_max_drivers_per_departure'::text, 6::bigint),
@@ -37,13 +42,18 @@ select extensions.is(
        'shared_scheduled_interval_minutes',
        'shared_scheduled_booking_days_ahead',
        'shared_scheduled_dispatch_lead_minutes',
+       'shared_scheduled_pickup_reminder_lead_minutes',
+       'shared_scheduled_final_reminder_lead_minutes',
+       'shared_scheduled_matching_failure_lead_minutes',
+       'shared_scheduled_driver_assignment_failure_lead_minutes',
+       'shared_scheduled_keep_waiting_end_lead_minutes',
        'shared_scheduled_booking_cutoff_buffer_minutes',
        'shared_scheduled_latest_arrival_window_minutes',
        'shared_scheduled_max_drivers_per_departure',
        'shared_scheduled_alternative_limit'
      )
   ),
-  13,
+  18,
   'all shared scheduled policy values are seeded in app_config'
 );
 

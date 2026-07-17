@@ -62,6 +62,8 @@ test("scheduled student notification enqueues one durable per-recipient attempt"
     assert.equal(attempt.data.type, "scheduled_ride_status");
     assert.equal(attempt.data.scheduledEvent, eventType);
     assert.equal(attempt.android.notification.channelId, "ride_requests_v2");
+    assert.equal(attempt.android.notification.priority, "high");
+    assert.equal(attempt.android.notification.sound, "ride_request_alert");
     assert.equal(attempt.android.notification.defaultVibrateTimings, true);
   } finally {
     ctx.cleanup();
@@ -146,6 +148,9 @@ test("high-urgency scheduled notification sends immediately after durable enqueu
     assert.equal(sent[0].notification.title, "Shared ride update");
     assert.equal(sent[0].data.scheduledEvent, eventType);
     assert.equal(sent[0].android.notification.channelId, "ride_requests_v2");
+    assert.equal(sent[0].android.notification.priority, "high");
+    assert.equal(sent[0].android.notification.sound, "ride_request_alert");
+    assert.equal(sent[0].android.notification.defaultVibrateTimings, true);
     assert.deepEqual(attempt.targetTokens, ["token_immediate"]);
     assert.equal(attempt.status, "sent");
     assert.equal(attempt.attemptCount, 1);
@@ -237,6 +242,7 @@ test("driver ride request notification enqueues one durable attempt and sends im
       pickupName: "Female Hostel",
       destinationName: "Library",
       createdAt: nowMs,
+      scheduledDepartureAt: nowMs + 30 * 60_000,
       notificationAttempts: ctx.stores.workflow.notificationAttempts,
       fcmTokens: ctx.stores.fcmTokens,
       nowMs,
@@ -263,6 +269,7 @@ test("driver ride request notification enqueues one durable attempt and sends im
     assert.equal(attempt.rideId, rideId);
     assert.equal(attempt.eventType, "offer.created");
     assert.deepEqual(attempt.targetTokens, ["driver_token_immediate"]);
+    assert.equal(attempt.expiresAt, nowMs + 30 * 60_000);
     assert.equal(attempt.status, "sent");
     assert.equal(attempt.attemptCount, 1);
     assert.equal(attempt.sentAt, nowMs);
@@ -296,6 +303,7 @@ test("driver ride request notification remains retryable when the immediate send
       pickupName: "Female Hostel",
       destinationName: "Library",
       createdAt: nowMs,
+      scheduledDepartureAt: nowMs + 25 * 60_000,
       notificationAttempts: ctx.stores.workflow.notificationAttempts,
       fcmTokens: ctx.stores.fcmTokens,
       nowMs,
@@ -319,6 +327,7 @@ test("driver ride request notification remains retryable when the immediate send
     assert.equal(result.sent, 0);
     assert.equal(result.immediate.claimed, true);
     assert.equal(result.immediate.retried, 1);
+    assert.equal(attempt.expiresAt, nowMs + 25 * 60_000);
     assert.equal(attempt.status, "pending");
     assert.equal(attempt.attemptCount, 1);
     assert.equal(attempt.availableAt, nowMs + 60_000);
@@ -663,9 +672,33 @@ test("ride accepted notification is durable and deduplicated per passenger", asy
     assert.equal(attempt.status, "pending");
     assert.equal(attempt.maxAttempts, 20);
     assert.equal(attempt.expiresAt, nowMs + 4 * 60 * 60_000);
+    assert.equal(attempt.android.notification.channelId, "ride_requests_v2");
+    assert.equal(attempt.android.notification.priority, "high");
+    assert.equal(attempt.android.notification.sound, "ride_request_alert");
+    assert.equal(attempt.android.notification.defaultVibrateTimings, true);
   } finally {
     ctx.cleanup();
   }
+});
+
+test("ride accepted fallback remains high urgency without the durable store", async () => {
+  const sent = [];
+  const result = await notifyStudentRideAccepted({
+    logger: createTestLogger(),
+    studentId: "student_accepted_fallback",
+    rideId: "ride_accepted_fallback",
+    async sendToUserForImmediateAttempt(payload) {
+      sent.push(payload);
+      return { ok: true, sent: 1 };
+    },
+  });
+
+  assert.equal(result.ok, true);
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].android.notification.channelId, "ride_requests_v2");
+  assert.equal(sent[0].android.notification.priority, "high");
+  assert.equal(sent[0].android.notification.sound, "ride_request_alert");
+  assert.equal(sent[0].android.notification.defaultVibrateTimings, true);
 });
 
 test("retryDelayMs applies exponential backoff with jitter cap", () => {

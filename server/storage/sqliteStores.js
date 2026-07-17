@@ -13,6 +13,9 @@ const {
   SCHEDULED_RIDE_NOTIFICATION_EVENTS,
   scheduledRideNotificationDedupeKey,
 } = require("../services/scheduledRideNotificationContract");
+const {
+  normalizeSharedScheduledPolicy,
+} = require("../services/sharedScheduledPolicy");
 
 const MAX_ACTIVE_DRIVER_RIDES = 3;
 
@@ -23,11 +26,6 @@ const SHARED_SCHEDULED_ALTERNATIVE_LIMIT = 3;
 const SHARED_SCHEDULED_DISPATCH_LEAD_MINUTES_DEFAULT = 55;
 const SHARED_SCHEDULED_BOOKING_CUTOFF_BUFFER_MINUTES_DEFAULT = 5;
 const SHARED_SCHEDULED_LATEST_ARRIVAL_WINDOW_MS = 40 * 60 * 1000;
-const SCHEDULED_MATCHING_FAILURE_OFFSET_MS = 20 * 60 * 1000;
-const SCHEDULED_DRIVER_ASSIGNMENT_FAILURE_OFFSET_MS = 10 * 60 * 1000;
-const SCHEDULED_KEEP_WAITING_END_OFFSET_MS = 5 * 60 * 1000;
-const SCHEDULED_PICKUP_APPROACHING_20M_OFFSET_MS = 20 * 60 * 1000;
-const SCHEDULED_PICKUP_APPROACHING_10M_OFFSET_MS = 10 * 60 * 1000;
 const LAGOS_TIME_FORMATTER = new Intl.DateTimeFormat("en-US", {
   timeZone: "Africa/Lagos",
   hour: "numeric",
@@ -3182,6 +3180,11 @@ function createSqliteStores({ logger } = {}) {
     limit,
     scheduledBatchCapacity = null,
     scheduledDispatchLeadMinutes = null,
+    scheduledPickupReminderLeadMinutes = null,
+    scheduledFinalReminderLeadMinutes = null,
+    scheduledMatchingFailureLeadMinutes = null,
+    scheduledDriverAssignmentFailureLeadMinutes = null,
+    scheduledKeepWaitingEndLeadMinutes = null,
   } = {}) => {
     const safeNow =
       typeof now === "number" && Number.isFinite(now) ? Math.trunc(now) : Date.now();
@@ -3189,16 +3192,33 @@ function createSqliteStores({ logger } = {}) {
       typeof limit === "number" && Number.isFinite(limit)
         ? Math.min(500, Math.max(1, Math.trunc(limit)))
         : 100;
-    const dispatchLeadMs =
-      Math.max(
-        1,
-        Math.trunc(
-          Number(scheduledDispatchLeadMinutes) ||
-            readSharedScheduledDispatchLeadMinutes()
-        )
-      ) *
-      60 *
-      1000;
+    const dispatchLeadMinutes = Math.max(
+      2,
+      Math.trunc(
+        Number(scheduledDispatchLeadMinutes) ||
+          readSharedScheduledDispatchLeadMinutes()
+      )
+    );
+    const timingPolicy = normalizeSharedScheduledPolicy({
+      dispatchLeadMinutes,
+      pickupReminderLeadMinutes: scheduledPickupReminderLeadMinutes,
+      finalReminderLeadMinutes: scheduledFinalReminderLeadMinutes,
+      matchingFailureLeadMinutes: scheduledMatchingFailureLeadMinutes,
+      driverAssignmentFailureLeadMinutes:
+        scheduledDriverAssignmentFailureLeadMinutes,
+      keepWaitingEndLeadMinutes: scheduledKeepWaitingEndLeadMinutes,
+    });
+    const dispatchLeadMs = dispatchLeadMinutes * 60 * 1000;
+    const pickupReminderOffsetMs =
+      timingPolicy.pickupReminderLeadMinutes * 60 * 1000;
+    const finalReminderOffsetMs =
+      timingPolicy.finalReminderLeadMinutes * 60 * 1000;
+    const matchingFailureOffsetMs =
+      timingPolicy.matchingFailureLeadMinutes * 60 * 1000;
+    const driverAssignmentFailureOffsetMs =
+      timingPolicy.driverAssignmentFailureLeadMinutes * 60 * 1000;
+    const keepWaitingEndOffsetMs =
+      timingPolicy.keepWaitingEndLeadMinutes * 60 * 1000;
 
     const buildLifecycleAlternatives = (ride) => {
       const seatCapacity = Math.max(1, Math.trunc(Number(ride.seatCapacity) || 1));
@@ -3231,7 +3251,7 @@ function createSqliteStores({ logger } = {}) {
         scheduledEvent: SCHEDULED_RIDE_NOTIFICATION_EVENTS.PICKUP_APPROACHING_10M,
         rows: () =>
           scheduledLifecyclePickupApproaching10mDue.all(
-            SCHEDULED_PICKUP_APPROACHING_10M_OFFSET_MS,
+            finalReminderOffsetMs,
             safeNow,
             safeNow,
             safeLimit
@@ -3239,6 +3259,8 @@ function createSqliteStores({ logger } = {}) {
         keepWaitingUntil: null,
         driverAssignmentFailureStartedAt: null,
         alternatives: null,
+        reminderLeadMinutes: timingPolicy.finalReminderLeadMinutes,
+        notificationExpiresAt: (ride) => Number(ride.scheduledDepartureAt),
       },
       {
         detail: "pickup_approaching_20m",
@@ -3246,15 +3268,18 @@ function createSqliteStores({ logger } = {}) {
         scheduledEvent: SCHEDULED_RIDE_NOTIFICATION_EVENTS.PICKUP_APPROACHING_20M,
         rows: () =>
           scheduledLifecyclePickupApproaching20mDue.all(
-            SCHEDULED_PICKUP_APPROACHING_20M_OFFSET_MS,
+            pickupReminderOffsetMs,
             safeNow,
-            SCHEDULED_PICKUP_APPROACHING_10M_OFFSET_MS,
+            finalReminderOffsetMs,
             safeNow,
             safeLimit
           ),
         keepWaitingUntil: null,
         driverAssignmentFailureStartedAt: null,
         alternatives: null,
+        reminderLeadMinutes: timingPolicy.pickupReminderLeadMinutes,
+        notificationExpiresAt: (ride) =>
+          Number(ride.scheduledDepartureAt) - finalReminderOffsetMs,
       },
       {
         detail: "matching_failed",
@@ -3262,7 +3287,7 @@ function createSqliteStores({ logger } = {}) {
         scheduledEvent: SCHEDULED_RIDE_NOTIFICATION_EVENTS.MATCHING_FAILED,
         rows: () =>
           scheduledLifecycleMatchingFailedDue.all(
-            SCHEDULED_MATCHING_FAILURE_OFFSET_MS,
+            matchingFailureOffsetMs,
             safeNow,
             safeLimit
           ),
@@ -3276,15 +3301,14 @@ function createSqliteStores({ logger } = {}) {
         scheduledEvent: SCHEDULED_RIDE_NOTIFICATION_EVENTS.DRIVER_ASSIGNMENT_FAILED,
         rows: () =>
           scheduledLifecycleDriverAssignmentFailedDue.all(
-            SCHEDULED_DRIVER_ASSIGNMENT_FAILURE_OFFSET_MS,
+            driverAssignmentFailureOffsetMs,
             safeNow,
             safeLimit
           ),
         keepWaitingUntil: (ride) =>
-          Number(ride.scheduledDepartureAt) - SCHEDULED_KEEP_WAITING_END_OFFSET_MS,
+          Number(ride.scheduledDepartureAt) - keepWaitingEndOffsetMs,
         driverAssignmentFailureStartedAt: (ride) =>
-          Number(ride.scheduledDepartureAt) -
-          SCHEDULED_DRIVER_ASSIGNMENT_FAILURE_OFFSET_MS,
+          Number(ride.scheduledDepartureAt) - driverAssignmentFailureOffsetMs,
         alternatives: buildLifecycleAlternatives,
       },
     ];
@@ -3355,6 +3379,12 @@ function createSqliteStores({ logger } = {}) {
               scheduledEvent: phase.scheduledEvent,
               studentStatusDetail: phase.detail,
               scheduledDepartureAt: ride.scheduledDepartureAt ?? null,
+              ...(phase.reminderLeadMinutes == null
+                ? {}
+                : { reminderLeadMinutes: phase.reminderLeadMinutes }),
+              ...(typeof phase.notificationExpiresAt !== "function"
+                ? {}
+                : { notificationExpiresAt: phase.notificationExpiresAt(ride) }),
               suggestedAlternatives: alternatives ?? [],
               updatedAt: safeNow,
             },

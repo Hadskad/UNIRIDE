@@ -70,6 +70,8 @@ class _UnirideBootstrapState extends State<UnirideBootstrap> {
   Future<_Bootstrapped> _bootstrap() async {
     _setProgress(0.08);
     final storage = await LocalStorage.create();
+    final localNotificationService = LocalNotificationService();
+    await localNotificationService.init();
     _setProgress(0.18);
     final connectivity = ConnectivityService();
     _setProgress(0.24);
@@ -170,7 +172,6 @@ class _UnirideBootstrapState extends State<UnirideBootstrap> {
       sharedRideSeatCapacityProvider: () =>
           rideConfigService.sharedRideSeatCapacity,
     );
-    final localNotificationService = LocalNotificationService();
     final notificationSettingsService = NotificationSettingsService();
     final notificationPermissionCoordinator = NotificationPermissionCoordinator(
       notificationSettings: notificationSettingsService,

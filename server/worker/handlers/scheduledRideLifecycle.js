@@ -41,6 +41,8 @@ async function scheduledRideLifecycleHandler(event, context) {
         eventType: scheduledEvent,
         concurrency: context.fcmConcurrency,
         nowMs: context.now?.() ?? Date.now(),
+        reminderLeadMinutes: payload.reminderLeadMinutes ?? null,
+        notificationExpiresAt: payload.notificationExpiresAt ?? null,
       }),
   });
   context.logger?.info?.({

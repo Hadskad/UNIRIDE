@@ -69,6 +69,7 @@ async function driverOfferCreatedHandler(event, context) {
     pickupName: offer.pickupName,
     destinationName: offer.destinationName,
     createdAt: offer.createdAt,
+    scheduledDepartureAt: offer.scheduledDepartureAt,
     fcmTokens: context.fcmTokens,
     notificationAttempts: context.stores.workflow.notificationAttempts,
     nowMs: context.now?.() ?? Date.now(),

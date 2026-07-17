@@ -117,6 +117,8 @@ void main() {
     expect(policy.intervalMinutes, 30);
     expect(policy.bookingDaysAhead, 2);
     expect(policy.dispatchLeadMinutes, 45);
+    expect(policy.pickupReminderLeadMinutes, 30);
+    expect(policy.finalReminderLeadMinutes, 10);
     expect(policy.bookingCutoffBufferMinutes, 10);
     expect(policy.latestArrivalWindowMinutes, 35);
     expect(policy.maxDriversPerDeparture, 6);
@@ -127,6 +129,15 @@ void main() {
       )?['sharedScheduledRide']?['batchCapacity'],
       24,
     );
+  });
+
+  test('bounds reminder defaults to a shorter dispatch window', () {
+    final policy = SharedScheduledRidePolicy.fromJson({
+      'dispatchLeadMinutes': 8,
+    });
+
+    expect(policy.finalReminderLeadMinutes, 7);
+    expect(policy.pickupReminderLeadMinutes, 8);
   });
 
   test(

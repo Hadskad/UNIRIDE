@@ -3,6 +3,7 @@ const {
   processNotificationAttempt,
 } = require("./notificationAttemptReconciler");
 const {
+  HIGH_URGENCY_ANDROID_CHANNEL_ID,
   buildScheduledRideNotificationPayload,
   getScheduledRideNotificationSpec,
   isHighUrgencyScheduledRideNotification,
@@ -251,6 +252,7 @@ async function sendRideRequestNotificationToDriver({
   pickupName,
   destinationName,
   createdAt,
+  scheduledDepartureAt,
   logger,
   fcmTokens,
 }) {
@@ -263,6 +265,12 @@ async function sendRideRequestNotificationToDriver({
     "driver_offer",
     notificationIdentity
   );
+  const deliveryCreatedAt = Date.now();
+  const scheduledAt = Number(scheduledDepartureAt);
+  const expiresAt =
+    Number.isFinite(scheduledAt) && scheduledAt > deliveryCreatedAt
+      ? Math.trunc(scheduledAt)
+      : deliveryCreatedAt + (60 * 60 * 1000);
   return sendToUser({
     uid: driverId,
     notification: buildRideRequestNotification({ pickupName, destinationName }),
@@ -278,7 +286,7 @@ async function sendRideRequestNotificationToDriver({
     logger,
     fcmTokens,
     android: buildAndroidNotificationConfig({
-      channelId: "ride_requests_v2",
+      channelId: HIGH_URGENCY_ANDROID_CHANNEL_ID,
       collapseKey: notificationKey,
       notificationPriority: "high",
       ticker: "New ride request",
@@ -286,6 +294,12 @@ async function sendRideRequestNotificationToDriver({
       useDefaultSound: false,
       tag: notificationKey,
       useDefaultVibration: true,
+      ttlMs: Math.max(1_000, expiresAt - deliveryCreatedAt),
+    }),
+    apns: buildApnsNotificationConfig({
+      expiresAt,
+      collapseId: notificationKey,
+      highUrgency: true,
     }),
   });
 }
@@ -323,7 +337,7 @@ async function notifyStudentRideAccepted({
     };
     const notificationKey = `ride_update_${rideId}_accepted`;
     const android = buildAndroidNotificationConfig({
-      channelId: 'ride_requests_v2',
+      channelId: HIGH_URGENCY_ANDROID_CHANNEL_ID,
       collapseKey: notificationKey,
       notificationPriority: 'high',
       sound: 'ride_request_alert',
@@ -376,7 +390,7 @@ async function notifyStudentRideAccepted({
       attemptId: result?.attemptId ?? null,
     };
   }
-  return sendToUser({
+  return sendToUserForImmediateAttempt({
     uid: studentId,
     notification: {
       title: "Ride accepted",
@@ -390,11 +404,12 @@ async function notifyStudentRideAccepted({
     logger,
     fcmTokens,
     android: buildAndroidNotificationConfig({
-      channelId: "ride_updates_v2",
-      notificationPriority: "default",
+      channelId: HIGH_URGENCY_ANDROID_CHANNEL_ID,
+      notificationPriority: "high",
       sound: "ride_request_alert",
       useDefaultSound: false,
       tag: `ride_update_${rideId}_accepted`,
+      useDefaultVibration: true,
     }),
   });
 }
@@ -542,6 +557,7 @@ async function notifyDriverRideRequest({
   pickupName,
   destinationName,
   createdAt,
+  scheduledDepartureAt,
   fcmTokens,
   notificationAttempts,
   nowMs,
@@ -571,8 +587,17 @@ async function notifyDriverRideRequest({
     destinationName,
     createdAt,
   });
+  const deliveryCreatedAt =
+    typeof nowMs === 'number' && Number.isFinite(nowMs)
+      ? Math.trunc(nowMs)
+      : Date.now();
+  const scheduledAt = Number(scheduledDepartureAt);
+  const expiresAt =
+    Number.isFinite(scheduledAt) && scheduledAt > deliveryCreatedAt
+      ? Math.trunc(scheduledAt)
+      : deliveryCreatedAt + (60 * 60 * 1000);
   const android = buildAndroidNotificationConfig({
-    channelId: "ride_requests_v2",
+    channelId: HIGH_URGENCY_ANDROID_CHANNEL_ID,
     collapseKey: notificationKey,
     notificationPriority: "high",
     ticker: "New ride request",
@@ -580,13 +605,8 @@ async function notifyDriverRideRequest({
     useDefaultSound: false,
     tag: notificationKey,
     useDefaultVibration: true,
-    ttlMs: 2 * 60 * 1000,
+    ttlMs: Math.max(1_000, expiresAt - deliveryCreatedAt),
   });
-  const deliveryCreatedAt =
-    typeof nowMs === 'number' && Number.isFinite(nowMs)
-      ? Math.trunc(nowMs)
-      : Date.now();
-  const expiresAt = deliveryCreatedAt + (2 * 60 * 1000);
   const apns = buildApnsNotificationConfig({
     expiresAt,
     collapseId: notificationKey,
@@ -678,6 +698,8 @@ async function notifyStudentScheduledRideEvent({
   eventType,
   graceWindowEndsAt,
   scheduledDepartureAt,
+  reminderLeadMinutes,
+  notificationExpiresAt,
   fcmTokens,
   notificationAttempts,
   nowMs,
@@ -688,12 +710,16 @@ async function notifyStudentScheduledRideEvent({
   if (!studentId) return { ok: false, sent: 0 };
 
   const normalizedEvent = normalizeScheduledRideNotificationEvent(eventType);
-  const spec = getScheduledRideNotificationSpec(normalizedEvent);
+  const spec = getScheduledRideNotificationSpec(normalizedEvent, {
+    reminderLeadMinutes,
+  });
   const data = buildScheduledRideNotificationPayload({
     rideId,
     eventType: normalizedEvent,
     graceWindowEndsAt,
     scheduledDepartureAt,
+    reminderLeadMinutes,
+    notificationExpiresAt,
   });
   const targetTokens = await resolveUserTargetTokens({ uid: studentId, fcmTokens });
 
@@ -704,8 +730,13 @@ async function notifyStudentScheduledRideEvent({
       ? Math.trunc(nowMs)
       : Date.now();
   const scheduledAt = Number(scheduledDepartureAt);
-  const expiresAt =
-    normalizedEvent === 'scheduled.pickup_approaching_20m'
+  const explicitExpiresAt =
+    notificationExpiresAt == null || notificationExpiresAt === ""
+      ? Number.NaN
+      : Number(notificationExpiresAt);
+  const expiresAt = Number.isFinite(explicitExpiresAt)
+    ? Math.trunc(explicitExpiresAt)
+    : normalizedEvent === 'scheduled.pickup_approaching_20m'
       ? (Number.isFinite(scheduledAt)
           ? scheduledAt - (10 * 60 * 1000)
           : deliveryCreatedAt + (10 * 60 * 1000))

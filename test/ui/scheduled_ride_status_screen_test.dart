@@ -645,6 +645,34 @@ void main() {
       );
     }
   });
+
+  test('reminder view copy uses configured lead minutes', () {
+    final early = ScheduledRideViewState.fromRequest(
+      _buildRequest(
+        studentStatusDetail: RideRequest.studentStatusPickupApproaching20m,
+      ),
+      pickupReminderLeadMinutes: 30,
+    );
+    final finalReminder = ScheduledRideViewState.fromRequest(
+      _buildRequest(
+        studentStatusDetail: RideRequest.studentStatusPickupApproaching10m,
+      ),
+      finalReminderLeadMinutes: 5,
+    );
+
+    expect(early.lifecycle.statusLabel, '30 minutes to pickup');
+    expect(finalReminder.screenTitle, 'Pickup in 5 minutes');
+    expect(finalReminder.lifecycle.statusLabel, '5 minutes to pickup');
+
+    final oneMinute = ScheduledRideViewState.fromRequest(
+      _buildRequest(
+        studentStatusDetail: RideRequest.studentStatusPickupApproaching10m,
+      ),
+      finalReminderLeadMinutes: 1,
+    );
+    expect(oneMinute.screenTitle, 'Pickup in 1 minute');
+    expect(oneMinute.lifecycle.statusLabel, '1 minute to pickup');
+  });
 }
 
 RideRequest _buildRequest({

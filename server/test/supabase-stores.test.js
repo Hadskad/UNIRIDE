@@ -390,6 +390,48 @@ test("workflow createRideRequest passes shared scheduled batch capacity to Supab
   });
 });
 
+test("workflow scheduledRideLifecycle.scheduleReminderJobs passes reminder timing", async () => {
+  let rpcCall = null;
+  const fakeSupabase = {
+    from() {
+      throw new Error("table API should not be used in this test.");
+    },
+    schema(name) {
+      assert.equal(name, "api");
+      return {
+        async rpc(functionName, args) {
+          rpcCall = { functionName, args };
+          return { data: { ok: true, scheduledCount: 2 }, error: null };
+        },
+      };
+    },
+  };
+
+  await withMockedSupabaseClient(fakeSupabase, async () => {
+    const stores = await createSupabaseStores({
+      supabaseUrl: "https://example.supabase.co",
+      serviceKey: "service-role-key",
+    });
+
+    await stores.workflow.scheduledRideLifecycle.scheduleReminderJobs({
+      rideId: "scheduled-timing-ride",
+      scheduledDepartureAt: 1_780_548_000_000,
+      now: 1_780_546_200_000,
+      pickupReminderLeadMinutes: 30,
+      finalReminderLeadMinutes: 10,
+    });
+
+    assert.equal(rpcCall?.functionName, "schedule_ride_reminder_jobs");
+    assert.deepEqual(rpcCall?.args, {
+      p_ride_id: "scheduled-timing-ride",
+      p_scheduled_departure_at: 1_780_548_000_000,
+      p_now: 1_780_546_200_000,
+      p_pickup_reminder_lead_minutes: 30,
+      p_final_reminder_lead_minutes: 10,
+    });
+  });
+});
+
 test("workflow scheduledDispatch.claimDue calls Supabase dispatch RPC with matching config", async () => {
   let rpcCall = null;
   const fakeSupabase = {
@@ -490,6 +532,11 @@ test("workflow scheduledRideLifecycle.advanceDue passes scheduled config to Supa
       limit: 25,
       scheduledBatchCapacity: 50,
       scheduledDispatchLeadMinutes: 60,
+      scheduledPickupReminderLeadMinutes: 30,
+      scheduledFinalReminderLeadMinutes: 10,
+      scheduledMatchingFailureLeadMinutes: 35,
+      scheduledDriverAssignmentFailureLeadMinutes: 25,
+      scheduledKeepWaitingEndLeadMinutes: 15,
     });
 
     assert.equal(result.keepWaitingClosedCount, 1);
@@ -498,6 +545,11 @@ test("workflow scheduledRideLifecycle.advanceDue passes scheduled config to Supa
     assert.equal(rpcCall?.args?.p_limit, 25);
     assert.equal(rpcCall?.args?.p_scheduled_batch_capacity, 50);
     assert.equal(rpcCall?.args?.p_scheduled_dispatch_lead_minutes, 60);
+    assert.equal(rpcCall?.args?.p_pickup_reminder_lead_minutes, 30);
+    assert.equal(rpcCall?.args?.p_final_reminder_lead_minutes, 10);
+    assert.equal(rpcCall?.args?.p_matching_failure_lead_minutes, 35);
+    assert.equal(rpcCall?.args?.p_driver_assignment_failure_lead_minutes, 25);
+    assert.equal(rpcCall?.args?.p_keep_waiting_end_lead_minutes, 15);
   });
 });
 

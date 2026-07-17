@@ -1,5 +1,5 @@
 const DEFAULT_POLICY = Object.freeze({
-  version: 2,
+  version: 3,
   sharedRideSeatCapacity: 5,
   enabled: true,
   sharedOnly: true,
@@ -10,6 +10,11 @@ const DEFAULT_POLICY = Object.freeze({
   intervalMinutes: 20,
   bookingDaysAhead: 1,
   dispatchLeadMinutes: 60,
+  pickupReminderLeadMinutes: 30,
+  finalReminderLeadMinutes: 10,
+  matchingFailureLeadMinutes: 30,
+  driverAssignmentFailureLeadMinutes: 30,
+  keepWaitingEndLeadMinutes: 20,
   bookingCutoffBufferMinutes: 5,
   latestArrivalWindowMinutes: 40,
   maxDriversPerDeparture: 10,
@@ -26,6 +31,12 @@ const CONFIG_KEYS = Object.freeze({
   intervalMinutes: "shared_scheduled_interval_minutes",
   bookingDaysAhead: "shared_scheduled_booking_days_ahead",
   dispatchLeadMinutes: "shared_scheduled_dispatch_lead_minutes",
+  pickupReminderLeadMinutes: "shared_scheduled_pickup_reminder_lead_minutes",
+  finalReminderLeadMinutes: "shared_scheduled_final_reminder_lead_minutes",
+  matchingFailureLeadMinutes: "shared_scheduled_matching_failure_lead_minutes",
+  driverAssignmentFailureLeadMinutes:
+    "shared_scheduled_driver_assignment_failure_lead_minutes",
+  keepWaitingEndLeadMinutes: "shared_scheduled_keep_waiting_end_lead_minutes",
   bookingCutoffBufferMinutes: "shared_scheduled_booking_cutoff_buffer_minutes",
   latestArrivalWindowMinutes: "shared_scheduled_latest_arrival_window_minutes",
   maxDriversPerDeparture: "shared_scheduled_max_drivers_per_departure",
@@ -114,6 +125,43 @@ function normalizeSharedScheduledPolicy(raw = {}, env = process.env) {
   if (endMinutes < startMinutes) {
     endMinutes = DEFAULT_POLICY.endMinutes;
   }
+  const dispatchLeadMinutes = intInRange(
+    get("dispatchLeadMinutes") ??
+      readLegacyEnv(env, "SHARED_SCHEDULED_DISPATCH_LEAD_MINUTES", null),
+    DEFAULT_POLICY.dispatchLeadMinutes,
+    { min: 2, max: 24 * 60 }
+  );
+  const finalReminderLeadMinutes = intInRange(
+    get("finalReminderLeadMinutes"),
+    Math.min(DEFAULT_POLICY.finalReminderLeadMinutes, dispatchLeadMinutes - 1),
+    { min: 1, max: dispatchLeadMinutes - 1 }
+  );
+  const pickupReminderLeadMinutes = intInRange(
+    get("pickupReminderLeadMinutes"),
+    Math.max(
+      finalReminderLeadMinutes + 1,
+      Math.min(DEFAULT_POLICY.pickupReminderLeadMinutes, dispatchLeadMinutes)
+    ),
+    { min: finalReminderLeadMinutes + 1, max: dispatchLeadMinutes }
+  );
+  const matchingFailureLeadMinutes = intInRange(
+    get("matchingFailureLeadMinutes"),
+    Math.min(DEFAULT_POLICY.matchingFailureLeadMinutes, dispatchLeadMinutes),
+    { min: 1, max: dispatchLeadMinutes }
+  );
+  const driverAssignmentFailureLeadMinutes = intInRange(
+    get("driverAssignmentFailureLeadMinutes"),
+    Math.min(DEFAULT_POLICY.driverAssignmentFailureLeadMinutes, dispatchLeadMinutes),
+    { min: 1, max: dispatchLeadMinutes }
+  );
+  const keepWaitingEndLeadMinutes = intInRange(
+    get("keepWaitingEndLeadMinutes"),
+    Math.min(
+      DEFAULT_POLICY.keepWaitingEndLeadMinutes,
+      driverAssignmentFailureLeadMinutes
+    ),
+    { min: 1, max: driverAssignmentFailureLeadMinutes }
+  );
 
   return Object.freeze({
     version: DEFAULT_POLICY.version,
@@ -138,12 +186,12 @@ function normalizeSharedScheduledPolicy(raw = {}, env = process.env) {
       DEFAULT_POLICY.bookingDaysAhead,
       { min: 0, max: 30 }
     ),
-    dispatchLeadMinutes: intInRange(
-      get("dispatchLeadMinutes") ??
-        readLegacyEnv(env, "SHARED_SCHEDULED_DISPATCH_LEAD_MINUTES", null),
-      DEFAULT_POLICY.dispatchLeadMinutes,
-      { min: 1, max: 24 * 60 }
-    ),
+    dispatchLeadMinutes,
+    pickupReminderLeadMinutes,
+    finalReminderLeadMinutes,
+    matchingFailureLeadMinutes,
+    driverAssignmentFailureLeadMinutes,
+    keepWaitingEndLeadMinutes,
     bookingCutoffBufferMinutes: intInRange(
       get("bookingCutoffBufferMinutes") ??
         readLegacyEnv(env, "SHARED_SCHEDULED_BOOKING_CUTOFF_BUFFER_MINUTES", null),
@@ -182,6 +230,12 @@ function policyToRideConfigResponse(policy, updatedAt = Date.now()) {
       intervalMinutes: policy.intervalMinutes,
       bookingDaysAhead: policy.bookingDaysAhead,
       dispatchLeadMinutes: policy.dispatchLeadMinutes,
+      pickupReminderLeadMinutes: policy.pickupReminderLeadMinutes,
+      finalReminderLeadMinutes: policy.finalReminderLeadMinutes,
+      matchingFailureLeadMinutes: policy.matchingFailureLeadMinutes,
+      driverAssignmentFailureLeadMinutes:
+        policy.driverAssignmentFailureLeadMinutes,
+      keepWaitingEndLeadMinutes: policy.keepWaitingEndLeadMinutes,
       bookingCutoffBufferMinutes: policy.bookingCutoffBufferMinutes,
       latestArrivalWindowMinutes: policy.latestArrivalWindowMinutes,
       maxDriversPerDeparture: policy.maxDriversPerDeparture,

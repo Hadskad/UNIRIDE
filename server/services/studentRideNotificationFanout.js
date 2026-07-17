@@ -232,6 +232,8 @@ async function notifyScheduledRideEventStudents({
   eventType,
   concurrency,
   nowMs,
+  reminderLeadMinutes = null,
+  notificationExpiresAt = null,
 }) {
   const normalizedEventType = asNonEmptyString(eventType);
   if (!normalizedEventType) return { studentIds: [], count: 0 };
@@ -252,6 +254,8 @@ async function notifyScheduledRideEventStudents({
         eventType: normalizedEventType,
         graceWindowEndsAt: ride.graceWindowEndsAt ?? null,
         scheduledDepartureAt: ride.scheduledDepartureAt ?? null,
+        reminderLeadMinutes,
+        notificationExpiresAt,
         nowMs,
       });
       if (result?.ok !== true) {

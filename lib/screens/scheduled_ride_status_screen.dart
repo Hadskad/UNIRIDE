@@ -9,6 +9,7 @@ import '../features/wallet/student_wallet_screen.dart';
 import '../models/realtime/recovery_reason.dart';
 import '../models/ride_request.dart';
 import '../models/ride_session.dart';
+import '../services/ride_config_service.dart';
 import '../services/ride_realtime_service.dart';
 import '../services/ride_service.dart';
 import '../services/ride_session_service.dart';
@@ -56,6 +57,9 @@ class _ScheduledRideStatusScreenState extends State<ScheduledRideStatusScreen> {
   Widget build(BuildContext context) {
     final sync = context.watch<SyncService>();
     final app = context.watch<AppController>();
+    final scheduledPolicy = context
+        .watch<RideConfigService>()
+        .sharedScheduledPolicy;
     final request = sync.cached(widget.requestId);
 
     if (request == null) {
@@ -68,7 +72,11 @@ class _ScheduledRideStatusScreenState extends State<ScheduledRideStatusScreen> {
       return const _ScheduledRideStatusLoadingView();
     }
 
-    final viewState = ScheduledRideViewState.fromRequest(request);
+    final viewState = ScheduledRideViewState.fromRequest(
+      request,
+      pickupReminderLeadMinutes: scheduledPolicy.pickupReminderLeadMinutes,
+      finalReminderLeadMinutes: scheduledPolicy.finalReminderLeadMinutes,
+    );
 
     return Scaffold(
       appBar: AppBar(title: Text(viewState.screenTitle)),
@@ -666,7 +674,13 @@ class ScheduledRideViewState {
   final List<ScheduledRideActionSpec> actions;
   final ScheduledRideRecoverySpec? recovery;
 
-  factory ScheduledRideViewState.fromRequest(RideRequest request) {
+  factory ScheduledRideViewState.fromRequest(
+    RideRequest request, {
+    int pickupReminderLeadMinutes =
+        kDefaultSharedScheduledPickupReminderLeadMinutes,
+    int finalReminderLeadMinutes =
+        kDefaultSharedScheduledFinalReminderLeadMinutes,
+  }) {
     final detail = request.resolvedStudentStatusDetail;
     final hasDriverPhone = request.driverPhone?.trim().isNotEmpty ?? false;
     final driverAssignedOrLater = _driverAssignedOrLater(detail);
@@ -833,12 +847,12 @@ class ScheduledRideViewState {
       RideRequest.studentStatusPickupApproaching20m => ScheduledRideViewState(
         screenTitle: 'Pickup is almost time',
         timelinePhase: ScheduledRideTimelinePhase.pickup,
-        lifecycle: const ScheduledRideLifecycleSpec(
-          statusLabel: '20 minutes to pickup',
+        lifecycle: ScheduledRideLifecycleSpec(
+          statusLabel: '${_minuteCountLabel(pickupReminderLeadMinutes)} to pickup',
           headline: 'Pickup is almost time',
           message: 'Please start heading to your pickup point.',
           icon: Icons.access_time_filled_rounded,
-          color: Color(0xFFF59E0B),
+          color: const Color(0xFFF59E0B),
         ),
         showDriverCard: true,
         showFareCard: true,
@@ -855,14 +869,14 @@ class ScheduledRideViewState {
         actions: actions,
       ),
       RideRequest.studentStatusPickupApproaching10m => ScheduledRideViewState(
-        screenTitle: 'Pickup in 10 minutes',
+        screenTitle: 'Pickup in ${_minuteCountLabel(finalReminderLeadMinutes)}',
         timelinePhase: ScheduledRideTimelinePhase.pickup,
-        lifecycle: const ScheduledRideLifecycleSpec(
-          statusLabel: '10 minutes to pickup',
+        lifecycle: ScheduledRideLifecycleSpec(
+          statusLabel: '${_minuteCountLabel(finalReminderLeadMinutes)} to pickup',
           headline: 'Pickup is almost time',
           message: 'Please head to your pickup point now.',
           icon: Icons.access_time_filled_rounded,
-          color: Color(0xFFEA580C),
+          color: const Color(0xFFEA580C),
         ),
         showDriverCard: true,
         showFareCard: true,
@@ -2306,6 +2320,10 @@ String _formatPaymentStatus(String? paymentStatus) {
         (part) => '${part[0].toUpperCase()}${part.substring(1).toLowerCase()}',
       )
       .join(' ');
+}
+
+String _minuteCountLabel(int minutes) {
+  return '$minutes ${minutes == 1 ? 'minute' : 'minutes'}';
 }
 
 String _formatTimeOnly(DateTime time) {

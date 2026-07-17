@@ -10,6 +10,9 @@ const SCHEDULED_RIDE_NOTIFICATION_EVENTS = Object.freeze({
   MISSED: "scheduled.missed",
 });
 
+const HIGH_URGENCY_ANDROID_CHANNEL_ID = "ride_requests_v2";
+const STANDARD_ANDROID_CHANNEL_ID = "ride_updates_v2";
+
 const STUDENT_STATUS_BY_NOTIFICATION_EVENT = Object.freeze({
   [SCHEDULED_RIDE_NOTIFICATION_EVENTS.DRIVER_ASSIGNED]: "driver_assigned",
   [SCHEDULED_RIDE_NOTIFICATION_EVENTS.PICKUP_APPROACHING_20M]:
@@ -113,8 +116,8 @@ function isHighUrgencyScheduledRideNotification(eventType) {
 
 function scheduledRideNotificationAndroidChannelId(eventType) {
   return isHighUrgencyScheduledRideNotification(eventType)
-    ? "ride_requests_v2"
-    : "ride_updates_v2";
+    ? HIGH_URGENCY_ANDROID_CHANNEL_ID
+    : STANDARD_ANDROID_CHANNEL_ID;
 }
 
 function buildScheduledRideNotificationPayload({
@@ -122,6 +125,8 @@ function buildScheduledRideNotificationPayload({
   eventType,
   graceWindowEndsAt = null,
   scheduledDepartureAt = null,
+  reminderLeadMinutes = null,
+  notificationExpiresAt = null,
 }) {
   const normalizedEvent = normalizeScheduledRideNotificationEvent(eventType);
   const normalizedRideId = (rideId ?? "").toString().trim();
@@ -141,17 +146,46 @@ function buildScheduledRideNotificationPayload({
       graceWindowEndsAt == null ? "" : graceWindowEndsAt.toString(),
     scheduledDepartureAt:
       scheduledDepartureAt == null ? "" : scheduledDepartureAt.toString(),
+    ...(reminderLeadMinutes == null
+      ? {}
+      : { reminderLeadMinutes: reminderLeadMinutes.toString() }),
+    ...(notificationExpiresAt == null
+      ? {}
+      : { notificationExpiresAt: notificationExpiresAt.toString() }),
   };
 }
 
-function getScheduledRideNotificationSpec(eventType) {
+function getScheduledRideNotificationSpec(
+  eventType,
+  { reminderLeadMinutes = null } = {}
+) {
   const normalizedEvent = normalizeScheduledRideNotificationEvent(eventType);
-  return normalizedEvent
+  const spec = normalizedEvent
     ? SCHEDULED_RIDE_NOTIFICATION_SPEC[normalizedEvent] ?? null
     : null;
+  const normalizedLeadMinutes = Number(reminderLeadMinutes);
+  if (
+    !spec ||
+    ![
+      SCHEDULED_RIDE_NOTIFICATION_EVENTS.PICKUP_APPROACHING_20M,
+      SCHEDULED_RIDE_NOTIFICATION_EVENTS.PICKUP_APPROACHING_10M,
+    ].includes(normalizedEvent) ||
+    !Number.isInteger(normalizedLeadMinutes) ||
+    normalizedLeadMinutes < 1
+  ) {
+    return spec;
+  }
+  return {
+    ...spec,
+    title: `Pickup is in ${normalizedLeadMinutes} ${
+      normalizedLeadMinutes === 1 ? "minute" : "minutes"
+    }`,
+  };
 }
 
 module.exports = {
+  HIGH_URGENCY_ANDROID_CHANNEL_ID,
+  STANDARD_ANDROID_CHANNEL_ID,
   SCHEDULED_RIDE_NOTIFICATION_EVENTS,
   STUDENT_STATUS_BY_NOTIFICATION_EVENT,
   buildScheduledRideNotificationPayload,

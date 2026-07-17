@@ -13,6 +13,9 @@ const {
 const {
   SCHEDULED_RIDE_NOTIFICATION_EVENTS,
 } = require("../../services/scheduledRideNotificationContract");
+const {
+  normalizeSharedScheduledPolicy,
+} = require("../../services/sharedScheduledPolicy");
 
 const OFFER_WITHDRAWAL_CONCURRENCY = 10;
 
@@ -24,6 +27,11 @@ async function rideAcceptedHandler(event, context) {
 
   const isScheduledRide = (ride.scheduleType ?? "on_demand") === "scheduled";
   const scheduledEvent = SCHEDULED_RIDE_NOTIFICATION_EVENTS.DRIVER_ASSIGNED;
+  const scheduledPolicy = isScheduledRide
+    ? normalizeSharedScheduledPolicy(
+        await (context.sharedScheduledPolicyReader?.() ?? Promise.resolve({}))
+      )
+    : null;
   if (
     isScheduledRide &&
     ride.scheduledDepartureAt != null &&
@@ -34,6 +42,8 @@ async function rideAcceptedHandler(event, context) {
         rideId,
         scheduledDepartureAt: ride.scheduledDepartureAt,
         now: context.now?.() ?? Date.now(),
+        pickupReminderLeadMinutes: scheduledPolicy.pickupReminderLeadMinutes,
+        finalReminderLeadMinutes: scheduledPolicy.finalReminderLeadMinutes,
       });
     if (scheduleResult?.ok !== true) {
       throw new Error(`Failed to schedule reminder jobs for ride ${rideId}.`);

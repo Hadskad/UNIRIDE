@@ -539,6 +539,7 @@ async function main() {
   });
   const dispatch = createWorkerDispatcher({
     driverDirectory,
+    sharedScheduledPolicyReader,
     fcmService: effectiveFcmService,
     fcmTokens: stores.fcmTokens,
     realtimePublisher,

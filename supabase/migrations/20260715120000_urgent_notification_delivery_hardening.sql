@@ -282,7 +282,7 @@ create index if not exists scheduled_notification_jobs_due_idx
 
 grant select, insert, update, delete on internal.scheduled_notification_jobs to service_role;
 
-create or replace function api.schedule_ride_reminder_jobs(
+ create or replace function api.schedule_ride_reminder_jobs(
   p_ride_id text,
   p_scheduled_departure_at bigint,
   p_now bigint
@@ -532,8 +532,8 @@ as $$
         where attempts.status in ('pending', 'failed')
           and attempts.available_at <= input.now_ms
       ) is null then null
-      else pg_catalog.greatest(
-        0,
+      else greatest(
+        0::bigint,
         input.now_ms - min(attempts.available_at) filter (
           where attempts.status in ('pending', 'failed')
             and attempts.available_at <= input.now_ms

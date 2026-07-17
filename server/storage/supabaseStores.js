@@ -2038,11 +2038,19 @@ async function createSupabaseStores({ supabaseUrl, serviceKey, logger } = {}) {
       },
     },
     scheduledRideLifecycle: {
-      async scheduleReminderJobs({ rideId, scheduledDepartureAt, now }) {
+      async scheduleReminderJobs({
+        rideId,
+        scheduledDepartureAt,
+        now,
+        pickupReminderLeadMinutes = 30,
+        finalReminderLeadMinutes = 10,
+      }) {
         return callApiRpc('schedule_ride_reminder_jobs', {
           p_ride_id: rideId,
           p_scheduled_departure_at: scheduledDepartureAt,
           p_now: now,
+          p_pickup_reminder_lead_minutes: pickupReminderLeadMinutes,
+          p_final_reminder_lead_minutes: finalReminderLeadMinutes,
         });
       },
       async processDueReminderJobs({
@@ -2063,6 +2071,11 @@ async function createSupabaseStores({ supabaseUrl, serviceKey, logger } = {}) {
         limit,
         scheduledBatchCapacity = null,
         scheduledDispatchLeadMinutes = null,
+        scheduledPickupReminderLeadMinutes = null,
+        scheduledFinalReminderLeadMinutes = null,
+        scheduledMatchingFailureLeadMinutes = null,
+        scheduledDriverAssignmentFailureLeadMinutes = null,
+        scheduledKeepWaitingEndLeadMinutes = null,
       } = {}) {
         const result = await callApiRpc("advance_scheduled_ride_lifecycle", {
           p_now: now,
@@ -2070,6 +2083,16 @@ async function createSupabaseStores({ supabaseUrl, serviceKey, logger } = {}) {
           p_scheduled_batch_capacity: scheduledBatchCapacity ?? null,
           p_scheduled_dispatch_lead_minutes:
             scheduledDispatchLeadMinutes ?? null,
+          p_pickup_reminder_lead_minutes:
+            scheduledPickupReminderLeadMinutes ?? null,
+          p_final_reminder_lead_minutes:
+            scheduledFinalReminderLeadMinutes ?? null,
+          p_matching_failure_lead_minutes:
+            scheduledMatchingFailureLeadMinutes ?? null,
+          p_driver_assignment_failure_lead_minutes:
+            scheduledDriverAssignmentFailureLeadMinutes ?? null,
+          p_keep_waiting_end_lead_minutes:
+            scheduledKeepWaitingEndLeadMinutes ?? null,
         });
         return {
           ok: result?.ok === true,

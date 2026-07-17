@@ -8,7 +8,7 @@ function createScheduledRideLifecycleReconciler({ limit = 100, policyReader } = 
 
   return async function reconcile({ stores, logger, now, workerId } = {}) {
     const currentNow = typeof now === "function" ? now() : Date.now();
-    const policy = await readPolicy();
+    const policy = normalizeSharedScheduledPolicy(await readPolicy());
     const scheduledBatchCapacity =
       policy.sharedRideSeatCapacity * policy.maxDriversPerDeparture;
 
@@ -37,6 +37,12 @@ function createScheduledRideLifecycleReconciler({ limit = 100, policyReader } = 
       limit,
       scheduledBatchCapacity,
       scheduledDispatchLeadMinutes: policy.dispatchLeadMinutes,
+      scheduledPickupReminderLeadMinutes: policy.pickupReminderLeadMinutes,
+      scheduledFinalReminderLeadMinutes: policy.finalReminderLeadMinutes,
+      scheduledMatchingFailureLeadMinutes: policy.matchingFailureLeadMinutes,
+      scheduledDriverAssignmentFailureLeadMinutes:
+        policy.driverAssignmentFailureLeadMinutes,
+      scheduledKeepWaitingEndLeadMinutes: policy.keepWaitingEndLeadMinutes,
     });
 
     const claimedCount = Number(result?.claimedCount ?? 0);

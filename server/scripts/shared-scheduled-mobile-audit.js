@@ -1325,7 +1325,7 @@ const WALKTHROUGH_UI = {
   ],
   pickup20m: [
     "App bar says Pickup is almost time.",
-    "Lifecycle status chip says 20 minutes to pickup.",
+    "Lifecycle status chip says 30 minutes to pickup.",
     "Lifecycle headline says Pickup is almost time.",
     "Message says Please head to your pickup point now.",
     "Ride progress card highlights Pickup.",

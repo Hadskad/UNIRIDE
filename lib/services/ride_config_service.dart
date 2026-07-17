@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
 
@@ -9,6 +10,8 @@ import 'local_storage.dart';
 
 const int kDefaultSharedRideSeatCapacity = 5;
 const int kDefaultSharedScheduledDispatchLeadMinutes = 60;
+const int kDefaultSharedScheduledPickupReminderLeadMinutes = 30;
+const int kDefaultSharedScheduledFinalReminderLeadMinutes = 10;
 const int kDefaultSharedScheduledBookingCutoffBufferMinutes = 5;
 const int kDefaultSharedScheduledUtcOffsetMinutes = 60;
 const int kDefaultSharedScheduledStartMinutes = 6 * 60;
@@ -30,6 +33,10 @@ class SharedScheduledRidePolicy {
     this.intervalMinutes = kDefaultSharedScheduledIntervalMinutes,
     this.bookingDaysAhead = kDefaultSharedScheduledBookingDaysAhead,
     this.dispatchLeadMinutes = kDefaultSharedScheduledDispatchLeadMinutes,
+    this.pickupReminderLeadMinutes =
+        kDefaultSharedScheduledPickupReminderLeadMinutes,
+    this.finalReminderLeadMinutes =
+        kDefaultSharedScheduledFinalReminderLeadMinutes,
     this.bookingCutoffBufferMinutes =
         kDefaultSharedScheduledBookingCutoffBufferMinutes,
     this.latestArrivalWindowMinutes =
@@ -47,6 +54,8 @@ class SharedScheduledRidePolicy {
   final int intervalMinutes;
   final int bookingDaysAhead;
   final int dispatchLeadMinutes;
+  final int pickupReminderLeadMinutes;
+  final int finalReminderLeadMinutes;
   final int bookingCutoffBufferMinutes;
   final int latestArrivalWindowMinutes;
   final int maxDriversPerDeparture;
@@ -64,6 +73,8 @@ class SharedScheduledRidePolicy {
     'intervalMinutes': intervalMinutes,
     'bookingDaysAhead': bookingDaysAhead,
     'dispatchLeadMinutes': dispatchLeadMinutes,
+    'pickupReminderLeadMinutes': pickupReminderLeadMinutes,
+    'finalReminderLeadMinutes': finalReminderLeadMinutes,
     'bookingCutoffBufferMinutes': bookingCutoffBufferMinutes,
     'latestArrivalWindowMinutes': latestArrivalWindowMinutes,
     'maxDriversPerDeparture': maxDriversPerDeparture,
@@ -87,6 +98,35 @@ class SharedScheduledRidePolicy {
       max: 23 * 60 + 59,
     );
     if (end < start) end = kDefaultSharedScheduledEndMinutes;
+    final dispatchLeadMinutes = _intInRange(
+      json['dispatchLeadMinutes'],
+      kDefaultSharedScheduledDispatchLeadMinutes,
+      min: 2,
+      max: 24 * 60,
+    );
+    final defaultFinalReminderLeadMinutes = math.min(
+      kDefaultSharedScheduledFinalReminderLeadMinutes,
+      dispatchLeadMinutes - 1,
+    );
+    final finalReminderLeadMinutes = _intInRange(
+      json['finalReminderLeadMinutes'],
+      defaultFinalReminderLeadMinutes,
+      min: 1,
+      max: dispatchLeadMinutes - 1,
+    );
+    final defaultPickupReminderLeadMinutes = math.max(
+      finalReminderLeadMinutes + 1,
+      math.min(
+        kDefaultSharedScheduledPickupReminderLeadMinutes,
+        dispatchLeadMinutes,
+      ),
+    );
+    final pickupReminderLeadMinutes = _intInRange(
+      json['pickupReminderLeadMinutes'],
+      defaultPickupReminderLeadMinutes,
+      min: finalReminderLeadMinutes + 1,
+      max: dispatchLeadMinutes,
+    );
     return SharedScheduledRidePolicy(
       enabled: _boolValue(json['enabled'], true),
       sharedOnly: _boolValue(json['sharedOnly'], true),
@@ -111,12 +151,9 @@ class SharedScheduledRidePolicy {
         min: 0,
         max: 30,
       ),
-      dispatchLeadMinutes: _intInRange(
-        json['dispatchLeadMinutes'],
-        kDefaultSharedScheduledDispatchLeadMinutes,
-        min: 1,
-        max: 24 * 60,
-      ),
+      dispatchLeadMinutes: dispatchLeadMinutes,
+      pickupReminderLeadMinutes: pickupReminderLeadMinutes,
+      finalReminderLeadMinutes: finalReminderLeadMinutes,
       bookingCutoffBufferMinutes: _intInRange(
         json['bookingCutoffBufferMinutes'],
         kDefaultSharedScheduledBookingCutoffBufferMinutes,
@@ -156,6 +193,8 @@ class SharedScheduledRidePolicy {
         intervalMinutes == other.intervalMinutes &&
         bookingDaysAhead == other.bookingDaysAhead &&
         dispatchLeadMinutes == other.dispatchLeadMinutes &&
+        pickupReminderLeadMinutes == other.pickupReminderLeadMinutes &&
+        finalReminderLeadMinutes == other.finalReminderLeadMinutes &&
         bookingCutoffBufferMinutes == other.bookingCutoffBufferMinutes &&
         latestArrivalWindowMinutes == other.latestArrivalWindowMinutes &&
         maxDriversPerDeparture == other.maxDriversPerDeparture &&
@@ -173,6 +212,8 @@ class SharedScheduledRidePolicy {
     intervalMinutes,
     bookingDaysAhead,
     dispatchLeadMinutes,
+    pickupReminderLeadMinutes,
+    finalReminderLeadMinutes,
     bookingCutoffBufferMinutes,
     latestArrivalWindowMinutes,
     maxDriversPerDeparture,

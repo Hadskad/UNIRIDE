@@ -81,7 +81,7 @@ async function insertScheduledRide(stores, overrides = {}) {
   });
 }
 
-test("scheduled lifecycle emits T-20 and T-10 pickup reminders once", async () => {
+test("scheduled lifecycle emits T-30 and T-10 pickup reminders once", async () => {
   const ctx = createTempSqliteStores();
   const reconciler = createScheduledRideLifecycleReconciler({ limit: 10 });
   const now = 1_780_548_000_000;
@@ -90,13 +90,20 @@ test("scheduled lifecycle emits T-20 and T-10 pickup reminders once", async () =
     await insertScheduledRide(ctx.stores, {
       id: "scheduled_pickup_reminders",
       now,
-      scheduledDepartureAt: now + 19 * 60_000,
+      scheduledDepartureAt: now + 31 * 60_000,
     });
+
+    const beforeT30 = await reconciler({
+      stores: ctx.stores,
+      logger: createTestLogger(),
+      now: () => now,
+    });
+    assert.equal(beforeT30.claimedCount, 0);
 
     const first = await reconciler({
       stores: ctx.stores,
       logger: createTestLogger(),
-      now: () => now,
+      now: () => now + 60_000,
     });
     assert.equal(first.pickupApproaching20mCount, 1);
     assert.equal(first.pickupApproaching10mCount, 0);
@@ -108,14 +115,14 @@ test("scheduled lifecycle emits T-20 and T-10 pickup reminders once", async () =
     const duplicate = await reconciler({
       stores: ctx.stores,
       logger: createTestLogger(),
-      now: () => now,
+      now: () => now + 60_000,
     });
     assert.equal(duplicate.claimedCount, 0);
 
     const second = await reconciler({
       stores: ctx.stores,
       logger: createTestLogger(),
-      now: () => now + 10 * 60_000,
+      now: () => now + 21 * 60_000,
     });
     assert.equal(second.pickupApproaching10mCount, 1);
     assert.equal(
@@ -135,6 +142,12 @@ test("scheduled lifecycle emits T-20 and T-10 pickup reminders once", async () =
         "ride.scheduled.pickup_approaching_10m:scheduled_pickup_reminders",
       ]
     );
+    assert.equal(events[0].payloadJson.reminderLeadMinutes, 30);
+    assert.equal(
+      events[0].payloadJson.notificationExpiresAt,
+      now + 21 * 60_000
+    );
+    assert.equal(events[1].payloadJson.reminderLeadMinutes, 10);
   } finally {
     ctx.cleanup();
   }
@@ -321,5 +334,99 @@ test("scheduled lifecycle uses the shared policy reader", async () => {
     limit: 12,
     scheduledBatchCapacity: 48,
     scheduledDispatchLeadMinutes: 45,
+    scheduledPickupReminderLeadMinutes: 30,
+    scheduledFinalReminderLeadMinutes: 10,
+    scheduledMatchingFailureLeadMinutes: 30,
+    scheduledDriverAssignmentFailureLeadMinutes: 30,
+    scheduledKeepWaitingEndLeadMinutes: 20,
   });
+});
+
+test("scheduled lifecycle applies configurable reminder and failure trigger values", async () => {
+  const ctx = createTempSqliteStores();
+  const now = 1_780_548_000_000;
+  const reconciler = createScheduledRideLifecycleReconciler({
+    limit: 10,
+    policyReader: async () => ({
+      sharedRideSeatCapacity: 6,
+      maxDriversPerDeparture: 8,
+      dispatchLeadMinutes: 60,
+      pickupReminderLeadMinutes: 25,
+      finalReminderLeadMinutes: 5,
+      matchingFailureLeadMinutes: 15,
+      driverAssignmentFailureLeadMinutes: 12,
+      keepWaitingEndLeadMinutes: 7,
+    }),
+  });
+
+  try {
+    await insertScheduledRide(ctx.stores, {
+      id: "configurable_pickup_reminders",
+      studentId: "configurable_pickup_student",
+      now,
+      scheduledDepartureAt: now + 26 * 60_000,
+    });
+    await insertScheduledRide(ctx.stores, {
+      id: "configurable_matching_failure",
+      studentId: "configurable_matching_student",
+      now,
+      status: "waiting_for_match",
+      driverId: null,
+      scheduledDepartureAt: now + 16 * 60_000,
+    });
+    await insertScheduledRide(ctx.stores, {
+      id: "configurable_driver_failure",
+      studentId: "configurable_driver_student",
+      now,
+      status: "waiting",
+      driverId: null,
+      scheduledDepartureAt: now + 13 * 60_000,
+    });
+
+    const beforeTriggers = await reconciler({
+      stores: ctx.stores,
+      logger: createTestLogger(),
+      now: () => now,
+    });
+    assert.equal(beforeTriggers.claimedCount, 0);
+
+    const triggered = await reconciler({
+      stores: ctx.stores,
+      logger: createTestLogger(),
+      now: () => now + 60_000,
+    });
+    assert.equal(triggered.pickupApproaching20mCount, 1);
+    assert.equal(triggered.matchingFailedCount, 1);
+    assert.equal(triggered.driverAssignmentFailedCount, 1);
+    assert.equal(
+      getRide(ctx.dbPath, "configurable_driver_failure").keepWaitingUntil,
+      now + 6 * 60_000
+    );
+
+    const keepWaitingClosed = await reconciler({
+      stores: ctx.stores,
+      logger: createTestLogger(),
+      now: () => now + 6 * 60_000,
+    });
+    assert.equal(keepWaitingClosed.keepWaitingClosedCount, 1);
+
+    const finalReminder = await reconciler({
+      stores: ctx.stores,
+      logger: createTestLogger(),
+      now: () => now + 21 * 60_000,
+    });
+    assert.equal(finalReminder.pickupApproaching10mCount, 1);
+
+    const earlyEvent = listOutboxEvents(
+      ctx.dbPath,
+      "configurable_pickup_reminders"
+    )[0];
+    assert.equal(earlyEvent.payloadJson.reminderLeadMinutes, 25);
+    assert.equal(
+      earlyEvent.payloadJson.notificationExpiresAt,
+      now + 21 * 60_000
+    );
+  } finally {
+    ctx.cleanup();
+  }
 });
