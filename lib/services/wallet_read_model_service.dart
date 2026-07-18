@@ -148,6 +148,7 @@ class DriverWalletTransactionReadModel {
     required this.type,
     required this.direction,
     required this.amountNaira,
+    this.paidAmountNaira,
     required this.createdAt,
     this.payerName,
     this.bankName,
@@ -159,6 +160,7 @@ class DriverWalletTransactionReadModel {
   final DriverWalletTransactionType type;
   final DriverWalletTransactionDirection direction;
   final int amountNaira;
+  final int? paidAmountNaira;
   final DateTime? createdAt;
   final String? payerName;
   final String? bankName;
@@ -175,7 +177,6 @@ class WalletReadModelService {
 
   final FirebaseAuth? _auth;
   final FirebaseFirestore? _firestore;
-  final Map<String, String?> _userNameCache = <String, String?>{};
 
   Stream<WalletBalanceReadModel> watchCurrentUserWallet() {
     final auth = _auth;
@@ -362,23 +363,7 @@ class WalletReadModelService {
               .toList(growable: false);
           if (payments.isEmpty) return const <QrPaymentReadModel>[];
 
-          final payerIds = payments
-              .map((payment) => payment.fromUserId)
-              .whereType<String>()
-              .where((payerId) => payerId.trim().isNotEmpty)
-              .toSet();
-
-          await Future.wait(
-            payerIds.map((payerId) => _getUserName(firestore, payerId)),
-          );
-
-          return payments
-              .map(
-                (payment) => payment.copyWith(
-                  fromUserName: _userNameCache[payment.fromUserId],
-                ),
-              )
-              .toList(growable: false);
+          return payments;
         });
   }
 
@@ -404,25 +389,6 @@ class WalletReadModelService {
               .toList(growable: false);
         });
   }
-
-  Future<String?> _getUserName(
-    FirebaseFirestore firestore,
-    String userId,
-  ) async {
-    final normalizedUserId = userId.trim();
-    if (normalizedUserId.isEmpty) return null;
-    if (_userNameCache.containsKey(normalizedUserId)) {
-      return _userNameCache[normalizedUserId];
-    }
-
-    final snapshot = await firestore
-        .collection('users')
-        .doc(normalizedUserId)
-        .get();
-    final name = _readString(snapshot.data()?['name']);
-    _userNameCache[normalizedUserId] = name;
-    return name;
-  }
 }
 
 class QrPaymentReadModel {
@@ -431,6 +397,7 @@ class QrPaymentReadModel {
     required this.fromUserId,
     required this.fromUserName,
     required this.amountNaira,
+    required this.paidAmountNaira,
     required this.createdAt,
   });
 
@@ -438,12 +405,14 @@ class QrPaymentReadModel {
   final String? fromUserId;
   final String? fromUserName;
   final int amountNaira;
+  final int paidAmountNaira;
   final DateTime? createdAt;
 
   QrPaymentReadModel copyWith({
     String? fromUserId,
     String? fromUserName,
     int? amountNaira,
+    int? paidAmountNaira,
     DateTime? createdAt,
   }) {
     return QrPaymentReadModel(
@@ -451,6 +420,7 @@ class QrPaymentReadModel {
       fromUserId: fromUserId ?? this.fromUserId,
       fromUserName: fromUserName ?? this.fromUserName,
       amountNaira: amountNaira ?? this.amountNaira,
+      paidAmountNaira: paidAmountNaira ?? this.paidAmountNaira,
       createdAt: createdAt ?? this.createdAt,
     );
   }
@@ -460,12 +430,14 @@ class QrPaymentReadModel {
     required Map<String, Object?> data,
   }) {
     final amount = _readWholeNaira(data['driverAmount'] ?? data['amount']);
-    if (amount <= 0) return null;
+    final paidAmount = _readWholeNaira(data['amount']);
+    if (amount <= 0 || paidAmount <= 0) return null;
     return QrPaymentReadModel(
       txId: txId,
       fromUserId: _readString(data['fromUserId']),
       fromUserName: _readString(data['fromUserName']),
       amountNaira: amount,
+      paidAmountNaira: paidAmount,
       createdAt: _readDateTime(data['createdAt']),
     );
   }
@@ -481,6 +453,7 @@ List<DriverWalletTransactionReadModel> _receivedPaymentsToTransactions(
         type: DriverWalletTransactionType.paymentReceived,
         direction: DriverWalletTransactionDirection.credit,
         amountNaira: payment.amountNaira,
+        paidAmountNaira: payment.paidAmountNaira,
         createdAt: payment.createdAt,
         payerName: payment.fromUserName,
       ),

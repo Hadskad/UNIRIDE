@@ -1035,6 +1035,11 @@ test("payDriverWithWallet moves QR payment money atomically and records audit ro
     ...buildWalletDocument({ userId: "driver_1", role: "rider" }),
     availableBalance: 500,
   });
+  firestore.documents.set("users/student_1", {
+    name: "Ada Student",
+    phone: "+2348012345678",
+    role: "student",
+  });
   firestore.documents.set("driver_payment_profiles/driver_1", {
     driverId: "driver_1",
     qrPayload: "uniride://pay/driver/driver_1",
@@ -1070,6 +1075,7 @@ test("payDriverWithWallet moves QR payment money atomically and records audit ro
   assert.equal(payment.type, "permanent_qr_payment");
   assert.equal(payment.source, "driver_permanent_qr");
   assert.equal(payment.fromUserId, "student_1");
+  assert.equal(payment.fromUserName, "Ada Student");
   assert.equal(payment.toUserId, "driver_1");
   assert.equal(payment.amount, 300);
   assert.equal(payment.driverAmount, 280);
@@ -1650,12 +1656,4 @@ test("markWithdrawalReview records admin audit fields and rejects finalized with
   );
   assert.equal(firestore.documents.get("withdrawals/wd_success").status, "successful");
 });
-
-
-
-
-
-
-
-
 

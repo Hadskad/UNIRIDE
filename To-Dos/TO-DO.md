@@ -45,12 +45,12 @@ You just need to validate the phone number to +234, but it doesn't need to be di
 20. Add Active Ride button to the top of the student section, to allow users navigate to their active rides.
 
 
-flutter run --release --dart-define=APP_ENV=staging --dart-define=UNIRIDE_API_BASE_URL=https://uniride-api-staging.onrender.com
+flutter run --release --dart-define=APP_ENV=production--dart-define=UNIRIDE_API_BASE_URL=https://uniride-api-production.onrender.com
 
 flutter build appbundle --release --dart-define=UNIRIDE_API_BASE_URL=https://uniride-api-production.onrender.com
 
 
-flutter run --flavor staging --dart-define=APP_ENV=production --dart-define=UNIRIDE_API_BASE_URL=https://uniride-api-production.onrender.com
+flutter run --flavor staging --dart-define=APP_ENV=production--dart-define=UNIRIDE_API_BASE_URL=https://uniride-api-production.onrender.com
 
 set SHARED_RIDE_SEAT_CAPACITY
 

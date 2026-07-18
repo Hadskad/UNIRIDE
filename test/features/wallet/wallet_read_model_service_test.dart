@@ -95,6 +95,25 @@ void main() {
   });
 
   test(
+    'QrPaymentReadModel keeps paid amount separate from received amount',
+    () {
+      final payment = QrPaymentReadModel.fromMap(
+        txId: 'wtx_qr_123',
+        data: const {
+          'fromUserId': 'student_1',
+          'fromUserName': 'Ada Student',
+          'amount': 120,
+          'driverAmount': 100,
+        },
+      );
+
+      expect(payment, isNotNull);
+      expect(payment?.fromUserName, 'Ada Student');
+      expect(payment?.amountNaira, 100);
+      expect(payment?.paidAmountNaira, 120);
+    },
+  );
+  test(
     'WalletWithdrawalReadModel maps review status to support-facing label',
     () {
       final withdrawal = WalletWithdrawalReadModel.fromMap(

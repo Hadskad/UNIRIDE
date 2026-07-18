@@ -2986,6 +2986,13 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
         ? driverWalletSnapshot.data() ?? {}
         : {};
       const driverBalanceBefore = Number(driverWallet.availableBalance ?? 0);
+      const studentProfileSnapshot = await transaction.get(
+        firestore.collection("users").doc(normalizedStudentId)
+      );
+      const studentProfile = studentProfileSnapshot.exists
+        ? studentProfileSnapshot.data() ?? {}
+        : {};
+      const fromUserName = asNonEmptyString(studentProfile.name);
       const studentBalanceAfter = studentBalanceBefore - normalizedAmount;
       const driverBalanceAfter = driverBalanceBefore + driverAmount;
       const now = FieldValue.serverTimestamp();
@@ -2996,6 +3003,7 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
         type: "permanent_qr_payment",
         direction: "debit",
         fromUserId: normalizedStudentId,
+        fromUserName,
         toUserId: normalizedDriverId,
         amount: normalizedAmount,
         currency: WALLET_CURRENCY,

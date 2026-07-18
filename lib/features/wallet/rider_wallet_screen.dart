@@ -267,7 +267,7 @@ class _RiderBalanceCard extends StatelessWidget {
                 ),
               ),
               const SizedBox(width: 14),
-             /* Expanded(
+              /* Expanded(
                 child: _RiderWalletActionButton(
                   label: 'Withdrawal',
                   icon: Icons.keyboard_arrow_down_rounded,
@@ -637,8 +637,10 @@ String _subtitleForTransaction(
 ) {
   final timeLabel = _formatTransactionTime(context, transaction.createdAt);
   return switch (transaction.type) {
-    DriverWalletTransactionType.paymentReceived =>
-      timeLabel == null ? 'From student wallet' : 'Paid at $timeLabel',
+    DriverWalletTransactionType.paymentReceived => _paymentReceivedSubtitle(
+      transaction,
+      timeLabel,
+    ),
     DriverWalletTransactionType.withdrawal => _joinTransactionDetails([
       if (transaction.bankName != null && transaction.bankName!.isNotEmpty)
         '${transaction.bankName} - ****${transaction.accountNumberLast4 ?? ''}'
@@ -647,6 +649,17 @@ String _subtitleForTransaction(
       if (timeLabel != null) timeLabel,
     ]),
   };
+}
+
+String _paymentReceivedSubtitle(
+  DriverWalletTransactionReadModel transaction,
+  String? timeLabel,
+) {
+  final paidAmount = transaction.paidAmountNaira;
+  final paidLabel = paidAmount == null || paidAmount <= 0
+      ? 'From student wallet'
+      : 'Paid \u20A6${_formatPlainAmount(paidAmount)}';
+  return timeLabel == null ? paidLabel : '$paidLabel at $timeLabel';
 }
 
 String? _formatTransactionTime(BuildContext context, DateTime? dateTime) {
