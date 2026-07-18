@@ -885,15 +885,22 @@ test("ensureDriverPaymentProfile stores only safe QR profile metadata", async ()
   const document = firestore.documents.get("driver_payment_profiles/driver_1");
 
   assert.equal(profile.driverId, "driver_1");
-  assert.equal(profile.qrPayload, "uniride://pay/driver/driver_1");
+  assert.match(profile.paymentCode, /^[a-z0-9]{5}$/);
+  assert.equal(profile.qrPayload, `uniride://pay/code/${profile.paymentCode}`);
   assert.equal(profile.displayName, "Ada Driver");
   assert.equal(profile.vehicleLabel, "Toyota Corolla");
   assert.equal(profile.plateNumberLast4, "1234");
   assert.equal(profile.isActive, true);
   assert.equal(profile.canReceivePayment, true);
   assert.equal(document.driverId, "driver_1");
-  assert.equal(document.qrPayload, "uniride://pay/driver/driver_1");
+  assert.equal(document.paymentCode, profile.paymentCode);
+  assert.equal(document.qrPayload, profile.qrPayload);
   assert.equal(document.plateNumberLast4, "1234");
+  const codeIndex = firestore.documents.get(
+    `driver_payment_code_index/${profile.paymentCode}`
+  );
+  assert.equal(codeIndex.driverId, "driver_1");
+  assert.equal(codeIndex.paymentCode, profile.paymentCode);
   assert.equal(Object.hasOwn(document, "phone"), false);
   assert.equal(Object.hasOwn(document, "plateNumber"), false);
   assert.equal(Object.hasOwn(document, "availableBalance"), false);
@@ -905,7 +912,8 @@ test("ensureDriverPaymentProfile preserves disabled eligibility on existing prof
 
   firestore.documents.set("driver_payment_profiles/driver_1", {
     driverId: "driver_1",
-    qrPayload: "uniride://pay/driver/driver_1",
+    paymentCode: "abc12",
+    qrPayload: "uniride://pay/code/abc12",
     displayName: "Old Driver",
     vehicleLabel: "Old Car",
     plateNumberLast4: "9999",
@@ -929,10 +937,40 @@ test("ensureDriverPaymentProfile preserves disabled eligibility on existing prof
   assert.equal(profile.displayName, "Ada Driver");
   assert.equal(profile.vehicleLabel, "Toyota Corolla");
   assert.equal(profile.plateNumberLast4, "1234");
+  assert.equal(profile.paymentCode, "abc12");
+  assert.equal(profile.qrPayload, "uniride://pay/code/abc12");
   assert.equal(profile.isActive, false);
   assert.equal(profile.canReceivePayment, false);
+  assert.equal(document.paymentCode, "abc12");
+  assert.equal(document.qrPayload, "uniride://pay/code/abc12");
   assert.equal(document.isActive, false);
   assert.equal(document.canReceivePayment, false);
+});
+
+test("findDriverPaymentProfileByPaymentCode resolves the mapped driver profile", async () => {
+  const firestore = createFakeFirestore();
+  const store = createWalletStore({ firestore });
+
+  firestore.documents.set("driver_payment_profiles/driver_1", {
+    driverId: "driver_1",
+    paymentCode: "a1b2c",
+    qrPayload: "uniride://pay/code/a1b2c",
+    displayName: "Ada Driver",
+    vehicleLabel: "Toyota Corolla",
+    plateNumberLast4: "1234",
+    isActive: true,
+    canReceivePayment: true,
+  });
+  firestore.documents.set("driver_payment_code_index/a1b2c", {
+    driverId: "driver_1",
+    paymentCode: "a1b2c",
+  });
+
+  const profile = await store.findDriverPaymentProfileByPaymentCode("A1B2C");
+
+  assert.equal(profile.driverId, "driver_1");
+  assert.equal(profile.paymentCode, "a1b2c");
+  assert.equal(profile.qrPayload, "uniride://pay/code/a1b2c");
 });
 
 test("wallet PIN security tracks failures, lockout, and reset state", async () => {

@@ -33,6 +33,7 @@ class DriverPaymentProfile {
     required this.driverId,
     required this.displayName,
     required this.canReceivePayment,
+    this.paymentCode,
     this.photoUrl,
     this.vehicleLabel,
     this.plateNumberLast4,
@@ -41,6 +42,7 @@ class DriverPaymentProfile {
   final String driverId;
   final String displayName;
   final bool canReceivePayment;
+  final String? paymentCode;
   final String? photoUrl;
   final String? vehicleLabel;
   final String? plateNumberLast4;
@@ -54,6 +56,7 @@ class DriverPaymentProfile {
       driverId: driverId,
       displayName: displayName,
       canReceivePayment: json['canReceivePayment'] == true,
+      paymentCode: _readString(json['paymentCode']),
       photoUrl: _readString(json['photoUrl']),
       vehicleLabel: _readString(json['vehicleLabel']),
       plateNumberLast4: _readString(json['plateNumberLast4']),
@@ -240,8 +243,10 @@ class StudentQrPaymentService {
        _idTokenProvider = idTokenProvider;
 
   static const qrPayloadPrefix = 'uniride://pay/driver/';
+  static const qrPaymentCodePayloadPrefix = 'uniride://pay/code/';
   static const _pendingAttemptPrefix = 'student_qr_payment_pending_v1';
   static const _sentAttemptNotFoundClearGraceMs = 2 * 60 * 1000;
+  static final RegExp _paymentCodePattern = RegExp(r'^[a-z0-9]{5}$');
 
   final Uri? _apiBaseUri;
   final FirebaseAuth? _auth;
@@ -272,8 +277,41 @@ class StudentQrPaymentService {
     return driverId;
   }
 
+  String normalizePaymentCode(String value) {
+    final normalized = value.trim().toLowerCase();
+    if (!_paymentCodePattern.hasMatch(normalized)) {
+      throw const StudentQrPaymentException(
+        'Enter a valid 5-character payment code.',
+        code: 'INVALID_PAYMENT_CODE',
+      );
+    }
+    return normalized;
+  }
+
+  Future<DriverPaymentProfile> resolveDriverProfileEntry(String value) async {
+    final normalized = value.trim();
+    if (normalized.isEmpty) {
+      throw const StudentQrPaymentException(
+        'Enter a valid driver QR or payment code.',
+        code: 'INVALID_DRIVER_QR',
+      );
+    }
+
+    if (normalized.startsWith(qrPayloadPrefix)) {
+      return fetchDriverProfile(parseDriverIdFromQrPayload(normalized));
+    }
+
+    if (normalized.startsWith(qrPaymentCodePayloadPrefix)) {
+      final paymentCode = normalizePaymentCode(
+        normalized.substring(qrPaymentCodePayloadPrefix.length),
+      );
+      return fetchDriverProfileByPaymentCode(paymentCode);
+    }
+
+    return fetchDriverProfileByPaymentCode(normalizePaymentCode(normalized));
+  }
+
   Future<DriverPaymentProfile> fetchDriverProfile(String driverId) async {
-    final base = _requireBase();
     final normalizedDriverId = driverId.trim();
     if (normalizedDriverId.isEmpty) {
       throw const StudentQrPaymentException(
@@ -282,12 +320,26 @@ class StudentQrPaymentService {
       );
     }
 
+    return _fetchDriverProfileFromPath(
+      '/payments/driver-profile/$normalizedDriverId',
+    );
+  }
+
+  Future<DriverPaymentProfile> fetchDriverProfileByPaymentCode(
+    String paymentCode,
+  ) async {
+    final normalizedPaymentCode = normalizePaymentCode(paymentCode);
+    return _fetchDriverProfileFromPath(
+      '/payments/driver-profile/code/$normalizedPaymentCode',
+    );
+  }
+
+  Future<DriverPaymentProfile> _fetchDriverProfileFromPath(String path) async {
+    final base = _requireBase();
     final client = HttpClient();
     try {
       final request = await client
-          .getUrl(
-            _endpoint(base, '/payments/driver-profile/$normalizedDriverId'),
-          )
+          .getUrl(_endpoint(base, path))
           .timeout(const Duration(seconds: 8));
       await _attachAuth(request);
 

@@ -239,6 +239,10 @@ class _QrReadyView extends StatelessWidget {
       child: Column(
         children: [
           _DriverQrCard(qr: qr),
+          if (qr.paymentCode != null) ...[
+            const SizedBox(height: 16),
+            _PaymentCodePanel(paymentCode: qr.paymentCode!),
+          ],
           const SizedBox(height: 20),
           Text(
             qr.displayName,
@@ -390,6 +394,46 @@ class _DriverProfileMeta extends StatelessWidget {
       style: Theme.of(context).textTheme.bodyMedium?.copyWith(
         color: const Color(0xFF475569),
         fontWeight: FontWeight.w700,
+      ),
+    );
+  }
+}
+
+class _PaymentCodePanel extends StatelessWidget {
+  const _PaymentCodePanel({required this.paymentCode});
+
+  final String paymentCode;
+
+  @override
+  Widget build(BuildContext context) {
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        color: const Color(0xFFF8FAFC),
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(color: const Color(0xFFE2E8F0)),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+        child: Column(
+          children: [
+            Text(
+              'Payment code',
+              style: Theme.of(context).textTheme.labelLarge?.copyWith(
+                color: const Color(0xFF475569),
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+            const SizedBox(height: 6),
+            Text(
+              paymentCode,
+              style: Theme.of(context).textTheme.headlineSmall?.copyWith(
+                color: Colors.black,
+                fontWeight: FontWeight.w900,
+                letterSpacing: 0,
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }

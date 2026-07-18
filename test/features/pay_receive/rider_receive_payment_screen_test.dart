@@ -51,7 +51,8 @@ void main() {
       lookupResult: const DriverPaymentQrLookupResult.disabled(
         profile: DriverPaymentQr(
           driverId: 'driver_1',
-          qrPayload: 'uniride://pay/driver/driver_1',
+          qrPayload: 'uniride://pay/code/a1b2c',
+          paymentCode: 'a1b2c',
           displayName: 'Ada Driver',
           isActive: false,
           canReceivePayment: false,
@@ -80,5 +81,43 @@ void main() {
       findsOneWidget,
     );
     expect(find.text('Generate QR Code'), findsNothing);
+  });
+
+  testWidgets('ready driver QR shows the payment code under the QR', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({});
+    final storage = await LocalStorage.create();
+    final service = _FakeDriverPaymentQrService(
+      storage: storage,
+      lookupResult: const DriverPaymentQrLookupResult.available(
+        DriverPaymentQr(
+          driverId: 'driver_1',
+          qrPayload: 'uniride://pay/code/a1b2c',
+          paymentCode: 'a1b2c',
+          displayName: 'Ada Driver',
+          isActive: true,
+          canReceivePayment: true,
+        ),
+      ),
+    );
+
+    await tester.pumpWidget(
+      MultiProvider(
+        providers: [
+          Provider<DriverPaymentQrService>.value(value: service),
+          Provider<WalletReadModelService>.value(
+            value: _FakeWalletReadModelService(),
+          ),
+        ],
+        child: const MaterialApp(
+          home: Scaffold(body: RiderReceivePaymentContent()),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('Payment code'), findsOneWidget);
+    expect(find.text('a1b2c'), findsOneWidget);
   });
 }

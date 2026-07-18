@@ -1,4 +1,5 @@
 const { FieldValue } = require("firebase-admin/firestore");
+const crypto = require("node:crypto");
 
 const firebase = require("./firebase");
 
@@ -6,6 +7,7 @@ const WALLET_COLLECTION = "wallets";
 const WALLET_TRANSACTIONS_COLLECTION = "wallet_transactions";
 const WALLET_LEDGER_COLLECTION = "wallet_ledger";
 const DRIVER_PAYMENT_PROFILES_COLLECTION = "driver_payment_profiles";
+const DRIVER_PAYMENT_CODE_INDEX_COLLECTION = "driver_payment_code_index";
 const WALLET_SECURITY_COLLECTION = "wallet_security";
 const PAYMENT_IDEMPOTENCY_COLLECTION = "payment_idempotency";
 const DRIVER_BANK_ACCOUNTS_COLLECTION = "driver_bank_accounts";
@@ -297,6 +299,18 @@ function buildDriverQrPayload(driverId) {
   return `uniride://pay/driver/${requireNonEmptyString(driverId, "driverId")}`;
 }
 
+function normalizePaymentCode(value) {
+  const normalized = requireNonEmptyString(value, "paymentCode").toLowerCase();
+  if (!/^[a-z0-9]{5}$/.test(normalized)) {
+    throw new Error("paymentCode must be exactly 5 lowercase letters or digits.");
+  }
+  return normalized;
+}
+
+function buildDriverPaymentCodePayload(paymentCode) {
+  return `uniride://pay/code/${normalizePaymentCode(paymentCode)}`;
+}
+
 function getPlateNumberLast4(plateNumber) {
   const normalized = asNonEmptyString(plateNumber);
   if (normalized == null) return null;
@@ -311,9 +325,15 @@ function getPlateNumberLast4(plateNumber) {
 function serializeDriverPaymentProfile(snapshot) {
   if (!snapshot?.exists) return null;
   const data = snapshot.data() ?? {};
+  const paymentCode = asNonEmptyString(data.paymentCode)?.toLowerCase() ?? null;
   return {
     driverId: data.driverId ?? snapshot.id,
-    qrPayload: data.qrPayload ?? buildDriverQrPayload(snapshot.id),
+    paymentCode,
+    qrPayload:
+      data.qrPayload ??
+      (paymentCode == null
+        ? buildDriverQrPayload(snapshot.id)
+        : buildDriverPaymentCodePayload(paymentCode)),
     displayName: data.displayName ?? null,
     vehicleLabel: data.vehicleLabel ?? null,
     plateNumberLast4: data.plateNumberLast4 ?? null,
@@ -562,6 +582,9 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
   const transactions = firestore.collection(WALLET_TRANSACTIONS_COLLECTION);
   const ledger = firestore.collection(WALLET_LEDGER_COLLECTION);
   const driverPaymentProfiles = firestore.collection(DRIVER_PAYMENT_PROFILES_COLLECTION);
+  const driverPaymentCodeIndex = firestore.collection(
+    DRIVER_PAYMENT_CODE_INDEX_COLLECTION
+  );
   const walletSecurity = firestore.collection(WALLET_SECURITY_COLLECTION);
   const paymentIdempotency = firestore.collection(PAYMENT_IDEMPOTENCY_COLLECTION);
   const driverBankAccounts = firestore.collection(DRIVER_BANK_ACCOUNTS_COLLECTION);
@@ -589,6 +612,104 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
 
   function driverPaymentProfileRef(driverId) {
     return driverPaymentProfiles.doc(requireNonEmptyString(driverId, "driverId"));
+  }
+
+  function driverPaymentCodeIndexRef(paymentCode) {
+    return driverPaymentCodeIndex.doc(normalizePaymentCode(paymentCode));
+  }
+
+  function createRandomPaymentCode(randomBytes = 4) {
+    const alphabet = "0123456789abcdefghijklmnopqrstuvwxyz";
+    const bytes = crypto.randomBytes(randomBytes);
+    let value = 0n;
+    for (const byte of bytes) {
+      value = (value << 8n) + BigInt(byte);
+    }
+    const base = BigInt(alphabet.length);
+    let code = "";
+    for (let i = 0; i < 5; i += 1) {
+      code = alphabet[Number(value % base)] + code;
+      value /= base;
+    }
+    return code;
+  }
+
+  async function ensureDriverPaymentCode({
+    driverId,
+    transaction = null,
+    snapshot = null,
+    now = FieldValue.serverTimestamp(),
+  } = {}) {
+    const normalizedDriverId = requireNonEmptyString(driverId, "driverId");
+    const profileRef = driverPaymentProfileRef(normalizedDriverId);
+
+    const assignWithinTransaction = async (activeTransaction, profileSnapshot) => {
+      const profileData = profileSnapshot?.data?.() ?? {};
+      const existingCode = asNonEmptyString(profileData.paymentCode)?.toLowerCase() ?? null;
+      if (existingCode != null) {
+        const indexRef = driverPaymentCodeIndexRef(existingCode);
+        const indexSnapshot = await activeTransaction.get(indexRef);
+        if (!indexSnapshot.exists || indexSnapshot.data()?.driverId !== normalizedDriverId) {
+          activeTransaction.set(indexRef, {
+            paymentCode: existingCode,
+            driverId: normalizedDriverId,
+            createdAt: profileData.createdAt ?? now,
+            updatedAt: now,
+          });
+        }
+        const qrPayload = buildDriverPaymentCodePayload(existingCode);
+        activeTransaction.set(
+          profileRef,
+          {
+            paymentCode: existingCode,
+            qrPayload,
+            updatedAt: now,
+          },
+          { merge: true }
+        );
+        return { paymentCode: existingCode, qrPayload };
+      }
+
+      for (let attempt = 0; attempt < 12; attempt += 1) {
+        const candidate = createRandomPaymentCode();
+        const indexRef = driverPaymentCodeIndexRef(candidate);
+        const indexSnapshot = await activeTransaction.get(indexRef);
+        if (indexSnapshot.exists) continue;
+
+        const qrPayload = buildDriverPaymentCodePayload(candidate);
+        activeTransaction.create(indexRef, {
+          paymentCode: candidate,
+          driverId: normalizedDriverId,
+          createdAt: now,
+          updatedAt: now,
+        });
+        activeTransaction.set(
+          profileRef,
+          {
+            paymentCode: candidate,
+            qrPayload,
+            updatedAt: now,
+          },
+          { merge: true }
+        );
+        return { paymentCode: candidate, qrPayload };
+      }
+
+      throw new Error("Unable to allocate a unique payment code.");
+    };
+
+    if (transaction != null) {
+      const profileSnapshot = snapshot ?? (await transaction.get(profileRef));
+      return assignWithinTransaction(transaction, profileSnapshot);
+    }
+
+    return firestore.runTransaction(async (activeTransaction) => {
+      const profileSnapshot = await activeTransaction.get(profileRef);
+      if (!profileSnapshot.exists) {
+        throw new Error("Driver payment profile not found.");
+      }
+      return assignWithinTransaction(activeTransaction, profileSnapshot);
+    });
   }
 
   function walletSecurityRef(userId) {
@@ -1322,8 +1443,25 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
   }
 
   async function getDriverPaymentProfile(driverId) {
-    const snapshot = await driverPaymentProfileRef(driverId).get();
-    return serializeDriverPaymentProfile(snapshot);
+    const normalizedDriverId = requireNonEmptyString(driverId, "driverId");
+    const snapshot = await driverPaymentProfileRef(normalizedDriverId).get();
+    if (!snapshot.exists) return null;
+    let profile = serializeDriverPaymentProfile(snapshot);
+    if (profile?.paymentCode == null) {
+      await ensureDriverPaymentCode({ driverId: normalizedDriverId });
+      const refreshed = await driverPaymentProfileRef(normalizedDriverId).get();
+      profile = serializeDriverPaymentProfile(refreshed);
+    }
+    return profile;
+  }
+
+  async function findDriverPaymentProfileByPaymentCode(paymentCode) {
+    const normalizedPaymentCode = normalizePaymentCode(paymentCode);
+    const indexSnapshot = await driverPaymentCodeIndexRef(normalizedPaymentCode).get();
+    if (!indexSnapshot.exists) return null;
+    const finalDriverId = asNonEmptyString(indexSnapshot.data()?.driverId);
+    if (finalDriverId == null) return null;
+    return getDriverPaymentProfile(finalDriverId);
   }
 
   async function ensureDriverPaymentProfile({
@@ -1342,7 +1480,6 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
       const now = FieldValue.serverTimestamp();
       const baseProfile = omitUndefined({
         driverId: normalizedDriverId,
-        qrPayload: buildDriverQrPayload(normalizedDriverId),
         displayName: normalizedDisplayName,
         vehicleLabel: asNonEmptyString(vehicleLabel),
         plateNumberLast4: getPlateNumberLast4(plateNumber),
@@ -1352,14 +1489,20 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
 
       if (snapshot.exists) {
         transaction.set(ref, baseProfile, { merge: true });
-        return;
+      } else {
+        transaction.create(ref, {
+          ...baseProfile,
+          isActive: true,
+          canReceivePayment: true,
+          createdAt: now,
+        });
       }
 
-      transaction.create(ref, {
-        ...baseProfile,
-        isActive: true,
-        canReceivePayment: true,
-        createdAt: now,
+      await ensureDriverPaymentCode({
+        driverId: normalizedDriverId,
+        transaction,
+        snapshot,
+        now,
       });
     });
 
@@ -3008,6 +3151,7 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
       transactions: WALLET_TRANSACTIONS_COLLECTION,
       ledger: WALLET_LEDGER_COLLECTION,
       driverPaymentProfiles: DRIVER_PAYMENT_PROFILES_COLLECTION,
+      driverPaymentCodeIndex: DRIVER_PAYMENT_CODE_INDEX_COLLECTION,
       walletSecurity: WALLET_SECURITY_COLLECTION,
       paymentIdempotency: PAYMENT_IDEMPOTENCY_COLLECTION,
       driverBankAccounts: DRIVER_BANK_ACCOUNTS_COLLECTION,
@@ -3025,6 +3169,7 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
     transactionRef,
     ledgerRef,
     driverPaymentProfileRef,
+    driverPaymentCodeIndexRef,
     walletSecurityRef,
     paymentIdempotencyRef,
     driverBankAccountRef,
@@ -3050,6 +3195,7 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
     creditVerifiedDeposit,
     getUserProfile,
     getDriverPaymentProfile,
+    findDriverPaymentProfileByPaymentCode,
     ensureDriverPaymentProfile,
     createDriverBankAccount,
     getDriverBankAccount,
@@ -3098,6 +3244,7 @@ module.exports = {
   WALLET_TRANSACTIONS_COLLECTION,
   WALLET_LEDGER_COLLECTION,
   DRIVER_PAYMENT_PROFILES_COLLECTION,
+  DRIVER_PAYMENT_CODE_INDEX_COLLECTION,
   WALLET_SECURITY_COLLECTION,
   PAYMENT_IDEMPOTENCY_COLLECTION,
   DRIVER_BANK_ACCOUNTS_COLLECTION,
@@ -3116,6 +3263,7 @@ module.exports = {
   ACCOUNTING_SCHEMA_VERSION,
   ACCOUNTING_MINOR_UNITS_PER_NAIRA,
   buildDriverQrPayload,
+  buildDriverPaymentCodePayload,
   buildWalletDocument,
   buildPendingDepositTransaction,
   buildFlutterwaveClearingAccountId,
@@ -3124,6 +3272,7 @@ module.exports = {
   buildUserPendingWithdrawalLiabilityAccountId,
   buildPlatformFeeRevenueAccountId,
   buildOpeningBalanceOffsetAccountId,
+  normalizePaymentCode,
   serializeDriverBankAccount,
   serializeWithdrawal,
   serializeWithdrawalAttempt,

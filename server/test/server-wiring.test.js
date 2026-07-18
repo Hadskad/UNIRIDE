@@ -148,6 +148,7 @@ test("non-fund wallet routes keep normal token verification", () => {
     '"/drivers/bank-accounts"',
     '"/wallet/withdrawals"',
     '"/wallet/withdrawals/:id"',
+    '"/payments/driver-profile/code/:paymentCode"',
     '"/payments/driver-profile/:driverId"',
     '"/wallet/pin/status"',
     '"/wallet/pay-driver/status/:clientRequestId"',

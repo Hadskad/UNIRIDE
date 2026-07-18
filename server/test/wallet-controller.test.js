@@ -95,7 +95,8 @@ test("getDriverQrProfile returns only safe driver QR profile fields", async () =
         assert.equal(userId, "driver_1");
         return {
           driverId: "driver_1",
-          qrPayload: "uniride://pay/driver/driver_1",
+          paymentCode: "a1b2c",
+          qrPayload: "uniride://pay/code/a1b2c",
           displayName: "Ada Driver",
           vehicleLabel: "Toyota Corolla",
           plateNumberLast4: "1234",
@@ -118,7 +119,8 @@ test("getDriverQrProfile returns only safe driver QR profile fields", async () =
   assert.deepEqual(res.body, {
     profile: {
       driverId: "driver_1",
-      qrPayload: "uniride://pay/driver/driver_1",
+      paymentCode: "a1b2c",
+      qrPayload: "uniride://pay/code/a1b2c",
       displayName: "Ada Driver",
       vehicleLabel: "Toyota Corolla",
       plateNumberLast4: "1234",
@@ -151,7 +153,8 @@ test("generateDriverQrProfile creates a rider-owned safe QR profile", async () =
         createdProfileInput = input;
         return {
           driverId: input.driverId,
-          qrPayload: "uniride://pay/driver/driver_1",
+          paymentCode: "a1b2c",
+          qrPayload: "uniride://pay/code/a1b2c",
           displayName: input.displayName,
           vehicleLabel: input.vehicleLabel,
           plateNumberLast4: "1234",
@@ -178,7 +181,8 @@ test("generateDriverQrProfile creates a rider-owned safe QR profile", async () =
   assert.deepEqual(res.body, {
     profile: {
       driverId: "driver_1",
-      qrPayload: "uniride://pay/driver/driver_1",
+      paymentCode: "a1b2c",
+      qrPayload: "uniride://pay/code/a1b2c",
       displayName: "Ada Driver",
       vehicleLabel: "Toyota Corolla",
       plateNumberLast4: "1234",
@@ -196,7 +200,8 @@ test("generateDriverQrProfile rejects disabled existing payment profiles", async
         assert.equal(userId, "driver_1");
         return {
           driverId: "driver_1",
-          qrPayload: "uniride://pay/driver/driver_1",
+          paymentCode: "a1b2c",
+          qrPayload: "uniride://pay/code/a1b2c",
           displayName: "Ada Driver",
           isActive: false,
           canReceivePayment: false,
@@ -229,7 +234,8 @@ test("getDriverPaymentProfile returns safe profile fields for scanned QR", async
         assert.equal(driverId, "driver_1");
         return {
           driverId: "driver_1",
-          qrPayload: "uniride://pay/driver/driver_1",
+          paymentCode: "a1b2c",
+          qrPayload: "uniride://pay/code/a1b2c",
           displayName: "Ada Driver",
           vehicleLabel: "Toyota Corolla",
           plateNumberLast4: "1234",
@@ -253,6 +259,48 @@ test("getDriverPaymentProfile returns safe profile fields for scanned QR", async
     profile: {
       driverId: "driver_1",
       displayName: "Ada Driver",
+      paymentCode: "a1b2c",
+      photoUrl: null,
+      vehicleLabel: "Toyota Corolla",
+      plateNumberLast4: "1234",
+      canReceivePayment: true,
+    },
+  });
+});
+
+test("getDriverPaymentProfileByCode returns safe profile fields for manual entry", async () => {
+  const handler = walletController.getDriverPaymentProfileByCode({
+    wallets: {
+      async findDriverPaymentProfileByPaymentCode(paymentCode) {
+        assert.equal(paymentCode, "a1b2c");
+        return {
+          driverId: "driver_1",
+          paymentCode: "a1b2c",
+          qrPayload: "uniride://pay/code/a1b2c",
+          displayName: "Ada Driver",
+          vehicleLabel: "Toyota Corolla",
+          plateNumberLast4: "1234",
+          photoUrl: null,
+          isActive: true,
+          canReceivePayment: true,
+        };
+      },
+    },
+    logger: createTestLogger(),
+  });
+  const res = createJsonResponseCapture();
+
+  await handler(
+    { auth: { uid: "student_1" }, params: { paymentCode: "A1B2C" } },
+    res
+  );
+
+  assert.equal(res.statusCode, 200);
+  assert.deepEqual(res.body, {
+    profile: {
+      driverId: "driver_1",
+      displayName: "Ada Driver",
+      paymentCode: "a1b2c",
       photoUrl: null,
       vehicleLabel: "Toyota Corolla",
       plateNumberLast4: "1234",

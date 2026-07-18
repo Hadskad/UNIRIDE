@@ -20,6 +20,7 @@ class DriverPaymentQr {
     required this.driverId,
     required this.qrPayload,
     required this.displayName,
+    this.paymentCode,
     this.vehicleLabel,
     this.plateNumberLast4,
     this.photoUrl,
@@ -30,6 +31,7 @@ class DriverPaymentQr {
   final String driverId;
   final String qrPayload;
   final String displayName;
+  final String? paymentCode;
   final String? vehicleLabel;
   final String? plateNumberLast4;
   final String? photoUrl;
@@ -42,6 +44,7 @@ class DriverPaymentQr {
     'driverId': driverId,
     'qrPayload': qrPayload,
     'displayName': displayName,
+    'paymentCode': paymentCode,
     'vehicleLabel': vehicleLabel,
     'plateNumberLast4': plateNumberLast4,
     'photoUrl': photoUrl,
@@ -61,6 +64,7 @@ class DriverPaymentQr {
       driverId: driverId,
       qrPayload: qrPayload,
       displayName: displayName,
+      paymentCode: _readString(json['paymentCode']),
       vehicleLabel: _readString(json['vehicleLabel']),
       plateNumberLast4: _readString(json['plateNumberLast4']),
       photoUrl: _readString(json['photoUrl']),
@@ -397,14 +401,10 @@ class DriverPaymentQrService {
   }
 
   bool _isProfileForDriver(DriverPaymentQr? qr, String driverId) {
-    return qr != null &&
-        qr.driverId == driverId &&
-        qr.qrPayload == _expectedPayload(driverId);
+    return qr != null && qr.driverId == driverId;
   }
 
   String _cacheKey(String driverId) => '$_cachePrefix.$driverId';
-
-  String _expectedPayload(String driverId) => 'uniride://pay/driver/$driverId';
 
   Uri _endpoint(Uri base, String path) {
     final basePath = base.path.endsWith('/')

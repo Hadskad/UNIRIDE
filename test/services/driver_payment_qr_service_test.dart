@@ -14,8 +14,9 @@ void main() {
       final storage = await LocalStorage.create();
       await storage.setJsonMap('driver_payment_qr_profile_v1.driver_1', {
         'driverId': 'driver_1',
-        'qrPayload': 'uniride://pay/driver/driver_1',
+        'qrPayload': 'uniride://pay/code/a1b2c',
         'displayName': 'Ada Driver',
+        'paymentCode': 'a1b2c',
         'isActive': false,
         'canReceivePayment': false,
       });
@@ -89,8 +90,9 @@ Map<String, Object?> _profileJson({
 }) {
   return {
     'driverId': 'driver_1',
-    'qrPayload': 'uniride://pay/driver/driver_1',
+    'qrPayload': 'uniride://pay/code/a1b2c',
     'displayName': 'Ada Driver',
+    'paymentCode': 'a1b2c',
     'vehicleLabel': 'Toyota Corolla',
     'plateNumberLast4': '1234',
     'photoUrl': null,

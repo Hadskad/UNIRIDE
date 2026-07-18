@@ -8,19 +8,34 @@ import 'package:uniride/services/student_qr_payment_service.dart';
 import 'package:uniride/services/wallet_read_model_service.dart';
 
 class _FakeStudentQrPaymentService extends StudentQrPaymentService {
-  _FakeStudentQrPaymentService({this.profile, this.fetchError})
+  _FakeStudentQrPaymentService({
+    this.profile,
+    this.fetchError,
+    this.resolveError,
+  })
     : super(apiBaseUri: null);
 
   final DriverPaymentProfile? profile;
   final StudentQrPaymentException? fetchError;
+  final StudentQrPaymentException? resolveError;
   int fetchCount = 0;
+  int resolveCount = 0;
   String? lastFetchedDriverId;
+  String? lastResolvedEntry;
 
   @override
   Future<DriverPaymentProfile> fetchDriverProfile(String driverId) async {
     fetchCount += 1;
     lastFetchedDriverId = driverId;
     if (fetchError != null) throw fetchError!;
+    return profile!;
+  }
+
+  @override
+  Future<DriverPaymentProfile> resolveDriverProfileEntry(String value) async {
+    resolveCount += 1;
+    lastResolvedEntry = value;
+    if (resolveError != null) throw resolveError!;
     return profile!;
   }
 
@@ -131,9 +146,10 @@ void main() {
       expect(paymentService.fetchCount, 1);
       expect(find.text('Pay Driver'), findsNothing);
       expect(find.text('Pay with QR Code'), findsOneWidget);
+      expect(find.text('Enter Payment Code'), findsOneWidget);
       expect(
         find.text(
-          'Assigned driver payment is unavailable right now. Try again or scan the driver QR code instead.',
+          'Couldn\'t get the assigned driver payment details. Try again or use the driver QR code or payment code instead.',
         ),
         findsOneWidget,
       );
@@ -145,4 +161,46 @@ void main() {
       expect(paymentService.fetchCount, 2);
     },
   );
+
+  testWidgets('PayRideScreen manual payment code reuses the normal payment flow', (
+    tester,
+  ) async {
+    final paymentService = _FakeStudentQrPaymentService(
+      profile: const DriverPaymentProfile(
+        driverId: 'driver_1',
+        displayName: 'Ada Driver',
+        paymentCode: 'a1b2c',
+        canReceivePayment: true,
+      ),
+    );
+
+    await tester.pumpWidget(
+      MultiProvider(
+        providers: [
+          Provider<StudentQrPaymentService>.value(value: paymentService),
+          Provider<WalletReadModelService>.value(
+            value: _FakeWalletReadModelService(
+              const Stream<WalletBalanceReadModel>.empty(),
+            ),
+          ),
+        ],
+        child: MaterialApp(
+          home: PayRideScreen(walletBuilder: (_) => const SizedBox.shrink()),
+        ),
+      ),
+    );
+
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Enter Payment Code'));
+    await tester.pumpAndSettle();
+
+    await tester.enterText(find.byType(TextField), 'A1B2C');
+    await tester.tap(find.text('Continue'));
+    await tester.pumpAndSettle();
+
+    expect(paymentService.resolveCount, 1);
+    expect(paymentService.lastResolvedEntry, 'a1b2c');
+    expect(find.text('Pay Driver'), findsOneWidget);
+    expect(find.text('Ada Driver'), findsOneWidget);
+  });
 }

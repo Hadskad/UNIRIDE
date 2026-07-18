@@ -42,6 +42,7 @@ void main() {
           'profile': {
             'driverId': 'driver_1',
             'displayName': 'Ada Driver',
+            'paymentCode': 'a1b2c',
             'photoUrl': null,
             'vehicleLabel': 'Toyota Corolla',
             'plateNumberLast4': '1234',
@@ -61,10 +62,97 @@ void main() {
 
       expect(profile.driverId, 'driver_1');
       expect(profile.displayName, 'Ada Driver');
+      expect(profile.paymentCode, 'a1b2c');
       expect(profile.vehicleLabel, 'Toyota Corolla');
       expect(profile.plateNumberLast4, '1234');
     },
   );
+
+  test('fetchDriverProfileByPaymentCode reads profile from code endpoint', () async {
+    final server = await _startJsonServer((request) async {
+      expect(request.method, 'GET');
+      expect(request.uri.path, '/payments/driver-profile/code/a1b2c');
+      expect(
+        request.headers.value(HttpHeaders.authorizationHeader),
+        'Bearer token_1',
+      );
+      return {
+        'profile': {
+          'driverId': 'driver_1',
+          'displayName': 'Ada Driver',
+          'paymentCode': 'a1b2c',
+          'photoUrl': null,
+          'vehicleLabel': 'Toyota Corolla',
+          'plateNumberLast4': '1234',
+          'canReceivePayment': true,
+        },
+      };
+    });
+    addTearDown(() => server.close(force: true));
+
+    final service = StudentQrPaymentService(
+      apiBaseUri: Uri.parse('http://127.0.0.1:${server.port}'),
+      currentUidProvider: () => 'student_1',
+      idTokenProvider: () async => 'token_1',
+    );
+
+    final profile = await service.fetchDriverProfileByPaymentCode('A1B2C');
+
+    expect(profile.driverId, 'driver_1');
+    expect(profile.paymentCode, 'a1b2c');
+  });
+
+  test('resolveDriverProfileEntry accepts manual payment code input', () async {
+    final server = await _startJsonServer((request) async {
+      expect(request.uri.path, '/payments/driver-profile/code/a1b2c');
+      return {
+        'profile': {
+          'driverId': 'driver_1',
+          'displayName': 'Ada Driver',
+          'paymentCode': 'a1b2c',
+          'canReceivePayment': true,
+        },
+      };
+    });
+    addTearDown(() => server.close(force: true));
+
+    final service = StudentQrPaymentService(
+      apiBaseUri: Uri.parse('http://127.0.0.1:${server.port}'),
+      currentUidProvider: () => 'student_1',
+      idTokenProvider: () async => 'token_1',
+    );
+
+    final profile = await service.resolveDriverProfileEntry(' A1B2C ');
+    expect(profile.driverId, 'driver_1');
+    expect(profile.paymentCode, 'a1b2c');
+  });
+
+  test('resolveDriverProfileEntry accepts payment code QR payload', () async {
+    final server = await _startJsonServer((request) async {
+      expect(request.uri.path, '/payments/driver-profile/code/a1b2c');
+      return {
+        'profile': {
+          'driverId': 'driver_1',
+          'displayName': 'Ada Driver',
+          'paymentCode': 'a1b2c',
+          'canReceivePayment': true,
+        },
+      };
+    });
+    addTearDown(() => server.close(force: true));
+
+    final service = StudentQrPaymentService(
+      apiBaseUri: Uri.parse('http://127.0.0.1:${server.port}'),
+      currentUidProvider: () => 'student_1',
+      idTokenProvider: () async => 'token_1',
+    );
+
+    final profile = await service.resolveDriverProfileEntry(
+      'uniride://pay/code/a1b2c',
+    );
+    expect(profile.driverId, 'driver_1');
+    expect(profile.paymentCode, 'a1b2c');
+  });
 
   test('isWalletPinSet reads wallet PIN status with bearer token', () async {
     final server = await _startJsonServer((request) async {

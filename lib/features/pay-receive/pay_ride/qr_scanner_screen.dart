@@ -52,6 +52,25 @@ class _QrScannerScreenState extends State<QrScannerScreen> {
     }
   }
 
+  Future<void> _openManualEntry() async {
+    final code = await showModalBottomSheet<String>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.white,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+      ),
+      builder: (context) => const _ManualPaymentCodeSheet(),
+    );
+    final normalized = code?.trim();
+    if (normalized == null || normalized.isEmpty || !mounted) return;
+
+    _completed = true;
+    await _controller.stop();
+    if (!mounted) return;
+    Navigator.of(context).pop(normalized);
+  }
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
@@ -89,6 +108,30 @@ class _QrScannerScreenState extends State<QrScannerScreen> {
                   ),
                 ),
               ),
+              SafeArea(
+                child: Align(
+                  alignment: Alignment.bottomCenter,
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(18, 0, 18, 24),
+                    child: SizedBox(
+                      width: double.infinity,
+                      child: FilledButton.icon(
+                        onPressed: _openManualEntry,
+                        icon: const Icon(Icons.keyboard_rounded),
+                        label: const Text('Enter Payment Code'),
+                        style: FilledButton.styleFrom(
+                          backgroundColor: Colors.white,
+                          foregroundColor: const Color(0xFF0F172A),
+                          minimumSize: const Size.fromHeight(56),
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(18),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
             ],
           );
         },
@@ -99,6 +142,95 @@ class _QrScannerScreenState extends State<QrScannerScreen> {
   static double _scanSizeFor(BoxConstraints constraints) {
     final shortestSide = constraints.biggest.shortestSide;
     return (shortestSide - 56).clamp(240.0, 320.0);
+  }
+}
+
+class _ManualPaymentCodeSheet extends StatefulWidget {
+  const _ManualPaymentCodeSheet();
+
+  @override
+  State<_ManualPaymentCodeSheet> createState() => _ManualPaymentCodeSheetState();
+}
+
+class _ManualPaymentCodeSheetState extends State<_ManualPaymentCodeSheet> {
+  late final TextEditingController _controller = TextEditingController();
+  String? _errorText;
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  void _submit() {
+    final normalized = _controller.text.trim().toLowerCase();
+    if (!RegExp(r'^[a-z0-9]{5}$').hasMatch(normalized)) {
+      setState(() {
+        _errorText = 'Enter a valid 5-character payment code.';
+      });
+      return;
+    }
+    Navigator.of(context).pop(normalized);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final bottomInset = MediaQuery.of(context).viewInsets.bottom;
+    return Padding(
+      padding: EdgeInsets.fromLTRB(20, 20, 20, 20 + bottomInset),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            'Enter payment code',
+            style: Theme.of(context).textTheme.titleLarge?.copyWith(
+              color: Colors.black,
+              fontWeight: FontWeight.w900,
+            ),
+          ),
+          const SizedBox(height: 8),
+          Text(
+            'Type the 5-character code shown below the driver QR.',
+            style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+              color: const Color(0xFF475569),
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+          const SizedBox(height: 18),
+          TextField(
+            controller: _controller,
+            autofocus: true,
+            textCapitalization: TextCapitalization.none,
+            autocorrect: false,
+            enableSuggestions: false,
+            maxLength: 5,
+            textInputAction: TextInputAction.done,
+            onSubmitted: (_) => _submit(),
+            decoration: InputDecoration(
+              labelText: 'Payment code',
+              hintText: 'a1b2c',
+              errorText: _errorText,
+              counterText: '',
+            ),
+          ),
+          const SizedBox(height: 14),
+          SizedBox(
+            width: double.infinity,
+            child: FilledButton(
+              onPressed: _submit,
+              style: FilledButton.styleFrom(
+                minimumSize: const Size.fromHeight(52),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(14),
+                ),
+              ),
+              child: const Text('Continue'),
+            ),
+          ),
+        ],
+      ),
+    );
   }
 }
 

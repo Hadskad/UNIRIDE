@@ -627,6 +627,7 @@ function getWallet({ wallets, logger }) {
 function toDriverPaymentProfileResponse(profile) {
   return {
     driverId: profile.driverId,
+    paymentCode: profile.paymentCode ?? null,
     qrPayload: profile.qrPayload,
     displayName: profile.displayName,
     vehicleLabel: profile.vehicleLabel ?? null,
@@ -640,6 +641,7 @@ function toDriverPaymentProfileResponse(profile) {
 function toPublicDriverPaymentProfileResponse(profile) {
   return {
     driverId: profile.driverId,
+    paymentCode: profile.paymentCode ?? null,
     displayName: profile.displayName,
     photoUrl: profile.photoUrl ?? null,
     vehicleLabel: profile.vehicleLabel ?? null,
@@ -800,6 +802,59 @@ function getDriverPaymentProfile({ wallets, logger }) {
         event: "driver_payment_profile_get_failed",
         userId,
         driverId,
+        err: String(error),
+      });
+      return res.status(500).json({ error: "Unable to load driver payment profile." });
+    }
+  };
+}
+
+function getDriverPaymentProfileByCode({ wallets, logger }) {
+  return async (req, res) => {
+    const userId = req.auth?.uid;
+    const paymentCode = req.params?.paymentCode?.toString().trim().toLowerCase();
+    if (!userId) {
+      return res.status(401).json({ error: "Authentication required." });
+    }
+    if (!/^[a-z0-9]{5}$/.test(paymentCode ?? "")) {
+      return res.status(400).json({
+        error: "paymentCode must be exactly 5 lowercase letters or digits.",
+        code: "INVALID_PAYMENT_CODE",
+      });
+    }
+
+    if (!wallets?.findDriverPaymentProfileByPaymentCode) {
+      logger?.error?.({
+        event: "driver_payment_code_lookup_store_missing",
+        userId,
+        paymentCode,
+      });
+      return res.status(503).json({ error: "Driver payment profile service is unavailable." });
+    }
+
+    try {
+      const profile = await wallets.findDriverPaymentProfileByPaymentCode(paymentCode);
+      if (!profile) {
+        return res.status(404).json({
+          error: "Driver payment profile not found.",
+          code: "DRIVER_PROFILE_NOT_FOUND",
+        });
+      }
+      if (profile.isActive !== true || profile.canReceivePayment !== true) {
+        return res.status(403).json({
+          error: "Driver payment receiving is disabled.",
+          code: "DRIVER_PAYMENT_DISABLED",
+        });
+      }
+
+      return res.status(200).json({
+        profile: toPublicDriverPaymentProfileResponse(profile),
+      });
+    } catch (error) {
+      logger?.error?.({
+        event: "driver_payment_profile_code_get_failed",
+        userId,
+        paymentCode,
         err: String(error),
       });
       return res.status(500).json({ error: "Unable to load driver payment profile." });
@@ -2761,6 +2816,7 @@ module.exports = {
   getWithdrawal,
   getDriverQrProfile,
   getDriverPaymentProfile,
+  getDriverPaymentProfileByCode,
   getPayDriverStatus,
   getAdminWithdrawal,
   getWallet,

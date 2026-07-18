@@ -57,6 +57,9 @@ class _PayRideScreenState extends State<PayRideScreen> {
         onQrCodePressed: _resolvingDriverPayment
             ? null
             : () => unawaited(_openQrScanner()),
+        onPaymentCodePressed: _resolvingDriverPayment
+            ? null
+            : () => unawaited(_openManualPaymentCodeEntry()),
       ),
       bottomNavigationBar: StudentBottomNavBar(
         current: StudentNavDestination.payRide,
@@ -111,24 +114,67 @@ class _PayRideScreenState extends State<PayRideScreen> {
   }
 
   Future<void> _openQrScanner() async {
-    final scannedValue = await Navigator.of(
+    final entry = await Navigator.of(
       context,
     ).push<String>(MaterialPageRoute(builder: (_) => const QrScannerScreen()));
     if (!mounted) return;
-    final value = scannedValue?.trim();
+    final value = entry?.trim();
     if (value == null || value.isEmpty) return;
 
+    await _openPaymentForEntry(value);
+  }
+
+  Future<void> _openManualPaymentCodeEntry() async {
+    final entry = await _showManualPaymentCodeSheet();
+    if (!mounted) return;
+    final value = entry?.trim();
+    if (value == null || value.isEmpty) return;
+
+    await _openPaymentForEntry(value);
+  }
+
+  Future<String?> _showManualPaymentCodeSheet() {
+    return showModalBottomSheet<String>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.white,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+      ),
+      builder: (context) => const _ManualPaymentCodeEntrySheet(),
+    );
+  }
+
+  Future<void> _openPaymentForEntry(String entry) async {
+    final normalizedEntry = entry.trim();
+    if (_resolvingDriverPayment || normalizedEntry.isEmpty) return;
+
     final paymentService = context.read<StudentQrPaymentService>();
-    late final String driverId;
+    setState(() {
+      _resolvingDriverPayment = true;
+      _entryErrorMessage = null;
+    });
+
     try {
-      driverId = paymentService.parseDriverIdFromQrPayload(value);
+      final profile = await paymentService.resolveDriverProfileEntry(
+        normalizedEntry,
+      );
+      if (!mounted) return;
+
+      await _openPaymentWithProfile(profile);
     } on StudentQrPaymentException catch (error) {
       if (!mounted) return;
-      setState(() => _entryErrorMessage = error.message);
-      return;
+      setState(() {
+        _resolvingDriverPayment = false;
+        _entryErrorMessage = error.message;
+      });
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _resolvingDriverPayment = false;
+        _entryErrorMessage = 'Unable to load driver profile.';
+      });
     }
-
-    await _openPaymentForDriverId(driverId);
   }
 
   Future<void> _openPaymentForDriverId(
@@ -151,25 +197,10 @@ class _PayRideScreenState extends State<PayRideScreen> {
       );
       if (!mounted) return;
 
-      setState(() => _resolvingDriverPayment = false);
-      await Navigator.of(context).push<void>(
-        MaterialPageRoute(
-          builder: (_) => PayDriverScreen(
-            driverProfile: profile,
-            initialAmountNaira: initialAmountNaira,
-            onTopUp: () {
-              Navigator.of(context).pushReplacement(
-                MaterialPageRoute(builder: widget.walletBuilder),
-              );
-            },
-          ),
-        ),
+      await _openPaymentWithProfile(
+        profile,
+        initialAmountNaira: initialAmountNaira,
       );
-      if (!mounted) return;
-
-      if (widget.popOnPaymentFlowExit) {
-        Navigator.of(context).pop();
-      }
     } on StudentQrPaymentException catch (error) {
       if (!mounted) return;
       setState(() {
@@ -184,9 +215,34 @@ class _PayRideScreenState extends State<PayRideScreen> {
       setState(() {
         _resolvingDriverPayment = false;
         _entryErrorMessage = assignedDriverShortcut
-            ? 'Unable to load the assigned driver payment details. Try again or scan the driver QR code instead.'
+            ? 'Unable to load the assigned driver payment details. Try again or use the driver QR code or payment code instead.'
             : 'Unable to load driver profile.';
       });
+    }
+  }
+
+  Future<void> _openPaymentWithProfile(
+    DriverPaymentProfile profile, {
+    int? initialAmountNaira,
+  }) async {
+    setState(() => _resolvingDriverPayment = false);
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute(
+        builder: (_) => PayDriverScreen(
+          driverProfile: profile,
+          initialAmountNaira: initialAmountNaira,
+          onTopUp: () {
+            Navigator.of(context).pushReplacement(
+              MaterialPageRoute(builder: widget.walletBuilder),
+            );
+          },
+        ),
+      ),
+    );
+    if (!mounted) return;
+
+    if (widget.popOnPaymentFlowExit) {
+      Navigator.of(context).pop();
     }
   }
 
@@ -201,9 +257,9 @@ class _PayRideScreenState extends State<PayRideScreen> {
     switch (error.code) {
       case 'DRIVER_PROFILE_NOT_FOUND':
       case 'DRIVER_PAYMENT_DISABLED':
-        return 'Couldn\'t get the assigned driver\'s payment ID. Try again or scan the driver\'s QR code instead.';
+        return 'Couldn\'t get the assigned driver payment details. Try again or use the driver QR code or payment code instead.';
       default:
-        return 'Unable to load the assigned driver payment details. Try again or scan the driver QR code instead.';
+        return 'Unable to load the assigned driver payment details. Try again or use the driver QR code or payment code instead.';
     }
   }
 }
@@ -215,6 +271,7 @@ class _PayRideView extends StatelessWidget {
     required this.canRetryAssignedDriver,
     required this.onRetryAssignedDriver,
     required this.onQrCodePressed,
+    required this.onPaymentCodePressed,
   });
 
   final bool resolvingDriverPayment;
@@ -222,6 +279,7 @@ class _PayRideView extends StatelessWidget {
   final bool canRetryAssignedDriver;
   final VoidCallback? onRetryAssignedDriver;
   final VoidCallback? onQrCodePressed;
+  final VoidCallback? onPaymentCodePressed;
 
   @override
   Widget build(BuildContext context) {
@@ -269,6 +327,14 @@ class _PayRideView extends StatelessWidget {
             title: 'Pay with QR Code',
             icon: Icons.qr_code_scanner_rounded,
             onPressed: onQrCodePressed,
+          ),
+          const SizedBox(height: 14),
+          _PayActionCard(
+            title: 'Enter Payment Code',
+            icon: Icons.keyboard_rounded,
+            backgroundColor: const Color(0xFFF8FAFC),
+            foregroundColor: const Color(0xFF0F172A),
+            onPressed: onPaymentCodePressed,
           ),
         ],
       ),
@@ -380,11 +446,15 @@ class _PayActionCard extends StatelessWidget {
     required this.title,
     required this.icon,
     required this.onPressed,
+    this.backgroundColor = UnirideTheme.splashBlueTop,
+    this.foregroundColor = Colors.white,
   });
 
   final String title;
   final IconData icon;
   final VoidCallback? onPressed;
+  final Color backgroundColor;
+  final Color foregroundColor;
 
   @override
   Widget build(BuildContext context) {
@@ -392,7 +462,7 @@ class _PayActionCard extends StatelessWidget {
     return Opacity(
       opacity: enabled ? 1 : 0.7,
       child: Material(
-        color: UnirideTheme.splashBlueTop,
+        color: backgroundColor,
         borderRadius: BorderRadius.circular(22),
         child: InkWell(
           borderRadius: BorderRadius.circular(22),
@@ -405,10 +475,10 @@ class _PayActionCard extends StatelessWidget {
                   width: 48,
                   height: 48,
                   decoration: BoxDecoration(
-                    color: Colors.white.withValues(alpha: 0.08),
+                    color: foregroundColor.withValues(alpha: 0.08),
                     borderRadius: BorderRadius.circular(14),
                   ),
-                  child: Icon(icon, color: Colors.white, size: 28),
+                  child: Icon(icon, color: foregroundColor, size: 28),
                 ),
                 const SizedBox(width: 18),
                 Expanded(
@@ -417,22 +487,113 @@ class _PayActionCard extends StatelessWidget {
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: Theme.of(context).textTheme.headlineSmall?.copyWith(
-                      color: Colors.white,
+                      color: foregroundColor,
                       fontWeight: FontWeight.w700,
                       fontSize: 20,
                     ),
                   ),
                 ),
                 const SizedBox(width: 14),
-                const Icon(
+                Icon(
                   Icons.arrow_forward_rounded,
-                  color: Colors.white,
+                  color: foregroundColor,
                   size: 34,
                 ),
               ],
             ),
           ),
         ),
+      ),
+    );
+  }
+}
+
+class _ManualPaymentCodeEntrySheet extends StatefulWidget {
+  const _ManualPaymentCodeEntrySheet();
+
+  @override
+  State<_ManualPaymentCodeEntrySheet> createState() =>
+      _ManualPaymentCodeEntrySheetState();
+}
+
+class _ManualPaymentCodeEntrySheetState
+    extends State<_ManualPaymentCodeEntrySheet> {
+  late final TextEditingController _controller = TextEditingController();
+  String? _errorText;
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  void _submit() {
+    final normalized = _controller.text.trim().toLowerCase();
+    if (!RegExp(r'^[a-z0-9]{5}$').hasMatch(normalized)) {
+      setState(() {
+        _errorText = 'Enter a valid 5-character payment code.';
+      });
+      return;
+    }
+    Navigator.of(context).pop(normalized);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final bottomInset = MediaQuery.of(context).viewInsets.bottom;
+    return Padding(
+      padding: EdgeInsets.fromLTRB(20, 20, 20, 20 + bottomInset),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            'Enter payment code',
+            style: Theme.of(context).textTheme.titleLarge?.copyWith(
+              color: Colors.black,
+              fontWeight: FontWeight.w900,
+            ),
+          ),
+          const SizedBox(height: 8),
+          Text(
+            'Type the 5-character code shown below the driver QR.',
+            style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+              color: const Color(0xFF475569),
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+          const SizedBox(height: 18),
+          TextField(
+            controller: _controller,
+            autofocus: true,
+            textCapitalization: TextCapitalization.none,
+            autocorrect: false,
+            enableSuggestions: false,
+            maxLength: 5,
+            textInputAction: TextInputAction.done,
+            onSubmitted: (_) => _submit(),
+            decoration: InputDecoration(
+              labelText: 'Payment code',
+              hintText: 'a1b2c',
+              errorText: _errorText,
+              counterText: '',
+            ),
+          ),
+          const SizedBox(height: 14),
+          SizedBox(
+            width: double.infinity,
+            child: FilledButton(
+              onPressed: _submit,
+              style: FilledButton.styleFrom(
+                minimumSize: const Size.fromHeight(52),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(14),
+                ),
+              ),
+              child: const Text('Continue'),
+            ),
+          ),
+        ],
       ),
     );
   }
