@@ -17,12 +17,13 @@ void main() {
   });
 
   test(
-    'notification permission coordinator only auto-requests before first attempt',
+    'notification permission coordinator explains until notifications are enabled',
     () {
       final source = File(
         'lib/services/notification_permission_coordinator.dart',
       ).readAsStringSync();
 
+      expect(source, contains('shouldExplainPermission'));
       expect(source, contains('AuthorizationStatus.authorized.name'));
       expect(source, contains('AuthorizationStatus.provisional.name'));
       expect(
@@ -31,6 +32,18 @@ void main() {
       );
     },
   );
+
+  test('home prompt explains before requesting notification permission', () {
+    final source = File(
+      'lib/widgets/notification_permission_prompt_gate.dart',
+    ).readAsStringSync();
+
+    expect(source, contains('NotificationPermissionPromptGate'));
+    expect(source, contains('Stay updated on your rides'));
+    expect(source, contains('showDialog<bool>'));
+    expect(source, contains('requestNotificationPermission'));
+    expect(source, contains('Open Settings'));
+  });
 
   test('iOS notification settings bridge is available', () {
     final source = File('ios/Runner/AppDelegate.swift').readAsStringSync();

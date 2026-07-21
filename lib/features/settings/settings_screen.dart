@@ -29,6 +29,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
   static final Uri _privacyPolicyUri = Uri.parse(
     'https://docs.google.com/document/d/e/2PACX-1vSDqHQ9L4tjLhfTtic7kBMaIso_dNzM5Gt2VWbOsRDykMMoukALLp0CSBmTOCaLbM6918YXiAXydT_3/pub',
   );
+  static final Uri _termsOfService = Uri.parse(
+    'https://docs.google.com/document/d/e/2PACX-1vTD7cUEciQkaNy-lfg9dU7Oc0eXYm5EKfRf-tS4ljAUvrhE8hECrv2j-Ib5TmW-xCf32B3xoCsmZIsL/pub',
+  );
   static const String _supportEmail = 'support.uniride@gmail.com';
   static const String _supportWhatsApp = '+2349167193299';
   static const bool _showTechnicalNotificationDetails =
@@ -192,6 +195,13 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 title: 'Privacy Policy',
                 trailing: const Icon(Icons.chevron_right),
                 onTap: _busy ? null : _openPrivacyPolicy,
+              ),
+              const SizedBox(height: 10),
+              _SettingsTile(
+                icon: Icons.shield_outlined,
+                title: 'Terms of Service',
+                trailing: const Icon(Icons.chevron_right),
+                onTap: _busy ? null : _openTermsOfService,
               ),
               const SizedBox(height: 10),
               _SettingsTile(
@@ -546,6 +556,36 @@ class _SettingsScreenState extends State<SettingsScreen> {
       );
     }
   }
+
+
+Future<void> _openTermsOfService() async {
+    try {
+      final ok = await launchUrl(
+        _termsOfService,
+        mode: LaunchMode.externalApplication,
+      );
+
+      if (!ok && mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Could not open Terms Of Service. Please try again.'),
+          ),
+        );
+      }
+    } catch (_) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Could not open Terms Of Service. Please try again.'),
+        ),
+      );
+    }
+  }
+
+
+
+
+
 
   void _openSupportHelp() {
     showDialog<void>(

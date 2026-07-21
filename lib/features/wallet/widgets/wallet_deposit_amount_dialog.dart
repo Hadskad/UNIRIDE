@@ -121,6 +121,15 @@ class _WalletDepositAmountDialogState
                   },
                   onSubmitted: _submit,
                 ),
+                const SizedBox(height: 10),
+                Text(
+                  "If you can't find Indulge MFB bank, search for Nuvion MFB instead, during the payment process.",
+                  style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                    color: Colors.red,
+                    fontWeight: FontWeight.w800,
+                    height: 1.25,
+                  ),
+                ),
                 if (_previewAmount != null &&
                     _validateAmount(_previewAmount) == null) ...[
                   const SizedBox(height: 12),
@@ -329,4 +338,3 @@ String _formatPlainAmount(int amount) {
   final value = buffer.toString();
   return amount < 0 ? '-$value' : value;
 }
-

@@ -207,7 +207,7 @@ class WalletReadModelService {
   }
 
   Stream<List<DriverWalletTransactionReadModel>>
-  watchRecentDriverWalletTransactions({int limit = 5}) {
+  watchRecentDriverWalletTransactions({int limit = 6}) {
     final auth = _auth;
     final firestore = _firestore;
     if (auth == null || firestore == null) {

@@ -4,15 +4,12 @@ import 'package:uniride/features/wallet/wallet_deposit_commission.dart';
 import 'package:uniride/features/wallet/widgets/wallet_deposit_amount_dialog.dart';
 
 void main() {
-  test(
-    'calculates wallet deposit preview with full wallet credit',
-    () {
-      expect(calculateWalletDepositFeeBreakdown(155).commissionAmountNaira, 0);
-      expect(calculateWalletDepositFeeBreakdown(155).creditedAmountNaira, 155);
-      expect(calculateWalletDepositFeeBreakdown(999).commissionAmountNaira, 0);
-      expect(calculateWalletDepositFeeBreakdown(999).creditedAmountNaira, 999);
-    },
-  );
+  test('calculates wallet deposit preview with full wallet credit', () {
+    expect(calculateWalletDepositFeeBreakdown(155).commissionAmountNaira, 0);
+    expect(calculateWalletDepositFeeBreakdown(155).creditedAmountNaira, 155);
+    expect(calculateWalletDepositFeeBreakdown(999).commissionAmountNaira, 0);
+    expect(calculateWalletDepositFeeBreakdown(999).creditedAmountNaira, 999);
+  });
 
   testWidgets('shows the wallet deposit amount dialog', (tester) async {
     await tester.pumpWidget(
@@ -38,6 +35,12 @@ void main() {
     expect(find.text('Enter Amount'), findsOneWidget);
     expect(find.text('Enter the amount you want to deposit.'), findsOneWidget);
     expect(find.text('Amount'), findsOneWidget);
+    expect(
+      find.text(
+        "If you can't find Indulge MFB bank, search for Nuvion MFB instead, during the payment process.",
+      ),
+      findsOneWidget,
+    );
     expect(find.text('Next'), findsOneWidget);
   });
 
@@ -91,6 +94,3 @@ void main() {
     expect(find.text('Enter Amount'), findsNothing);
   });
 }
-
-
-

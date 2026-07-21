@@ -399,81 +399,123 @@ class _RiderTransactionsCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Container(
-      padding: const EdgeInsets.fromLTRB(22, 21, 22, 22),
-      decoration: BoxDecoration(
-        color: Colors.white,
-        borderRadius: BorderRadius.circular(25),
-        border: Border.all(color: const Color(0xFFDADADA)),
-        boxShadow: [
-          BoxShadow(
-            color: Colors.black.withValues(alpha: 0.03),
-            blurRadius: 12,
-            offset: const Offset(0, 4),
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final compact = constraints.maxWidth < 420;
+        return Container(
+          padding: EdgeInsets.fromLTRB(
+            compact ? 18 : 22,
+            21,
+            compact ? 18 : 22,
+            22,
           ),
-        ],
-      ),
-      child: Column(
-        children: [
-          Row(
+          decoration: BoxDecoration(
+            color: Colors.white,
+            borderRadius: BorderRadius.circular(25),
+            border: Border.all(color: const Color(0xFFDADADA)),
+            boxShadow: [
+              BoxShadow(
+                color: Colors.black.withValues(alpha: 0.03),
+                blurRadius: 12,
+                offset: const Offset(0, 4),
+              ),
+            ],
+          ),
+          child: Column(
             children: [
-              Expanded(
-                child: Text(
-                  'Wallet Transactions',
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: Theme.of(context).textTheme.headlineSmall?.copyWith(
-                    color: Colors.black,
-                    fontSize: 22,
-                    fontWeight: FontWeight.w500,
-                  ),
-                ),
+              _RiderTransactionsHeader(
+                compact: compact,
+                onViewMore: onViewMore,
               ),
-              TextButton(
-                onPressed: onViewMore,
-                style: TextButton.styleFrom(
-                  foregroundColor: const Color(0xFF0A315D),
-                  padding: const EdgeInsets.symmetric(horizontal: 6),
-                  textStyle: const TextStyle(
-                    fontSize: 22,
-                    fontWeight: FontWeight.w500,
+              const SizedBox(height: 22),
+              if (transactions.isEmpty)
+                Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 18),
+                  child: Text(
+                    'No wallet transactions yet.',
+                    style: Theme.of(context).textTheme.bodyLarge?.copyWith(
+                      color: const Color(0xFF555A60),
+                      fontWeight: FontWeight.w500,
+                    ),
                   ),
-                ),
-                child: const Text('View More'),
-              ),
+                )
+              else
+                for (
+                  var index = 0;
+                  index < transactions.length;
+                  index += 1
+                ) ...[
+                  _RiderTransactionTile(
+                    transaction: transactions[index],
+                    compact: compact,
+                  ),
+                  if (index < transactions.length - 1)
+                    Padding(
+                      padding: EdgeInsets.only(left: compact ? 58 : 78),
+                      child: const Divider(height: 1, color: Color(0xFFDADADA)),
+                    ),
+                ],
             ],
           ),
-          const SizedBox(height: 22),
-          if (transactions.isEmpty)
-            Padding(
-              padding: const EdgeInsets.symmetric(vertical: 18),
-              child: Text(
-                'No wallet transactions yet.',
-                style: Theme.of(context).textTheme.bodyLarge?.copyWith(
-                  color: const Color(0xFF555A60),
-                  fontWeight: FontWeight.w500,
-                ),
-              ),
-            )
-          else
-            for (var index = 0; index < transactions.length; index += 1) ...[
-              _RiderTransactionTile(transaction: transactions[index]),
-              if (index < transactions.length - 1)
-                const Padding(
-                  padding: EdgeInsets.only(left: 78),
-                  child: Divider(height: 1, color: Color(0xFFDADADA)),
-                ),
-            ],
-        ],
-      ),
+        );
+      },
+    );
+  }
+}
+
+class _RiderTransactionsHeader extends StatelessWidget {
+  const _RiderTransactionsHeader({
+    required this.compact,
+    required this.onViewMore,
+  });
+
+  final bool compact;
+  final VoidCallback onViewMore;
+
+  @override
+  Widget build(BuildContext context) {
+    return Row(
+      children: [
+        Expanded(
+          child: Text(
+            'Wallet Transactions',
+            maxLines: compact ? 2 : 1,
+            overflow: TextOverflow.ellipsis,
+            style: Theme.of(context).textTheme.headlineSmall?.copyWith(
+              color: Colors.black,
+              fontSize: compact ? 18 : 22,
+              fontWeight: FontWeight.w500,
+              height: 1.1,
+            ),
+          ),
+        ),
+        TextButton(
+          onPressed: onViewMore,
+          style: TextButton.styleFrom(
+            foregroundColor: const Color(0xFF0A315D),
+            minimumSize: const Size(0, 40),
+            padding: const EdgeInsets.symmetric(horizontal: 6),
+            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            textStyle: TextStyle(
+              fontSize: compact ? 17 : 22,
+              fontWeight: FontWeight.w500,
+            ),
+          ),
+          child: const Text('View More'),
+        ),
+      ],
     );
   }
 }
 
 class _RiderTransactionTile extends StatelessWidget {
-  const _RiderTransactionTile({required this.transaction});
+  const _RiderTransactionTile({
+    required this.transaction,
+    required this.compact,
+  });
 
   final DriverWalletTransactionReadModel transaction;
+  final bool compact;
 
   @override
   Widget build(BuildContext context) {
@@ -483,82 +525,158 @@ class _RiderTransactionTile extends StatelessWidget {
     };
 
     return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 18),
+      padding: EdgeInsets.symmetric(vertical: compact ? 16 : 18),
       child: Row(
+        crossAxisAlignment: compact
+            ? CrossAxisAlignment.start
+            : CrossAxisAlignment.center,
         children: [
-          _RiderTransactionIcon(kind: _iconForTransaction(transaction)),
-          const SizedBox(width: 20),
+          _RiderTransactionIcon(
+            kind: _iconForTransaction(transaction),
+            compact: compact,
+          ),
+          SizedBox(width: compact ? 12 : 20),
           Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  _titleForTransaction(transaction),
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                  style: Theme.of(context).textTheme.headlineSmall?.copyWith(
-                    color: Colors.black,
-                    fontSize: 21,
-                    fontWeight: FontWeight.w600,
-                    height: 1.1,
-                  ),
-                ),
-                const SizedBox(height: 8),
-                Text(
-                  _subtitleForTransaction(context, transaction),
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                  style: Theme.of(context).textTheme.titleLarge?.copyWith(
-                    color: const Color(0xFF555A60),
-                    fontSize: 17,
-                    fontWeight: FontWeight.w400,
-                  ),
-                ),
-              ],
+            child: _RiderTransactionDetails(
+              transaction: transaction,
+              compact: compact,
+              amountColor: amountColor,
             ),
           ),
-          const SizedBox(width: 12),
-          Text(
-            '${transaction.direction == DriverWalletTransactionDirection.credit ? '+' : '-'}\u20A6${_formatPlainAmount(transaction.amountKobo ~/ 100)}',
-            style: Theme.of(context).textTheme.headlineSmall?.copyWith(
+          if (!compact) ...[
+            const SizedBox(width: 12),
+            _RiderTransactionAmount(
+              transaction: transaction,
               color: amountColor,
-              fontSize: 24,
-              fontWeight: FontWeight.w500,
+              compact: compact,
             ),
-          ),
+          ],
         ],
       ),
     );
   }
 }
 
+class _RiderTransactionDetails extends StatelessWidget {
+  const _RiderTransactionDetails({
+    required this.transaction,
+    required this.compact,
+    required this.amountColor,
+  });
+
+  final DriverWalletTransactionReadModel transaction;
+  final bool compact;
+  final Color amountColor;
+
+  @override
+  Widget build(BuildContext context) {
+    final title = Text(
+      _titleForTransaction(transaction),
+      maxLines: compact ? 4 : 2,
+      overflow: TextOverflow.ellipsis,
+      style: Theme.of(context).textTheme.headlineSmall?.copyWith(
+        color: Colors.black,
+        fontSize: compact ? 19 : 21,
+        fontWeight: FontWeight.w600,
+        height: 1.1,
+      ),
+    );
+    final subtitle = Text(
+      _subtitleForTransaction(context, transaction),
+      maxLines: compact ? 3 : 2,
+      overflow: TextOverflow.ellipsis,
+      style: Theme.of(context).textTheme.titleLarge?.copyWith(
+        color: const Color(0xFF555A60),
+        fontSize: compact ? 16 : 17,
+        fontWeight: FontWeight.w400,
+        height: 1.2,
+      ),
+    );
+
+    if (!compact) {
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [title, const SizedBox(height: 8), subtitle],
+      );
+    }
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        title,
+        const SizedBox(height: 8),
+        subtitle,
+        const SizedBox(height: 8),
+        Align(
+          alignment: Alignment.centerRight,
+          child: _RiderTransactionAmount(
+            transaction: transaction,
+            color: amountColor,
+            compact: compact,
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class _RiderTransactionAmount extends StatelessWidget {
+  const _RiderTransactionAmount({
+    required this.transaction,
+    required this.color,
+    required this.compact,
+  });
+
+  final DriverWalletTransactionReadModel transaction;
+  final Color color;
+  final bool compact;
+
+  @override
+  Widget build(BuildContext context) {
+    return Text(
+      '${transaction.direction == DriverWalletTransactionDirection.credit ? '+' : '-'}\u20A6${_formatPlainAmount(transaction.amountKobo ~/ 100)}',
+      maxLines: 1,
+      overflow: TextOverflow.visible,
+      textAlign: TextAlign.right,
+      style: Theme.of(context).textTheme.headlineSmall?.copyWith(
+        color: color,
+        fontSize: compact ? 20 : 24,
+        fontWeight: FontWeight.w500,
+      ),
+    );
+  }
+}
+
 class _RiderTransactionIcon extends StatelessWidget {
-  const _RiderTransactionIcon({required this.kind});
+  const _RiderTransactionIcon({required this.kind, required this.compact});
 
   final _RiderWalletTransactionIcon kind;
+  final bool compact;
 
   @override
   Widget build(BuildContext context) {
     return Container(
-      width: 58,
-      height: 58,
+      width: compact ? 46 : 58,
+      height: compact ? 46 : 58,
       decoration: const BoxDecoration(
         color: Color(0xFFFEFEFE),
         shape: BoxShape.circle,
       ),
       child: Center(
         child: switch (kind) {
-          _RiderWalletTransactionIcon.deposit => const Icon(
+          _RiderWalletTransactionIcon.deposit => Icon(
             Icons.file_download_outlined,
-            color: Color(0xFF0A315D),
-            size: 32,
+            color: const Color(0xFF0A315D),
+            size: compact ? 28 : 32,
           ),
-          _RiderWalletTransactionIcon.withdrawal => const Icon(
+          _RiderWalletTransactionIcon.withdrawal => Icon(
             Icons.file_upload_outlined,
-            color: Color(0xFF0A315D),
-            size: 32,
+            color: const Color(0xFF0A315D),
+            size: compact ? 28 : 32,
           ),
-          _RiderWalletTransactionIcon.ridePayment => const _RidePaymentIcon(),
+          _RiderWalletTransactionIcon.ridePayment => _RidePaymentIcon(
+            compact: compact,
+          ),
         },
       ),
     );
@@ -566,33 +684,35 @@ class _RiderTransactionIcon extends StatelessWidget {
 }
 
 class _RidePaymentIcon extends StatelessWidget {
-  const _RidePaymentIcon();
+  const _RidePaymentIcon({required this.compact});
+
+  final bool compact;
 
   @override
   Widget build(BuildContext context) {
     return Stack(
       alignment: Alignment.center,
       children: [
-        const Icon(
+        Icon(
           Icons.directions_car_outlined,
-          color: Color(0xFF0A315D),
-          size: 38,
+          color: const Color(0xFF0A315D),
+          size: compact ? 32 : 38,
         ),
         Positioned(
-          right: 9,
-          bottom: 10,
+          right: compact ? 6 : 9,
+          bottom: compact ? 7 : 10,
           child: Container(
-            width: 20,
-            height: 20,
+            width: compact ? 17 : 20,
+            height: compact ? 17 : 20,
             decoration: BoxDecoration(
               color: Colors.white,
               shape: BoxShape.circle,
               border: Border.all(color: const Color(0xFF0A315D), width: 2),
             ),
-            child: const Icon(
+            child: Icon(
               Icons.check_rounded,
-              color: Color(0xFF0A315D),
-              size: 14,
+              color: const Color(0xFF0A315D),
+              size: compact ? 12 : 14,
             ),
           ),
         ),

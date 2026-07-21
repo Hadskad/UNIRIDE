@@ -9,7 +9,7 @@ class NotificationPermissionCoordinator {
 
   final NotificationSettingsService _notificationSettings;
 
-  bool shouldAutoRequestPermission({required String permissionStatus}) {
+  bool shouldExplainPermission({required String permissionStatus}) {
     return permissionStatus != AuthorizationStatus.authorized.name &&
         permissionStatus != AuthorizationStatus.provisional.name;
   }

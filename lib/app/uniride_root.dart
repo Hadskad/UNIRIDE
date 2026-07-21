@@ -19,7 +19,6 @@ import '../services/supabase_auth_bridge.dart';
 import '../models/realtime/recovery_reason.dart';
 import '../state/app_controller.dart';
 import 'uniride_shell.dart';
-import '../services/notification_permission_coordinator.dart';
 
 class UnirideRoot extends StatefulWidget {
   const UnirideRoot({
@@ -73,29 +72,12 @@ class _UnirideRootState extends State<UnirideRoot> with WidgetsBindingObserver {
     _studentQrPaymentService = context.read<StudentQrPaymentService>();
   }
 
-  Future<void> _requestNotificationPermissionOnStartupIfNeeded({
-    required FcmService fcm,
-    required NotificationPermissionCoordinator permissionCoordinator,
-  }) async {
-    await fcm.refreshState();
-    final permissionStatus = fcm.diagnostics.permissionStatus;
-    if (!permissionCoordinator.shouldAutoRequestPermission(
-      permissionStatus: permissionStatus,
-    )) {
-      return;
-    }
-
-    await fcm.requestNotificationPermission();
-  }
-
   Future<void> _initFcm() async {
     final fcm = context.read<FcmService?>();
     if (fcm == null) return;
     final auth = context.read<AuthService?>();
     final connectivity = context.read<ConnectivityService>();
     final localNotifications = context.read<LocalNotificationService>();
-    final permissionCoordinator = context
-        .read<NotificationPermissionCoordinator>();
     final pickupService = context.read<PickupService>();
 
     // The Android channels are normally initialized during bootstrap. Keep this
@@ -103,10 +85,6 @@ class _UnirideRootState extends State<UnirideRoot> with WidgetsBindingObserver {
     // before the high-urgency channel exists.
     await localNotifications.init();
     await fcm.init();
-    await _requestNotificationPermissionOnStartupIfNeeded(
-      fcm: fcm,
-      permissionCoordinator: permissionCoordinator,
-    );
     if (!mounted) return;
 
     _latestFcmToken = fcm.currentToken?.trim();

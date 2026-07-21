@@ -1,4 +1,4 @@
-﻿import 'dart:async';
+import 'dart:async';
 
 import 'ride_recovery_host.dart';
 import 'package:flutter/material.dart';
@@ -14,6 +14,7 @@ import '../ui/manual_retry_throttle.dart';
 import '../features/rider/rider_home.dart';
 import '../features/student/student_home.dart';
 import '../state/app_controller.dart';
+import '../widgets/notification_permission_prompt_gate.dart';
 
 class UnirideShell extends StatelessWidget {
   const UnirideShell({super.key});
@@ -790,12 +791,9 @@ class _AuthedShell extends StatelessWidget {
   Widget build(BuildContext context) {
     switch (resolvedType) {
       case UserType.student:
-        return const StudentHome();
+        return const NotificationPermissionPromptGate(child: StudentHome());
       case UserType.rider:
-        return const RiderHome();
+        return const NotificationPermissionPromptGate(child: RiderHome());
     }
   }
 }
-
-
-
