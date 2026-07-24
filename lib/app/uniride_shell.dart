@@ -86,11 +86,15 @@ class UnirideShell extends StatelessWidget {
                 case UserProfileStatus.complete:
                   final userDoc = profileState.doc;
                   if (userDoc == null) return const _AuthLoading();
+                  final blockUntilVerified = _shouldBlockOnClaimVerification(
+                    cachedState: cachedProfileState,
+                    userDoc: userDoc,
+                  );
                   return _ClaimReadyGate(
                     authService: authService,
                     user: user,
                     userDoc: userDoc,
-                    blockUntilVerified: true,
+                    blockUntilVerified: blockUntilVerified,
                     child: _HydratedAuthedShell(user: user, userDoc: userDoc),
                   );
               }
@@ -148,6 +152,15 @@ UserProfileState? _cachedCompleteProfileState({
     isFromCache: true,
     error: null,
   );
+}
+
+bool _shouldBlockOnClaimVerification({
+  required UserProfileState? cachedState,
+  required UserDoc userDoc,
+}) {
+  final cachedDoc = cachedState?.doc;
+  if (cachedDoc == null) return true;
+  return cachedDoc.uid != userDoc.uid || cachedDoc.role != userDoc.role;
 }
 
 AppRole _appRoleFromUserType(UserType type) {

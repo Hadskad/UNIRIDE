@@ -21,6 +21,26 @@
     "sortOrder": 25
   },
 
+ {
+    "id": "cafe-d",
+    "name": "Cafe D",
+    "enabled": true,
+    "pickupEnabled": false,
+    "destinationEnabled": true,
+    "sortOrder": 26
+  },
+
+  {
+    "id": "etf_09",
+    "name": "ETF 09",
+    "lat": 11.813869455265738, 
+    "lng": 13.202192879197563,
+    "enabled": true,
+    "pickupEnabled": false,
+    "destinationEnabled": true,
+    "sortOrder": 27
+  },
+
   {
     "id": "faculty-of-engineering",
     "name": "Faculty of Engineering",
@@ -30,6 +50,15 @@
     "pickupEnabled": false,
     "destinationEnabled": true,
     "sortOrder": 30
+  },
+
+{
+    "id": "faculty-of-vet-medicine",
+    "name": "Faculty of Vet Medicine",
+    "enabled": true,
+    "pickupEnabled": false,
+    "destinationEnabled": true,
+    "sortOrder": 31
   },
 
   {
@@ -44,14 +73,30 @@
   },
 
   {
-    "id": "complex",
-    "name": "Complex",
-    "lat": 11.811501437064111,
-    "lng": 13.204300494794253,
+    "id": "lac",
+    "name": "LAC",
     "enabled": true,
     "pickupEnabled": false,
     "destinationEnabled": true,
-    "sortOrder": 39
+    "sortOrder": 32
+  },
+
+  {
+    "id": "mlh",
+    "name": "MLH",
+    "enabled": true,
+    "pickupEnabled": false,
+    "destinationEnabled": true,
+    "sortOrder": 33
+  },
+
+  {
+    "id": "vet-th",
+    "name": "Vet Teaching Hospital",
+    "enabled": true,
+    "pickupEnabled": false,
+    "destinationEnabled": true,
+    "sortOrder": 34
   },
 
   {
@@ -84,16 +129,7 @@
     "sortOrder": 55
   },
   
-  {
-    "id": "etf_09",
-    "name": "ETF 09",
-    "lat": 11.813869455265738, 
-    "lng": 13.202192879197563,
-    "enabled": true,
-    "pickupEnabled": false,
-    "destinationEnabled": true,
-    "sortOrder": 90
-  },
+ 
   {
     "id": "new_male_b",
     "name": "New Male B Hostel",

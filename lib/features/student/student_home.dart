@@ -12,14 +12,15 @@ class StudentHome extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final bottomSafeInset = MediaQuery.of(context).viewPadding.bottom;
     return Scaffold(
       extendBody: true,
       backgroundColor: Colors.white,
       body: SafeArea(
         bottom: false,
         child: Padding(
-          padding: const EdgeInsets.only(
-            bottom: StudentBottomNavBar.reservedBodyHeight,
+          padding: EdgeInsets.only(
+            bottom: StudentBottomNavBar.reservedBodyHeight + bottomSafeInset,
           ),
           child: Column(
             children: const [
@@ -89,7 +90,7 @@ class _StudentHomeHeader extends StatelessWidget {
               ),
             ),
           ),
-         // _NotificationButton(onPressed: () {}),
+          // _NotificationButton(onPressed: () {}),
         ],
       ),
     );
