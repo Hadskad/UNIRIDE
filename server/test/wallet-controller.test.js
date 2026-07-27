@@ -39,6 +39,15 @@ function createCapturingLogger() {
   };
 }
 
+function withPaymentAttemptTracking(wallets) {
+  return {
+    async startWalletPaymentAttempt() {},
+    async markWalletPaymentAttemptAuthorized() {},
+    async markWalletPaymentAttemptFailed() {},
+    ...wallets,
+  };
+}
+
 test("getWallet requires an authenticated Firebase user", async () => {
   const handler = walletController.getWallet({
     wallets: {
@@ -345,7 +354,7 @@ test("wallet PIN setup stores a hash and payDriver verifies PIN before charging"
 
   let paymentInput;
   const payHandler = walletController.payDriver({
-    wallets: {
+    wallets: withPaymentAttemptTracking({
       async getWalletSecurity(userId) {
         assert.equal(userId, "student_1");
         return storedSecurity;
@@ -367,7 +376,7 @@ test("wallet PIN setup stores a hash and payDriver verifies PIN before charging"
       async resetWalletPinFailures(userId) {
         assert.equal(userId, "student_1");
       },
-    },
+    }),
     logger: createTestLogger(),
     now: () => 123456789,
     randomToken: () => "abcdef12",
@@ -399,7 +408,7 @@ test("wallet PIN setup stores a hash and payDriver verifies PIN before charging"
 test("payDriver rejects wrong wallet PIN before moving money", async () => {
   const storedSecurity = await walletController.createWalletPinHash("1234");
   const handler = walletController.payDriver({
-    wallets: {
+    wallets: withPaymentAttemptTracking({
       async getWalletSecurity() {
         return storedSecurity;
       },
@@ -415,7 +424,7 @@ test("payDriver rejects wrong wallet PIN before moving money", async () => {
       async payDriverWithWallet() {
         throw new Error("should not move money with wrong PIN");
       },
-    },
+    }),
     logger: createTestLogger(),
   });
   const res = createJsonResponseCapture();
@@ -583,7 +592,7 @@ test("payDriver locks wallet PIN after repeated failed attempts", async () => {
     pinLockedUntil: null,
   };
   const handler = walletController.payDriver({
-    wallets: {
+    wallets: withPaymentAttemptTracking({
       async getWalletSecurity() {
         return storedSecurity;
       },
@@ -601,7 +610,7 @@ test("payDriver locks wallet PIN after repeated failed attempts", async () => {
       async payDriverWithWallet() {
         throw new Error("should not move money with wrong PIN");
       },
-    },
+    }),
     logger: createTestLogger(),
     now: () => 123456789,
   });
@@ -1418,6 +1427,132 @@ test("reverifyAdminDeposit reuses confirmation and returns refreshed state", asy
   assert.equal(confirmationInput.txRef, "ref_123");
   assert.equal(confirmationInput.transactionId, "987");
   assert.equal(res.body.deposit.resolutionBucket, "healthy");
+});
+
+test("listAdminPayments classifies failed, unresolved, and healthy wallet payments", async () => {
+  const healthyPayment = {
+    txId: "wtx_qr_healthy",
+    type: "permanent_qr_payment",
+    status: "successful",
+    source: "driver_permanent_qr",
+    studentId: "student_1",
+    studentName: "Student One",
+    driverId: "driver_1",
+    amount: 300,
+    driverAmount: 280,
+    commissionAmount: 20,
+    currency: "NGN",
+    clientRequestId: "qrpay_student_healthy",
+    createdAt: new Date("2026-07-20T10:00:00.000Z"),
+  };
+  const attempts = [
+    {
+      attemptId: "student_1_qrpay_failed",
+      clientRequestId: "qrpay_student_failed",
+      studentId: "student_1",
+      driverId: "driver_1",
+      amount: 300,
+      driverAmount: 280,
+      commissionAmount: 20,
+      currency: "NGN",
+      status: "failed",
+      failureCode: "INSUFFICIENT_BALANCE",
+      createdAt: new Date("2026-07-20T10:02:00.000Z"),
+    },
+    {
+      attemptId: "student_1_qrpay_unknown",
+      clientRequestId: "qrpay_student_unknown",
+      studentId: "student_1",
+      driverId: "driver_1",
+      amount: 300,
+      driverAmount: 280,
+      commissionAmount: 20,
+      currency: "NGN",
+      status: "authorized",
+      createdAt: new Date("2026-07-20T10:01:00.000Z"),
+    },
+    {
+      attemptId: "student_1_qrpay_healthy",
+      clientRequestId: "qrpay_student_healthy",
+      studentId: "student_1",
+      driverId: "driver_1",
+      amount: 300,
+      driverAmount: 280,
+      commissionAmount: 20,
+      currency: "NGN",
+      status: "successful",
+      transactionId: "wtx_qr_healthy",
+      createdAt: healthyPayment.createdAt,
+    },
+  ];
+  const handler = walletController.listAdminPayments({
+    wallets: {
+      async listAdminWalletPaymentAttempts() {
+        return attempts;
+      },
+      async listAdminQrPayments() {
+        return [healthyPayment];
+      },
+      async getPaymentIdempotencyForAdmin({ clientRequestId }) {
+        if (clientRequestId !== "qrpay_student_healthy") return null;
+        return {
+          idempotencyId: "idem_healthy",
+          userId: "student_1",
+          clientRequestId,
+          transactionId: "wtx_qr_healthy",
+          driverId: "driver_1",
+          amount: 300,
+          driverAmount: 280,
+          commissionAmount: 20,
+        };
+      },
+      async getPaymentLedgerForAdmin(txId, side) {
+        assert.equal(txId, "wtx_qr_healthy");
+        return side === "student"
+          ? {
+              ledgerId: "ledger_student",
+              userId: "student_1",
+              transactionId: txId,
+              direction: "debit",
+              type: "qr_payment_sent",
+              amount: 300,
+              currency: "NGN",
+              balanceBefore: 1000,
+              balanceAfter: 700,
+              counterpartyUserId: "driver_1",
+            }
+          : {
+              ledgerId: "ledger_driver",
+              userId: "driver_1",
+              transactionId: txId,
+              direction: "credit",
+              type: "qr_payment_received",
+              amount: 280,
+              grossAmount: 300,
+              commissionAmount: 20,
+              currency: "NGN",
+              balanceBefore: 500,
+              balanceAfter: 780,
+              counterpartyUserId: "student_1",
+            };
+      },
+    },
+    logger: createTestLogger(),
+  });
+  const res = createJsonResponseCapture();
+
+  await handler({ query: { limit: "50" } }, res);
+
+  assert.equal(res.statusCode, 200);
+  assert.equal(res.body.payments.length, 3);
+  assert.equal(res.body.summary.checks.payment_not_completed, 1);
+  assert.equal(res.body.summary.checks.payment_outcome_unknown, 1);
+  assert.equal(res.body.summary.checks.healthy, 1);
+  assert.equal(
+    res.body.payments.find((payment) => payment.attemptId.endsWith("healthy"))
+      .resolutionBucket,
+    "healthy"
+  );
 });
 
 test("extractFlutterwaveWebhookDepositReference reads common webhook fields", () => {

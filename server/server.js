@@ -291,6 +291,36 @@ async function main() {
     })
   );
   app.get(
+    "/admin/payments",
+    requireVerifiedToken,
+    authReadLimiter,
+    requireAdmin,
+    walletController.listAdminPayments({
+      wallets: walletStore,
+      logger,
+    })
+  );
+  app.get(
+    "/admin/payments/:id",
+    requireVerifiedToken,
+    authReadLimiter,
+    requireAdmin,
+    walletController.getAdminPayment({
+      wallets: walletStore,
+      logger,
+    })
+  );
+  app.post(
+    "/admin/payments/:id/reconcile",
+    requireRevocationCheckedToken,
+    authWriteLimiter,
+    requireAdmin,
+    walletController.reconcileAdminPayment({
+      wallets: walletStore,
+      logger,
+    })
+  );
+  app.get(
     "/admin/withdrawals",
     requireVerifiedToken,
     authReadLimiter,

@@ -145,6 +145,36 @@ test("admin deposit routes require Firebase admin auth and are not public", () =
   );
 });
 
+test("admin payment routes require Firebase admin auth and are not public", () => {
+  const source = fs.readFileSync(
+    path.join(__dirname, "..", "server.js"),
+    "utf8"
+  );
+
+  const publicRouteBlock = extractCallOptionsBlock(source, "function isPublicRoutePath");
+  assert.doesNotMatch(publicRouteBlock, /admin\/payments/);
+
+  for (const marker of [
+    '"/admin/payments"',
+    '"/admin/payments/:id"',
+    '"/admin/payments/:id/reconcile"',
+  ]) {
+    const route = extractRouteRegistration(source, marker);
+    assert.match(route, /\brequireAdmin\b/, `${marker} must require admin`);
+    assert.doesNotMatch(route, /\bpublicReadLimiter\b/, `${marker} must not be public`);
+    assert.doesNotMatch(route, /\bpublicWriteLimiter\b/, `${marker} must not be public`);
+  }
+
+  assert.match(
+    extractRouteRegistration(source, '"/admin/payments"'),
+    /\brequireVerifiedToken\b/
+  );
+  assert.match(
+    extractRouteRegistration(source, '"/admin/payments/:id/reconcile"'),
+    /\brequireRevocationCheckedToken\b/
+  );
+});
+
 test("fund movement routes require revocation-checked Firebase auth", () => {
   const source = fs.readFileSync(
     path.join(__dirname, "..", "server.js"),
@@ -213,6 +243,17 @@ test("Firestore rules keep accounting collections backend-owned", () => {
   }
 });
 
+test("Firestore rules keep wallet payment attempts backend-owned", () => {
+  const rules = fs.readFileSync(
+    path.join(__dirname, "..", "..", "firestore.rules"),
+    "utf8"
+  );
+  assert.match(
+    rules,
+    /match \/wallet_payment_attempts\/\{attemptId\} \{\s*allow read, write: if false;\s*\}/m
+  );
+});
+
 test("Firestore indexes cover wallet withdrawal production queries", () => {
   const indexes = JSON.parse(
     fs.readFileSync(path.join(__dirname, "..", "..", "firestore.indexes.json"), "utf8")
@@ -231,6 +272,27 @@ test("Firestore indexes cover wallet withdrawal production queries", () => {
       { fieldPath: "type", order: "ASCENDING" },
       { fieldPath: "provider", order: "ASCENDING" },
       { fieldPath: "createdAt", order: "DESCENDING" },
+    ]),
+    true
+  );
+  assert.equal(
+    hasIndex("wallet_transactions", [
+      { fieldPath: "type", order: "ASCENDING" },
+      { fieldPath: "createdAt", order: "DESCENDING" },
+    ]),
+    true
+  );
+  assert.equal(
+    hasIndex("wallet_payment_attempts", [
+      { fieldPath: "currency", order: "ASCENDING" },
+      { fieldPath: "createdAt", order: "DESCENDING" },
+    ]),
+    true
+  );
+  assert.equal(
+    hasIndex("wallet_payment_attempts", [
+      { fieldPath: "status", order: "ASCENDING" },
+      { fieldPath: "updatedAt", order: "ASCENDING" },
     ]),
     true
   );

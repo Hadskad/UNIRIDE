@@ -110,6 +110,9 @@ function createFakeFirestore() {
         where(field, op, value) {
           return queryFor(name).where(field, op, value);
         },
+        orderBy(field, direction = "asc") {
+          return queryFor(name).orderBy(field, direction);
+        },
       };
     },
     async runTransaction(callback) {
@@ -1038,6 +1041,18 @@ test("findDriverPaymentProfileByPaymentCode resolves the mapped driver profile",
     isActive: true,
     canReceivePayment: true,
   });
+
+  await store.startWalletPaymentAttempt({
+    studentId: "student_1",
+    driverId: "driver_1",
+    amount: 300,
+    clientRequestId: "qrpay_student_123",
+    commissionAmount: 20,
+  });
+  await store.markWalletPaymentAttemptAuthorized({
+    studentId: "student_1",
+    clientRequestId: "qrpay_student_123",
+  });
   firestore.documents.set("driver_payment_code_index/a1b2c", {
     driverId: "driver_1",
     paymentCode: "a1b2c",
@@ -1142,6 +1157,9 @@ test("payDriverWithWallet moves QR payment money atomically and records audit ro
   const idempotency = firestore.documents.get(
     "payment_idempotency/student_1_qrpay_student_123"
   );
+  const attempt = firestore.documents.get(
+    "wallet_payment_attempts/student_1_qrpay_student_123"
+  );
 
   assert.equal(result.walletBalance, 1200);
   assert.equal(result.driverAmount, 280);
@@ -1163,6 +1181,74 @@ test("payDriverWithWallet moves QR payment money atomically and records audit ro
   assert.equal(driverLedger.type, "qr_payment_received");
   assert.equal(idempotency.transactionId, "wtx_qr_123");
   assert.equal(idempotency.walletBalanceAfter, 1200);
+  assert.equal(attempt.status, "successful");
+  assert.equal(attempt.transactionId, "wtx_qr_123");
+  assert.equal(attempt.amount, 300);
+  assert.equal(attempt.driverAmount, 280);
+});
+
+test("wallet payment attempts are deterministic and reject conflicting retries", async () => {
+  const firestore = createFakeFirestore();
+  const store = createWalletStore({ firestore });
+
+  const first = await store.startWalletPaymentAttempt({
+    studentId: "student_1",
+    driverId: "driver_1",
+    amount: 300,
+    clientRequestId: "qrpay_student_123",
+    commissionAmount: 20,
+  });
+  const retry = await store.startWalletPaymentAttempt({
+    studentId: "student_1",
+    driverId: "driver_1",
+    amount: 300,
+    clientRequestId: "qrpay_student_123",
+    commissionAmount: 20,
+  });
+
+  assert.equal(first.attemptId, "student_1_qrpay_student_123");
+  assert.equal(retry.requestCount, 2);
+  await assert.rejects(
+    () =>
+      store.startWalletPaymentAttempt({
+        studentId: "student_1",
+        driverId: "driver_2",
+        amount: 300,
+        clientRequestId: "qrpay_student_123",
+        commissionAmount: 20,
+      }),
+    (error) => error.code === "wallet/idempotency-conflict"
+  );
+});
+
+test("wallet payment attempt failures never downgrade a successful transfer", async () => {
+  const firestore = createFakeFirestore();
+  const store = createWalletStore({ firestore });
+  firestore.documents.set(
+    "wallet_payment_attempts/student_1_qrpay_student_123",
+    {
+      attemptId: "student_1_qrpay_student_123",
+      studentId: "student_1",
+      driverId: "driver_1",
+      clientRequestId: "qrpay_student_123",
+      amount: 300,
+      status: "successful",
+      transactionId: "wtx_qr_123",
+    }
+  );
+
+  await store.markWalletPaymentAttemptFailed({
+    studentId: "student_1",
+    clientRequestId: "qrpay_student_123",
+    failureCode: "PAY_DRIVER_FAILED",
+    reviewRequired: true,
+  });
+
+  const attempt = firestore.documents.get(
+    "wallet_payment_attempts/student_1_qrpay_student_123"
+  );
+  assert.equal(attempt.status, "successful");
+  assert.equal(attempt.transactionId, "wtx_qr_123");
 });
 
 test("payDriverWithWallet returns prior QR payment for idempotent retry", async () => {
@@ -1192,6 +1278,12 @@ test("payDriverWithWallet returns prior QR payment for idempotent retry", async 
   assert.equal(result.idempotent, true);
   assert.equal(result.txId, "wtx_qr_existing");
   assert.equal(firestore.documents.has("wallet_transactions/wtx_qr_new"), false);
+  assert.equal(
+    firestore.documents.get(
+      "wallet_payment_attempts/student_1_qrpay_student_123"
+    ).status,
+    "successful"
+  );
 });
 
 test("getPayDriverPaymentStatus returns successful idempotent QR payment status", async () => {

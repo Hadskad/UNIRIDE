@@ -173,6 +173,10 @@ service cloud.firestore {
       allow read, write: if false;
     }
 
+    match /wallet_payment_attempts/{attemptId} {
+      allow read, write: if false;
+    }
+
     match /accounting_accounts/{accountId} {
       allow read, write: if false;
     }

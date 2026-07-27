@@ -16,6 +16,7 @@ const {
 const { createNotificationAttemptReconciler } = require("./services/notificationAttemptReconciler");
 const { createSearchReconciler } = require("./services/searchReconciler");
 const { createWalletDepositReconciler } = require("./services/walletDepositReconciler");
+const { createWalletPaymentReconciler } = require("./services/walletPaymentReconciler");
 const { createWalletWithdrawalReconciler } = require("./services/walletWithdrawalReconciler");
 const { createWorkerRuntimeReporter } = require("./services/workerRuntimeReporter");
 const firebase = require("./firebase");
@@ -468,8 +469,14 @@ async function main() {
     batchSize: config.walletReconcileBatchSize,
     concurrency: config.walletReconcileConcurrency,
   });
+  const walletPaymentReconcile = createWalletPaymentReconciler({
+    wallets: walletStore,
+    pendingAgeMs: config.walletReconcilePendingAgeMs,
+    batchSize: config.walletReconcileBatchSize,
+  });
   const walletCombinedReconcile = async (context) => ({
     deposits: await walletReconcile(context),
+    payments: await walletPaymentReconcile(context),
     withdrawals: await walletWithdrawalReconcile(context),
   });
   const scheduledReconcile = createReconcilerGroup({
@@ -522,6 +529,13 @@ async function main() {
             failed: 0,
             reviewRequired: 0,
             abandoned: 0,
+            errored: 1,
+          },
+          payments: {
+            scanned: 0,
+            successful: 0,
+            notCompleted: 0,
+            pending: 0,
             errored: 1,
           },
           withdrawals: {

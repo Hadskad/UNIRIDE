@@ -1070,6 +1070,9 @@ function payDriver({ wallets, logger, now = Date.now, randomToken = createRandom
       !wallets?.getWalletSecurity ||
       !wallets?.recordWalletPinFailure ||
       !wallets?.resetWalletPinFailures ||
+      !wallets?.startWalletPaymentAttempt ||
+      !wallets?.markWalletPaymentAttemptAuthorized ||
+      !wallets?.markWalletPaymentAttemptFailed ||
       !wallets?.payDriverWithWallet
     ) {
       logger?.error?.({
@@ -1084,9 +1087,44 @@ function payDriver({ wallets, logger, now = Date.now, randomToken = createRandom
       return res.status(400).json({ error: parsed.error });
     }
 
+    let attemptStarted = false;
+    const markAttemptFailed = async ({ code, message, reviewRequired = false }) => {
+      if (!attemptStarted) return;
+      try {
+        await wallets.markWalletPaymentAttemptFailed({
+          studentId: userId,
+          clientRequestId: parsed.clientRequestId,
+          failureCode: code,
+          failureMessage: message,
+          reviewRequired,
+        });
+      } catch (trackingError) {
+        logger?.error?.({
+          event: "wallet_pay_driver_attempt_update_failed",
+          userId,
+          clientRequestId: parsed.clientRequestId,
+          code,
+          err: String(trackingError),
+        });
+      }
+    };
+
     try {
+      await wallets.startWalletPaymentAttempt({
+        studentId: userId,
+        driverId: parsed.driverId,
+        amount: parsed.amount,
+        clientRequestId: parsed.clientRequestId,
+        commissionAmount: QR_PAYMENT_SERVICE_FEE_NGN,
+      });
+      attemptStarted = true;
+
       const security = await wallets.getWalletSecurity(userId);
       if (!security) {
+        await markAttemptFailed({
+          code: "WALLET_PIN_NOT_SET",
+          message: "Wallet PIN is not set.",
+        });
         return res.status(409).json({
           error: "Wallet PIN is not set.",
           code: "WALLET_PIN_NOT_SET",
@@ -1094,6 +1132,10 @@ function payDriver({ wallets, logger, now = Date.now, randomToken = createRandom
       }
       const nowMs = now();
       if (isWalletPinLocked(security, nowMs)) {
+        await markAttemptFailed({
+          code: "WALLET_PIN_LOCKED",
+          message: "Wallet PIN is temporarily locked.",
+        });
         return walletPinLockedResponse(res);
       }
 
@@ -1105,14 +1147,26 @@ function payDriver({ wallets, logger, now = Date.now, randomToken = createRandom
           nowMs,
         });
         if (isWalletPinLocked(nextSecurity, nowMs)) {
+          await markAttemptFailed({
+            code: "WALLET_PIN_LOCKED",
+            message: "Wallet PIN is temporarily locked.",
+          });
           return walletPinLockedResponse(res);
         }
+        await markAttemptFailed({
+          code: "INVALID_WALLET_PIN",
+          message: "Wallet PIN is incorrect.",
+        });
         return res.status(403).json({
           error: "Wallet PIN is incorrect.",
           code: "INVALID_WALLET_PIN",
         });
       }
       await wallets.resetWalletPinFailures(userId);
+      await wallets.markWalletPaymentAttemptAuthorized({
+        studentId: userId,
+        clientRequestId: parsed.clientRequestId,
+      });
 
       const txId = createWalletPaymentReference({
         userId,
@@ -1148,6 +1202,11 @@ function payDriver({ wallets, logger, now = Date.now, randomToken = createRandom
       });
     } catch (error) {
       const [statusCode, code, message] = qrPaymentErrorResponse(error);
+      await markAttemptFailed({
+        code,
+        message,
+        reviewRequired: statusCode >= 500,
+      });
       logger?.error?.({
         event: "wallet_pay_driver_failed",
         userId,
@@ -2451,6 +2510,436 @@ function reverifyAdminDeposit({
   };
 }
 
+const PAYMENT_RESOLUTION_BUCKETS = Object.freeze({
+  NOT_COMPLETED: "payment_not_completed",
+  OUTCOME_UNKNOWN: "payment_outcome_unknown",
+  DEBIT_CREDIT_MISMATCH: "debit_credit_mismatch",
+  AUDIT_MISMATCH: "payment_audit_mismatch",
+  POSSIBLE_DUPLICATE: "possible_duplicate",
+  HEALTHY: "healthy",
+});
+
+function timestampMillis(value) {
+  if (value instanceof Date) return value.getTime();
+  if (typeof value?.toMillis === "function") return value.toMillis();
+  if (typeof value?._seconds === "number") return value._seconds * 1000;
+  if (typeof value?.seconds === "number") return value.seconds * 1000;
+  const parsed = Date.parse(value);
+  return Number.isNaN(parsed) ? null : parsed;
+}
+
+function syntheticAttemptFromPayment(payment) {
+  return {
+    attemptId: payment.txId,
+    clientRequestId: payment.clientRequestId,
+    studentId: payment.studentId,
+    driverId: payment.driverId,
+    amount: payment.amount,
+    driverAmount: payment.driverAmount,
+    commissionAmount: payment.commissionAmount,
+    currency: payment.currency,
+    status: "successful",
+    failureCode: null,
+    failureMessage: null,
+    transactionId: payment.txId,
+    requestCount: 1,
+    idempotentRetryCount: 0,
+    createdAt: payment.createdAt,
+    receivedAt: payment.createdAt,
+    authorizedAt: null,
+    completedAt: payment.createdAt,
+    failedAt: null,
+    updatedAt: payment.updatedAt,
+    lastReconciledAt: null,
+    lastReconciledBy: null,
+    lastResolutionBucket: null,
+    legacy: true,
+  };
+}
+
+function paymentCheckState({ attempt, payment, studentLedger, driverLedger, idempotency }) {
+  const amount = Number(attempt.amount || payment?.amount || 0);
+  const driverAmount = Number(
+    attempt.driverAmount ?? payment?.driverAmount ?? 0
+  );
+  const commissionAmount = Number(
+    attempt.commissionAmount ?? payment?.commissionAmount ?? 0
+  );
+  const studentId = attempt.studentId ?? payment?.studentId ?? null;
+  const driverId = attempt.driverId ?? payment?.driverId ?? null;
+  const clientRequestId =
+    attempt.clientRequestId ?? payment?.clientRequestId ?? null;
+  const txId = payment?.txId ?? attempt.transactionId ?? null;
+
+  const amountMath =
+    Number.isInteger(amount) &&
+    amount > 0 &&
+    Number.isInteger(driverAmount) &&
+    driverAmount > 0 &&
+    Number.isInteger(commissionAmount) &&
+    commissionAmount >= 0 &&
+    amount - commissionAmount === driverAmount;
+  const transaction =
+    payment != null &&
+    payment.status === "successful" &&
+    payment.source === "driver_permanent_qr" &&
+    payment.studentId === studentId &&
+    payment.driverId === driverId &&
+    payment.clientRequestId === clientRequestId &&
+    payment.amount === amount &&
+    payment.driverAmount === driverAmount &&
+    payment.commissionAmount === commissionAmount;
+  const studentDebit =
+    studentLedger != null &&
+    studentLedger.userId === studentId &&
+    studentLedger.transactionId === txId &&
+    studentLedger.direction === "debit" &&
+    studentLedger.type === "qr_payment_sent" &&
+    studentLedger.amount === amount &&
+    studentLedger.currency === "NGN" &&
+    studentLedger.counterpartyUserId === driverId &&
+    studentLedger.balanceBefore != null &&
+    studentLedger.balanceAfter === studentLedger.balanceBefore - amount;
+  const driverCredit =
+    driverLedger != null &&
+    driverLedger.userId === driverId &&
+    driverLedger.transactionId === txId &&
+    driverLedger.direction === "credit" &&
+    driverLedger.type === "qr_payment_received" &&
+    driverLedger.amount === driverAmount &&
+    driverLedger.grossAmount === amount &&
+    driverLedger.commissionAmount === commissionAmount &&
+    driverLedger.currency === "NGN" &&
+    driverLedger.counterpartyUserId === studentId &&
+    driverLedger.balanceBefore != null &&
+    driverLedger.balanceAfter ===
+      driverLedger.balanceBefore + driverAmount;
+  const idempotencyRecord =
+    idempotency != null &&
+    idempotency.userId === studentId &&
+    idempotency.clientRequestId === clientRequestId &&
+    idempotency.transactionId === txId &&
+    idempotency.driverId === driverId &&
+    idempotency.amount === amount &&
+    idempotency.driverAmount === driverAmount &&
+    idempotency.commissionAmount === commissionAmount;
+
+  return {
+    amountMath,
+    transaction,
+    studentDebit,
+    driverCredit,
+    idempotency: idempotencyRecord,
+  };
+}
+
+function classifyAdminPayment({ attempt, payment, checks, possibleDuplicate = false }) {
+  if (payment == null) {
+    if (attempt.status === "failed") {
+      return {
+        resolutionBucket: PAYMENT_RESOLUTION_BUCKETS.NOT_COMPLETED,
+        recommendedAction:
+          "No transfer was committed. Review the failure code; no wallet action is required.",
+      };
+    }
+    if (["received", "authorized"].includes(attempt.status)) {
+      return {
+        resolutionBucket: PAYMENT_RESOLUTION_BUCKETS.OUTCOME_UNKNOWN,
+        recommendedAction:
+          "Reconcile the request against its transaction and idempotency records.",
+      };
+    }
+    return {
+      resolutionBucket: PAYMENT_RESOLUTION_BUCKETS.AUDIT_MISMATCH,
+      recommendedAction:
+        "The attempt has no matching payment transaction. Escalate for integrity review.",
+    };
+  }
+
+  if (checks.studentDebit && !checks.driverCredit) {
+    return {
+      resolutionBucket: PAYMENT_RESOLUTION_BUCKETS.DEBIT_CREDIT_MISMATCH,
+      recommendedAction:
+        "Critical: the student debit is recorded without a matching driver credit. Do not adjust balances automatically.",
+    };
+  }
+  if (!Object.values(checks).every(Boolean)) {
+    return {
+      resolutionBucket: PAYMENT_RESOLUTION_BUCKETS.AUDIT_MISMATCH,
+      recommendedAction:
+        "One or more transaction, amount, ledger, or idempotency checks failed. Escalate for integrity review.",
+    };
+  }
+  if (possibleDuplicate) {
+    return {
+      resolutionBucket: PAYMENT_RESOLUTION_BUCKETS.POSSIBLE_DUPLICATE,
+      recommendedAction:
+        "Review the nearby payment with the same parties and amount before taking any action.",
+    };
+  }
+  return {
+    resolutionBucket: PAYMENT_RESOLUTION_BUCKETS.HEALTHY,
+    recommendedAction: "No payment action is required.",
+  };
+}
+
+function isPossibleDuplicatePayment(payment, candidates) {
+  if (!payment || payment.status !== "successful") return false;
+  const paymentTime = timestampMillis(payment.createdAt);
+  if (paymentTime == null) return false;
+  return candidates.some((candidate) => {
+    if (candidate.txId === payment.txId) return false;
+    if (candidate.clientRequestId === payment.clientRequestId) return false;
+    if (
+      candidate.studentId !== payment.studentId ||
+      candidate.driverId !== payment.driverId ||
+      candidate.amount !== payment.amount
+    ) {
+      return false;
+    }
+    const candidateTime = timestampMillis(candidate.createdAt);
+    return (
+      candidateTime != null &&
+      Math.abs(candidateTime - paymentTime) <= 2 * 60 * 1000
+    );
+  });
+}
+
+async function enrichAdminPayment(
+  wallets,
+  attempt,
+  { payment = null, duplicateCandidates = [], includeProfiles = false } = {}
+) {
+  let idempotency = null;
+  if (attempt.studentId && attempt.clientRequestId) {
+    idempotency = await wallets.getPaymentIdempotencyForAdmin?.({
+      studentId: attempt.studentId,
+      clientRequestId: attempt.clientRequestId,
+    });
+  }
+  const txId =
+    payment?.txId ?? attempt.transactionId ?? idempotency?.transactionId ?? null;
+  const resolvedPayment =
+    payment ?? (txId ? await wallets.getQrPaymentForAdmin?.(txId) : null);
+  const [studentLedger, driverLedger, studentProfile, driverProfile, studentWallet, driverWallet] =
+    await Promise.all([
+      txId ? wallets.getPaymentLedgerForAdmin?.(txId, "student") : null,
+      txId ? wallets.getPaymentLedgerForAdmin?.(txId, "driver") : null,
+      includeProfiles && attempt.studentId
+        ? wallets.getUserProfile?.(attempt.studentId)
+        : null,
+      includeProfiles && attempt.driverId
+        ? wallets.getUserProfile?.(attempt.driverId)
+        : null,
+      includeProfiles && attempt.studentId
+        ? wallets.getWallet?.(attempt.studentId)
+        : null,
+      includeProfiles && attempt.driverId
+        ? wallets.getWallet?.(attempt.driverId)
+        : null,
+    ]);
+  const checks = paymentCheckState({
+    attempt,
+    payment: resolvedPayment,
+    studentLedger,
+    driverLedger,
+    idempotency,
+  });
+  const classification = classifyAdminPayment({
+    attempt,
+    payment: resolvedPayment,
+    checks,
+    possibleDuplicate: isPossibleDuplicatePayment(
+      resolvedPayment,
+      duplicateCandidates
+    ),
+  });
+  return {
+    ...attempt,
+    transactionId: txId,
+    ...classification,
+    checks,
+    transaction: resolvedPayment,
+    studentLedger,
+    driverLedger,
+    idempotency,
+    student: {
+      userId: attempt.studentId,
+      name: studentProfile?.name ?? resolvedPayment?.studentName ?? null,
+      phone: studentProfile?.phone ?? null,
+    },
+    driver: {
+      userId: attempt.driverId,
+      name: driverProfile?.name ?? null,
+      phone: driverProfile?.phone ?? null,
+    },
+    studentWallet: studentWallet
+      ? {
+          availableBalance: studentWallet.availableBalance,
+          updatedAt: studentWallet.updatedAt,
+        }
+      : null,
+    driverWallet: driverWallet
+      ? {
+          availableBalance: driverWallet.availableBalance,
+          updatedAt: driverWallet.updatedAt,
+        }
+      : null,
+  };
+}
+
+function summarizeAdminPayments(payments) {
+  const counts = Object.values(PAYMENT_RESOLUTION_BUCKETS).reduce(
+    (result, bucket) => ({ ...result, [bucket]: 0 }),
+    {}
+  );
+  for (const payment of payments) {
+    if (Object.hasOwn(counts, payment.resolutionBucket)) {
+      counts[payment.resolutionBucket] += 1;
+    }
+  }
+  return { total: payments.length, checks: counts };
+}
+
+async function loadAdminPayments(wallets, limit) {
+  const [attempts, qrPayments] = await Promise.all([
+    wallets.listAdminWalletPaymentAttempts?.({ limit }) ?? [],
+    wallets.listAdminQrPayments?.({ limit }) ?? [],
+  ]);
+  const linkedTransactionIds = new Set(
+    attempts.map((attempt) => attempt.transactionId).filter(Boolean)
+  );
+  const combined = [
+    ...attempts,
+    ...qrPayments
+      .filter((payment) => !linkedTransactionIds.has(payment.txId))
+      .map(syntheticAttemptFromPayment),
+  ];
+  const paymentById = new Map(qrPayments.map((payment) => [payment.txId, payment]));
+  const enriched = await Promise.all(
+    combined.map((attempt) =>
+      enrichAdminPayment(wallets, attempt, {
+        payment: paymentById.get(attempt.transactionId) ?? null,
+        duplicateCandidates: qrPayments,
+      })
+    )
+  );
+  return enriched.sort(
+    (left, right) =>
+      (timestampMillis(right.createdAt) ?? 0) -
+      (timestampMillis(left.createdAt) ?? 0)
+  );
+}
+
+function listAdminPayments({ wallets, logger } = {}) {
+  return async (req, res) => {
+    try {
+      const requestedLimit = Number(req.query?.limit);
+      const limit =
+        Number.isInteger(requestedLimit) && requestedLimit > 0
+          ? Math.min(requestedLimit, 100)
+          : 50;
+      const payments = await loadAdminPayments(wallets, limit);
+      const requestedBucket = asOptionalString(req.query?.bucket);
+      return res.status(200).json({
+        payments:
+          requestedBucket == null
+            ? payments
+            : payments.filter(
+                (payment) => payment.resolutionBucket === requestedBucket
+              ),
+        summary: summarizeAdminPayments(payments),
+      });
+    } catch (error) {
+      logger?.error?.({
+        event: "wallet_admin_payments_failed",
+        err: String(error),
+      });
+      return res.status(500).json({ error: "Unable to load payments." });
+    }
+  };
+}
+
+async function loadAdminPaymentDetail(wallets, id) {
+  const attempt = await wallets.getWalletPaymentAttemptForAdmin?.(id);
+  let payment = null;
+  let resolvedAttempt = attempt;
+  if (!resolvedAttempt) {
+    payment = await wallets.getQrPaymentForAdmin?.(id);
+    if (!payment) return null;
+    resolvedAttempt = syntheticAttemptFromPayment(payment);
+  }
+  const duplicateCandidates = await wallets.listAdminQrPayments?.({ limit: 100 });
+  return enrichAdminPayment(wallets, resolvedAttempt, {
+    payment,
+    duplicateCandidates: duplicateCandidates ?? [],
+    includeProfiles: true,
+  });
+}
+
+function getAdminPayment({ wallets, logger } = {}) {
+  return async (req, res) => {
+    try {
+      const payment = await loadAdminPaymentDetail(wallets, req.params?.id);
+      if (!payment) return res.status(404).json({ error: "Payment not found." });
+      return res.status(200).json({ payment });
+    } catch (error) {
+      logger?.error?.({
+        event: "wallet_admin_payment_get_failed",
+        paymentId: req.params?.id,
+        err: String(error),
+      });
+      return res.status(500).json({ error: "Unable to load payment." });
+    }
+  };
+}
+
+function reconcileAdminPayment({ wallets, logger } = {}) {
+  return async (req, res) => {
+    const paymentId = req.params?.id;
+    try {
+      let payment = await loadAdminPaymentDetail(wallets, paymentId);
+      if (!payment) return res.status(404).json({ error: "Payment not found." });
+      if (!payment.legacy) {
+        await wallets.recordWalletPaymentReconciliation?.({
+          attemptId: payment.attemptId,
+          adminId: req.auth?.uid,
+          resolutionBucket: payment.resolutionBucket,
+          status:
+            payment.resolutionBucket === PAYMENT_RESOLUTION_BUCKETS.HEALTHY ||
+            payment.resolutionBucket ===
+              PAYMENT_RESOLUTION_BUCKETS.POSSIBLE_DUPLICATE
+              ? "successful"
+              : payment.status,
+          transactionId: payment.transactionId,
+        });
+        payment = await loadAdminPaymentDetail(wallets, paymentId);
+      }
+      logger?.info?.({
+        event: "wallet_admin_payment_reconciled",
+        paymentId,
+        adminId: req.auth?.uid,
+        resolutionBucket: payment.resolutionBucket,
+      });
+      return res.status(200).json({
+        payment,
+        reconciliation: {
+          status: payment.resolutionBucket,
+          message: "Payment records reconciled. No wallet balances were changed.",
+        },
+      });
+    } catch (error) {
+      logger?.error?.({
+        event: "wallet_admin_payment_reconcile_failed",
+        paymentId,
+        adminId: req.auth?.uid,
+        err: String(error),
+      });
+      return res.status(500).json({ error: "Unable to reconcile payment." });
+    }
+  };
+}
+
 function toAdminAttemptResponse(attempt) {
   if (!attempt) return null;
   return {
@@ -3065,6 +3554,7 @@ module.exports = {
   getPayDriverStatus,
   getAdminWithdrawal,
   getAdminDeposit,
+  getAdminPayment,
   getWallet,
   getWalletPinStatus,
   handleFlutterwaveDepositWebhook,
@@ -3074,6 +3564,7 @@ module.exports = {
   isFlutterwaveTransferWebhook,
   listAdminWithdrawals,
   listAdminDeposits,
+  listAdminPayments,
   listBanks,
   listDriverBankAccounts,
   listWithdrawals,
@@ -3092,6 +3583,7 @@ module.exports = {
   returnAdminWithdrawalFunds,
   retryAdminWithdrawal,
   reverifyAdminDeposit,
+  reconcileAdminPayment,
   setupWalletPin,
   verifyWalletPin,
   verifyDeposit,
