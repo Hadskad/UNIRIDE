@@ -1241,6 +1241,185 @@ test("verifyDeposit rejects missing payment provider configuration", async () =>
   assert.deepEqual(res.body, { error: "Payment provider is not configured." });
 });
 
+test("listAdminDeposits classifies the supported deposit issue checks", async () => {
+  const base = {
+    userId: "student_1",
+    type: "deposit",
+    provider: "flutterwave",
+    amount: 1000,
+    currency: "NGN",
+    status: "pending",
+    credited: false,
+  };
+  const deposits = [
+    {
+      ...base,
+      txId: "dep_incomplete",
+      txRef: "ref_incomplete",
+      providerStatus: "not_found",
+    },
+    {
+      ...base,
+      txId: "dep_provider_pending",
+      txRef: "ref_provider_pending",
+      providerStatus: "pending",
+    },
+    {
+      ...base,
+      txId: "dep_not_credited",
+      txRef: "ref_not_credited",
+      providerStatus: "successful",
+    },
+    {
+      ...base,
+      txId: "dep_review",
+      txRef: "ref_review",
+      status: "review_required",
+      providerStatus: "successful",
+      failureReason: "Amount mismatch.",
+    },
+    {
+      ...base,
+      txId: "dep_healthy",
+      txRef: "ref_healthy",
+      status: "successful",
+      credited: true,
+      providerStatus: "successful",
+    },
+  ];
+  const handler = walletController.listAdminDeposits({
+    wallets: {
+      async listAdminDeposits() {
+        return deposits;
+      },
+      async getUserProfile() {
+        return { name: "Ada Student", role: "student" };
+      },
+      async getWallet() {
+        return {
+          userId: "student_1",
+          role: "student",
+          currency: "NGN",
+          availableBalance: 2000,
+          totalDeposited: 2000,
+        };
+      },
+    },
+    logger: createTestLogger(),
+  });
+  const res = createJsonResponseCapture();
+
+  await handler({ query: {} }, res);
+
+  assert.equal(res.statusCode, 200);
+  assert.deepEqual(
+    res.body.deposits.map((deposit) => deposit.resolutionBucket),
+    [
+      "user_did_not_complete_payment",
+      "paid_provider_not_confirmed",
+      "provider_confirmed_not_credited",
+      "unsafe_to_auto_credit",
+      "healthy",
+    ]
+  );
+  assert.equal(res.body.summary.checks.provider_confirmed_not_credited, 1);
+  assert.equal(res.body.summary.checks.credited_app_stale, null);
+  assert.equal(
+    res.body.summary.instrumentation.credited_app_stale,
+    false
+  );
+});
+
+test("getAdminDeposit flags a credited deposit with a missing ledger row", async () => {
+  const handler = walletController.getAdminDeposit({
+    wallets: {
+      async getDepositForAdmin() {
+        return {
+          txId: "dep_credited",
+          userId: "student_1",
+          type: "deposit",
+          provider: "flutterwave",
+          status: "successful",
+          credited: true,
+          amount: 1000,
+          currency: "NGN",
+        };
+      },
+      async getUserProfile() {
+        return null;
+      },
+      async getWallet() {
+        return null;
+      },
+      async getDepositLedgerForAdmin() {
+        return null;
+      },
+    },
+    logger: createTestLogger(),
+  });
+  const res = createJsonResponseCapture();
+
+  await handler({ params: { id: "dep_credited" } }, res);
+
+  assert.equal(res.statusCode, 200);
+  assert.equal(res.body.deposit.resolutionBucket, "unsafe_to_auto_credit");
+  assert.equal(res.body.deposit.ledger, null);
+});
+
+test("reverifyAdminDeposit reuses confirmation and returns refreshed state", async () => {
+  let confirmationInput;
+  let readCount = 0;
+  const handler = walletController.reverifyAdminDeposit({
+    wallets: {
+      async getDepositForAdmin() {
+        readCount += 1;
+        return {
+          txId: "dep_123",
+          userId: "student_1",
+          type: "deposit",
+          provider: "flutterwave",
+          status: readCount === 1 ? "pending" : "successful",
+          credited: readCount > 1,
+          amount: 1000,
+          currency: "NGN",
+          txRef: "ref_123",
+          flutterwaveTransactionId: 987,
+          providerStatus: "successful",
+        };
+      },
+      async getUserProfile() {
+        return null;
+      },
+      async getWallet() {
+        return { userId: "student_1", currency: "NGN", availableBalance: 1000 };
+      },
+      async getDepositLedgerForAdmin() {
+        return { ledgerId: "ledger_dep_123" };
+      },
+    },
+    flutterwave: {
+      verifyTransactionById() {},
+      verifyTransactionByReference() {},
+    },
+    async confirmDeposit(input) {
+      confirmationInput = input;
+      return { status: "successful" };
+    },
+    logger: createTestLogger(),
+  });
+  const res = createJsonResponseCapture();
+
+  await handler(
+    { params: { id: "dep_123" }, auth: { uid: "admin_1" } },
+    res
+  );
+
+  assert.equal(res.statusCode, 200);
+  assert.equal(confirmationInput.txRef, "ref_123");
+  assert.equal(confirmationInput.transactionId, "987");
+  assert.equal(res.body.deposit.resolutionBucket, "healthy");
+});
+
 test("extractFlutterwaveWebhookDepositReference reads common webhook fields", () => {
   assert.deepEqual(
     walletController.extractFlutterwaveWebhookDepositReference({

@@ -138,6 +138,10 @@ async function confirmDeposit({ wallets, flutterwave, txRef, transactionId, logg
       : await flutterwave.verifyTransactionByReference(cleanTxRef));
 
   if (!flutterwaveTransaction) {
+    await wallets.recordDepositProviderVerification?.({
+      txId: deposit.txId,
+      providerStatus: "not_found",
+    });
     logger?.info?.({
       event: "wallet_deposit_verification_pending",
       userId: deposit.userId,
@@ -155,6 +159,14 @@ async function confirmDeposit({ wallets, flutterwave, txRef, transactionId, logg
 
   const providerStatus = normalizeProviderStatus(flutterwaveTransaction.status);
   const providerTransactionId = flutterwaveTransactionId(flutterwaveTransaction);
+  await wallets.recordDepositProviderVerification?.({
+    txId: deposit.txId,
+    providerStatus,
+    flutterwaveTransactionId: providerTransactionId,
+    providerAmount: flutterwaveAmount(flutterwaveTransaction),
+    providerCurrency: flutterwaveTransaction.currency,
+    providerTxRef: flutterwaveTransaction.tx_ref,
+  });
 
   if (providerStatus !== SUCCESSFUL_FLUTTERWAVE_STATUS) {
     const isTerminalFailure = TERMINAL_FAILURE_STATUSES.has(providerStatus);

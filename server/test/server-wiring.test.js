@@ -115,6 +115,36 @@ test("admin withdrawal routes require Firebase admin auth and are not public", (
   }
 });
 
+test("admin deposit routes require Firebase admin auth and are not public", () => {
+  const source = fs.readFileSync(
+    path.join(__dirname, "..", "server.js"),
+    "utf8"
+  );
+
+  const publicRouteBlock = extractCallOptionsBlock(source, "function isPublicRoutePath");
+  assert.doesNotMatch(publicRouteBlock, /admin\/deposits/);
+
+  for (const marker of [
+    '"/admin/deposits"',
+    '"/admin/deposits/:id"',
+    '"/admin/deposits/:id/reverify"',
+  ]) {
+    const route = extractRouteRegistration(source, marker);
+    assert.match(route, /\brequireAdmin\b/, `${marker} must require admin`);
+    assert.doesNotMatch(route, /\bpublicReadLimiter\b/, `${marker} must not be public`);
+    assert.doesNotMatch(route, /\bpublicWriteLimiter\b/, `${marker} must not be public`);
+  }
+
+  assert.match(
+    extractRouteRegistration(source, '"/admin/deposits"'),
+    /\brequireVerifiedToken\b/
+  );
+  assert.match(
+    extractRouteRegistration(source, '"/admin/deposits/:id/reverify"'),
+    /\brequireRevocationCheckedToken\b/
+  );
+});
+
 test("fund movement routes require revocation-checked Firebase auth", () => {
   const source = fs.readFileSync(
     path.join(__dirname, "..", "server.js"),
@@ -196,6 +226,14 @@ test("Firestore indexes cover wallet withdrawal production queries", () => {
     );
   }
 
+  assert.equal(
+    hasIndex("wallet_transactions", [
+      { fieldPath: "type", order: "ASCENDING" },
+      { fieldPath: "provider", order: "ASCENDING" },
+      { fieldPath: "createdAt", order: "DESCENDING" },
+    ]),
+    true
+  );
   assert.equal(
     hasIndex("withdrawals", [
       { fieldPath: "status", order: "ASCENDING" },

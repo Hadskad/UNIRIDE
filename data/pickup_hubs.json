@@ -18,6 +18,15 @@
     "enabled": true,
     "pickupEnabled": true,
     "destinationEnabled": false,
+    "sortOrder": 24
+  },
+
+  {
+    "id": "complex",
+    "name": "Complex",
+    "enabled": true,
+    "pickupEnabled": false,
+    "destinationEnabled": true,
     "sortOrder": 25
   },
 

@@ -2206,6 +2206,251 @@ function listAdminWithdrawals({ wallets, logger } = {}) {
   };
 }
 
+const DEPOSIT_RESOLUTION_BUCKETS = Object.freeze({
+  USER_DID_NOT_COMPLETE: "user_did_not_complete_payment",
+  PAID_PROVIDER_NOT_CONFIRMED: "paid_provider_not_confirmed",
+  PROVIDER_CONFIRMED_NOT_CREDITED: "provider_confirmed_not_credited",
+  CREDITED_APP_STALE: "credited_app_stale",
+  UNSAFE_TO_AUTO_CREDIT: "unsafe_to_auto_credit",
+  HEALTHY: "healthy",
+});
+
+const NON_TERMINAL_PROVIDER_STATUSES = new Set([
+  "pending",
+  "processing",
+  "queued",
+  "initiated",
+]);
+
+function classifyAdminDeposit(deposit, { ledger = undefined } = {}) {
+  if (!deposit) return null;
+
+  if (deposit.status === "review_required") {
+    return {
+      resolutionBucket: DEPOSIT_RESOLUTION_BUCKETS.UNSAFE_TO_AUTO_CREDIT,
+      recommendedAction:
+        "Inspect the provider and local payment details. Do not credit automatically.",
+    };
+  }
+
+  if (deposit.providerStatus === "successful" && deposit.credited !== true) {
+    return {
+      resolutionBucket:
+        DEPOSIT_RESOLUTION_BUCKETS.PROVIDER_CONFIRMED_NOT_CREDITED,
+      recommendedAction:
+        "Reverify now. The existing idempotent confirmation path will credit only if all details match.",
+    };
+  }
+
+  if (
+    deposit.credited !== true &&
+    NON_TERMINAL_PROVIDER_STATUSES.has(deposit.providerStatus)
+  ) {
+    return {
+      resolutionBucket: DEPOSIT_RESOLUTION_BUCKETS.PAID_PROVIDER_NOT_CONFIRMED,
+      recommendedAction:
+        "Reverify with Flutterwave. Leave the deposit uncredited until the provider confirms success.",
+    };
+  }
+
+  if (deposit.credited === true || deposit.status === "successful") {
+    if (ledger === null) {
+      return {
+        resolutionBucket: DEPOSIT_RESOLUTION_BUCKETS.UNSAFE_TO_AUTO_CREDIT,
+        recommendedAction:
+          "Escalate for ledger integrity review. The deposit is credited but its ledger row is missing.",
+      };
+    }
+    return {
+      resolutionBucket: DEPOSIT_RESOLUTION_BUCKETS.HEALTHY,
+      recommendedAction: "No payment action is required.",
+    };
+  }
+
+  return {
+    resolutionBucket: DEPOSIT_RESOLUTION_BUCKETS.USER_DID_NOT_COMPLETE,
+    recommendedAction:
+      "Reverify if the user reports a debit. Otherwise no wallet credit is due.",
+  };
+}
+
+function toAdminDepositResponse(
+  deposit,
+  { profile = null, wallet = null, ledger = undefined } = {}
+) {
+  const classification = classifyAdminDeposit(deposit, { ledger });
+  const response = {
+    ...deposit,
+    ...classification,
+    user: {
+      userId: deposit.userId,
+      name: profile?.name ?? null,
+      phone: profile?.phone ?? null,
+      role: profile?.role ?? wallet?.role ?? null,
+    },
+    wallet: wallet
+      ? {
+          userId: wallet.userId,
+          currency: wallet.currency,
+          availableBalance: wallet.availableBalance,
+          totalDeposited: wallet.totalDeposited,
+          updatedAt: wallet.updatedAt,
+        }
+      : null,
+  };
+  if (ledger !== undefined) response.ledger = ledger;
+  return response;
+}
+
+async function enrichAdminDeposit(wallets, deposit, { includeLedger = false } = {}) {
+  const [profile, wallet, ledger] = await Promise.all([
+    wallets.getUserProfile?.(deposit.userId) ?? null,
+    wallets.getWallet?.(deposit.userId) ?? null,
+    includeLedger
+      ? wallets.getDepositLedgerForAdmin?.(deposit.txId) ?? null
+      : Promise.resolve(undefined),
+  ]);
+  return toAdminDepositResponse(deposit, { profile, wallet, ledger });
+}
+
+function summarizeAdminDeposits(deposits) {
+  const counts = {
+    [DEPOSIT_RESOLUTION_BUCKETS.USER_DID_NOT_COMPLETE]: 0,
+    [DEPOSIT_RESOLUTION_BUCKETS.PAID_PROVIDER_NOT_CONFIRMED]: 0,
+    [DEPOSIT_RESOLUTION_BUCKETS.PROVIDER_CONFIRMED_NOT_CREDITED]: 0,
+    [DEPOSIT_RESOLUTION_BUCKETS.UNSAFE_TO_AUTO_CREDIT]: 0,
+    [DEPOSIT_RESOLUTION_BUCKETS.HEALTHY]: 0,
+  };
+  for (const deposit of deposits) {
+    if (Object.hasOwn(counts, deposit.resolutionBucket)) {
+      counts[deposit.resolutionBucket] += 1;
+    }
+  }
+  return {
+    total: deposits.length,
+    checks: {
+      ...counts,
+      [DEPOSIT_RESOLUTION_BUCKETS.CREDITED_APP_STALE]: null,
+    },
+    instrumentation: {
+      [DEPOSIT_RESOLUTION_BUCKETS.CREDITED_APP_STALE]: false,
+    },
+  };
+}
+
+function listAdminDeposits({ wallets, logger } = {}) {
+  return async (req, res) => {
+    try {
+      const requestedLimit = Number(req.query?.limit);
+      const deposits = await wallets.listAdminDeposits({
+        limit:
+          Number.isInteger(requestedLimit) && requestedLimit > 0
+            ? Math.min(requestedLimit, 100)
+            : 50,
+      });
+      const enriched = await Promise.all(
+        deposits.map((deposit) => enrichAdminDeposit(wallets, deposit))
+      );
+      const requestedBucket = asOptionalString(req.query?.bucket);
+      const filtered =
+        requestedBucket == null
+          ? enriched
+          : enriched.filter(
+              (deposit) => deposit.resolutionBucket === requestedBucket
+            );
+      return res.status(200).json({
+        deposits: filtered,
+        summary: summarizeAdminDeposits(enriched),
+      });
+    } catch (error) {
+      logger?.error?.({
+        event: "wallet_admin_deposits_failed",
+        err: String(error),
+      });
+      return res.status(500).json({ error: "Unable to load deposits." });
+    }
+  };
+}
+
+function getAdminDeposit({ wallets, logger } = {}) {
+  return async (req, res) => {
+    try {
+      const deposit = await wallets.getDepositForAdmin?.(req.params?.id);
+      if (!deposit) return res.status(404).json({ error: "Deposit not found." });
+      return res.status(200).json({
+        deposit: await enrichAdminDeposit(wallets, deposit, {
+          includeLedger: true,
+        }),
+      });
+    } catch (error) {
+      logger?.error?.({
+        event: "wallet_admin_deposit_get_failed",
+        txId: req.params?.id,
+        err: String(error),
+      });
+      return res.status(500).json({ error: "Unable to load deposit." });
+    }
+  };
+}
+
+function reverifyAdminDeposit({
+  wallets,
+  flutterwave,
+  logger,
+  confirmDeposit = confirmWalletDeposit,
+} = {}) {
+  return async (req, res) => {
+    const txId = req.params?.id;
+    try {
+      const deposit = await wallets.getDepositForAdmin?.(txId);
+      if (!deposit) return res.status(404).json({ error: "Deposit not found." });
+      if (
+        !flutterwave?.verifyTransactionById ||
+        !flutterwave?.verifyTransactionByReference
+      ) {
+        return res
+          .status(503)
+          .json({ error: "Payment provider is not configured." });
+      }
+
+      const verification = await confirmDeposit({
+        wallets,
+        flutterwave,
+        txRef: deposit.txRef,
+        transactionId:
+          deposit.flutterwaveTransactionId == null
+            ? null
+            : String(deposit.flutterwaveTransactionId),
+        logger,
+      });
+      const refreshed =
+        (await wallets.getDepositForAdmin?.(txId)) ?? deposit;
+      return res.status(200).json({
+        verification: {
+          status: verification.status,
+          message:
+            verification.reason ??
+            verification.message ??
+            (verification.status === "successful"
+              ? "Deposit verified successfully."
+              : null),
+        },
+        deposit: await enrichAdminDeposit(wallets, refreshed, {
+          includeLedger: true,
+        }),
+      });
+    } catch (error) {
+      logger?.error?.({
+        event: "wallet_admin_deposit_reverify_failed",
+        txId,
+        adminId: req.auth?.uid,
+        err: String(error),
+      });
+      return res.status(500).json({ error: "Unable to reverify deposit." });
+    }
+  };
+}
+
 function toAdminAttemptResponse(attempt) {
   if (!attempt) return null;
   return {
@@ -2819,6 +3064,7 @@ module.exports = {
   getDriverPaymentProfileByCode,
   getPayDriverStatus,
   getAdminWithdrawal,
+  getAdminDeposit,
   getWallet,
   getWalletPinStatus,
   handleFlutterwaveDepositWebhook,
@@ -2827,6 +3073,7 @@ module.exports = {
   initiateDeposit,
   isFlutterwaveTransferWebhook,
   listAdminWithdrawals,
+  listAdminDeposits,
   listBanks,
   listDriverBankAccounts,
   listWithdrawals,
@@ -2844,6 +3091,7 @@ module.exports = {
   resolveDriverBankAccount,
   returnAdminWithdrawalFunds,
   retryAdminWithdrawal,
+  reverifyAdminDeposit,
   setupWalletPin,
   verifyWalletPin,
   verifyDeposit,

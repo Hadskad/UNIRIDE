@@ -260,6 +260,37 @@ async function main() {
     })
   );
   app.get(
+    "/admin/deposits",
+    requireVerifiedToken,
+    authReadLimiter,
+    requireAdmin,
+    walletController.listAdminDeposits({
+      wallets: walletStore,
+      logger,
+    })
+  );
+  app.get(
+    "/admin/deposits/:id",
+    requireVerifiedToken,
+    authReadLimiter,
+    requireAdmin,
+    walletController.getAdminDeposit({
+      wallets: walletStore,
+      logger,
+    })
+  );
+  app.post(
+    "/admin/deposits/:id/reverify",
+    requireRevocationCheckedToken,
+    authWriteLimiter,
+    requireAdmin,
+    walletController.reverifyAdminDeposit({
+      wallets: walletStore,
+      flutterwave,
+      logger,
+    })
+  );
+  app.get(
     "/admin/withdrawals",
     requireVerifiedToken,
     authReadLimiter,

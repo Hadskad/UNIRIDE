@@ -906,6 +906,83 @@ test("ensureDriverPaymentProfile stores only safe QR profile metadata", async ()
   assert.equal(Object.hasOwn(document, "availableBalance"), false);
 });
 
+test("admin deposit reads return only Flutterwave deposits in newest-first order", async () => {
+  const firestore = createFakeFirestore();
+  const store = createWalletStore({ firestore });
+  firestore.documents.set("wallet_transactions/dep_old", {
+    txId: "dep_old",
+    userId: "student_1",
+    type: "deposit",
+    provider: "flutterwave",
+    status: "pending",
+    credited: false,
+    amount: 1000,
+    currency: "NGN",
+    txRef: "ref_old",
+    createdAt: new Date("2026-01-01T00:00:00.000Z"),
+  });
+  firestore.documents.set("wallet_transactions/dep_new", {
+    txId: "dep_new",
+    userId: "student_2",
+    type: "deposit",
+    provider: "flutterwave",
+    status: "pending",
+    credited: false,
+    amount: 2000,
+    currency: "NGN",
+    txRef: "ref_new",
+    createdAt: new Date("2026-01-02T00:00:00.000Z"),
+  });
+  firestore.documents.set("wallet_transactions/payment_1", {
+    txId: "payment_1",
+    type: "wallet_payment",
+    provider: "internal",
+    createdAt: new Date("2026-01-03T00:00:00.000Z"),
+  });
+
+  const deposits = await store.listAdminDeposits({ limit: 10 });
+
+  assert.deepEqual(
+    deposits.map((deposit) => deposit.txId),
+    ["dep_new", "dep_old"]
+  );
+  assert.equal((await store.getDepositForAdmin("dep_new")).txRef, "ref_new");
+  assert.equal(await store.getDepositForAdmin("payment_1"), null);
+});
+
+test("recordDepositProviderVerification stores the safe provider snapshot", async () => {
+  const firestore = createFakeFirestore();
+  const store = createWalletStore({ firestore });
+  firestore.documents.set("wallet_transactions/dep_1", {
+    txId: "dep_1",
+    userId: "student_1",
+    type: "deposit",
+    provider: "flutterwave",
+    status: "pending",
+    credited: false,
+    amount: 1000,
+    currency: "NGN",
+    txRef: "ref_1",
+  });
+
+  await store.recordDepositProviderVerification({
+    txId: "dep_1",
+    providerStatus: "SUCCESSFUL",
+    flutterwaveTransactionId: 12345,
+    providerAmount: 1000,
+    providerCurrency: "NGN",
+    providerTxRef: "ref_1",
+  });
+
+  const deposit = await store.getDepositForAdmin("dep_1");
+  assert.equal(deposit.providerStatus, "successful");
+  assert.equal(deposit.flutterwaveTransactionId, 12345);
+  assert.equal(deposit.providerAmount, 1000);
+  assert.equal(deposit.providerCurrency, "NGN");
+  assert.equal(deposit.providerTxRef, "ref_1");
+  assert.notEqual(deposit.lastProviderVerifiedAt, null);
+});
+
 test("ensureDriverPaymentProfile preserves disabled eligibility on existing profiles", async () => {
   const firestore = createFakeFirestore();
   const store = createWalletStore({ firestore });

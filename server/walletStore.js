@@ -465,6 +465,12 @@ function serializeDeposit(snapshot) {
     provider: data.provider,
     txRef: data.txRef,
     flutterwaveTransactionId: data.flutterwaveTransactionId ?? null,
+    providerStatus: data.providerStatus ?? null,
+    providerAmount:
+      data.providerAmount == null ? null : Number(data.providerAmount),
+    providerCurrency: data.providerCurrency ?? null,
+    providerTxRef: data.providerTxRef ?? null,
+    lastProviderVerifiedAt: data.lastProviderVerifiedAt ?? null,
     paymentLink: data.paymentLink ?? null,
     source: data.source ?? null,
     createdAt: data.createdAt ?? null,
@@ -1192,6 +1198,88 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
     const snapshot = await transactions.where("txRef", "==", normalizedTxRef).limit(1).get();
     if (snapshot.empty) return null;
     return serializeDeposit(snapshot.docs[0]);
+  }
+
+  async function listAdminDeposits({ limit = 50 } = {}) {
+    const safeLimit =
+      Number.isInteger(limit) && limit > 0 ? Math.min(limit, 100) : 50;
+    const snapshot = await transactions
+      .where("type", "==", "deposit")
+      .where("provider", "==", WALLET_PROVIDER_FLUTTERWAVE)
+      .orderBy("createdAt", "desc")
+      .limit(safeLimit)
+      .get();
+    return snapshot.docs.map((doc) => serializeDeposit(doc)).filter(Boolean);
+  }
+
+  async function getDepositForAdmin(txId) {
+    const normalizedTxId = requireNonEmptyString(txId, "txId");
+    const snapshot = await transactionRef(normalizedTxId).get();
+    const deposit = serializeDeposit(snapshot);
+    if (
+      !deposit ||
+      deposit.type !== "deposit" ||
+      deposit.provider !== WALLET_PROVIDER_FLUTTERWAVE
+    ) {
+      return null;
+    }
+    return deposit;
+  }
+
+  async function getDepositLedgerForAdmin(txId) {
+    const normalizedTxId = requireNonEmptyString(txId, "txId");
+    const snapshot = await ledgerRef(`ledger_${normalizedTxId}`).get();
+    if (!snapshot.exists) return null;
+    const data = snapshot.data() ?? {};
+    return {
+      ledgerId: data.ledgerId ?? snapshot.id,
+      userId: data.userId ?? null,
+      walletTransactionId: data.walletTransactionId ?? normalizedTxId,
+      type: data.type ?? null,
+      amount: Number(data.amount ?? 0),
+      grossAmount:
+        data.grossAmount == null ? null : Number(data.grossAmount),
+      commissionAmount:
+        data.commissionAmount == null ? null : Number(data.commissionAmount),
+      creditedAmount:
+        data.creditedAmount == null ? null : Number(data.creditedAmount),
+      currency: data.currency ?? WALLET_CURRENCY,
+      balanceBefore:
+        data.balanceBefore == null ? null : Number(data.balanceBefore),
+      balanceAfter:
+        data.balanceAfter == null ? null : Number(data.balanceAfter),
+      provider: data.provider ?? null,
+      flutterwaveTransactionId: data.flutterwaveTransactionId ?? null,
+      createdAt: data.createdAt ?? null,
+    };
+  }
+
+  async function recordDepositProviderVerification({
+    txId,
+    providerStatus,
+    flutterwaveTransactionId = null,
+    providerAmount = null,
+    providerCurrency = null,
+    providerTxRef = null,
+  } = {}) {
+    const normalizedTxId = requireNonEmptyString(txId, "txId");
+    const normalizedProviderStatus = requireNonEmptyString(
+      providerStatus,
+      "providerStatus"
+    ).toLowerCase();
+    const now = FieldValue.serverTimestamp();
+    await transactionRef(normalizedTxId).update({
+      providerStatus: normalizedProviderStatus,
+      flutterwaveTransactionId,
+      providerAmount:
+        providerAmount == null || !Number.isFinite(Number(providerAmount))
+          ? null
+          : Number(providerAmount),
+      providerCurrency: asNonEmptyString(providerCurrency),
+      providerTxRef: asNonEmptyString(providerTxRef),
+      lastProviderVerifiedAt: now,
+      updatedAt: now,
+    });
   }
 
   async function listPendingDepositsForReconciliation({ olderThan, limit = 25 } = {}) {
@@ -3197,6 +3285,10 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
     createPendingDeposit,
     setDepositPaymentLink,
     findDepositByTxRef,
+    listAdminDeposits,
+    getDepositForAdmin,
+    getDepositLedgerForAdmin,
+    recordDepositProviderVerification,
     listPendingDepositsForReconciliation,
     updateDepositConfirmationStatus,
     markDepositAbandoned,
