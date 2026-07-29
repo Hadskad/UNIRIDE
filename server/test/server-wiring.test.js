@@ -115,6 +115,25 @@ test("admin withdrawal routes require Firebase admin auth and are not public", (
   }
 });
 
+test("driver efficiency route requires Firebase admin auth and is not public", () => {
+  const source = fs.readFileSync(
+    path.join(__dirname, "..", "server.js"),
+    "utf8"
+  );
+  const marker = '"/admin/driver-efficiency"';
+  const publicRouteBlock = extractCallOptionsBlock(
+    source,
+    "function isPublicRoutePath"
+  );
+  const route = extractRouteRegistration(source, marker);
+
+  assert.doesNotMatch(publicRouteBlock, /admin\/driver-efficiency/);
+  assert.match(route, /\brequireVerifiedToken\b/);
+  assert.match(route, /\brequireAdmin\b/);
+  assert.match(route, /\bauthReadLimiter\b/);
+  assert.doesNotMatch(route, /\bpublicReadLimiter\b/);
+  assert.doesNotMatch(route, /\bpublicWriteLimiter\b/);
+});
 test("admin deposit routes require Firebase admin auth and are not public", () => {
   const source = fs.readFileSync(
     path.join(__dirname, "..", "server.js"),

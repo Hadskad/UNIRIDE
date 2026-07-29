@@ -9,6 +9,7 @@
     "worker": "node worker.js",
     "test": "node --test",
     "backfill:wallet-operations": "node scripts/backfill-wallet-operation-buckets.js",
+    "backfill:driver-efficiency": "node scripts/backfill-driver-efficiency.js",
     "test:supabase-concurrency": "node scripts/supabase-shared-route-concurrency.js",
     "test:shared-pool-race": "node scripts/create-shared-pool-race-test1.js",
     "test:shared-pool-race:api": "node scripts/create-shared-pool-race-api.js",

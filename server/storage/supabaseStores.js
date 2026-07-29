@@ -2120,6 +2120,53 @@ async function createSupabaseStores({ supabaseUrl, serviceKey, logger } = {}) {
     },
   };
 
+  const driverEfficiency = {
+    async getSummary({ from, to }) {
+      const data = await callApiRpc("get_driver_efficiency_summary", {
+        p_from: from,
+        p_to: to,
+      });
+      const row = Array.isArray(data) ? data[0] : data;
+      return {
+        acceptedCount: Number(row?.accepted_count ?? 0),
+        completedCount: Number(row?.completed_count ?? 0),
+        driverCancellationCount: Number(
+          row?.driver_cancellation_count ?? 0
+        ),
+        trackingCompleteFrom:
+          row?.tracking_complete_from == null
+            ? null
+            : Number(row.tracking_complete_from),
+      };
+    },
+    async getMetricsForDriverIds({ driverIds, from, to }) {
+      const normalizedIds = Array.isArray(driverIds)
+        ? Array.from(
+            new Set(
+              driverIds
+                .map((value) => (value ?? "").toString().trim())
+                .filter(Boolean)
+            )
+          )
+        : [];
+      if (normalizedIds.length === 0) return [];
+
+      const data = await callApiRpc("list_driver_efficiency_metrics", {
+        p_driver_ids: normalizedIds,
+        p_from: from,
+        p_to: to,
+      });
+      return (Array.isArray(data) ? data : []).map((row) => ({
+        driverId: row.driver_id,
+        acceptedCount: Number(row.accepted_count ?? 0),
+        completedCount: Number(row.completed_count ?? 0),
+        driverCancellationCount: Number(
+          row.driver_cancellation_count ?? 0
+        ),
+      }));
+    },
+  };
+
   logger?.info?.({ event: "storage_ready", mode: "supabase" });
 
   return {
@@ -2136,6 +2183,7 @@ async function createSupabaseStores({ supabaseUrl, serviceKey, logger } = {}) {
     rideNotifications,
     runtime,
     workflow,
+    driverEfficiency,
     // Keeping signature consistent with sqliteStores.
     close: () => {},
   };

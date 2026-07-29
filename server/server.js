@@ -7,6 +7,7 @@ const billingController = require("./billingController");
 const adminController = require("./adminController");
 const walletController = require("./walletController");
 const driverController = require("./driverController");
+const driverEfficiencyController = require("./driverEfficiencyController");
 const pickupController = require("./pickupController");
 const fcmTokenController = require("./fcmTokenController");
 const firebase = require("./firebase");
@@ -256,6 +257,17 @@ async function main() {
     publicReadLimiter,
     adminController.listAdminDrivers({
       driverLocations: stores.driverLocations,
+      logger,
+    })
+  );
+  app.get(
+    "/admin/driver-efficiency",
+    requireVerifiedToken,
+    authReadLimiter,
+    requireAdmin,
+    driverEfficiencyController.listAdminDriverEfficiency({
+      driverDirectory,
+      driverEfficiency: stores.driverEfficiency,
       logger,
     })
   );

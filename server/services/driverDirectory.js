@@ -19,6 +19,57 @@ class FirestoreDriverDirectory {
     this.pageSize = normalizePageSize(pageSize);
   }
 
+  async listRegisteredDriversPage({ limit = 50, cursor = null } = {}) {
+    const safeLimit = Math.min(100, normalizePageSize(limit));
+    const cleanCursor =
+      typeof cursor === "string" && cursor.trim() ? cursor.trim() : null;
+    let query = this.firestore
+      .collection("users")
+      .where("role", "==", "rider")
+      .orderBy(FieldPath.documentId())
+      .limit(safeLimit + 1);
+
+    if (cleanCursor != null) {
+      query = query.startAfter(cleanCursor);
+    }
+
+    const snapshot = await query.get();
+    const documents = snapshot?.docs ?? [];
+    const pageDocuments = documents.slice(0, safeLimit);
+    const drivers = pageDocuments
+      .map((document) => {
+        const driverId = (document?.id ?? "").toString().trim();
+        const profile = document?.data?.() ?? {};
+        if (!driverId || profile.deleted === true) return null;
+        return {
+          driverId,
+          name:
+            typeof profile.name === "string" && profile.name.trim()
+              ? profile.name.trim()
+              : null,
+          phone:
+            typeof profile.phone === "string" && profile.phone.trim()
+              ? profile.phone.trim()
+              : null,
+          plateNumber:
+            typeof profile.plateNumber === "string" &&
+            profile.plateNumber.trim()
+              ? profile.plateNumber.trim()
+              : null,
+        };
+      })
+      .filter(Boolean);
+
+    return {
+      drivers,
+      hasMore: documents.length > safeLimit,
+      nextCursor:
+        documents.length > safeLimit && pageDocuments.length > 0
+          ? pageDocuments[pageDocuments.length - 1].id
+          : null,
+    };
+  }
+
   async listRegisteredDrivers() {
     const drivers = [];
     const seenDriverIds = new Set();

@@ -565,6 +565,146 @@ function createDb() {
       ON rides(scheduleGroupKey)
       WHERE scheduleGroupKey IS NOT NULL;
 
+    -- Driver assignment history is immutable at acceptance and updated only with its outcome.
+    CREATE TABLE IF NOT EXISTS driver_ride_assignments (
+      id TEXT PRIMARY KEY,
+      rideId TEXT NOT NULL,
+      driverId TEXT NOT NULL,
+      driverName TEXT,
+      driverPhone TEXT,
+      vehicleInfo TEXT,
+      rideType TEXT NOT NULL DEFAULT 'private',
+      scheduleType TEXT NOT NULL DEFAULT 'on_demand',
+      acceptedAt INTEGER NOT NULL,
+      outcome TEXT NOT NULL DEFAULT 'active' CHECK (outcome IN (
+        'active', 'completed', 'driver_cancelled', 'cancelled_other',
+        'missed', 'historical_unknown'
+      )),
+      completedAt INTEGER,
+      driverCancelledAt INTEGER,
+      terminalAt INTEGER,
+      source TEXT NOT NULL DEFAULT 'live' CHECK (source IN ('live', 'backfill')),
+      createdAt INTEGER NOT NULL,
+      updatedAt INTEGER NOT NULL,
+      UNIQUE (rideId, driverId, acceptedAt)
+    );
+
+    CREATE INDEX IF NOT EXISTS driver_ride_assignments_accepted_idx
+      ON driver_ride_assignments(acceptedAt DESC, driverId);
+    CREATE INDEX IF NOT EXISTS driver_ride_assignments_driver_accepted_idx
+      ON driver_ride_assignments(driverId, acceptedAt DESC);
+    CREATE INDEX IF NOT EXISTS driver_ride_assignments_outcome_accepted_idx
+      ON driver_ride_assignments(outcome, acceptedAt DESC);
+    CREATE UNIQUE INDEX IF NOT EXISTS driver_ride_assignments_open_ride_idx
+      ON driver_ride_assignments(rideId)
+      WHERE outcome = 'active';
+
+    CREATE TABLE IF NOT EXISTS driver_efficiency_metadata (
+      singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+      trackingCompleteFrom INTEGER NOT NULL,
+      updatedAt INTEGER NOT NULL
+    );
+
+    INSERT OR IGNORE INTO driver_efficiency_metadata (
+      singleton, trackingCompleteFrom, updatedAt
+    ) VALUES (
+      1,
+      CAST(strftime('%s', 'now') AS INTEGER) * 1000,
+      CAST(strftime('%s', 'now') AS INTEGER) * 1000
+    );
+
+    DROP TRIGGER IF EXISTS driver_assignment_capture_insert;
+    DROP TRIGGER IF EXISTS driver_assignment_capture_acceptance;
+    DROP TRIGGER IF EXISTS driver_assignment_capture_completion;
+    DROP TRIGGER IF EXISTS driver_assignment_capture_driver_cancellation;
+    DROP TRIGGER IF EXISTS driver_assignment_capture_other_cancellation;
+    DROP TRIGGER IF EXISTS driver_assignment_capture_missed;
+
+    CREATE TRIGGER driver_assignment_capture_insert
+    AFTER INSERT ON rides
+    WHEN NEW.status = 'accepted' AND NEW.driverId IS NOT NULL
+    BEGIN
+      INSERT OR IGNORE INTO driver_ride_assignments (
+        id, rideId, driverId, driverName, driverPhone, vehicleInfo,
+        rideType, scheduleType, acceptedAt, outcome, source, createdAt, updatedAt
+      ) VALUES (
+        NEW.id || ':' || NEW.driverId || ':' || NEW.updatedAt,
+        NEW.id, NEW.driverId, NEW.driverName, NEW.driverPhone, NEW.vehicleInfo,
+        COALESCE(NEW.rideType, 'private'), COALESCE(NEW.scheduleType, 'on_demand'),
+        NEW.updatedAt, 'active', 'live', NEW.updatedAt, NEW.updatedAt
+      );
+    END;
+
+    CREATE TRIGGER driver_assignment_capture_acceptance
+    AFTER UPDATE OF status, driverId ON rides
+    WHEN NEW.status = 'accepted'
+      AND NEW.driverId IS NOT NULL
+      AND (OLD.status IS NOT 'accepted' OR OLD.driverId IS NOT NEW.driverId)
+    BEGIN
+      INSERT OR IGNORE INTO driver_ride_assignments (
+        id, rideId, driverId, driverName, driverPhone, vehicleInfo,
+        rideType, scheduleType, acceptedAt, outcome, source, createdAt, updatedAt
+      ) VALUES (
+        NEW.id || ':' || NEW.driverId || ':' || NEW.updatedAt,
+        NEW.id, NEW.driverId, NEW.driverName, NEW.driverPhone, NEW.vehicleInfo,
+        COALESCE(NEW.rideType, 'private'), COALESCE(NEW.scheduleType, 'on_demand'),
+        NEW.updatedAt, 'active', 'live', NEW.updatedAt, NEW.updatedAt
+      );
+    END;
+
+    CREATE TRIGGER driver_assignment_capture_completion
+    AFTER UPDATE OF status ON rides
+    WHEN NEW.status = 'completed'
+      AND OLD.status IN ('accepted', 'picked_up', 'in_progress')
+      AND OLD.driverId IS NOT NULL
+    BEGIN
+      UPDATE driver_ride_assignments
+      SET outcome = 'completed',
+          completedAt = COALESCE(NEW.completedAt, NEW.updatedAt),
+          terminalAt = COALESCE(NEW.completedAt, NEW.updatedAt),
+          updatedAt = NEW.updatedAt
+      WHERE rideId = NEW.id AND driverId = OLD.driverId AND outcome = 'active';
+    END;
+
+    CREATE TRIGGER driver_assignment_capture_driver_cancellation
+    AFTER UPDATE OF status, driverId ON rides
+    WHEN OLD.status = 'accepted'
+      AND OLD.driverId IS NOT NULL
+      AND NEW.status = 'waiting'
+      AND NEW.driverId IS NULL
+    BEGIN
+      UPDATE driver_ride_assignments
+      SET outcome = 'driver_cancelled',
+          driverCancelledAt = NEW.updatedAt,
+          terminalAt = NEW.updatedAt,
+          updatedAt = NEW.updatedAt
+      WHERE rideId = NEW.id AND driverId = OLD.driverId AND outcome = 'active';
+    END;
+
+    CREATE TRIGGER driver_assignment_capture_other_cancellation
+    AFTER UPDATE OF status ON rides
+    WHEN NEW.status = 'cancelled'
+      AND OLD.status IN ('accepted', 'picked_up', 'in_progress')
+      AND OLD.driverId IS NOT NULL
+    BEGIN
+      UPDATE driver_ride_assignments
+      SET outcome = 'cancelled_other',
+          terminalAt = COALESCE(NEW.cancelledAt, NEW.updatedAt),
+          updatedAt = NEW.updatedAt
+      WHERE rideId = NEW.id AND driverId = OLD.driverId AND outcome = 'active';
+    END;
+
+    CREATE TRIGGER driver_assignment_capture_missed
+    AFTER UPDATE OF status ON rides
+    WHEN NEW.status = 'missed'
+      AND OLD.status IN ('accepted', 'picked_up', 'in_progress')
+      AND OLD.driverId IS NOT NULL
+    BEGIN
+      UPDATE driver_ride_assignments
+      SET outcome = 'missed', terminalAt = NEW.updatedAt, updatedAt = NEW.updatedAt
+      WHERE rideId = NEW.id AND driverId = OLD.driverId AND outcome = 'active';
+    END;
+
     CREATE TABLE IF NOT EXISTS scheduled_departure_capacity (
       scheduledDepartureAt INTEGER PRIMARY KEY,
       activeGroupCount INTEGER NOT NULL DEFAULT 0,
@@ -6152,6 +6292,63 @@ function createSqliteStores({ logger } = {}) {
     },
   };
 
+  const driverEfficiency = {
+    async getSummary({ from, to }) {
+      const row = db.prepare(`
+        SELECT
+          COUNT(*) AS acceptedCount,
+          SUM(CASE WHEN outcome = 'completed' THEN 1 ELSE 0 END) AS completedCount,
+          SUM(CASE WHEN outcome = 'driver_cancelled' THEN 1 ELSE 0 END)
+            AS driverCancellationCount
+        FROM driver_ride_assignments
+        WHERE acceptedAt >= ?
+          AND acceptedAt < ?
+      `).get(from, to);
+      const metadata = db.prepare(`
+        SELECT trackingCompleteFrom
+        FROM driver_efficiency_metadata
+        WHERE singleton = 1
+      `).get();
+      return {
+        acceptedCount: Number(row?.acceptedCount ?? 0),
+        completedCount: Number(row?.completedCount ?? 0),
+        driverCancellationCount: Number(row?.driverCancellationCount ?? 0),
+        trackingCompleteFrom: metadata?.trackingCompleteFrom ?? null,
+      };
+    },
+    async getMetricsForDriverIds({ driverIds, from, to }) {
+      const normalizedIds = Array.isArray(driverIds)
+        ? Array.from(
+            new Set(
+              driverIds
+                .map((value) => (value ?? "").toString().trim())
+                .filter(Boolean)
+            )
+          )
+        : [];
+      if (normalizedIds.length === 0) return [];
+
+      return db.prepare(`
+        SELECT
+          driverId,
+          COUNT(*) AS acceptedCount,
+          SUM(CASE WHEN outcome = 'completed' THEN 1 ELSE 0 END) AS completedCount,
+          SUM(CASE WHEN outcome = 'driver_cancelled' THEN 1 ELSE 0 END)
+            AS driverCancellationCount
+        FROM driver_ride_assignments
+        WHERE driverId IN (SELECT value FROM json_each(?))
+          AND acceptedAt >= ?
+          AND acceptedAt < ?
+        GROUP BY driverId
+      `).all(JSON.stringify(normalizedIds), from, to).map((row) => ({
+        driverId: row.driverId,
+        acceptedCount: Number(row.acceptedCount ?? 0),
+        completedCount: Number(row.completedCount ?? 0),
+        driverCancellationCount: Number(row.driverCancellationCount ?? 0),
+      }));
+    },
+  };
+
   return {
     rides,
     ridePassengers,
@@ -6166,6 +6363,7 @@ function createSqliteStores({ logger } = {}) {
     rideNotifications,
     runtime,
     workflow,
+    driverEfficiency,
     close: () => {
       try {
         db.close();

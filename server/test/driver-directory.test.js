@@ -42,8 +42,9 @@ function createFakeFirestore(profiles) {
           return this;
         },
         startAfter(document) {
-          calls.push(["startAfter", document?.id ?? null]);
-          cursorId = document?.id ?? null;
+          const value = typeof document === "string" ? document : document?.id ?? null;
+          calls.push(["startAfter", value]);
+          cursorId = value;
           return this;
         },
         async get() {
@@ -92,6 +93,47 @@ test("FirestoreDriverDirectory returns every non-deleted rider across pages", as
       (call) => call[0] === "startAfter" && call[1] === "driver_b"
     )
   );
+});
+
+test("FirestoreDriverDirectory pages profile data with a stable document cursor", async () => {
+  const firestore = createFakeFirestore({
+    driver_a: {
+      role: "rider",
+      name: " Driver A ",
+      phone: " +2348000000001 ",
+      plateNumber: " ABC-123 ",
+    },
+    driver_b: { role: "rider", name: "Driver B" },
+    driver_c: { role: "rider", name: "Driver C" },
+  });
+  const directory = new FirestoreDriverDirectory({ firestore });
+
+  const first = await directory.listRegisteredDriversPage({ limit: 2 });
+  assert.deepEqual(first, {
+    drivers: [
+      {
+        driverId: "driver_a",
+        name: "Driver A",
+        phone: "+2348000000001",
+        plateNumber: "ABC-123",
+      },
+      {
+        driverId: "driver_b",
+        name: "Driver B",
+        phone: null,
+        plateNumber: null,
+      },
+    ],
+    hasMore: true,
+    nextCursor: "driver_b",
+  });
+
+  const second = await directory.listRegisteredDriversPage({
+    limit: 2,
+    cursor: first.nextCursor,
+  });
+  assert.equal(second.drivers[0]?.driverId, "driver_c");
+  assert.equal(second.hasMore, false);
 });
 
 test("FirestoreDriverDirectory requires Firestore", () => {
