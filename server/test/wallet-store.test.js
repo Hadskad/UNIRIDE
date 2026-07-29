@@ -54,16 +54,57 @@ function createFakeFirestore() {
     return value;
   }
 
-  function queryFor(collectionName, filters = [], order = null, rowLimit = null) {
+  function fieldValue(doc, field) {
+    return String(field) === "__name__"
+      ? doc.id
+      : comparable(doc.data()?.[field]);
+  }
+
+  function queryFor(
+    collectionName,
+    filters = [],
+    orders = [],
+    rowLimit = null,
+    cursorValues = null
+  ) {
     return {
       where(field, op, value) {
-        return queryFor(collectionName, [...filters, { field, op, value }], order, rowLimit);
+        return queryFor(
+          collectionName,
+          [...filters, { field, op, value }],
+          orders,
+          rowLimit,
+          cursorValues
+        );
       },
       orderBy(field, direction = "asc") {
-        return queryFor(collectionName, filters, { field, direction }, rowLimit);
+        return queryFor(
+          collectionName,
+          filters,
+          [...orders, { field, direction }],
+          rowLimit,
+          cursorValues
+        );
       },
       limit(limit) {
-        return queryFor(collectionName, filters, order, limit);
+        return queryFor(collectionName, filters, orders, limit, cursorValues);
+      },
+      startAfter(...values) {
+        return queryFor(collectionName, filters, orders, rowLimit, values);
+      },
+      count() {
+        return {
+          async get() {
+            const snapshot = await queryFor(
+              collectionName,
+              filters,
+              [],
+              null,
+              null
+            ).get();
+            return { data: () => ({ count: snapshot.docs.length }) };
+          },
+        };
       },
       async get() {
         let docs = Array.from(documents.entries())
@@ -77,16 +118,39 @@ function createFakeFirestore() {
             const right = comparable(filter.value);
             if (filter.op === "==") return left === right;
             if (filter.op === "<=") return left <= right;
+            if (filter.op === ">=") return left >= right;
             throw new Error(`Unsupported fake query operator: ${filter.op}`);
           });
         }
 
-        if (order != null) {
+        if (orders.length > 0) {
           docs.sort((a, b) => {
-            const left = comparable(a.data()?.[order.field]);
-            const right = comparable(b.data()?.[order.field]);
-            const comparison = left < right ? -1 : left > right ? 1 : 0;
-            return order.direction === "desc" ? -comparison : comparison;
+            for (const order of orders) {
+              const left = fieldValue(a, order.field);
+              const right = fieldValue(b, order.field);
+              const comparison = left < right ? -1 : left > right ? 1 : 0;
+              if (comparison !== 0) {
+                return order.direction === "desc" ? -comparison : comparison;
+              }
+            }
+            return 0;
+          });
+        }
+
+        if (cursorValues != null) {
+          docs = docs.filter((doc) => {
+            for (let index = 0; index < orders.length; index += 1) {
+              const order = orders[index];
+              const left = fieldValue(doc, order.field);
+              const right = comparable(cursorValues[index]);
+              const comparison = left < right ? -1 : left > right ? 1 : 0;
+              if (comparison !== 0) {
+                return order.direction === "desc"
+                  ? comparison < 0
+                  : comparison > 0;
+              }
+            }
+            return false;
           });
         }
 
@@ -205,6 +269,7 @@ test("buildPendingDepositTransaction creates the pending Flutterwave deposit sha
     currency: WALLET_CURRENCY,
     status: "pending",
     credited: false,
+    adminResolutionBucket: "user_did_not_complete_payment",
     provider: WALLET_PROVIDER_FLUTTERWAVE,
     txRef: "UNIRIDE_DEP_student_1_123",
     flutterwaveTransactionId: null,
@@ -919,6 +984,7 @@ test("admin deposit reads return only Flutterwave deposits in newest-first order
     provider: "flutterwave",
     status: "pending",
     credited: false,
+    adminResolutionBucket: "user_did_not_complete_payment",
     amount: 1000,
     currency: "NGN",
     txRef: "ref_old",
@@ -951,6 +1017,139 @@ test("admin deposit reads return only Flutterwave deposits in newest-first order
   );
   assert.equal((await store.getDepositForAdmin("dep_new")).txRef, "ref_new");
   assert.equal(await store.getDepositForAdmin("payment_1"), null);
+});
+
+test("admin deposit pages use stable cursors and global bucket counts", async () => {
+  const firestore = createFakeFirestore();
+  const store = createWalletStore({ firestore });
+  const rows = [
+    ["dep_1", "2026-01-01T00:00:00.000Z", "healthy"],
+    ["dep_2", "2026-01-02T00:00:00.000Z", "healthy"],
+    [
+      "dep_3",
+      "2026-01-03T00:00:00.000Z",
+      "provider_confirmed_not_credited",
+    ],
+    ["dep_4", "2026-01-04T00:00:00.000Z", "user_did_not_complete_payment"],
+  ];
+  for (const [txId, createdAt, adminResolutionBucket] of rows) {
+    firestore.documents.set(`wallet_transactions/${txId}`, {
+      ...buildPendingDepositTransaction({
+        txId,
+        userId: "student_1",
+        amount: 1000,
+        txRef: `ref_${txId}`,
+        timestamp: new Date(createdAt),
+      }),
+      adminResolutionBucket,
+    });
+  }
+
+  const first = await store.listAdminDepositsPage({ limit: 2 });
+  const second = await store.listAdminDepositsPage({
+    limit: 2,
+    cursor: first.pageInfo.nextCursor,
+  });
+  const summary = await store.getAdminDepositSummary();
+
+  assert.deepEqual(
+    first.records.map((deposit) => deposit.txId),
+    ["dep_4", "dep_3"]
+  );
+  assert.equal(first.pageInfo.hasMore, true);
+  assert.deepEqual(
+    second.records.map((deposit) => deposit.txId),
+    ["dep_2", "dep_1"]
+  );
+  assert.equal(second.pageInfo.hasMore, false);
+  assert.equal(summary.total, 4);
+  assert.equal(summary.checks.healthy, 2);
+  assert.equal(summary.checks.provider_confirmed_not_credited, 1);
+  assert.equal(summary.classificationPending, 0);
+});
+
+test("admin payment attempt pages filter by bucket without losing global counts", async () => {
+  const firestore = createFakeFirestore();
+  const store = createWalletStore({ firestore });
+  const attempts = [
+    ["attempt_1", "student_1", "healthy", "2026-01-01T00:00:00.000Z"],
+    [
+      "attempt_2",
+      "student_1",
+      "debit_credit_mismatch",
+      "2026-01-02T00:00:00.000Z",
+    ],
+    ["attempt_3", "student_2", "healthy", "2026-01-03T00:00:00.000Z"],
+  ];
+  for (const [attemptId, studentId, adminResolutionBucket, createdAt] of attempts) {
+    firestore.documents.set(`wallet_payment_attempts/${attemptId}`, {
+      attemptId,
+      studentId,
+      driverId: "driver_1",
+      clientRequestId: `request_${attemptId}`,
+      amount: 1000,
+      driverAmount: 980,
+      commissionAmount: 20,
+      currency: "NGN",
+      status: "successful",
+      adminResolutionBucket,
+      createdAt: new Date(createdAt),
+      updatedAt: new Date(createdAt),
+    });
+  }
+
+  const page = await store.listAdminWalletPaymentAttemptsPage({
+    limit: 10,
+    bucket: "healthy",
+  });
+  const summary = await store.getAdminPaymentSummary();
+
+  assert.deepEqual(
+    page.records.map((attempt) => attempt.attemptId),
+    ["attempt_3", "attempt_1"]
+  );
+  assert.equal(summary.total, 3);
+  assert.equal(summary.checks.healthy, 2);
+  assert.equal(summary.checks.debit_credit_mismatch, 1);
+});
+
+test("nearby successful payments with different request ids are marked as duplicates", async () => {
+  const firestore = createFakeFirestore();
+  const store = createWalletStore({ firestore });
+  const now = new Date();
+  for (const attemptId of ["attempt_1", "attempt_2"]) {
+    firestore.documents.set(`wallet_payment_attempts/${attemptId}`, {
+      attemptId,
+      studentId: "student_1",
+      driverId: "driver_1",
+      clientRequestId: `request_${attemptId}`,
+      amount: 1000,
+      currency: "NGN",
+      status: "successful",
+      adminResolutionBucket: "healthy",
+      createdAt: now,
+      updatedAt: now,
+    });
+  }
+
+  const result = await store.markRecentWalletPaymentDuplicates({
+    attemptId: "attempt_2",
+    studentId: "student_1",
+    driverId: "driver_1",
+    amount: 1000,
+  });
+
+  assert.equal(result.duplicate, true);
+  assert.equal(
+    firestore.documents.get("wallet_payment_attempts/attempt_1")
+      .adminResolutionBucket,
+    "possible_duplicate"
+  );
+  assert.equal(
+    firestore.documents.get("wallet_payment_attempts/attempt_2")
+      .adminResolutionBucket,
+    "possible_duplicate"
+  );
 });
 
 test("recordDepositProviderVerification stores the safe provider snapshot", async () => {

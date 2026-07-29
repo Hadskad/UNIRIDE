@@ -1339,6 +1339,78 @@ test("listAdminDeposits classifies the supported deposit issue checks", async ()
   );
 });
 
+test("listAdminDeposits returns cursor metadata and global summary without row enrichment", async () => {
+  let pageInput;
+  const handler = walletController.listAdminDeposits({
+    wallets: {
+      async listAdminDepositsPage(input) {
+        pageInput = input;
+        return {
+          records: [
+            {
+              txId: "dep_1",
+              userId: "student_1",
+              type: "deposit",
+              provider: "flutterwave",
+              amount: 1000,
+              currency: "NGN",
+              status: "successful",
+              credited: true,
+              txRef: "ref_1",
+              createdAt: new Date("2026-01-01T00:00:00.000Z"),
+            },
+          ],
+          pageInfo: {
+            limit: 25,
+            hasMore: true,
+            nextCursor: "opaque-cursor",
+          },
+        };
+      },
+      async getAdminDepositSummary() {
+        return {
+          total: 2500,
+          checks: {
+            user_did_not_complete_payment: 100,
+            paid_provider_not_confirmed: 20,
+            provider_confirmed_not_credited: 5,
+            unsafe_to_auto_credit: 2,
+            healthy: 2373,
+          },
+        };
+      },
+      async getUserProfile() {
+        throw new Error("list rows must not load profiles");
+      },
+      async getWallet() {
+        throw new Error("list rows must not load wallets");
+      },
+    },
+    logger: createTestLogger(),
+  });
+  const res = createJsonResponseCapture();
+
+  await handler(
+    {
+      query: {
+        limit: "25",
+        cursor: "previous-cursor",
+        bucket: "healthy",
+        userId: "student_1",
+      },
+    },
+    res
+  );
+
+  assert.equal(res.statusCode, 200);
+  assert.equal(res.body.deposits.length, 1);
+  assert.equal(res.body.summary.total, 2500);
+  assert.equal(res.body.pageInfo.nextCursor, "opaque-cursor");
+  assert.equal(pageInput.cursor, "previous-cursor");
+  assert.equal(pageInput.bucket, "healthy");
+  assert.equal(pageInput.userId, "student_1");
+});
+
 test("getAdminDeposit flags a credited deposit with a missing ledger row", async () => {
   const handler = walletController.getAdminDeposit({
     wallets: {

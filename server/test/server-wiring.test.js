@@ -290,6 +290,23 @@ test("Firestore indexes cover wallet withdrawal production queries", () => {
     true
   );
   assert.equal(
+    hasIndex("wallet_transactions", [
+      { fieldPath: "type", order: "ASCENDING" },
+      { fieldPath: "provider", order: "ASCENDING" },
+      { fieldPath: "adminResolutionBucket", order: "ASCENDING" },
+      { fieldPath: "createdAt", order: "DESCENDING" },
+    ]),
+    true
+  );
+  assert.equal(
+    hasIndex("wallet_payment_attempts", [
+      { fieldPath: "currency", order: "ASCENDING" },
+      { fieldPath: "adminResolutionBucket", order: "ASCENDING" },
+      { fieldPath: "createdAt", order: "DESCENDING" },
+    ]),
+    true
+  );
+  assert.equal(
     hasIndex("wallet_payment_attempts", [
       { fieldPath: "status", order: "ASCENDING" },
       { fieldPath: "updatedAt", order: "ASCENDING" },

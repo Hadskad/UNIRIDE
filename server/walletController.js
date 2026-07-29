@@ -1181,6 +1181,24 @@ function payDriver({ wallets, logger, now = Date.now, randomToken = createRandom
         clientRequestId: parsed.clientRequestId,
         commissionAmount: QR_PAYMENT_SERVICE_FEE_NGN,
       });
+      if (!result.idempotent && wallets.markRecentWalletPaymentDuplicates) {
+        try {
+          await wallets.markRecentWalletPaymentDuplicates({
+            attemptId: `${userId}_${parsed.clientRequestId}`,
+            studentId: userId,
+            driverId: parsed.driverId,
+            amount: parsed.amount,
+          });
+        } catch (duplicateError) {
+          logger?.error?.({
+            event: "wallet_payment_duplicate_check_failed",
+            userId,
+            driverId: parsed.driverId,
+            txId: result.txId,
+            err: String(duplicateError),
+          });
+        }
+      }
 
       logger?.info?.({
         event: result.idempotent ? "wallet_pay_driver_idempotent" : "wallet_pay_driver_success",
@@ -2397,31 +2415,84 @@ function summarizeAdminDeposits(deposits) {
   };
 }
 
+function parseAdminOperationDate(value, fieldName) {
+  const normalized = asOptionalString(value);
+  if (normalized == null) return null;
+  const parsed = new Date(normalized);
+  if (Number.isNaN(parsed.getTime())) {
+    const error = new Error(`${fieldName} must be a valid ISO date.`);
+    error.code = "wallet/invalid-admin-filter";
+    throw error;
+  }
+  return parsed;
+}
+
 function listAdminDeposits({ wallets, logger } = {}) {
   return async (req, res) => {
     try {
       const requestedLimit = Number(req.query?.limit);
-      const deposits = await wallets.listAdminDeposits({
-        limit:
-          Number.isInteger(requestedLimit) && requestedLimit > 0
-            ? Math.min(requestedLimit, 100)
-            : 50,
-      });
-      const enriched = await Promise.all(
-        deposits.map((deposit) => enrichAdminDeposit(wallets, deposit))
-      );
-      const requestedBucket = asOptionalString(req.query?.bucket);
+      const limit =
+        Number.isInteger(requestedLimit) && requestedLimit > 0
+          ? Math.min(requestedLimit, 100)
+          : 50;
+      const bucket = asOptionalString(req.query?.bucket);
+      const userId = asOptionalString(req.query?.userId);
+      const search = asOptionalString(req.query?.search);
+      const from = parseAdminOperationDate(req.query?.from, "from");
+      const to = parseAdminOperationDate(req.query?.to, "to");
+      const pageOptions = {
+        limit,
+        cursor: asOptionalString(req.query?.cursor),
+        bucket,
+        userId,
+        from,
+        to,
+      };
+      let deposits;
+      let pageInfo;
+      if (search != null && wallets.findAdminDeposits) {
+        deposits = await wallets.findAdminDeposits(search, { limit });
+        pageInfo = { limit, hasMore: false, nextCursor: null };
+      } else if (wallets.listAdminDepositsPage) {
+        const page = await wallets.listAdminDepositsPage(pageOptions);
+        deposits = page.records;
+        pageInfo = page.pageInfo;
+      } else {
+        deposits = await wallets.listAdminDeposits({ limit });
+        pageInfo = { limit, hasMore: false, nextCursor: null };
+      }
+      const enriched = deposits.map((deposit) => toAdminDepositResponse(deposit));
       const filtered =
-        requestedBucket == null
+        bucket == null
           ? enriched
           : enriched.filter(
-              (deposit) => deposit.resolutionBucket === requestedBucket
+              (deposit) => deposit.resolutionBucket === bucket
             );
+      const globalSummary = wallets.getAdminDepositSummary
+        ? await wallets.getAdminDepositSummary({ userId, from, to })
+        : summarizeAdminDeposits(enriched);
       return res.status(200).json({
         deposits: filtered,
-        summary: summarizeAdminDeposits(enriched),
+        summary: {
+          ...globalSummary,
+          checks: {
+            ...globalSummary.checks,
+            [DEPOSIT_RESOLUTION_BUCKETS.CREDITED_APP_STALE]: null,
+          },
+          instrumentation: {
+            ...(globalSummary.instrumentation ?? {}),
+            [DEPOSIT_RESOLUTION_BUCKETS.CREDITED_APP_STALE]: false,
+          },
+        },
+        pageInfo,
       });
     } catch (error) {
+      if (
+        error?.code === "wallet/invalid-admin-cursor" ||
+        error?.code === "wallet/invalid-admin-filter"
+      ) {
+        return res.status(400).json({ error: error.message });
+      }
       logger?.error?.({
         event: "wallet_admin_deposits_failed",
         err: String(error),
@@ -2749,10 +2820,10 @@ async function enrichAdminPayment(
     attempt,
     payment: resolvedPayment,
     checks,
-    possibleDuplicate: isPossibleDuplicatePayment(
-      resolvedPayment,
-      duplicateCandidates
-    ),
+    possibleDuplicate:
+      attempt.adminResolutionBucket ===
+        PAYMENT_RESOLUTION_BUCKETS.POSSIBLE_DUPLICATE ||
+      isPossibleDuplicatePayment(resolvedPayment, duplicateCandidates),
   });
   return {
     ...attempt,
@@ -2801,19 +2872,124 @@ function summarizeAdminPayments(payments) {
   return { total: payments.length, checks: counts };
 }
 
-async function loadAdminPayments(wallets, limit) {
-  const [attempts, qrPayments] = await Promise.all([
-    wallets.listAdminWalletPaymentAttempts?.({ limit }) ?? [],
-    wallets.listAdminQrPayments?.({ limit }) ?? [],
-  ]);
+function adminPaymentListClassification(attempt) {
+  const bucket = Object.values(PAYMENT_RESOLUTION_BUCKETS).includes(
+    attempt.adminResolutionBucket
+  )
+    ? attempt.adminResolutionBucket
+    : attempt.status === "failed"
+      ? PAYMENT_RESOLUTION_BUCKETS.NOT_COMPLETED
+      : ["received", "authorized"].includes(attempt.status)
+        ? PAYMENT_RESOLUTION_BUCKETS.OUTCOME_UNKNOWN
+        : attempt.status === "successful"
+          ? PAYMENT_RESOLUTION_BUCKETS.HEALTHY
+          : PAYMENT_RESOLUTION_BUCKETS.AUDIT_MISMATCH;
+  const actions = {
+    [PAYMENT_RESOLUTION_BUCKETS.NOT_COMPLETED]:
+      "No transfer was committed. Review the failure code; no wallet action is required.",
+    [PAYMENT_RESOLUTION_BUCKETS.OUTCOME_UNKNOWN]:
+      "Reconcile the request against its transaction and idempotency records.",
+    [PAYMENT_RESOLUTION_BUCKETS.DEBIT_CREDIT_MISMATCH]:
+      "Critical: the student debit is recorded without a matching driver credit. Do not adjust balances automatically.",
+    [PAYMENT_RESOLUTION_BUCKETS.AUDIT_MISMATCH]:
+      "One or more transaction, amount, ledger, or idempotency checks failed. Escalate for integrity review.",
+    [PAYMENT_RESOLUTION_BUCKETS.POSSIBLE_DUPLICATE]:
+      "Review the nearby payment with the same parties and amount before taking any action.",
+    [PAYMENT_RESOLUTION_BUCKETS.HEALTHY]: "No payment action is required.",
+  };
+  return { resolutionBucket: bucket, recommendedAction: actions[bucket] };
+}
+
+function toAdminPaymentListResponse(attempt) {
+  const classification = adminPaymentListClassification(attempt);
+  const healthy = classification.resolutionBucket === PAYMENT_RESOLUTION_BUCKETS.HEALTHY;
+  return {
+    ...attempt,
+    ...classification,
+    checks: {
+      amountMath: healthy,
+      transaction: healthy,
+      studentDebit: healthy,
+      driverCredit: healthy,
+      idempotency: healthy,
+    },
+    transaction: null,
+    studentLedger: null,
+    driverLedger: null,
+    idempotency: null,
+    student: {
+      userId: attempt.studentId,
+      name: null,
+      phone: null,
+    },
+    driver: {
+      userId: attempt.driverId,
+      name: null,
+      phone: null,
+    },
+    studentWallet: null,
+    driverWallet: null,
+  };
+}
+
+async function loadAdminPayments(
+  wallets,
+  {
+    limit,
+    cursor = null,
+    bucket = null,
+    studentId = null,
+    driverId = null,
+    from = null,
+    to = null,
+    search = null,
+  }
+) {
+  let attempts;
+  let pageInfo;
+  let includeLegacyPayments = false;
+  let lightweight = false;
+  if (search != null && wallets.findAdminWalletPaymentAttempts) {
+    attempts = await wallets.findAdminWalletPaymentAttempts(search, { limit });
+    pageInfo = { limit, hasMore: false, nextCursor: null };
+    lightweight = true;
+  } else if (wallets.listAdminWalletPaymentAttemptsPage) {
+    const page = await wallets.listAdminWalletPaymentAttemptsPage({
+      limit,
+      cursor,
+      bucket,
+      studentId,
+      driverId,
+      from,
+      to,
+    });
+    attempts = page.records;
+    pageInfo = page.pageInfo;
+    lightweight = true;
+  } else {
+    attempts =
+      (await wallets.listAdminWalletPaymentAttempts?.({ limit })) ?? [];
+    pageInfo = { limit, hasMore: false, nextCursor: null };
+    includeLegacyPayments = true;
+  }
+  if (lightweight) {
+    return {
+      payments: attempts.map(toAdminPaymentListResponse),
+      pageInfo,
+    };
+  }
+  const qrPayments =
+    (await wallets.listAdminQrPayments?.({ limit: Math.max(limit, 100) })) ?? [];
   const linkedTransactionIds = new Set(
     attempts.map((attempt) => attempt.transactionId).filter(Boolean)
   );
   const combined = [
     ...attempts,
-    ...qrPayments
-      .filter((payment) => !linkedTransactionIds.has(payment.txId))
-      .map(syntheticAttemptFromPayment),
+    ...(includeLegacyPayments
+      ? qrPayments
+          .filter((payment) => !linkedTransactionIds.has(payment.txId))
+          .map(syntheticAttemptFromPayment)
+      : []),
   ];
   const paymentById = new Map(qrPayments.map((payment) => [payment.txId, payment]));
   const enriched = await Promise.all(
@@ -2824,11 +3000,14 @@ async function loadAdminPayments(wallets, limit) {
       })
     )
   );
-  return enriched.sort(
-    (left, right) =>
-      (timestampMillis(right.createdAt) ?? 0) -
-      (timestampMillis(left.createdAt) ?? 0)
-  );
+  return {
+    payments: enriched.sort(
+      (left, right) =>
+        (timestampMillis(right.createdAt) ?? 0) -
+        (timestampMillis(left.createdAt) ?? 0)
+    ),
+    pageInfo,
+  };
 }
 
 function listAdminPayments({ wallets, logger } = {}) {
@@ -2839,18 +3018,46 @@ function listAdminPayments({ wallets, logger } = {}) {
         Number.isInteger(requestedLimit) && requestedLimit > 0
           ? Math.min(requestedLimit, 100)
           : 50;
-      const payments = await loadAdminPayments(wallets, limit);
-      const requestedBucket = asOptionalString(req.query?.bucket);
+      const bucket = asOptionalString(req.query?.bucket);
+      const studentId = asOptionalString(req.query?.studentId);
+      const driverId = asOptionalString(req.query?.driverId);
+      const from = parseAdminOperationDate(req.query?.from, "from");
+      const to = parseAdminOperationDate(req.query?.to, "to");
+      const { payments, pageInfo } = await loadAdminPayments(wallets, {
+        limit,
+        cursor: asOptionalString(req.query?.cursor),
+        bucket,
+        studentId,
+        driverId,
+        from,
+        to,
+        search: asOptionalString(req.query?.search),
+      });
+      const globalSummary = wallets.getAdminPaymentSummary
+        ? await wallets.getAdminPaymentSummary({
+            studentId,
+            driverId,
+            from,
+            to,
+          })
+        : summarizeAdminPayments(payments);
       return res.status(200).json({
         payments:
-          requestedBucket == null
+          bucket == null
             ? payments
             : payments.filter(
-                (payment) => payment.resolutionBucket === requestedBucket
+                (payment) => payment.resolutionBucket === bucket
               ),
-        summary: summarizeAdminPayments(payments),
+        summary: globalSummary,
+        pageInfo,
       });
     } catch (error) {
+      if (
+        error?.code === "wallet/invalid-admin-cursor" ||
+        error?.code === "wallet/invalid-admin-filter"
+      ) {
+        return res.status(400).json({ error: error.message });
+      }
       logger?.error?.({
         event: "wallet_admin_payments_failed",
         err: String(error),

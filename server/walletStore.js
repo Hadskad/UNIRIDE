@@ -1,4 +1,4 @@
-const { FieldValue } = require("firebase-admin/firestore");
+const { FieldPath, FieldValue } = require("firebase-admin/firestore");
 const crypto = require("node:crypto");
 
 const firebase = require("./firebase");
@@ -27,6 +27,36 @@ const DEPOSIT_COMMISSION_RATE_BPS = 0;
 const BASIS_POINTS = 10000;
 const ACCOUNTING_SCHEMA_VERSION = 1;
 const ACCOUNTING_MINOR_UNITS_PER_NAIRA = 100;
+const ADMIN_LIST_DEFAULT_LIMIT = 50;
+const ADMIN_LIST_MAX_LIMIT = 100;
+
+const ADMIN_DEPOSIT_BUCKETS = Object.freeze({
+  USER_DID_NOT_COMPLETE: "user_did_not_complete_payment",
+  PAID_PROVIDER_NOT_CONFIRMED: "paid_provider_not_confirmed",
+  PROVIDER_CONFIRMED_NOT_CREDITED: "provider_confirmed_not_credited",
+  UNSAFE_TO_AUTO_CREDIT: "unsafe_to_auto_credit",
+  HEALTHY: "healthy",
+});
+const ADMIN_PAYMENT_BUCKETS = Object.freeze({
+  NOT_COMPLETED: "payment_not_completed",
+  OUTCOME_UNKNOWN: "payment_outcome_unknown",
+  DEBIT_CREDIT_MISMATCH: "debit_credit_mismatch",
+  AUDIT_MISMATCH: "payment_audit_mismatch",
+  POSSIBLE_DUPLICATE: "possible_duplicate",
+  HEALTHY: "healthy",
+});
+const ADMIN_DEPOSIT_BUCKET_VALUES = Object.freeze(
+  Object.values(ADMIN_DEPOSIT_BUCKETS)
+);
+const ADMIN_PAYMENT_BUCKET_VALUES = Object.freeze(
+  Object.values(ADMIN_PAYMENT_BUCKETS)
+);
+const NON_TERMINAL_DEPOSIT_PROVIDER_STATUSES = new Set([
+  "pending",
+  "processing",
+  "queued",
+  "initiated",
+]);
 
 const VALID_ACCOUNTING_ACCOUNT_TYPES = new Set([
   "asset",
@@ -300,12 +330,88 @@ function buildDriverQrPayload(driverId) {
   return `uniride://pay/driver/${requireNonEmptyString(driverId, "driverId")}`;
 }
 
+function safeAdminListLimit(value) {
+  return Number.isInteger(value) && value > 0
+    ? Math.min(value, ADMIN_LIST_MAX_LIMIT)
+    : ADMIN_LIST_DEFAULT_LIMIT;
+}
+
 function timestampToMillis(value) {
   if (value instanceof Date) return value.getTime();
   if (typeof value?.toMillis === "function") return value.toMillis();
   if (typeof value?._seconds === "number") return value._seconds * 1000;
   if (typeof value?.seconds === "number") return value.seconds * 1000;
-  return 0;
+  const parsed = Date.parse(value);
+  return Number.isNaN(parsed) ? null : parsed;
+}
+
+function encodeAdminListCursor(snapshot) {
+  const createdAt = timestampToMillis(snapshot?.data?.()?.createdAt);
+  if (!snapshot?.id || createdAt == null) return null;
+  return Buffer.from(
+    JSON.stringify({ version: 1, createdAt, id: snapshot.id }),
+    "utf8"
+  ).toString("base64url");
+}
+
+function decodeAdminListCursor(value) {
+  const cursor = asNonEmptyString(value);
+  if (cursor == null) return null;
+  try {
+    const decoded = JSON.parse(
+      Buffer.from(cursor, "base64url").toString("utf8")
+    );
+    if (
+      decoded?.version !== 1 ||
+      !Number.isFinite(decoded.createdAt) ||
+      asNonEmptyString(decoded.id) == null
+    ) {
+      throw new Error("invalid cursor payload");
+    }
+    return {
+      createdAt: new Date(decoded.createdAt),
+      id: decoded.id,
+    };
+  } catch {
+    const error = new Error("Invalid pagination cursor.");
+    error.code = "wallet/invalid-admin-cursor";
+    throw error;
+  }
+}
+
+function deriveAdminDepositBucket(deposit) {
+  if (deposit?.status === "review_required") {
+    return ADMIN_DEPOSIT_BUCKETS.UNSAFE_TO_AUTO_CREDIT;
+  }
+  if (deposit?.providerStatus === "successful" && deposit?.credited !== true) {
+    return ADMIN_DEPOSIT_BUCKETS.PROVIDER_CONFIRMED_NOT_CREDITED;
+  }
+  if (
+    deposit?.credited !== true &&
+    NON_TERMINAL_DEPOSIT_PROVIDER_STATUSES.has(deposit?.providerStatus)
+  ) {
+    return ADMIN_DEPOSIT_BUCKETS.PAID_PROVIDER_NOT_CONFIRMED;
+  }
+  if (deposit?.credited === true || deposit?.status === "successful") {
+    return ADMIN_DEPOSIT_BUCKETS.HEALTHY;
+  }
+  return ADMIN_DEPOSIT_BUCKETS.USER_DID_NOT_COMPLETE;
+}
+
+function deriveAdminPaymentBucket(attempt) {
+  if (ADMIN_PAYMENT_BUCKET_VALUES.includes(attempt?.adminResolutionBucket)) {
+    return attempt.adminResolutionBucket;
+  }
+  if (attempt?.status === "failed") {
+    return ADMIN_PAYMENT_BUCKETS.NOT_COMPLETED;
+  }
+  if (["received", "authorized"].includes(attempt?.status)) {
+    return ADMIN_PAYMENT_BUCKETS.OUTCOME_UNKNOWN;
+  }
+  if (attempt?.status === "successful") {
+    return ADMIN_PAYMENT_BUCKETS.HEALTHY;
+  }
+  return ADMIN_PAYMENT_BUCKETS.AUDIT_MISMATCH;
 }
 
 function normalizePaymentCode(value) {
@@ -418,6 +524,7 @@ function buildPendingDepositTransaction({
     currency: WALLET_CURRENCY,
     status: "pending",
     credited: false,
+    adminResolutionBucket: ADMIN_DEPOSIT_BUCKETS.USER_DID_NOT_COMPLETE,
     provider: WALLET_PROVIDER_FLUTTERWAVE,
     txRef: normalizedTxRef,
     flutterwaveTransactionId: null,
@@ -489,6 +596,8 @@ function serializeDeposit(snapshot) {
     failedAt: data.failedAt ?? null,
     failureReason: data.failureReason ?? null,
     abandonedAt: data.abandonedAt ?? null,
+    adminResolutionBucket:
+      data.adminResolutionBucket ?? deriveAdminDepositBucket(data),
   };
 }
 
@@ -521,6 +630,9 @@ function serializeWalletPaymentAttempt(snapshot) {
     lastReconciledAt: data.lastReconciledAt ?? null,
     lastReconciledBy: data.lastReconciledBy ?? null,
     lastResolutionBucket: data.lastResolutionBucket ?? null,
+    adminResolutionBucket:
+      data.adminResolutionBucket ?? deriveAdminPaymentBucket(data),
+    legacy: data.legacy === true,
   };
 }
 
@@ -1301,16 +1413,127 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
     return serializeDeposit(snapshot.docs[0]);
   }
 
-  async function listAdminDeposits({ limit = 50 } = {}) {
-    const safeLimit =
-      Number.isInteger(limit) && limit > 0 ? Math.min(limit, 100) : 50;
-    const snapshot = await transactions
+  function adminDepositQuery({
+    bucket = null,
+    userId = null,
+    from = null,
+    to = null,
+  } = {}) {
+    let query = transactions
       .where("type", "==", "deposit")
-      .where("provider", "==", WALLET_PROVIDER_FLUTTERWAVE)
+      .where("provider", "==", WALLET_PROVIDER_FLUTTERWAVE);
+    if (bucket != null) {
+      if (!ADMIN_DEPOSIT_BUCKET_VALUES.includes(bucket)) {
+        const error = new Error("Invalid deposit resolution bucket.");
+        error.code = "wallet/invalid-admin-filter";
+        throw error;
+      }
+      query = query.where("adminResolutionBucket", "==", bucket);
+    }
+    if (userId != null) {
+      query = query.where("userId", "==", requireNonEmptyString(userId, "userId"));
+    }
+    if (from != null) query = query.where("createdAt", ">=", from);
+    if (to != null) query = query.where("createdAt", "<=", to);
+    return query;
+  }
+
+  async function listAdminDepositsPage({
+    limit = ADMIN_LIST_DEFAULT_LIMIT,
+    cursor = null,
+    bucket = null,
+    userId = null,
+    from = null,
+    to = null,
+  } = {}) {
+    const safeLimit = safeAdminListLimit(limit);
+    let query = adminDepositQuery({ bucket, userId, from, to })
       .orderBy("createdAt", "desc")
-      .limit(safeLimit)
-      .get();
-    return snapshot.docs.map((doc) => serializeDeposit(doc)).filter(Boolean);
+      .orderBy(FieldPath.documentId(), "desc");
+    const decodedCursor = decodeAdminListCursor(cursor);
+    if (decodedCursor != null) {
+      query = query.startAfter(decodedCursor.createdAt, decodedCursor.id);
+    }
+    const snapshot = await query.limit(safeLimit + 1).get();
+    const hasMore = snapshot.docs.length > safeLimit;
+    const pageDocs = snapshot.docs.slice(0, safeLimit);
+    return {
+      records: pageDocs.map((doc) => serializeDeposit(doc)).filter(Boolean),
+      pageInfo: {
+        limit: safeLimit,
+        hasMore,
+        nextCursor:
+          hasMore && pageDocs.length > 0
+            ? encodeAdminListCursor(pageDocs[pageDocs.length - 1])
+            : null,
+      },
+    };
+  }
+
+  async function listAdminDeposits(options = {}) {
+    const page = await listAdminDepositsPage(options);
+    return page.records;
+  }
+
+  async function countQuery(query) {
+    const snapshot = await query.count().get();
+    return Number(snapshot.data()?.count ?? 0);
+  }
+
+  async function getAdminDepositSummary({
+    userId = null,
+    from = null,
+    to = null,
+  } = {}) {
+    const baseOptions = { userId, from, to };
+    const [total, ...counts] = await Promise.all([
+      countQuery(adminDepositQuery(baseOptions)),
+      ...ADMIN_DEPOSIT_BUCKET_VALUES.map((bucket) =>
+        countQuery(adminDepositQuery({ ...baseOptions, bucket }))
+      ),
+    ]);
+    const checks = Object.fromEntries(
+      ADMIN_DEPOSIT_BUCKET_VALUES.map((bucket, index) => [
+        bucket,
+        counts[index],
+      ])
+    );
+    return {
+      total,
+      checks,
+      classificationPending: Math.max(
+        0,
+        total - counts.reduce((sum, count) => sum + count, 0)
+      ),
+    };
+  }
+
+  async function findAdminDeposits(search, { limit = ADMIN_LIST_DEFAULT_LIMIT } = {}) {
+    const normalizedSearch = requireNonEmptyString(search, "search");
+    const safeLimit = safeAdminListLimit(limit);
+    const [direct, byReference, byUser] = await Promise.all([
+      transactionRef(normalizedSearch).get(),
+      transactions.where("txRef", "==", normalizedSearch).limit(safeLimit).get(),
+      adminDepositQuery({ userId: normalizedSearch }).limit(safeLimit).get(),
+    ]);
+    const snapshots = [direct, ...byReference.docs, ...byUser.docs];
+    const records = new Map();
+    for (const snapshot of snapshots) {
+      const deposit = serializeDeposit(snapshot);
+      if (
+        deposit?.type === "deposit" &&
+        deposit.provider === WALLET_PROVIDER_FLUTTERWAVE
+      ) {
+        records.set(deposit.txId, deposit);
+      }
+    }
+    return Array.from(records.values())
+      .sort(
+        (left, right) =>
+          (timestampToMillis(right.createdAt) ?? 0) -
+          (timestampToMillis(left.createdAt) ?? 0)
+      )
+      .slice(0, safeLimit);
   }
 
   async function getDepositForAdmin(txId) {
@@ -1368,18 +1591,28 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
       providerStatus,
       "providerStatus"
     ).toLowerCase();
-    const now = FieldValue.serverTimestamp();
-    await transactionRef(normalizedTxId).update({
-      providerStatus: normalizedProviderStatus,
-      flutterwaveTransactionId,
-      providerAmount:
-        providerAmount == null || !Number.isFinite(Number(providerAmount))
-          ? null
-          : Number(providerAmount),
-      providerCurrency: asNonEmptyString(providerCurrency),
-      providerTxRef: asNonEmptyString(providerTxRef),
-      lastProviderVerifiedAt: now,
-      updatedAt: now,
+    const ref = transactionRef(normalizedTxId);
+    await firestore.runTransaction(async (transaction) => {
+      const snapshot = await transaction.get(ref);
+      if (!snapshot.exists) throw new Error("Deposit transaction not found.");
+      const current = snapshot.data() ?? {};
+      const update = {
+        providerStatus: normalizedProviderStatus,
+        flutterwaveTransactionId,
+        providerAmount:
+          providerAmount == null || !Number.isFinite(Number(providerAmount))
+            ? null
+            : Number(providerAmount),
+        providerCurrency: asNonEmptyString(providerCurrency),
+        providerTxRef: asNonEmptyString(providerTxRef),
+        lastProviderVerifiedAt: FieldValue.serverTimestamp(),
+        updatedAt: FieldValue.serverTimestamp(),
+      };
+      update.adminResolutionBucket = deriveAdminDepositBucket({
+        ...current,
+        ...update,
+      });
+      transaction.update(ref, update);
     });
   }
 
@@ -1418,6 +1651,12 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
       flutterwaveTransactionId,
       failureReason,
       updatedAt: now,
+      adminResolutionBucket:
+        normalizedStatus === "review_required"
+          ? ADMIN_DEPOSIT_BUCKETS.UNSAFE_TO_AUTO_CREDIT
+          : normalizedStatus === "verified"
+            ? ADMIN_DEPOSIT_BUCKETS.PROVIDER_CONFIRMED_NOT_CREDITED
+            : ADMIN_DEPOSIT_BUCKETS.USER_DID_NOT_COMPLETE,
     };
 
     if (normalizedStatus === "verified") {
@@ -1474,6 +1713,8 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
       transaction.update(depositRef, {
         status: "abandoned",
         credited: false,
+        adminResolutionBucket:
+          ADMIN_DEPOSIT_BUCKETS.USER_DID_NOT_COMPLETE,
         failureReason: reason,
         failedAt: now,
         abandonedAt: now,
@@ -1568,6 +1809,7 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
       transaction.update(depositRef, {
         status: "successful",
         credited: true,
+        adminResolutionBucket: ADMIN_DEPOSIT_BUCKETS.HEALTHY,
         grossAmount,
         commissionRateBps,
         commissionAmount,
@@ -3118,6 +3360,9 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
         commissionAmount: normalizedCommissionAmount,
         currency: WALLET_CURRENCY,
         status: alreadySuccessful ? "successful" : "received",
+        adminResolutionBucket: alreadySuccessful
+          ? deriveAdminPaymentBucket(existing)
+          : ADMIN_PAYMENT_BUCKETS.OUTCOME_UNKNOWN,
         requestCount: Number(existing?.requestCount ?? 0) + 1,
         idempotentRetryCount:
           Number(existing?.idempotentRetryCount ?? 0) +
@@ -3159,6 +3404,7 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
         ref,
         {
           status: "authorized",
+          adminResolutionBucket: ADMIN_PAYMENT_BUCKETS.OUTCOME_UNKNOWN,
           authorizedAt: now,
           failureCode: null,
           failureMessage: null,
@@ -3192,6 +3438,9 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
         ref,
         {
           status: reviewRequired ? "review_required" : "failed",
+          adminResolutionBucket: reviewRequired
+            ? ADMIN_PAYMENT_BUCKETS.AUDIT_MISMATCH
+            : ADMIN_PAYMENT_BUCKETS.NOT_COMPLETED,
           failureCode: normalizedFailureCode,
           failureMessage: asNonEmptyString(failureMessage),
           failedAt: now,
@@ -3275,6 +3524,7 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
             commissionAmount: Number(idempotency.commissionAmount ?? 0),
             currency: WALLET_CURRENCY,
             status: "successful",
+            adminResolutionBucket: ADMIN_PAYMENT_BUCKETS.HEALTHY,
             transactionId: idempotency.transactionId,
             completedAt: now,
             failureCode: null,
@@ -3476,6 +3726,7 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
           commissionAmount: normalizedCommissionAmount,
           currency: WALLET_CURRENCY,
           status: "successful",
+          adminResolutionBucket: ADMIN_PAYMENT_BUCKETS.HEALTHY,
           transactionId: normalizedTxId,
           completedAt: now,
           failureCode: null,
@@ -3497,17 +3748,206 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
     });
   }
 
-  async function listAdminWalletPaymentAttempts({ limit = 50 } = {}) {
-    const safeLimit =
-      Number.isInteger(limit) && limit > 0 ? Math.min(limit, 100) : 50;
-    const snapshot = await walletPaymentAttempts
-      .where("currency", "==", WALLET_CURRENCY)
+  function adminPaymentAttemptQuery({
+    bucket = null,
+    studentId = null,
+    driverId = null,
+    from = null,
+    to = null,
+  } = {}) {
+    let query = walletPaymentAttempts.where("currency", "==", WALLET_CURRENCY);
+    if (bucket != null) {
+      if (!ADMIN_PAYMENT_BUCKET_VALUES.includes(bucket)) {
+        const error = new Error("Invalid payment resolution bucket.");
+        error.code = "wallet/invalid-admin-filter";
+        throw error;
+      }
+      query = query.where("adminResolutionBucket", "==", bucket);
+    }
+    if (studentId != null) {
+      query = query.where(
+        "studentId",
+        "==",
+        requireNonEmptyString(studentId, "studentId")
+      );
+    }
+    if (driverId != null) {
+      query = query.where(
+        "driverId",
+        "==",
+        requireNonEmptyString(driverId, "driverId")
+      );
+    }
+    if (from != null) query = query.where("createdAt", ">=", from);
+    if (to != null) query = query.where("createdAt", "<=", to);
+    return query;
+  }
+
+  async function listAdminWalletPaymentAttemptsPage({
+    limit = ADMIN_LIST_DEFAULT_LIMIT,
+    cursor = null,
+    bucket = null,
+    studentId = null,
+    driverId = null,
+    from = null,
+    to = null,
+  } = {}) {
+    const safeLimit = safeAdminListLimit(limit);
+    let query = adminPaymentAttemptQuery({
+      bucket,
+      studentId,
+      driverId,
+      from,
+      to,
+    })
       .orderBy("createdAt", "desc")
-      .limit(safeLimit)
-      .get();
-    return snapshot.docs
+      .orderBy(FieldPath.documentId(), "desc");
+    const decodedCursor = decodeAdminListCursor(cursor);
+    if (decodedCursor != null) {
+      query = query.startAfter(decodedCursor.createdAt, decodedCursor.id);
+    }
+    const snapshot = await query.limit(safeLimit + 1).get();
+    const hasMore = snapshot.docs.length > safeLimit;
+    const pageDocs = snapshot.docs.slice(0, safeLimit);
+    return {
+      records: pageDocs
       .map((doc) => serializeWalletPaymentAttempt(doc))
-      .filter(Boolean);
+        .filter(Boolean),
+      pageInfo: {
+        limit: safeLimit,
+        hasMore,
+        nextCursor:
+          hasMore && pageDocs.length > 0
+            ? encodeAdminListCursor(pageDocs[pageDocs.length - 1])
+            : null,
+      },
+    };
+  }
+
+  async function listAdminWalletPaymentAttempts(options = {}) {
+    const page = await listAdminWalletPaymentAttemptsPage(options);
+    return page.records;
+  }
+
+  async function getAdminPaymentSummary({
+    studentId = null,
+    driverId = null,
+    from = null,
+    to = null,
+  } = {}) {
+    const baseOptions = { studentId, driverId, from, to };
+    const [total, ...counts] = await Promise.all([
+      countQuery(adminPaymentAttemptQuery(baseOptions)),
+      ...ADMIN_PAYMENT_BUCKET_VALUES.map((bucket) =>
+        countQuery(adminPaymentAttemptQuery({ ...baseOptions, bucket }))
+      ),
+    ]);
+    return {
+      total,
+      checks: Object.fromEntries(
+        ADMIN_PAYMENT_BUCKET_VALUES.map((bucket, index) => [
+          bucket,
+          counts[index],
+        ])
+      ),
+      classificationPending: Math.max(
+        0,
+        total - counts.reduce((sum, count) => sum + count, 0)
+      ),
+    };
+  }
+
+  async function markRecentWalletPaymentDuplicates({
+    attemptId,
+    studentId,
+    driverId,
+    amount,
+    windowMs = 2 * 60 * 1000,
+  } = {}) {
+    const normalizedAttemptId = requireNonEmptyString(attemptId, "attemptId");
+    const normalizedStudentId = requireNonEmptyString(studentId, "studentId");
+    const normalizedDriverId = requireNonEmptyString(driverId, "driverId");
+    const normalizedAmount = normalizeMoneyAmount(amount);
+    const snapshot = await walletPaymentAttempts
+      .where("studentId", "==", normalizedStudentId)
+      .where("driverId", "==", normalizedDriverId)
+      .where("amount", "==", normalizedAmount)
+      .where("createdAt", ">=", new Date(Date.now() - windowMs))
+      .orderBy("createdAt", "desc")
+      .limit(10)
+      .get();
+    const successful = snapshot.docs
+      .map((doc) => serializeWalletPaymentAttempt(doc))
+      .filter(
+        (attempt) =>
+          attempt?.status === "successful" &&
+          attempt.attemptId !== normalizedAttemptId
+      );
+    if (successful.length === 0) return { duplicate: false };
+    const refs = [
+      walletPaymentAttempts.doc(normalizedAttemptId),
+      ...successful.map((attempt) =>
+        walletPaymentAttempts.doc(attempt.attemptId)
+      ),
+    ];
+    await Promise.all(
+      refs.map((ref) =>
+        ref.update({
+          adminResolutionBucket: ADMIN_PAYMENT_BUCKETS.POSSIBLE_DUPLICATE,
+          updatedAt: FieldValue.serverTimestamp(),
+        })
+      )
+    );
+    return {
+      duplicate: true,
+      relatedAttemptIds: successful.map((attempt) => attempt.attemptId),
+    };
+  }
+
+  async function findAdminWalletPaymentAttempts(
+    search,
+    { limit = ADMIN_LIST_DEFAULT_LIMIT } = {}
+  ) {
+    const normalizedSearch = requireNonEmptyString(search, "search");
+    const safeLimit = safeAdminListLimit(limit);
+    const [direct, byRequest, byStudent, byDriver, byTransaction] =
+      await Promise.all([
+        walletPaymentAttempts.doc(normalizedSearch).get(),
+        walletPaymentAttempts
+          .where("clientRequestId", "==", normalizedSearch)
+          .limit(safeLimit)
+          .get(),
+        walletPaymentAttempts
+          .where("studentId", "==", normalizedSearch)
+          .limit(safeLimit)
+          .get(),
+        walletPaymentAttempts
+          .where("driverId", "==", normalizedSearch)
+          .limit(safeLimit)
+          .get(),
+        walletPaymentAttempts
+          .where("transactionId", "==", normalizedSearch)
+          .limit(safeLimit)
+          .get(),
+      ]);
+    const records = new Map();
+    for (const snapshot of [
+      direct,
+      ...byRequest.docs,
+      ...byStudent.docs,
+      ...byDriver.docs,
+      ...byTransaction.docs,
+    ]) {
+      const attempt = serializeWalletPaymentAttempt(snapshot);
+      if (attempt != null) records.set(attempt.attemptId, attempt);
+    }
+    return Array.from(records.values())
+      .sort(
+        (left, right) =>
+          (timestampToMillis(right.createdAt) ?? 0) -
+          (timestampToMillis(left.createdAt) ?? 0)
+      )
+      .slice(0, safeLimit);
   }
 
   async function listStaleWalletPaymentAttempts({
@@ -3620,6 +4060,16 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
     await firestore.runTransaction(async (transaction) => {
       const snapshot = await transaction.get(ref);
       const now = FieldValue.serverTimestamp();
+      const normalizedStatus = asNonEmptyString(status);
+      const persistedBucket =
+        ADMIN_PAYMENT_BUCKET_VALUES.includes(normalizedResolutionBucket)
+          ? normalizedResolutionBucket
+          : normalizedStatus === "successful"
+            ? ADMIN_PAYMENT_BUCKETS.HEALTHY
+            : deriveAdminPaymentBucket({
+                ...(snapshot.data?.() ?? {}),
+                status: normalizedStatus,
+              });
       transaction.set(
         ref,
         {
@@ -3627,8 +4077,9 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
           lastReconciledAt: now,
           lastReconciledBy: normalizedAdminId,
           lastResolutionBucket: normalizedResolutionBucket,
+          adminResolutionBucket: persistedBucket,
           updatedAt: now,
-          ...(asNonEmptyString(status) == null ? {} : { status }),
+          ...(normalizedStatus == null ? {} : { status: normalizedStatus }),
           ...(asNonEmptyString(transactionId) == null
             ? {}
             : { transactionId }),
@@ -3733,6 +4184,9 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
     setDepositPaymentLink,
     findDepositByTxRef,
     listAdminDeposits,
+    listAdminDepositsPage,
+    getAdminDepositSummary,
+    findAdminDeposits,
     getDepositForAdmin,
     getDepositLedgerForAdmin,
     recordDepositProviderVerification,
@@ -3777,6 +4231,10 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
     markWalletPaymentAttemptFailed,
     payDriverWithWallet,
     listAdminWalletPaymentAttempts,
+    listAdminWalletPaymentAttemptsPage,
+    getAdminPaymentSummary,
+    markRecentWalletPaymentDuplicates,
+    findAdminWalletPaymentAttempts,
     listStaleWalletPaymentAttempts,
     listAdminQrPayments,
     getWalletPaymentAttemptForAdmin,
@@ -3820,6 +4278,8 @@ module.exports = {
   WALLET_PROVIDER_FLUTTERWAVE,
   DEPOSIT_COMMISSION_RATE_BPS,
   ACCOUNTING_SCHEMA_VERSION,
+  ADMIN_DEPOSIT_BUCKETS,
+  ADMIN_PAYMENT_BUCKETS,
   ACCOUNTING_MINOR_UNITS_PER_NAIRA,
   buildDriverQrPayload,
   buildDriverPaymentCodePayload,
@@ -3837,5 +4297,7 @@ module.exports = {
   serializeWithdrawalAttempt,
   calculateDepositCommission,
   createWalletStore,
+  deriveAdminDepositBucket,
+  deriveAdminPaymentBucket,
 };
 
