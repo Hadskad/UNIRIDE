@@ -2,6 +2,7 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 
 const controller = require("../manualPayoutController");
+const walletController = require("../walletController");
 const { encryptBankAccountNumber } = require("../bankAccountCrypto");
 
 function response() {
@@ -218,4 +219,134 @@ test("unexpected candidate storage errors return 500 without escaping the handle
 
   assert.equal(res.statusCode, 500);
   assert.equal(res.body.error, "Unable to load payout candidates.");
+});
+test("admin can add a verified driver bank account without exposing the ciphertext", async () => {
+  const previousKey = process.env.WALLET_BANK_ACCOUNT_ENCRYPTION_KEY;
+  process.env.WALLET_BANK_ACCOUNT_ENCRYPTION_KEY = Buffer.alloc(32, 9).toString("base64");
+  let savedInput = null;
+  const handler = walletController.saveAdminDriverBankAccount({
+    randomToken: () => "token",
+    wallets: {
+      async getUserProfile() { return { role: "rider" }; },
+      async listDriverBankAccounts() { return []; },
+      async createDriverBankAccount(input) {
+        savedInput = input;
+        return {
+          bankAccountId: input.bankAccountId,
+          userId: input.driverId,
+          bankName: input.bankName,
+          bankCode: input.bankCode,
+          accountNumberLast4: input.accountNumberLast4,
+          accountName: input.accountName,
+          isDefault: true,
+          isVerified: true,
+        };
+      },
+      async updateDriverBankAccount() { throw new Error("unexpected update"); },
+    },
+    flutterwave: {
+      async listBanks() { return [{ code: "058", name: "GTBank" }]; },
+      async resolveBankAccount() { return { account_name: "ADA DRIVER" }; },
+    },
+  });
+  const res = response();
+  try {
+    await handler(
+      {
+        auth: { uid: "admin_1" },
+        params: { driverId: "driver_1" },
+        body: { bankCode: "058", accountNumber: "0123456789" },
+      },
+      res
+    );
+  } finally {
+    if (previousKey == null) delete process.env.WALLET_BANK_ACCOUNT_ENCRYPTION_KEY;
+    else process.env.WALLET_BANK_ACCOUNT_ENCRYPTION_KEY = previousKey;
+  }
+
+  assert.equal(res.statusCode, 201);
+  assert.equal(savedInput.driverId, "driver_1");
+  assert.equal(savedInput.accountNumberLast4, "6789");
+  assert.equal(savedInput.bankName, "GTBank");
+  assert.notEqual(savedInput.encryptedAccountNumber, "0123456789");
+  assert.equal(Object.hasOwn(res.body.account, "encryptedAccountNumber"), false);
+});
+
+test("admin bank edit passes the existing account id to the transactional store", async () => {
+  const previousKey = process.env.WALLET_BANK_ACCOUNT_ENCRYPTION_KEY;
+  process.env.WALLET_BANK_ACCOUNT_ENCRYPTION_KEY = Buffer.alloc(32, 10).toString("base64");
+  let updatedInput = null;
+  const handler = walletController.saveAdminDriverBankAccount({
+    wallets: {
+      async getUserProfile() { return { role: "rider" }; },
+      async listDriverBankAccounts() { return [{ bankAccountId: "bank_1" }]; },
+      async createDriverBankAccount() { throw new Error("unexpected create"); },
+      async updateDriverBankAccount(input) {
+        updatedInput = input;
+        return {
+          bankAccountId: input.bankAccountId,
+          bankName: input.bankName,
+          bankCode: input.bankCode,
+          accountNumberLast4: input.accountNumberLast4,
+          accountName: input.accountName,
+          isDefault: true,
+          isVerified: true,
+        };
+      },
+    },
+    flutterwave: {
+      async listBanks() { return [{ code: "044", name: "Access Bank" }]; },
+      async resolveBankAccount() { return { account_name: "DRIVER TWO" }; },
+    },
+  });
+  const res = response();
+  try {
+    await handler(
+      {
+        auth: { uid: "admin_1" },
+        params: { driverId: "driver_1" },
+        body: {
+          bankAccountId: "bank_1",
+          bankCode: "044",
+          accountNumber: "1234567890",
+        },
+      },
+      res
+    );
+  } finally {
+    if (previousKey == null) delete process.env.WALLET_BANK_ACCOUNT_ENCRYPTION_KEY;
+    else process.env.WALLET_BANK_ACCOUNT_ENCRYPTION_KEY = previousKey;
+  }
+
+  assert.equal(res.statusCode, 200);
+  assert.equal(updatedInput.bankAccountId, "bank_1");
+  assert.equal(updatedInput.bankName, "Access Bank");
+});
+
+test("admin bank save rejects unregistered drivers before provider verification", async () => {
+  let providerCalled = false;
+  const handler = walletController.saveAdminDriverBankAccount({
+    wallets: {
+      async getUserProfile() { return { role: "student" }; },
+      async listDriverBankAccounts() { return []; },
+      async createDriverBankAccount() {},
+      async updateDriverBankAccount() {},
+    },
+    flutterwave: {
+      async listBanks() { providerCalled = true; return []; },
+      async resolveBankAccount() { providerCalled = true; return null; },
+    },
+  });
+  const res = response();
+  await handler(
+    {
+      auth: { uid: "admin_1" },
+      params: { driverId: "student_1" },
+      body: { bankCode: "058", accountNumber: "0123456789" },
+    },
+    res
+  );
+
+  assert.equal(res.statusCode, 404);
+  assert.equal(providerCalled, false);
 });

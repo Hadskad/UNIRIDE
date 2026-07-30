@@ -1965,9 +1965,25 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
     const normalizedLast4 = requireNonEmptyString(accountNumberLast4, "accountNumberLast4");
     const normalizedAccountName = requireNonEmptyString(accountName, "accountName");
     const ref = driverBankAccountRef(normalizedBankAccountId);
+    const manualPayoutLockDocumentRef = firestore
+      .collection(MANUAL_PAYOUT_LOCKS_COLLECTION)
+      .doc(normalizedDriverId);
 
     await firestore.runTransaction(async (transaction) => {
-      const existing = await transaction.get(ref);
+      const [existing, manualPayoutLockSnapshot] = await Promise.all([
+        transaction.get(ref),
+        transaction.get(manualPayoutLockDocumentRef),
+      ]);
+      if (
+        manualPayoutLockSnapshot.exists &&
+        manualPayoutLockSnapshot.data()?.active === true
+      ) {
+        const error = new Error(
+          "Bank accounts cannot be changed while a manual payout is active."
+        );
+        error.code = "wallet/manual-payout-active";
+        throw error;
+      }
       if (existing.exists) {
         const error = new Error("Driver bank account already exists.");
         error.code = "wallet/bank-account-exists";
@@ -1990,6 +2006,73 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
         updatedAt: now,
         deletedAt: null,
       });
+    });
+
+    return getDriverBankAccount({
+      driverId: normalizedDriverId,
+      bankAccountId: normalizedBankAccountId,
+    });
+  }
+
+  async function updateDriverBankAccount({
+    bankAccountId,
+    driverId,
+    bankName,
+    bankCode,
+    encryptedAccountNumber,
+    accountNumberLast4,
+    accountName,
+  } = {}) {
+    const normalizedBankAccountId = requireNonEmptyString(bankAccountId, "bankAccountId");
+    const normalizedDriverId = requireNonEmptyString(driverId, "driverId");
+    const normalizedBankName = requireNonEmptyString(bankName, "bankName");
+    const normalizedBankCode = requireNonEmptyString(bankCode, "bankCode");
+    const normalizedEncryptedAccountNumber = requireNonEmptyString(
+      encryptedAccountNumber,
+      "encryptedAccountNumber"
+    );
+    const normalizedLast4 = requireNonEmptyString(accountNumberLast4, "accountNumberLast4");
+    const normalizedAccountName = requireNonEmptyString(accountName, "accountName");
+    const ref = driverBankAccountRef(normalizedBankAccountId);
+    const manualPayoutLockDocumentRef = firestore
+      .collection(MANUAL_PAYOUT_LOCKS_COLLECTION)
+      .doc(normalizedDriverId);
+
+    await firestore.runTransaction(async (transaction) => {
+      const [snapshot, manualPayoutLockSnapshot] = await Promise.all([
+        transaction.get(ref),
+        transaction.get(manualPayoutLockDocumentRef),
+      ]);
+      if (
+        manualPayoutLockSnapshot.exists &&
+        manualPayoutLockSnapshot.data()?.active === true
+      ) {
+        const error = new Error(
+          "Bank accounts cannot be changed while a manual payout is active."
+        );
+        error.code = "wallet/manual-payout-active";
+        throw error;
+      }
+      const account = serializeDriverBankAccount(snapshot);
+      if (!account || account.userId !== normalizedDriverId || account.isDeleted) {
+        const error = new Error("Driver bank account not found.");
+        error.code = "wallet/bank-account-not-found";
+        throw error;
+      }
+
+      transaction.set(
+        ref,
+        {
+          bankName: normalizedBankName,
+          bankCode: normalizedBankCode,
+          encryptedAccountNumber: normalizedEncryptedAccountNumber,
+          accountNumberLast4: normalizedLast4,
+          accountName: normalizedAccountName,
+          isVerified: true,
+          updatedAt: FieldValue.serverTimestamp(),
+        },
+        { merge: true }
+      );
     });
 
     return getDriverBankAccount({
@@ -4237,6 +4320,7 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
     findDriverPaymentProfileByPaymentCode,
     ensureDriverPaymentProfile,
     createDriverBankAccount,
+    updateDriverBankAccount,
     getDriverBankAccount,
     listDriverBankAccounts,
     deleteDriverBankAccount,

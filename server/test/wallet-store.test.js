@@ -2098,3 +2098,102 @@ test("markWithdrawalReview records admin audit fields and rejects finalized with
   assert.equal(firestore.documents.get("withdrawals/wd_success").status, "successful");
 });
 
+
+test("updateDriverBankAccount replaces verified details for the owning driver", async () => {
+  const firestore = createFakeFirestore();
+  const store = createWalletStore({ firestore });
+  firestore.documents.set("driver_bank_accounts/ba_edit", {
+    bankAccountId: "ba_edit",
+    userId: "driver_1",
+    bankName: "Old Bank",
+    bankCode: "001",
+    encryptedAccountNumber: "old-ciphertext",
+    accountNumberLast4: "1111",
+    accountName: "OLD NAME",
+    isVerified: true,
+    isDefault: true,
+    isDeleted: false,
+  });
+
+  const account = await store.updateDriverBankAccount({
+    bankAccountId: "ba_edit",
+    driverId: "driver_1",
+    bankName: "New Bank",
+    bankCode: "058",
+    encryptedAccountNumber: "new-ciphertext",
+    accountNumberLast4: "6789",
+    accountName: "NEW NAME",
+  });
+
+  assert.equal(account.bankName, "New Bank");
+  assert.equal(account.accountNumberLast4, "6789");
+  assert.equal(account.isVerified, true);
+  assert.equal(account.isDefault, true);
+  assert.equal(
+    firestore.documents.get("driver_bank_accounts/ba_edit").encryptedAccountNumber,
+    "new-ciphertext"
+  );
+});
+
+test("updateDriverBankAccount is blocked while a manual payout is active", async () => {
+  const firestore = createFakeFirestore();
+  const store = createWalletStore({ firestore });
+  firestore.documents.set("driver_bank_accounts/ba_locked_edit", {
+    bankAccountId: "ba_locked_edit",
+    userId: "driver_1",
+    bankName: "Old Bank",
+    bankCode: "001",
+    encryptedAccountNumber: "old-ciphertext",
+    accountNumberLast4: "1111",
+    accountName: "OLD NAME",
+    isVerified: true,
+    isDefault: true,
+    isDeleted: false,
+  });
+  firestore.documents.set("manual_payout_locks/driver_1", {
+    driverId: "driver_1",
+    intentId: "intent_1",
+    active: true,
+  });
+
+  await assert.rejects(
+    store.updateDriverBankAccount({
+      bankAccountId: "ba_locked_edit",
+      driverId: "driver_1",
+      bankName: "New Bank",
+      bankCode: "058",
+      encryptedAccountNumber: "new-ciphertext",
+      accountNumberLast4: "6789",
+      accountName: "NEW NAME",
+    }),
+    (error) => error.code === "wallet/manual-payout-active"
+  );
+  assert.equal(
+    firestore.documents.get("driver_bank_accounts/ba_locked_edit").bankName,
+    "Old Bank"
+  );
+});
+
+test("createDriverBankAccount is blocked while a manual payout is active", async () => {
+  const firestore = createFakeFirestore();
+  const store = createWalletStore({ firestore });
+  firestore.documents.set("manual_payout_locks/driver_1", {
+    driverId: "driver_1",
+    intentId: "intent_1",
+    active: true,
+  });
+
+  await assert.rejects(
+    store.createDriverBankAccount({
+      bankAccountId: "ba_new_locked",
+      driverId: "driver_1",
+      bankName: "New Bank",
+      bankCode: "058",
+      encryptedAccountNumber: "ciphertext",
+      accountNumberLast4: "6789",
+      accountName: "DRIVER ONE",
+    }),
+    (error) => error.code === "wallet/manual-payout-active"
+  );
+  assert.equal(firestore.documents.has("driver_bank_accounts/ba_new_locked"), false);
+});

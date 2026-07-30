@@ -347,6 +347,24 @@ async function main() {
       logger,
     })
   );
+  app.get(
+    "/admin/payout-banks",
+    requireVerifiedToken,
+    authReadLimiter,
+    requireAdmin,
+    walletController.listBanks({ flutterwave, logger })
+  );
+  app.post(
+    "/admin/drivers/:driverId/bank-account",
+    requireRevocationCheckedToken,
+    authWriteLimiter,
+    requireAdmin,
+    walletController.saveAdminDriverBankAccount({
+      wallets: walletStore,
+      flutterwave,
+      logger,
+    })
+  );
   app.post(
     "/admin/manual-payout-intents",
     requireRevocationCheckedToken,

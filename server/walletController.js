@@ -339,6 +339,29 @@ function parseCreateBankAccountBody(body) {
   };
 }
 
+function parseAdminSaveBankAccountBody(body) {
+  const payload = body && typeof body === "object" && !Array.isArray(body) ? body : null;
+  if (payload == null) {
+    return { ok: false, error: "Request body must be a JSON object." };
+  }
+  const allowed = ["bankAccountId", "bankCode", "accountNumber"];
+  const keys = Object.keys(payload);
+  if (keys.some((key) => !allowed.includes(key))) {
+    return {
+      ok: false,
+      error: "Only bankAccountId, bankCode, and accountNumber are accepted.",
+    };
+  }
+  const bankAccountId = asOptionalString(payload.bankAccountId);
+  const bankCode = asOptionalString(payload.bankCode);
+  const accountNumber = payload.accountNumber?.toString().replace(/\s+/g, "");
+  if (!bankCode) return { ok: false, error: "bankCode is required." };
+  if (!/^[0-9]{10,20}$/.test(accountNumber ?? "")) {
+    return { ok: false, error: "Account number must be 10 to 20 digits." };
+  }
+  return { ok: true, bankAccountId, bankCode, accountNumber };
+}
+
 function parseWithdrawalRequestBody(body, limits = getWithdrawalLimits()) {
   const payload = body && typeof body === "object" && !Array.isArray(body) ? body : null;
   if (payload == null) {
@@ -1367,7 +1390,128 @@ function createDriverBankAccount({ wallets, flutterwave, logger, randomToken = c
       });
       return res.status(201).json({ account });
     } catch (error) {
+      if (error?.code === "wallet/manual-payout-active") {
+        return res.status(409).json({ error: error.message });
+      }
       logger?.error?.({ event: "wallet_bank_create_failed", driverId, err: String(error) });
+      return res.status(500).json({ error: "Unable to save bank account." });
+    }
+  };
+}
+
+function saveAdminDriverBankAccount({
+  wallets,
+  flutterwave,
+  logger,
+  randomToken = createRandomToken,
+} = {}) {
+  return async (req, res) => {
+    const adminId = req.auth?.uid;
+    const driverId = asOptionalString(req.params?.driverId);
+    if (!adminId) return res.status(401).json({ error: "Authentication required." });
+    if (!driverId) return res.status(400).json({ error: "driverId is required." });
+    if (
+      !wallets?.getUserProfile ||
+      !wallets?.listDriverBankAccounts ||
+      !wallets?.createDriverBankAccount ||
+      !wallets?.updateDriverBankAccount ||
+      !flutterwave?.listBanks ||
+      !flutterwave?.resolveBankAccount
+    ) {
+      logger?.error?.({ event: "wallet_admin_bank_save_service_missing", adminId, driverId });
+      return res.status(503).json({ error: "Bank account service is unavailable." });
+    }
+    const parsed = parseAdminSaveBankAccountBody(req.body);
+    if (!parsed.ok) return res.status(400).json({ error: parsed.error });
+
+    try {
+      const profile = await wallets.getUserProfile(driverId);
+      if (!profile || profile.role !== "rider") {
+        return res.status(404).json({ error: "Driver not found." });
+      }
+      const existingAccounts = await wallets.listDriverBankAccounts(driverId);
+      if (!parsed.bankAccountId && existingAccounts.length > 0) {
+        return res.status(409).json({
+          error: "This driver already has a bank account. Edit the existing account.",
+        });
+      }
+
+      let banks;
+      let resolved;
+      try {
+        [banks, resolved] = await Promise.all([
+          flutterwave.listBanks({ country: "NG" }),
+          flutterwave.resolveBankAccount({
+            accountNumber: parsed.accountNumber,
+            accountBank: parsed.bankCode,
+          }),
+        ]);
+      } catch (error) {
+        logger?.warn?.({
+          event: "wallet_admin_bank_verification_failed",
+          adminId,
+          driverId,
+          err: String(error),
+        });
+        return res.status(422).json({ error: "Unable to verify account details." });
+      }
+      const bank = (banks ?? []).find(
+        (candidate) => asOptionalString(candidate?.code) === parsed.bankCode
+      );
+      const bankName = asOptionalString(bank?.name);
+      const accountName = asOptionalString(resolved?.account_name);
+      if (!bankName || !accountName) {
+        return res.status(422).json({ error: "Unable to verify account details." });
+      }
+
+      const input = {
+        bankAccountId:
+          parsed.bankAccountId ?? `ba_${driverId}_${Date.now()}_${randomToken()}`,
+        driverId,
+        bankName,
+        bankCode: parsed.bankCode,
+        encryptedAccountNumber: encryptBankAccountNumber(parsed.accountNumber),
+        accountNumberLast4: accountNumberLast4(parsed.accountNumber),
+        accountName,
+      };
+      const account = parsed.bankAccountId
+        ? await wallets.updateDriverBankAccount(input)
+        : await wallets.createDriverBankAccount({ ...input, isDefault: true });
+
+      logger?.info?.({
+        event: parsed.bankAccountId
+          ? "wallet_admin_bank_account_updated"
+          : "wallet_admin_bank_account_created",
+        adminId,
+        driverId,
+        bankAccountId: account.bankAccountId,
+      });
+      return res.status(parsed.bankAccountId ? 200 : 201).json({
+        account: {
+          bankAccountId: account.bankAccountId,
+          bankName: account.bankName ?? null,
+          bankCode: account.bankCode ?? null,
+          accountName: account.accountName ?? null,
+          accountNumberLast4: account.accountNumberLast4 ?? null,
+          isDefault: account.isDefault === true,
+          isVerified: account.isVerified === true,
+        },
+      });
+    } catch (error) {
+      const conflictCodes = new Set([
+        "wallet/manual-payout-active",
+        "wallet/bank-account-not-found",
+        "wallet/bank-account-exists",
+      ]);
+      if (conflictCodes.has(error?.code)) {
+        return res.status(409).json({ error: error.message });
+      }
+      logger?.error?.({
+        event: "wallet_admin_bank_save_failed",
+        adminId,
+        driverId,
+        ...toErrorLogFields(error),
+      });
       return res.status(500).json({ error: "Unable to save bank account." });
     }
   };
@@ -3787,11 +3931,13 @@ module.exports = {
   parseDepositVerificationBody,
   parseResolveBankAccountBody,
   parseCreateBankAccountBody,
+  parseAdminSaveBankAccountBody,
   parseWithdrawalRequestBody,
   parseWalletPinBody,
   payDriver,
   requestWithdrawal,
   resolveDriverBankAccount,
+  saveAdminDriverBankAccount,
   returnAdminWithdrawalFunds,
   retryAdminWithdrawal,
   reverifyAdminDeposit,
