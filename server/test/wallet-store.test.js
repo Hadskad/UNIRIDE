@@ -1636,6 +1636,79 @@ test("lockWithdrawalRequest creates an immutable provider attempt record", async
   assert.equal(attempt.status, "processing");
 });
 
+test("lockWithdrawalRequest rejects an active manual payout before mutating balances", async () => {
+  const firestore = createFakeFirestore();
+  const store = createWalletStore({ firestore });
+  firestore.documents.set("wallets/driver_1", {
+    ...buildWalletDocument({ userId: "driver_1", role: "rider" }),
+    availableBalance: 2000,
+  });
+  firestore.documents.set("driver_payment_profiles/driver_1", {
+    driverId: "driver_1",
+    isActive: true,
+    canReceivePayment: true,
+  });
+  firestore.documents.set("driver_bank_accounts/ba_1", {
+    bankAccountId: "ba_1",
+    userId: "driver_1",
+    bankName: "GTBank",
+    bankCode: "058",
+    accountNumberLast4: "6789",
+    encryptedAccountNumber: "encrypted-account",
+    accountName: "ADA DRIVER",
+    isVerified: true,
+    isDeleted: false,
+  });
+  firestore.documents.set("manual_payout_locks/driver_1", {
+    driverId: "driver_1",
+    intentId: "intent_1",
+    active: true,
+  });
+
+  await assert.rejects(
+    store.lockWithdrawalRequest({
+      withdrawalId: "wd_blocked",
+      driverId: "driver_1",
+      bankAccountId: "ba_1",
+      amount: 1000,
+      clientRequestId: "withdraw_blocked",
+      flutterwaveReference: "UNIRIDE_WD_blocked",
+      idempotencyKey: "driver_1_withdraw_blocked",
+      dayKey: "2026-07-30",
+      dailyLimitAmount: 50000,
+    }),
+    (error) => error.code === "wallet/manual-payout-active"
+  );
+  assert.equal(firestore.documents.get("wallets/driver_1").availableBalance, 2000);
+  assert.equal(firestore.documents.has("withdrawals/wd_blocked"), false);
+});
+test("deleteDriverBankAccount is blocked while a manual payout is active", async () => {
+  const firestore = createFakeFirestore();
+  const store = createWalletStore({ firestore });
+  firestore.documents.set("driver_bank_accounts/ba_locked", {
+    bankAccountId: "ba_locked",
+    userId: "driver_1",
+    isVerified: true,
+    isDeleted: false,
+  });
+  firestore.documents.set("manual_payout_locks/driver_1", {
+    driverId: "driver_1",
+    intentId: "intent_1",
+    active: true,
+  });
+
+  await assert.rejects(
+    store.deleteDriverBankAccount({
+      driverId: "driver_1",
+      bankAccountId: "ba_locked",
+    }),
+    (error) => error.code === "wallet/manual-payout-active"
+  );
+  assert.equal(
+    firestore.documents.get("driver_bank_accounts/ba_locked").isDeleted,
+    false
+  );
+});
 test("createWithdrawalRetryAttempt requires a verified failed active attempt", async () => {
   const firestore = createFakeFirestore();
   const store = createWalletStore({ firestore });

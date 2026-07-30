@@ -370,7 +370,7 @@ no unexpected 500/503/fetch failures
 
 
 
-                        TO-DOs AFTER UPGRADING SUPABASE AND RENDER PLANS In Sha Allah
+                  TO-DOs AFTER UPGRADING SUPABASE AND RENDER PLANS In Sha Allah
 
 Chat reference title: Run ride lifecycle soak test
  students / 2 drivers

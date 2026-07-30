@@ -6,6 +6,7 @@ const accountController = require("./accountController");
 const billingController = require("./billingController");
 const adminController = require("./adminController");
 const walletController = require("./walletController");
+const manualPayoutController = require("./manualPayoutController");
 const driverController = require("./driverController");
 const driverEfficiencyController = require("./driverEfficiencyController");
 const pickupController = require("./pickupController");
@@ -31,6 +32,7 @@ const notificationService = require("./notificationService");
 const { readHybridFlags, shouldRunLegacySideEffects } = require("./hybridFlags");
 const { createStores } = require("./storage");
 const { createWalletStore } = require("./walletStore");
+const { createManualPayoutStore } = require("./manualPayoutStore");
 const { createFlutterwaveClient } = require("./flutterwaveClient");
 const { createRealtimePublisher } = require("./services/realtimePublisher");
 const { apiObservability } = require("./services/apiObservability");
@@ -84,6 +86,7 @@ async function main() {
   const { mode, stores } = await createStores({ logger });
   const firestore = firebase.firestore();
   const walletStore = createWalletStore({ firestore });
+  const manualPayoutStore = createManualPayoutStore({ firestore });
   const driverDirectory = createFirestoreDriverDirectory({ firestore });
   const hybridFlags = readHybridFlags();
   const sharedScheduledPolicyReader = createSharedScheduledPolicyReader({
@@ -329,6 +332,60 @@ async function main() {
     requireAdmin,
     walletController.reconcileAdminPayment({
       wallets: walletStore,
+      logger,
+    })
+  );
+  app.get(
+    "/admin/manual-payout-candidates",
+    requireVerifiedToken,
+    authReadLimiter,
+    requireAdmin,
+    manualPayoutController.listCandidates({
+      driverDirectory,
+      wallets: walletStore,
+      manualPayouts: manualPayoutStore,
+      logger,
+    })
+  );
+  app.post(
+    "/admin/manual-payout-intents",
+    requireRevocationCheckedToken,
+    authWriteLimiter,
+    requireAdmin,
+    manualPayoutController.startIntent({
+      wallets: walletStore,
+      manualPayouts: manualPayoutStore,
+      logger,
+    })
+  );
+  app.get(
+    "/admin/manual-payout-intents/:id",
+    requireRevocationCheckedToken,
+    authReadLimiter,
+    requireAdmin,
+    manualPayoutController.getIntent({
+      wallets: walletStore,
+      manualPayouts: manualPayoutStore,
+      logger,
+    })
+  );
+  app.post(
+    "/admin/manual-payout-intents/:id/confirm",
+    requireRevocationCheckedToken,
+    authWriteLimiter,
+    requireAdmin,
+    manualPayoutController.confirmIntent({
+      manualPayouts: manualPayoutStore,
+      logger,
+    })
+  );
+  app.post(
+    "/admin/manual-payout-intents/:id/cancel",
+    requireRevocationCheckedToken,
+    authWriteLimiter,
+    requireAdmin,
+    manualPayoutController.cancelIntent({
+      manualPayouts: manualPayoutStore,
       logger,
     })
   );

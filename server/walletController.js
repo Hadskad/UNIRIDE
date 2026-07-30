@@ -1407,6 +1407,9 @@ function deleteDriverBankAccount({ wallets, logger } = {}) {
       return res.status(200).json({ success: true });
     } catch (error) {
       logger?.warn?.({ event: "wallet_bank_delete_failed", driverId, err: String(error) });
+      if (error?.code === "wallet/manual-payout-active") {
+        return res.status(409).json({ error: error.message });
+      }
       return res.status(404).json({ error: "Bank account not found." });
     }
   };
@@ -1428,6 +1431,8 @@ function withdrawalErrorResponse(error) {
       return [409, "DAILY_WITHDRAWAL_LIMIT", "Daily withdrawal limit exceeded."];
     case "wallet/withdrawal-idempotency-conflict":
       return [409, "IDEMPOTENCY_CONFLICT", "Withdrawal request conflicts with a previous request."];
+    case "wallet/manual-payout-active":
+      return [409, "MANUAL_PAYOUT_ACTIVE", "A manual payout is already in progress."];
     default:
       return [500, "WITHDRAWAL_FAILED", "Unable to request withdrawal."];
   }

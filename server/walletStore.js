@@ -16,6 +16,7 @@ const WITHDRAWALS_COLLECTION = "withdrawals";
 const WITHDRAWAL_ATTEMPTS_COLLECTION = "withdrawal_attempts";
 const WITHDRAWAL_IDEMPOTENCY_COLLECTION = "withdrawal_idempotency";
 const WITHDRAWAL_DAILY_LIMITS_COLLECTION = "withdrawal_daily_limits";
+const MANUAL_PAYOUT_LOCKS_COLLECTION = "manual_payout_locks";
 const ACCOUNTING_ACCOUNTS_COLLECTION = "accounting_accounts";
 const ACCOUNTING_JOURNALS_COLLECTION = "accounting_journals";
 const ACCOUNTING_ENTRIES_COLLECTION = "accounting_entries";
@@ -742,6 +743,9 @@ function serializeWithdrawal(snapshot) {
     fundsReturnedAt: data.fundsReturnedAt ?? null,
     closedByAdminId: data.closedByAdminId ?? null,
     closedAt: data.closedAt ?? null,
+    channel: data.channel ?? null,
+    manualPayoutIntentId: data.manualPayoutIntentId ?? null,
+    manualTransferReference: data.manualTransferReference ?? null,
   };
 }
 
@@ -2022,9 +2026,25 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
   async function deleteDriverBankAccount({ driverId, bankAccountId } = {}) {
     const normalizedDriverId = requireNonEmptyString(driverId, "driverId");
     const ref = driverBankAccountRef(bankAccountId);
+    const manualPayoutLockDocumentRef = firestore
+      .collection(MANUAL_PAYOUT_LOCKS_COLLECTION)
+      .doc(normalizedDriverId);
 
     return firestore.runTransaction(async (transaction) => {
-      const snapshot = await transaction.get(ref);
+      const [snapshot, manualPayoutLockSnapshot] = await Promise.all([
+        transaction.get(ref),
+        transaction.get(manualPayoutLockDocumentRef),
+      ]);
+      if (
+        manualPayoutLockSnapshot.exists &&
+        manualPayoutLockSnapshot.data()?.active === true
+      ) {
+        const error = new Error(
+          "Bank accounts cannot be deleted while a manual payout is active."
+        );
+        error.code = "wallet/manual-payout-active";
+        throw error;
+      }
       const account = serializeDriverBankAccount(snapshot);
       if (!account || account.userId !== normalizedDriverId || account.isDeleted) {
         const error = new Error("Driver bank account not found.");
@@ -2188,6 +2208,9 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
       driverId: normalizedDriverId,
       dayKey: normalizedDayKey,
     });
+    const manualPayoutLockDocumentRef = firestore
+      .collection(MANUAL_PAYOUT_LOCKS_COLLECTION)
+      .doc(normalizedDriverId);
 
     return firestore.runTransaction(async (transaction) => {
       const idempotencySnapshot = await transaction.get(idempotencyRef);
@@ -2212,13 +2235,28 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
         };
       }
 
-      const [walletSnapshot, bankSnapshot, profileSnapshot, dailySnapshot] =
-        await Promise.all([
-          transaction.get(walletDocumentRef),
-          transaction.get(bankRef),
-          transaction.get(profileRef),
-          transaction.get(dailyRef),
-        ]);
+      const [
+        walletSnapshot,
+        bankSnapshot,
+        profileSnapshot,
+        dailySnapshot,
+        manualPayoutLockSnapshot,
+      ] = await Promise.all([
+        transaction.get(walletDocumentRef),
+        transaction.get(bankRef),
+        transaction.get(profileRef),
+        transaction.get(dailyRef),
+        transaction.get(manualPayoutLockDocumentRef),
+      ]);
+
+      if (
+        manualPayoutLockSnapshot.exists &&
+        manualPayoutLockSnapshot.data()?.active === true
+      ) {
+        const error = new Error("A manual payout is already in progress.");
+        error.code = "wallet/manual-payout-active";
+        throw error;
+      }
 
       const bankAccount = serializeDriverBankAccount(bankSnapshot, {
         includeSecret: true,

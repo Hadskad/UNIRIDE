@@ -115,6 +115,30 @@ test("admin withdrawal routes require Firebase admin auth and are not public", (
   }
 });
 
+test("manual payout routes enforce admin auth and revocation checks", () => {
+  const source = fs.readFileSync(path.join(__dirname, "..", "server.js"), "utf8");
+  const publicRouteBlock = extractCallOptionsBlock(source, "function isPublicRoutePath");
+  const candidateRoute = extractRouteRegistration(
+    source,
+    '"/admin/manual-payout-candidates"'
+  );
+  assert.doesNotMatch(publicRouteBlock, /admin\/manual-payout/);
+  assert.match(candidateRoute, /\brequireVerifiedToken\b/);
+  assert.match(candidateRoute, /\bauthReadLimiter\b/);
+  assert.match(candidateRoute, /\brequireAdmin\b/);
+
+  for (const marker of [
+    '"/admin/manual-payout-intents"',
+    '"/admin/manual-payout-intents/:id"',
+    '"/admin/manual-payout-intents/:id/confirm"',
+    '"/admin/manual-payout-intents/:id/cancel"',
+  ]) {
+    const route = extractRouteRegistration(source, marker);
+    assert.match(route, /\brequireRevocationCheckedToken\b/, `${marker} must reject revoked tokens`);
+    assert.match(route, /\brequireAdmin\b/, `${marker} must require admin`);
+    assert.doesNotMatch(route, /\bpublic(Read|Write)Limiter\b/);
+  }
+});
 test("driver efficiency route requires Firebase admin auth and is not public", () => {
   const source = fs.readFileSync(
     path.join(__dirname, "..", "server.js"),
@@ -273,6 +297,24 @@ test("Firestore rules keep wallet payment attempts backend-owned", () => {
   );
 });
 
+test("Firestore rules keep manual payout collections backend-owned", () => {
+  const rules = fs.readFileSync(
+    path.join(__dirname, "..", "..", "firestore.rules"),
+    "utf8"
+  );
+  for (const collection of [
+    "manual_payout_intents",
+    "manual_payout_locks",
+    "manual_payout_idempotency",
+    "manual_payout_reference_index",
+  ]) {
+    const matchBlock = new RegExp(
+      `match /${collection}/\\{[^}]+\\} \\{\\s*allow read, write: if false;\\s*\\}`,
+      "m"
+    );
+    assert.match(rules, matchBlock, `${collection} must deny client access`);
+  }
+});
 test("Firestore indexes cover wallet withdrawal production queries", () => {
   const indexes = JSON.parse(
     fs.readFileSync(path.join(__dirname, "..", "..", "firestore.indexes.json"), "utf8")

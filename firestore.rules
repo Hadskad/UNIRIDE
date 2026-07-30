@@ -165,6 +165,22 @@ service cloud.firestore {
       allow write: if false;
     }
 
+    match /manual_payout_intents/{intentId} {
+      allow read, write: if false;
+    }
+
+    match /manual_payout_locks/{driverId} {
+      allow read, write: if false;
+    }
+
+    match /manual_payout_idempotency/{idempotencyId} {
+      allow read, write: if false;
+    }
+
+    match /manual_payout_reference_index/{referenceId} {
+      allow read, write: if false;
+    }
+
     match /wallet_security/{userId} {
       allow read, write: if false;
     }
