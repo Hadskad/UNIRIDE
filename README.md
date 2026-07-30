@@ -151,3 +151,51 @@ Deploy in this order:
 The backfill never changes ride state. Historical cancellations are included
 only when a retained `ride.requeued` event proves them. The Drivers screen
 displays the timestamp from which cancellation tracking is complete.
+
+
+
+
+
+
+
+                        Setting admin role 
+
+ cd C:\Users\HP\flutter_projects\uniride-parent-folder\uniride\functions
+
+
+$env:GOOGLE_APPLICATION_CREDENTIALS="C:\Users\HP\Downloads\uniride-prod-firebase.json"
+
+node
+
+Inside the Node prompt, run each line:
+
+
+
+const { initializeApp, applicationDefault } = require("firebase-admin/app");
+const { getAuth } = require("firebase-admin/auth");
+
+initializeApp({ credential: applicationDefault() });
+
+const auth = getAuth();
+const user = await auth.getUserByEmail("ismailabdulrahman555@gmail.com");
+
+await auth.setCustomUserClaims(user.uid, {
+  ...(user.customClaims ?? {}),
+  is_admin: true,
+});
+
+(await auth.getUser(user.uid)).customClaims;
+
+
+
+
+
+
+
+
+The final output should include:
+{
+  role: "authenticated",
+  app_role: "student",
+  is_admin: true
+}

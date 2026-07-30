@@ -5,6 +5,7 @@ import { LogOut, RefreshCw } from 'lucide-react';
 import { AuthGate } from '@/components/auth-gate';
 import { DriverAreaHeader } from '@/components/driver-area-header';
 import { PayoutsTable } from '@/components/payouts-table';
+import { ManualPayoutDialog } from '@/components/manual-payout-dialog';
 import { Sidebar } from '@/components/sidebar';
 import { Button } from '@/components/ui/button';
 import {
@@ -86,6 +87,9 @@ function PayoutsDashboard() {
           activeView="payouts"
           actions={
             <div className="flex flex-wrap items-center gap-2">
+              {user && (
+                <ManualPayoutDialog user={user} onCompleted={() => void loadPayouts()} />
+              )}
               <Select
                 value={status}
                 onValueChange={(value) => {

@@ -12,7 +12,14 @@ import {
   AdminDriverEfficiencyOptions,
   AdminDriverEfficiencyResponse,
 } from '@/types/drivers';
-import { AdminPayoutListResponse } from '@/types/payouts';
+import {
+  AdminPayoutListResponse,
+  DriverBankAccountSaveResponse,
+  ManualPayoutCandidatesResponse,
+  PayoutBankListResponse,
+  ManualPayoutConfirmationResponse,
+  ManualPayoutIntentResponse,
+} from '@/types/payouts';
 
 function apiBaseUrl() {
   const value = process.env.NEXT_PUBLIC_UNIRIDE_API_BASE_URL?.trim();
@@ -137,5 +144,78 @@ export function listAdminPayouts(
   return authorizedRequest<AdminPayoutListResponse>(
     user,
     `/admin/withdrawals?${query.toString()}`
+  );
+}
+export function listManualPayoutCandidates(
+  user: User,
+  options: { limit?: number; cursor?: string | null } = {}
+) {
+  const query = new URLSearchParams();
+  query.set('limit', String(options.limit ?? 25));
+  if (options.cursor) query.set('cursor', options.cursor);
+  return authorizedRequest<ManualPayoutCandidatesResponse>(
+    user,
+    `/admin/manual-payout-candidates?${query.toString()}`
+  );
+}
+
+export function listPayoutBanks(user: User) {
+  return authorizedRequest<PayoutBankListResponse>(user, '/admin/payout-banks');
+}
+
+export function saveDriverBankAccount(
+  user: User,
+  driverId: string,
+  input: { bankAccountId?: string; bankCode: string; accountNumber: string }
+) {
+  return authorizedRequest<DriverBankAccountSaveResponse>(
+    user,
+    `/admin/drivers/${encodeURIComponent(driverId)}/bank-account`,
+    { method: 'POST', body: JSON.stringify(input) }
+  );
+}
+
+export function startManualPayout(
+  user: User,
+  input: { driverId: string; bankAccountId: string; clientRequestId: string }
+) {
+  return authorizedRequest<ManualPayoutIntentResponse>(
+    user,
+    '/admin/manual-payout-intents',
+    { method: 'POST', body: JSON.stringify(input) }
+  );
+}
+
+export function getManualPayout(user: User, intentId: string) {
+  return authorizedRequest<ManualPayoutIntentResponse>(
+    user,
+    `/admin/manual-payout-intents/${encodeURIComponent(intentId)}`
+  );
+}
+
+export function confirmManualPayout(
+  user: User,
+  intentId: string,
+  transferReference: string
+) {
+  return authorizedRequest<ManualPayoutConfirmationResponse>(
+    user,
+    `/admin/manual-payout-intents/${encodeURIComponent(intentId)}/confirm`,
+    { method: 'POST', body: JSON.stringify({ transferReference }) }
+  );
+}
+
+export function cancelManualPayout(
+  user: User,
+  intentId: string,
+  reason: string
+) {
+  return authorizedRequest<{ intent: ManualPayoutIntentResponse['intent']; idempotent: boolean }>(
+    user,
+    `/admin/manual-payout-intents/${encodeURIComponent(intentId)}/cancel`,
+    {
+      method: 'POST',
+      body: JSON.stringify({ noTransferMade: true, reason }),
+    }
   );
 }
