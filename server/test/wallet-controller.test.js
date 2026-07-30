@@ -9,6 +9,11 @@ function createJsonResponseCapture() {
   return {
     statusCode: 200,
     body: undefined,
+    headers: {},
+    set(name, value) {
+      this.headers[name] = value;
+      return this;
+    },
     status(code) {
       this.statusCode = code;
       return this;
@@ -2686,3 +2691,54 @@ test("admin withdrawal list and detail include safe attempt context", async () =
 
 
 
+
+test("getAdminWalletFinancialSummary returns a no-store financial snapshot", async () => {
+  const summary = {
+    currency: "NGN",
+    userWalletBalance: 1500,
+    driverWalletBalance: 750,
+    totalLiability: 2250,
+    userWalletCount: 2,
+    driverWalletCount: 1,
+    excludedWalletCount: 0,
+    complete: true,
+    calculatedAt: 1785405600000,
+  };
+  const handler = walletController.getAdminWalletFinancialSummary({
+    wallets: {
+      async getAdminWalletFinancialSummary() {
+        return summary;
+      },
+    },
+    logger: createTestLogger(),
+  });
+  const res = createJsonResponseCapture();
+
+  await handler({}, res);
+
+  assert.equal(res.statusCode, 200);
+  assert.deepEqual(res.body, { summary });
+  assert.equal(res.headers["Cache-Control"], "private, no-store, max-age=0");
+  assert.equal(res.headers.Pragma, "no-cache");
+});
+
+test("getAdminWalletFinancialSummary fails without returning misleading zeros", async () => {
+  const logger = createCapturingLogger();
+  const handler = walletController.getAdminWalletFinancialSummary({
+    wallets: {
+      async getAdminWalletFinancialSummary() {
+        const error = new Error("invalid aggregate");
+        error.code = "wallet/summary-data-invalid";
+        throw error;
+      },
+    },
+    logger,
+  });
+  const res = createJsonResponseCapture();
+
+  await handler({}, res);
+
+  assert.equal(res.statusCode, 500);
+  assert.deepEqual(res.body, { error: "Unable to load wallet summary." });
+  assert.equal(logger.entries.at(-1).event, "wallet_admin_summary_failed");
+});

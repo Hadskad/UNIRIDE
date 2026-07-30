@@ -275,6 +275,16 @@ async function main() {
     })
   );
   app.get(
+    "/admin/wallet-summary",
+    requireVerifiedToken,
+    authReadLimiter,
+    requireAdmin,
+    walletController.getAdminWalletFinancialSummary({
+      wallets: walletStore,
+      logger,
+    })
+  );
+  app.get(
     "/admin/deposits",
     requireVerifiedToken,
     authReadLimiter,

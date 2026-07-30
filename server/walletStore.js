@@ -1,4 +1,8 @@
-const { FieldPath, FieldValue } = require("firebase-admin/firestore");
+const {
+  AggregateField,
+  FieldPath,
+  FieldValue,
+} = require("firebase-admin/firestore");
 const crypto = require("node:crypto");
 
 const firebase = require("./firebase");
@@ -1294,6 +1298,79 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
   async function getWallet(userId) {
     const snapshot = await walletRef(userId).get();
     return serializeWallet(snapshot);
+  }
+
+  async function getAdminWalletFinancialSummary() {
+    const validWalletAggregate = (role) =>
+      wallets
+        .where("role", "==", role)
+        .where("currency", "==", WALLET_CURRENCY)
+        .where("availableBalance", ">=", 0)
+        .where("availableBalance", "<=", Number.MAX_SAFE_INTEGER)
+        .aggregate({
+          availableBalance: AggregateField.sum("availableBalance"),
+          walletCount: AggregateField.count(),
+        });
+    const allWalletsAggregate = wallets.aggregate({
+      walletCount: AggregateField.count(),
+    });
+
+    return firestore.runTransaction(
+      async (transaction) => {
+        const [allSnapshot, userSnapshot, driverSnapshot] = await Promise.all([
+          transaction.get(allWalletsAggregate),
+          transaction.get(validWalletAggregate("student")),
+          transaction.get(validWalletAggregate("rider")),
+        ]);
+        const allData = allSnapshot.data();
+        const userData = userSnapshot.data();
+        const driverData = driverSnapshot.data();
+        const values = {
+          allWalletCount: Number(allData.walletCount ?? 0),
+          userWalletCount: Number(userData.walletCount ?? 0),
+          driverWalletCount: Number(driverData.walletCount ?? 0),
+          userWalletBalance: Number(userData.availableBalance ?? 0),
+          driverWalletBalance: Number(driverData.availableBalance ?? 0),
+        };
+        for (const [field, value] of Object.entries(values)) {
+          if (!Number.isSafeInteger(value) || value < 0) {
+            const error = new Error(`Wallet summary ${field} is invalid.`);
+            error.code = "wallet/summary-data-invalid";
+            throw error;
+          }
+        }
+
+        const totalLiability =
+          values.userWalletBalance + values.driverWalletBalance;
+        const includedWalletCount =
+          values.userWalletCount + values.driverWalletCount;
+        const excludedWalletCount =
+          values.allWalletCount - includedWalletCount;
+        if (
+          !Number.isSafeInteger(totalLiability) ||
+          totalLiability < 0 ||
+          !Number.isSafeInteger(excludedWalletCount) ||
+          excludedWalletCount < 0
+        ) {
+          const error = new Error("Wallet summary totals are invalid.");
+          error.code = "wallet/summary-data-invalid";
+          throw error;
+        }
+
+        return {
+          currency: WALLET_CURRENCY,
+          userWalletBalance: values.userWalletBalance,
+          driverWalletBalance: values.driverWalletBalance,
+          totalLiability,
+          userWalletCount: values.userWalletCount,
+          driverWalletCount: values.driverWalletCount,
+          excludedWalletCount,
+          complete: excludedWalletCount === 0,
+          calculatedAt: userSnapshot.readTime.toMillis(),
+        };
+      },
+      { readOnly: true }
+    );
   }
 
   async function ensureWallet({ userId, role } = {}) {
@@ -4300,6 +4377,7 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
     postAccountingJournalInTransaction,
     postAccountingJournal,
     getWallet,
+    getAdminWalletFinancialSummary,
     ensureWallet,
     createPendingDeposit,
     setDepositPaymentLink,

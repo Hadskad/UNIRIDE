@@ -2405,6 +2405,36 @@ function handleFlutterwaveDepositWebhook({
   };
 }
 
+function getAdminWalletFinancialSummary({ wallets, logger } = {}) {
+  return async (_req, res) => {
+    res.set?.("Cache-Control", "private, no-store, max-age=0");
+    res.set?.("Pragma", "no-cache");
+    if (!wallets?.getAdminWalletFinancialSummary) {
+      logger?.error?.({ event: "wallet_admin_summary_store_missing" });
+      return res.status(503).json({ error: "Wallet summary service is unavailable." });
+    }
+
+    try {
+      const summary = await wallets.getAdminWalletFinancialSummary();
+      logger?.info?.({
+        event: "wallet_admin_summary_loaded",
+        userWalletCount: summary.userWalletCount,
+        driverWalletCount: summary.driverWalletCount,
+        excludedWalletCount: summary.excludedWalletCount,
+        complete: summary.complete,
+        calculatedAt: summary.calculatedAt,
+      });
+      return res.status(200).json({ summary });
+    } catch (error) {
+      logger?.error?.({
+        event: "wallet_admin_summary_failed",
+        ...toErrorLogFields(error),
+      });
+      return res.status(500).json({ error: "Unable to load wallet summary." });
+    }
+  };
+}
+
 function listAdminWithdrawals({ wallets, logger } = {}) {
   return async (req, res) => {
     try {
@@ -3912,6 +3942,7 @@ module.exports = {
   getAdminDeposit,
   getAdminPayment,
   getWallet,
+  getAdminWalletFinancialSummary,
   getWalletPinStatus,
   handleFlutterwaveDepositWebhook,
   handleFlutterwaveDepositRedirect,

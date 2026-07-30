@@ -106,6 +106,38 @@ function createFakeFirestore() {
           },
         };
       },
+      aggregate(specification) {
+        return {
+          async get() {
+            const snapshot = await queryFor(
+              collectionName,
+              filters,
+              [],
+              null,
+              null
+            ).get();
+            const result = {};
+            for (const [name, field] of Object.entries(specification)) {
+              if (field.aggregateType === "count") {
+                result[name] = snapshot.docs.length;
+              } else if (field.aggregateType === "sum") {
+                result[name] = snapshot.docs.reduce((sum, document) => {
+                  const value = document.data()?.[field._field];
+                  return typeof value === "number" && Number.isFinite(value)
+                    ? sum + value
+                    : sum;
+                }, 0);
+              } else {
+                throw new Error(`Unsupported fake aggregate: ${field.aggregateType}`);
+              }
+            }
+            return {
+              data: () => result,
+              readTime: { toMillis: () => 1785405600000 },
+            };
+          },
+        };
+      },
       async get() {
         let docs = Array.from(documents.entries())
           .filter(([path]) => path.startsWith(`${collectionName}/`))
@@ -117,8 +149,12 @@ function createFakeFirestore() {
             const left = comparable(data[filter.field]);
             const right = comparable(filter.value);
             if (filter.op === "==") return left === right;
-            if (filter.op === "<=") return left <= right;
-            if (filter.op === ">=") return left >= right;
+            if (filter.op === "<=") {
+              return typeof left === typeof right && left <= right;
+            }
+            if (filter.op === ">=") {
+              return typeof left === typeof right && left >= right;
+            }
             throw new Error(`Unsupported fake query operator: ${filter.op}`);
           });
         }
@@ -177,11 +213,17 @@ function createFakeFirestore() {
         orderBy(field, direction = "asc") {
           return queryFor(name).orderBy(field, direction);
         },
+        aggregate(specification) {
+          return queryFor(name).aggregate(specification);
+        },
       };
     },
-    async runTransaction(callback) {
+    lastTransactionOptions: null,
+    async runTransaction(callback, options) {
+      this.lastTransactionOptions = options ?? null;
       const transaction = {
         async get(ref) {
+          if (!ref.path && typeof ref.get === "function") return ref.get();
           return snapshotFor(ref.path);
         },
         create(ref, data) {
@@ -2196,4 +2238,102 @@ test("createDriverBankAccount is blocked while a manual payout is active", async
     (error) => error.code === "wallet/manual-payout-active"
   );
   assert.equal(firestore.documents.has("driver_bank_accounts/ba_new_locked"), false);
+});
+
+test("getAdminWalletFinancialSummary aggregates valid available balances from one snapshot", async () => {
+  const firestore = createFakeFirestore();
+  const store = createWalletStore({ firestore });
+  firestore.documents.set("wallets/student_1", {
+    userId: "student_1",
+    role: "student",
+    currency: "NGN",
+    availableBalance: 1200,
+    pendingWithdrawalBalance: 900,
+  });
+  firestore.documents.set("wallets/student_2", {
+    userId: "student_2",
+    role: "student",
+    currency: "NGN",
+    availableBalance: 300,
+  });
+  firestore.documents.set("wallets/driver_1", {
+    userId: "driver_1",
+    role: "rider",
+    currency: "NGN",
+    availableBalance: 750,
+  });
+  firestore.documents.set("wallets/invalid_role", {
+    userId: "invalid_role",
+    role: "admin",
+    currency: "NGN",
+    availableBalance: 100,
+  });
+  firestore.documents.set("wallets/invalid_currency", {
+    userId: "invalid_currency",
+    role: "student",
+    currency: "USD",
+    availableBalance: 100,
+  });
+  firestore.documents.set("wallets/invalid_negative", {
+    userId: "invalid_negative",
+    role: "rider",
+    currency: "NGN",
+    availableBalance: -1,
+  });
+  firestore.documents.set("wallets/invalid_type", {
+    userId: "invalid_type",
+    role: "student",
+    currency: "NGN",
+    availableBalance: "100",
+  });
+
+  const summary = await store.getAdminWalletFinancialSummary();
+
+  assert.deepEqual(summary, {
+    currency: "NGN",
+    userWalletBalance: 1500,
+    driverWalletBalance: 750,
+    totalLiability: 2250,
+    userWalletCount: 2,
+    driverWalletCount: 1,
+    excludedWalletCount: 4,
+    complete: false,
+    calculatedAt: 1785405600000,
+  });
+  assert.deepEqual(firestore.lastTransactionOptions, { readOnly: true });
+});
+
+test("getAdminWalletFinancialSummary returns complete zero totals for no wallets", async () => {
+  const firestore = createFakeFirestore();
+  const store = createWalletStore({ firestore });
+
+  const summary = await store.getAdminWalletFinancialSummary();
+
+  assert.equal(summary.userWalletBalance, 0);
+  assert.equal(summary.driverWalletBalance, 0);
+  assert.equal(summary.totalLiability, 0);
+  assert.equal(summary.excludedWalletCount, 0);
+  assert.equal(summary.complete, true);
+});
+
+test("getAdminWalletFinancialSummary rejects totals outside safe integer range", async () => {
+  const firestore = createFakeFirestore();
+  const store = createWalletStore({ firestore });
+  firestore.documents.set("wallets/student_1", {
+    userId: "student_1",
+    role: "student",
+    currency: "NGN",
+    availableBalance: Number.MAX_SAFE_INTEGER,
+  });
+  firestore.documents.set("wallets/driver_1", {
+    userId: "driver_1",
+    role: "rider",
+    currency: "NGN",
+    availableBalance: 1,
+  });
+
+  await assert.rejects(
+    store.getAdminWalletFinancialSummary(),
+    (error) => error.code === "wallet/summary-data-invalid"
+  );
 });
