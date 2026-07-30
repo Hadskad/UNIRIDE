@@ -16,6 +16,7 @@ export interface LifecycleStep {
 }
 
 export interface TransactionAttempt {
+  operation?: 'deposits' | 'payments';
   id: string;
   time: string;
   type: AttemptType;
@@ -25,6 +26,16 @@ export interface TransactionAttempt {
   driverName?: string;
   userId?: string;
   driverId?: string;
+  driverAmount?: number;
+  commissionAmount?: number;
+  clientRequestId?: string;
+  transactionId?: string;
+  studentLedgerId?: string;
+  driverLedgerId?: string;
+  idempotencyId?: string;
+  driverWalletBalance?: number;
+  failureCode?: string;
+  integrityChecks?: Array<{ label: string; passed: boolean }>;
   amount: number;
   channel: string;
   status: AttemptStatus;
@@ -34,6 +45,11 @@ export interface TransactionAttempt {
   flutterwaveTxId?: string;
   walletImpact?: string;
   notes?: string;
+  resolutionBucket?: string;
+  providerStatus?: string | null;
+  recommendedAction?: string;
+  walletBalance?: number;
+  ledgerId?: string;
   lifecycle: LifecycleStep[];
 }
 

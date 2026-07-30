@@ -1,36 +1,153 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# UniRide Admin Console
 
-## Getting Started
+The console provides authenticated operations views for Flutterwave deposits
+and student-to-driver wallet payments.
 
-First, run the development server:
+## Configuration
 
-```bash
-npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
+Copy `.env.example` to `.env.local` and fill in the Firebase web application
+configuration plus the UniRide API base URL. Use the deployed API URL for a
+deployed console and a local API URL during local development.
+
+These values are public client configuration. Never place Firebase Admin
+credentials, service-account JSON, Flutterwave secrets, or database service
+keys in a `NEXT_PUBLIC_` variable or in this repository.
+
+The Firebase user signing in must:
+
+- use Firebase email/password authentication;
+- have an Auth custom claim of `is_admin: true`.
+
+A Firestore `users/{uid}.is_admin` field is not sufficient. After changing the
+custom claim, sign out and sign back in so Firebase issues a fresh ID token.
+The API independently verifies that token and claim on every admin request.
+
+## Run locally
+
+Start the API and worker in separate terminals:
+
+```powershell
+cd ..\uniride\server
+npm start
 ```
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+```powershell
+cd ..\uniride\server
+npm run worker
+```
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+Then start the console on a different port:
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+```powershell
+npm run dev -- --port 3001
+```
 
-## Learn More
+Open `http://localhost:3001`.
 
-To learn more about Next.js, take a look at the following resources:
+## Deposit Operations
 
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
+The backend derives these states from local deposit data and the most recent
+safe Flutterwave verification snapshot:
 
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
+- user did not complete payment;
+- provider transaction still pending;
+- provider confirmed but wallet not credited;
+- unsafe to auto-credit because details need review;
+- healthy, credited deposit.
 
-## Deploy on Vercel
+Stale client balance detection is intentionally not instrumented yet and is
+shown as `Not tracked`.
 
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
+`Reverify` uses the existing idempotent deposit confirmation path. It cannot
+bypass amount, currency, or reference validation and does not expose a manual
+credit action.
 
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+## Payment Operations
+
+The backend records each payment request before PIN authorization and links a
+successful request to the wallet transaction, student debit ledger, driver
+credit ledger, and idempotency record. The console derives these states:
+
+- payment not completed;
+- outcome unknown;
+- student debit / driver credit mismatch;
+- transaction or audit mismatch;
+- possible duplicate;
+- healthy, completed payment.
+
+`Reconcile` re-reads these server-side records and records an admin audit. It
+does not change either wallet balance. A worker also closes stale attempts when
+the idempotency record proves whether a transfer committed.
+
+Operation lists use server-side cursor pagination with 50 records per page.
+Metric cards use Firestore aggregate counts over materialized resolution
+buckets, so their totals are not limited to the currently visible page.
+
+## Verification
+
+```powershell
+npm run lint
+npm run build
+```
+
+Focused API verification from `uniride/server`:
+
+```powershell
+node --test test/wallet-store.test.js test/wallet-controller.test.js test/wallet-payment-reconciler.test.js test/server-wiring.test.js
+```
+
+## Deployment
+
+1. Deploy `uniride/firestore.rules` and `uniride/firestore.indexes.json`.
+2. Wait for the new Firestore indexes to report `Enabled`.
+3. From `uniride/server`, inspect the idempotent operations backfill:
+
+   ```powershell
+   npm run backfill:wallet-operations
+   ```
+
+4. Apply it after reviewing the dry-run counts:
+
+   ```powershell
+   npm run backfill:wallet-operations -- --apply
+   ```
+
+5. Deploy or restart the UniRide API so the paginated endpoints are available.
+6. Deploy or restart the UniRide worker so stale payment attempts reconcile.
+7. Deploy the admin console with `NEXT_PUBLIC_UNIRIDE_API_BASE_URL` set to that
+   API origin.
+
+Firestore may take several minutes to finish building the composite indexes.
+Until they are ready, payment-list requests can return an index-required error.
+
+## Driver efficiency deployment
+
+The Drivers screen cohorts all metrics by the time each ride was accepted.
+Driver cancellations mean an assigned driver explicitly returned an accepted
+ride to matching; student, admin, missed, and system outcomes are excluded.
+
+Deploy in this order:
+
+1. Apply the Supabase migrations. The driver-assignment trigger must exist
+   before the updated API receives new ride transitions.
+2. Deploy or restart the UniRide API.
+3. From `uniride/server`, inspect the historical backfill:
+
+   ```powershell
+   npm run backfill:driver-efficiency
+   ```
+
+4. After reviewing the dry-run counts, apply it:
+
+   ```powershell
+   npm run backfill:driver-efficiency -- --apply
+   ```
+
+   Set `SUPABASE_DB_URL`, `DATABASE_URL`, or `POSTGRES_URL` to the target
+   PostgreSQL connection string before running the command.
+
+5. Deploy the admin console.
+
+The backfill never changes ride state. Historical cancellations are included
+only when a retained `ride.requeued` event proves them. The Drivers screen
+displays the timestamp from which cancellation tracking is complete.

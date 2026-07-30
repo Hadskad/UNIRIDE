@@ -17,23 +17,25 @@ import { cn } from '@/lib/utils';
 
 interface SidebarProps {
   className?: string;
+  activeItem?: 'money-movement' | 'drivers';
   expanded?: boolean;
   onExpandedChange?: (expanded: boolean) => void;
 }
 
 const navItems = [
-  { name: 'Dashboard', icon: LayoutDashboard, href: '#', active: false },
-  { name: 'Money Movement', icon: ArrowUpDown, href: '#', active: true },
-  { name: 'Reconciliation', icon: FileSpreadsheet, href: '#', active: false },
-  { name: 'Wallets', icon: Wallet, href: '#', active: false },
-  { name: 'Users', icon: Users, href: '#', active: false },
-  { name: 'Drivers', icon: Car, href: '#', active: false },
-  { name: 'Audit Logs', icon: FileCode, href: '#', active: false },
-  { name: 'Settings', icon: Settings, href: '#', active: false },
+  { id: 'dashboard', name: 'Dashboard', icon: LayoutDashboard, href: '#' },
+  { id: 'money-movement', name: 'Money Movement', icon: ArrowUpDown, href: '/' },
+  { id: 'reconciliation', name: 'Reconciliation', icon: FileSpreadsheet, href: '#' },
+  { id: 'wallets', name: 'Wallets', icon: Wallet, href: '#' },
+  { id: 'users', name: 'Users', icon: Users, href: '#' },
+  { id: 'drivers', name: 'Drivers', icon: Car, href: '/drivers' },
+  { id: 'audit-logs', name: 'Audit Logs', icon: FileCode, href: '#' },
+  { id: 'settings', name: 'Settings', icon: Settings, href: '#' },
 ];
 
 export function Sidebar({
   className,
+  activeItem = 'money-movement',
   expanded = true,
   onExpandedChange
 }: SidebarProps) {
@@ -76,6 +78,7 @@ export function Sidebar({
         <nav className="flex-1 px-3 space-y-1">
           {navItems.map((item) => {
             const Icon = item.icon;
+            const active = item.id === activeItem;
             return (
               <a
                 key={item.name}
@@ -84,15 +87,16 @@ export function Sidebar({
                 className={cn(
                   "flex items-center py-3 text-sm font-medium rounded-xl transition-all duration-200",
                   expanded ? "gap-3 px-4" : "justify-center px-0",
-                  item.active
+                  active
                     ? cn(
                         "bg-blue-50 text-blue-600 shadow-sm shadow-blue-50/50",
                         expanded && "border-l-4 border-blue-600 pl-3"
                       )
                     : "text-slate-500 hover:bg-slate-50 hover:text-slate-800"
                 )}
+                aria-current={active ? 'page' : undefined}
               >
-                <Icon className={cn("w-5 h-5 shrink-0", item.active ? "text-blue-600" : "text-slate-400")} />
+                <Icon className={cn("w-5 h-5 shrink-0", active ? "text-blue-600" : "text-slate-400")} />
                 {expanded && <span className="truncate">{item.name}</span>}
               </a>
             );

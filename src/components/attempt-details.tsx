@@ -1,234 +1,227 @@
 'use client';
 
-import React from 'react';
-import { Card } from '@/components/ui/card';
+import {
+  CheckCircle2,
+  Circle,
+  Clipboard,
+  Loader2,
+  RefreshCw,
+  X,
+} from 'lucide-react';
+import { toast } from 'sonner';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
-import {
-  X,
-  User,
-  Info,
-  Calendar,
-  Layers,
-  ArrowRightLeft,
-  FileText,
-  CheckCircle2,
-  Clock
-} from 'lucide-react';
-import { cn } from '@/lib/utils';
-import { TransactionAttempt, AttemptType, AttemptStatus } from '@/data/mock-data';
+import { Card } from '@/components/ui/card';
+import { TransactionAttempt } from '@/data/mock-data';
+import { OperationKey, OperationLabels } from '@/types/operations';
 
 interface AttemptDetailsProps {
+  operation: OperationKey;
+  labels: OperationLabels;
   attempt: TransactionAttempt | undefined;
+  loading?: boolean;
+  actionBusy?: boolean;
   onClose?: () => void;
-  className?: string;
+  onAction?: () => void;
 }
 
-export function AttemptDetails({ attempt, onClose, className }: AttemptDetailsProps) {
+function DetailRow({ label, value }: { label: string; value?: string | number }) {
+  return (
+    <div className="grid grid-cols-[110px_minmax(0,1fr)] gap-3 py-2 border-b border-slate-100 last:border-0">
+      <dt className="text-xs text-slate-500">{label}</dt>
+      <dd className="text-xs text-slate-800 font-medium break-words">{value ?? '-'}</dd>
+    </div>
+  );
+}
+
+export function AttemptDetails({
+  operation,
+  labels,
+  attempt,
+  loading,
+  actionBusy,
+  onClose,
+  onAction,
+}: AttemptDetailsProps) {
   if (!attempt) {
     return (
-      <Card className={cn("p-6 sm:p-8 bg-white border border-slate-100 shadow-sm flex flex-col items-center justify-center text-center rounded-xl min-h-[400px] h-full", className)}>
-        <div className="w-12 h-12 rounded-full bg-slate-50 border border-slate-100 flex items-center justify-center mb-4 text-slate-400">
-          <Layers className="w-6 h-6 animate-pulse" />
-        </div>
-        <h3 className="text-base font-medium text-slate-700 mb-1">No Attempt Selected</h3>
-        <p className="text-xs text-slate-400 font-normal max-w-[240px]">
-          Select any transaction attempt from the ledger to view metadata, gateway lifecycles, and wallet impact logs.
-        </p>
+      <Card className="p-8 rounded-lg border-slate-200 shadow-none h-full flex items-center justify-center text-sm text-slate-500">
+        {labels.detailEmptyMessage}
       </Card>
     );
   }
 
-  // Define icon helper for type badge
-  let TypeIcon = Info;
-  let typeClass = 'bg-blue-50 text-blue-700 border-blue-100';
-  if (attempt.type === 'Ride Payment') TypeIcon = ArrowRightLeft;
-  else if (attempt.type === 'Penalty Charge') {
-    TypeIcon = Info;
-    typeClass = 'bg-rose-50 text-rose-700 border-rose-100';
-  } else if (attempt.type === 'Withdrawal') {
-    TypeIcon = ArrowRightLeft;
-  } else if (attempt.type === 'Settlement') {
-    TypeIcon = CheckCircle2;
-    typeClass = 'bg-emerald-50 text-emerald-700 border-emerald-100';
-  }
+  const canRunAction = attempt.resolutionBucket !== 'healthy';
+  const reference = attempt.reference;
 
-  // Define status badge helper
-  let statusClass = 'bg-emerald-50 border-emerald-200 text-emerald-700';
-  if (attempt.status === 'Pending') {
-    statusClass = 'bg-amber-50 border-amber-200 text-amber-700';
-  } else if (attempt.status === 'Failed') {
-    statusClass = 'bg-rose-50 border-rose-200 text-rose-700';
-  } else if (attempt.status === 'Reversed') {
-    statusClass = 'bg-purple-50 border-purple-200 text-purple-700';
+  async function copyReference() {
+    await navigator.clipboard.writeText(reference);
+    toast.success(`${labels.referenceLabel} copied.`);
   }
 
   return (
-    <Card className={cn("bg-white border border-slate-100 shadow-sm flex flex-col h-full rounded-xl overflow-hidden text-left font-sans", className)}>
-      {/* Header */}
-      <div className="flex items-center justify-between p-4 sm:p-5 border-b border-slate-50">
-        <h2 className="text-base font-medium text-slate-800">Attempt Details</h2>
+    <Card className="rounded-lg border-slate-200 shadow-none h-full overflow-hidden flex flex-col">
+      <div className="p-4 border-b border-slate-200 flex items-start justify-between gap-3">
+        <div className="min-w-0">
+          <h2 className="text-sm font-semibold text-slate-900">
+            {labels.detailTitle}
+          </h2>
+          <p className="text-xs font-mono text-slate-500 truncate mt-1">
+            {attempt.id}
+          </p>
+        </div>
         {onClose && (
           <Button
             variant="ghost"
-            size="icon"
+            size="icon-sm"
             onClick={onClose}
-            className="w-8 h-8 rounded-lg hover:bg-slate-50 text-slate-400 hover:text-slate-600"
+            aria-label={`Close ${labels.detailTitle.toLowerCase()}`}
           >
-            <X className="w-4 h-4" />
+            <X />
           </Button>
         )}
       </div>
 
-      {/* Details Scroll Area */}
-      <div className="flex-1 overflow-y-auto p-4 sm:p-5 space-y-6">
-        {/* Key Info */}
-        <div className="space-y-4">
-          {/* Row: Attempt ID */}
-          <div className="flex flex-col gap-1 text-xs sm:flex-row sm:items-center sm:justify-between">
-            <span className="font-normal text-slate-400">Attempt ID</span>
-            <span className="font-medium text-slate-700 font-mono break-all sm:text-right">{attempt.id}</span>
+      <div className="flex-1 overflow-y-auto p-4 space-y-5">
+        {loading && (
+          <div className="flex items-center gap-2 text-xs text-slate-500">
+            <Loader2 className="w-4 h-4 animate-spin" />
+            Loading ledger and wallet detail
           </div>
+        )}
 
-          {/* Row: Type */}
-          <div className="flex flex-col gap-1 text-xs sm:flex-row sm:items-center sm:justify-between">
-            <span className="font-normal text-slate-400">Type</span>
-            <div className={cn("inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md text-[10px] font-medium border self-start sm:self-auto", typeClass)}>
-              <TypeIcon className="w-3 h-3" />
-              <span>{attempt.type}</span>
-            </div>
-          </div>
-
-          {/* Row: Amount */}
-          <div className="flex flex-col gap-1 text-xs sm:flex-row sm:items-center sm:justify-between">
-            <span className="font-normal text-slate-400">Amount</span>
-            <span className="font-medium text-slate-800 text-sm font-mono">
-              ₦{attempt.amount.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
-            </span>
-          </div>
-
-          {/* Row: Status */}
-          <div className="flex flex-col gap-1 text-xs sm:flex-row sm:items-center sm:justify-between">
-            <span className="font-normal text-slate-400">Status</span>
-            <Badge variant="outline" className={cn("text-[9px] font-medium px-1.5 py-0.5 rounded-md shadow-none self-start sm:self-auto", statusClass)}>
-              {attempt.status}
+        <section>
+          <div className="flex items-center gap-2 flex-wrap">
+            <Badge variant="outline">{attempt.finalState}</Badge>
+            <Badge variant="outline" className="capitalize">
+              {operation === 'deposits' ? 'Flutterwave' : 'Attempt'}:{' '}
+              {attempt.providerStatus ?? 'not checked'}
             </Badge>
           </div>
+          <p className="text-sm text-slate-700 mt-3">
+            {attempt.recommendedAction}
+          </p>
+        </section>
 
-          {/* Row: Final State */}
-          <div className="flex flex-col gap-1 text-xs sm:flex-row sm:items-center sm:justify-between">
-            <span className="font-normal text-slate-400">Final State</span>
-            <span className="font-medium text-slate-700 bg-slate-50 border border-slate-100 rounded-md px-2 py-0.5 text-[11px] self-start sm:self-auto">
-              {attempt.finalState}
-            </span>
-          </div>
+        <section>
+          <h3 className="text-xs font-semibold uppercase text-slate-500 mb-1">
+            Trace
+          </h3>
+          <dl>
+            <DetailRow label="User" value={attempt.userName} />
+            <DetailRow label="User ID" value={attempt.userId} />
+            {operation === 'payments' && (
+              <>
+                <DetailRow label="Driver" value={attempt.driverName} />
+                <DetailRow label="Driver ID" value={attempt.driverId} />
+              </>
+            )}
+            <DetailRow
+              label="Amount"
+              value={`NGN ${attempt.amount.toLocaleString('en-NG')}`}
+            />
+            {operation === 'payments' ? (
+              <>
+                <DetailRow
+                  label="Driver amount"
+                  value={`NGN ${(attempt.driverAmount ?? 0).toLocaleString('en-NG')}`}
+                />
+                <DetailRow
+                  label="Commission"
+                  value={`NGN ${(attempt.commissionAmount ?? 0).toLocaleString('en-NG')}`}
+                />
+                <DetailRow label="Client request" value={attempt.clientRequestId} />
+                <DetailRow label="Transaction" value={attempt.transactionId} />
+                <DetailRow label="Student ledger" value={attempt.studentLedgerId} />
+                <DetailRow label="Driver ledger" value={attempt.driverLedgerId} />
+                <DetailRow label="Idempotency" value={attempt.idempotencyId} />
+                <DetailRow label="Failure code" value={attempt.failureCode} />
+              </>
+            ) : (
+              <>
+                <DetailRow label="tx_ref" value={attempt.reference} />
+                <DetailRow label="Provider ID" value={attempt.flutterwaveTxId} />
+                <DetailRow label="Ledger" value={attempt.ledgerId} />
+              </>
+            )}
+            <DetailRow
+              label="Wallet balance"
+              value={
+                attempt.walletBalance == null
+                  ? '-'
+                  : `NGN ${attempt.walletBalance.toLocaleString('en-NG')}`
+              }
+            />
+            {operation === 'payments' && (
+              <DetailRow
+                label="Driver balance"
+                value={
+                  attempt.driverWalletBalance == null
+                    ? '-'
+                    : `NGN ${attempt.driverWalletBalance.toLocaleString('en-NG')}`
+                }
+              />
+            )}
+          </dl>
+        </section>
 
-          {/* Row: User */}
-          <div className="flex flex-col gap-1 text-xs sm:flex-row sm:items-center sm:justify-between">
-            <span className="font-normal text-slate-400">User</span>
-            <span className="font-medium text-blue-500 cursor-pointer hover:underline break-words sm:text-right">
-              {attempt.userName} {attempt.userId && `(${attempt.userId})`}
-            </span>
-          </div>
+        {operation === 'payments' && attempt.integrityChecks && (
+          <section>
+            <h3 className="text-xs font-semibold uppercase text-slate-500 mb-3">
+              Integrity checks
+            </h3>
+            <ul className="space-y-2">
+              {attempt.integrityChecks.map((check) => (
+                <li key={check.label} className="flex items-center gap-2 text-xs">
+                  {check.passed ? (
+                    <CheckCircle2 className="w-4 h-4 text-emerald-600" />
+                  ) : (
+                    <Circle className="w-4 h-4 text-rose-500" />
+                  )}
+                  <span className="text-slate-700">{check.label}</span>
+                </li>
+              ))}
+            </ul>
+          </section>
+        )}
 
-          {/* Row: Driver / Counterparty */}
-          <div className="flex flex-col gap-1 text-xs sm:flex-row sm:items-center sm:justify-between">
-            <span className="font-normal text-slate-400">Driver / Counterparty</span>
-            <span className="font-medium text-slate-700 break-words sm:text-right">
-              {attempt.driverName ? `${attempt.driverName} (${attempt.driverId})` : '—'}
-            </span>
-          </div>
-
-          {/* Row: Created At */}
-          <div className="flex flex-col gap-1 text-xs sm:flex-row sm:items-center sm:justify-between">
-            <span className="font-normal text-slate-400">Created At</span>
-            <span className="font-medium text-slate-700 flex items-center gap-1">
-              <Calendar className="w-3.5 h-3.5 text-slate-400" />
-              {attempt.time}
-            </span>
-          </div>
-
-          {/* Row: Flutterwave Transaction ID */}
-          {attempt.flutterwaveTxId && (
-            <div className="flex flex-col gap-1 text-xs sm:flex-row sm:items-center sm:justify-between">
-              <span className="font-normal text-slate-400">Flutterwave Transaction ID</span>
-              <span className="font-medium text-slate-600 font-mono text-[11px] truncate max-w-full sm:max-w-[220px]" title={attempt.flutterwaveTxId}>
-                {attempt.flutterwaveTxId}
-              </span>
-            </div>
-          )}
-
-          {/* Row: Tx_ref */}
-          <div className="flex flex-col gap-1 text-xs sm:flex-row sm:items-center sm:justify-between">
-            <span className="font-normal text-slate-400">Tx_ref</span>
-            <span className="font-medium text-slate-600 font-mono text-[11px] truncate max-w-full sm:max-w-[220px]" title={attempt.reference}>
-              {attempt.reference}
-            </span>
-          </div>
-
-          {/* Row: Wallet Impact */}
-          {attempt.walletImpact && (
-            <div className="flex flex-col gap-1 text-xs sm:flex-row sm:items-center sm:justify-between">
-              <span className="font-normal text-slate-400">Wallet Impact</span>
-              <span className="font-medium text-emerald-600 font-mono text-[11px]">
-                {attempt.walletImpact}
-              </span>
-            </div>
-          )}
-
-          {/* Row: Notes */}
-          {attempt.notes && (
-            <div className="flex flex-col gap-1.5 pt-2 border-t border-slate-50 text-xs">
-              <span className="font-normal text-slate-400 flex items-center gap-1">
-                <FileText className="w-3.5 h-3.5" /> Notes
-              </span>
-              <p className="bg-slate-50 border border-slate-100 rounded-lg p-2.5 text-slate-600 leading-relaxed font-normal text-[11px]">
-                {attempt.notes}
-              </p>
-            </div>
-          )}
-        </div>
-
-        {/* Lifecycle Steps Vertical Timeline */}
-        <div className="pt-4 border-t border-slate-50 space-y-4">
-          <h3 className="text-xs font-medium text-slate-700">Lifecycle</h3>
-          
-          <div className="relative pl-6 space-y-5">
-            {/* Vertical connector line */}
-            <div className="absolute left-[7px] top-[8px] bottom-[8px] w-[2px] bg-slate-100" />
-
-            {attempt.lifecycle.map((step, idx) => {
-              const isDone = step.completed;
-              return (
-                <div key={idx} className="relative flex items-start justify-between text-xs group">
-                  {/* Step dot */}
-                  <div
-                    className={cn(
-                      "absolute -left-6 top-[2px] w-4 h-4 rounded-full flex items-center justify-center border-2 z-10 transition-colors",
-                      isDone
-                        ? "bg-emerald-500 border-emerald-500 text-white"
-                        : "bg-white border-slate-200"
-                    )}
-                  >
-                    {isDone && <CheckCircle2 className="w-3.5 h-3.5 text-white" />}
-                  </div>
-
-                  {/* Step label */}
-                  <div className="flex flex-col text-left">
-                    <span className={cn("font-medium text-slate-700", !isDone && "text-slate-400")}>
-                      {step.name}
-                    </span>
-                  </div>
-
-                  {/* Step time */}
-                  <span className="text-[11px] text-slate-400 font-medium font-mono">
-                    {step.timestamp !== '-' ? step.timestamp.split(' ').slice(3).join(' ') : '—'}
-                  </span>
+        <section>
+          <h3 className="text-xs font-semibold uppercase text-slate-500 mb-3">
+            Lifecycle
+          </h3>
+          <ol className="space-y-3">
+            {attempt.lifecycle.map((step) => (
+              <li key={step.name} className="grid grid-cols-[18px_1fr] gap-2">
+                {step.completed ? (
+                  <CheckCircle2 className="w-4 h-4 text-emerald-600 mt-0.5" />
+                ) : (
+                  <Circle className="w-4 h-4 text-slate-300 mt-0.5" />
+                )}
+                <div>
+                  <p className="text-xs font-medium text-slate-800">{step.name}</p>
+                  <p className="text-[11px] text-slate-500 mt-0.5">
+                    {step.timestamp}
+                  </p>
                 </div>
-              );
-            })}
-          </div>
-        </div>
+              </li>
+            ))}
+          </ol>
+        </section>
+      </div>
+
+      <div className="p-4 border-t border-slate-200 grid grid-cols-2 gap-2">
+        <Button variant="outline" onClick={copyReference}>
+          <Clipboard />
+          Copy {labels.referenceLabel}
+        </Button>
+        <Button
+          onClick={onAction}
+          disabled={!canRunAction || actionBusy}
+          className="bg-blue-600 hover:bg-blue-700"
+        >
+          <RefreshCw className={actionBusy ? 'animate-spin' : ''} />
+          {labels.actionLabel}
+        </Button>
       </div>
     </Card>
   );

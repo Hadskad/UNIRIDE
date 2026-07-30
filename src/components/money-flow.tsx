@@ -25,7 +25,7 @@ interface FlowNode {
   type: AttemptType;
   label: string;
   count: string;
-  icon: any;
+  icon: React.ComponentType<{ className?: string }>;
   color: 'blue' | 'red' | 'green';
   bgClass: string;
   iconClass: string;
