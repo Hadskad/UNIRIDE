@@ -50,8 +50,9 @@ function scheduledRequest({
 
 test("SQLite metrics count admitted and every final Batch Full response", async () => {
   const ctx = createTempSqliteStores();
-  const attemptedAt = Date.now() + 1000;
-  const departureAt = attemptedAt + 2 * 60 * 60 * 1000;
+  const slotMs = 20 * 60 * 1000;
+  const departureAt = Math.ceil((Date.now() + 2 * 60 * 60 * 1000) / slotMs) * slotMs;
+  const attemptedAt = departureAt - 2 * 60 * 60 * 1000;
   try {
     const admitted = await ctx.stores.workflow.rides.createRideRequest(
       scheduledRequest({
@@ -115,6 +116,49 @@ test("SQLite metrics count admitted and every final Batch Full response", async 
         batchFullErrorCount: 2,
         notGroupedCount: 2,
       }
+    );
+
+    const dashboard = await ctx.stores.sharedScheduledMetrics.getDashboard({
+      from: attemptedAt - 1,
+      to: attemptedAt + 100,
+      asOf: attemptedAt + 100,
+      routeOffset: 0,
+      routeLimit: 50,
+    });
+    assert.equal(dashboard.routeTotalRows, 2);
+    assert.equal(dashboard.unattributedRequestCount, 0);
+    assert.deepEqual(
+      dashboard.demandByRoute.map((row) => ({
+        pickupName: row.pickupName,
+        destinationName: row.destinationName,
+        requested: row.requested,
+        grouped: row.grouped,
+        notGrouped: row.notGrouped,
+      })),
+      [
+        {
+          pickupName: "gate",
+          destinationName: "library",
+          requested: 1,
+          grouped: 1,
+          notGrouped: 0,
+        },
+        {
+          pickupName: "hostel",
+          destinationName: "engineering",
+          requested: 2,
+          grouped: 0,
+          notGrouped: 2,
+        },
+      ]
+    );
+    assert.deepEqual(
+      dashboard.demandByTime.map((row) => ({
+        requested: row.requested,
+        served: row.served,
+        batchFull: row.batchFull,
+      })),
+      [{ requested: 3, served: 0, batchFull: 2 }]
     );
   } finally {
     ctx.cleanup();

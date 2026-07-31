@@ -2141,6 +2141,35 @@ async function createSupabaseStores({ supabaseUrl, serviceKey, logger } = {}) {
         calculatedAt: Number(row?.calculated_at),
       };
     },
+    async getDashboard({ from, to, asOf, routeOffset, routeLimit }) {
+      const row = await callApiRpc("get_shared_scheduled_demand_metrics", {
+        p_from: from,
+        p_to: to,
+        p_as_of: asOf,
+        p_route_offset: routeOffset,
+        p_route_limit: routeLimit,
+      });
+      return {
+        totalRideRequests: Number(row?.totalRideRequests ?? 0),
+        servedCount: Number(row?.servedCount ?? 0),
+        groupedCount: Number(row?.groupedCount ?? 0),
+        groupingFailureCount: Number(row?.groupingFailureCount ?? 0),
+        batchFullErrorCount: Number(row?.batchFullErrorCount ?? 0),
+        notGroupedCount: Number(row?.notGroupedCount ?? 0),
+        trackingCompleteFrom: Number(row?.trackingCompleteFrom),
+        effectiveFrom: Number(row?.effectiveFrom),
+        coverageComplete: row?.coverageComplete === true,
+        calculatedAt: Number(row?.calculatedAt),
+        unattributedRequestCount: Number(row?.unattributedRequestCount ?? 0),
+        routeTotalRows: Number(row?.routeTotalRows ?? 0),
+        demandByRoute: Array.isArray(row?.demandByRoute)
+          ? row.demandByRoute
+          : [],
+        demandByTime: Array.isArray(row?.demandByTime)
+          ? row.demandByTime
+          : [],
+      };
+    },
   };
   const driverEfficiency = {
     async getSummary({ from, to }) {

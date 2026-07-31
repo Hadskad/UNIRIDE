@@ -625,6 +625,11 @@ function createDb() {
       matchingFailedAt INTEGER,
       cancelledBeforeGroupingAt INTEGER,
       completedAt INTEGER,
+      pickupId TEXT,
+      pickupName TEXT,
+      destinationId TEXT,
+      destinationName TEXT,
+      scheduledTimeLabel TEXT,
       createdAt INTEGER NOT NULL,
       updatedAt INTEGER NOT NULL,
       CHECK (
@@ -1381,6 +1386,41 @@ function createDb() {
 
   alterIfMissing('ALTER TABLE notification_attempts ADD COLUMN apnsJson TEXT NOT NULL DEFAULT \'null\';');
   alterIfMissing('ALTER TABLE notification_attempts ADD COLUMN expiresAt INTEGER;');
+  alterIfMissing("ALTER TABLE shared_scheduled_booking_attempts ADD COLUMN pickupId TEXT;");
+  alterIfMissing("ALTER TABLE shared_scheduled_booking_attempts ADD COLUMN pickupName TEXT;");
+  alterIfMissing("ALTER TABLE shared_scheduled_booking_attempts ADD COLUMN destinationId TEXT;");
+  alterIfMissing("ALTER TABLE shared_scheduled_booking_attempts ADD COLUMN destinationName TEXT;");
+  alterIfMissing("ALTER TABLE shared_scheduled_booking_attempts ADD COLUMN scheduledTimeLabel TEXT;");
+
+  db.exec(`
+    UPDATE shared_scheduled_booking_attempts
+    SET pickupId = COALESCE(
+          pickupId,
+          (SELECT rides.pickupId FROM rides WHERE rides.id = rideId)
+        ),
+        pickupName = COALESCE(
+          pickupName,
+          (SELECT rides.pickupName FROM rides WHERE rides.id = rideId)
+        ),
+        destinationId = COALESCE(
+          destinationId,
+          (SELECT rides.destinationId FROM rides WHERE rides.id = rideId)
+        ),
+        destinationName = COALESCE(
+          destinationName,
+          (SELECT rides.destinationName FROM rides WHERE rides.id = rideId)
+        ),
+        scheduledTimeLabel = COALESCE(
+          scheduledTimeLabel,
+          (SELECT rides.scheduledTimeLabel FROM rides WHERE rides.id = rideId)
+        )
+    WHERE rideId IS NOT NULL
+      AND (
+        pickupId IS NULL OR pickupName IS NULL
+        OR destinationId IS NULL OR destinationName IS NULL
+        OR scheduledTimeLabel IS NULL
+      );
+  `);
 
   const driverOfferDistanceColumn = db
     .prepare("PRAGMA table_info(driver_offers)")
@@ -1793,8 +1833,9 @@ function createSqliteStores({ logger } = {}) {
   const sharedScheduledAttemptInsert = db.prepare(`
     INSERT INTO shared_scheduled_booking_attempts (
       id, requestId, studentId, rideId, passengerId, attemptedAt,
-      scheduledDepartureAt, outcome, groupedAt, createdAt, updatedAt
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      scheduledDepartureAt, outcome, groupedAt, pickupId, pickupName,
+      destinationId, destinationName, scheduledTimeLabel, createdAt, updatedAt
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `);
   const ridePassengersActiveByRide = db.prepare(`
     SELECT *
@@ -5009,6 +5050,11 @@ function createSqliteStores({ logger } = {}) {
                   Number(scheduledDepartureAt),
                   "batch_full",
                   null,
+                  pickupId ?? null,
+                  pickupName ?? null,
+                  destinationId ?? null,
+                  destinationName ?? null,
+                  scheduledTimeLabel ?? null,
                   requestNow,
                   updatedAt ?? requestNow
                 );
@@ -5109,6 +5155,11 @@ function createSqliteStores({ logger } = {}) {
                 Number(scheduledDepartureAt),
                 "admitted",
                 groupedAt,
+                pickupId ?? null,
+                pickupName ?? null,
+                destinationId ?? null,
+                destinationName ?? null,
+                scheduledTimeLabel ?? null,
                 requestNow,
                 updatedAt ?? requestNow
               );
@@ -6484,6 +6535,137 @@ function createSqliteStores({ logger } = {}) {
         effectiveFrom,
         coverageComplete: from >= trackingCompleteFrom,
         calculatedAt: asOf,
+      };
+    },
+    async getDashboard({ from, to, asOf, routeOffset, routeLimit }) {
+      const summary = await this.getSummary({ from, to, asOf });
+      const baseParameters = [summary.effectiveFrom, to];
+      const routeTotalRow = db.prepare(`
+        WITH cohort AS (
+          SELECT
+            CASE CAST(strftime(
+              '%w', scheduledDepartureAt / 1000, 'unixepoch', '+1 hours'
+            ) AS INTEGER)
+              WHEN 0 THEN 7
+              ELSE CAST(strftime(
+                '%w', scheduledDepartureAt / 1000, 'unixepoch', '+1 hours'
+              ) AS INTEGER)
+            END AS weekday,
+            CAST(strftime(
+              '%H', scheduledDepartureAt / 1000, 'unixepoch', '+1 hours'
+            ) AS INTEGER) * 60 + CAST(strftime(
+              '%M', scheduledDepartureAt / 1000, 'unixepoch', '+1 hours'
+            ) AS INTEGER) AS slotMinutes,
+            COALESCE(pickupId, '') AS pickupId,
+            COALESCE(NULLIF(TRIM(pickupName), ''), 'Unknown route') AS pickupName,
+            COALESCE(destinationId, '') AS destinationId,
+            COALESCE(
+              NULLIF(TRIM(destinationName), ''), 'Unknown route'
+            ) AS destinationName
+          FROM shared_scheduled_booking_attempts
+          WHERE attemptedAt >= ? AND attemptedAt < ?
+        ), routeGroups AS (
+          SELECT 1
+          FROM cohort
+          GROUP BY weekday, slotMinutes, pickupId, pickupName,
+            destinationId, destinationName
+        )
+        SELECT COUNT(*) AS totalRows FROM routeGroups
+      `).get(...baseParameters);
+      const demandByRoute = db.prepare(`
+        WITH cohort AS (
+          SELECT
+            CASE CAST(strftime(
+              '%w', scheduledDepartureAt / 1000, 'unixepoch', '+1 hours'
+            ) AS INTEGER)
+              WHEN 0 THEN 7
+              ELSE CAST(strftime(
+                '%w', scheduledDepartureAt / 1000, 'unixepoch', '+1 hours'
+              ) AS INTEGER)
+            END AS weekday,
+            CAST(strftime(
+              '%H', scheduledDepartureAt / 1000, 'unixepoch', '+1 hours'
+            ) AS INTEGER) * 60 + CAST(strftime(
+              '%M', scheduledDepartureAt / 1000, 'unixepoch', '+1 hours'
+            ) AS INTEGER) AS slotMinutes,
+            COALESCE(pickupId, '') AS pickupId,
+            COALESCE(NULLIF(TRIM(pickupName), ''), 'Unknown route') AS pickupName,
+            COALESCE(destinationId, '') AS destinationId,
+            COALESCE(
+              NULLIF(TRIM(destinationName), ''), 'Unknown route'
+            ) AS destinationName,
+            groupedAt
+          FROM shared_scheduled_booking_attempts
+          WHERE attemptedAt >= ? AND attemptedAt < ?
+        )
+        SELECT
+          weekday, slotMinutes, pickupId, pickupName, destinationId,
+          destinationName, COUNT(*) AS requested,
+          SUM(CASE WHEN groupedAt IS NOT NULL THEN 1 ELSE 0 END) AS grouped
+        FROM cohort
+        GROUP BY weekday, slotMinutes, pickupId, pickupName,
+          destinationId, destinationName
+        ORDER BY weekday, slotMinutes, pickupName, destinationName,
+          pickupId, destinationId
+        LIMIT ? OFFSET ?
+      `).all(...baseParameters, routeLimit, routeOffset).map((row) => ({
+        ...row,
+        weekday: Number(row.weekday),
+        slotMinutes: Number(row.slotMinutes),
+        requested: Number(row.requested),
+        grouped: Number(row.grouped),
+        notGrouped: Number(row.requested) - Number(row.grouped),
+      }));
+      const demandByTime = db.prepare(`
+        WITH cohort AS (
+          SELECT
+            CASE CAST(strftime(
+              '%w', scheduledDepartureAt / 1000, 'unixepoch', '+1 hours'
+            ) AS INTEGER)
+              WHEN 0 THEN 7
+              ELSE CAST(strftime(
+                '%w', scheduledDepartureAt / 1000, 'unixepoch', '+1 hours'
+              ) AS INTEGER)
+            END AS weekday,
+            CAST(strftime(
+              '%H', scheduledDepartureAt / 1000, 'unixepoch', '+1 hours'
+            ) AS INTEGER) * 60 + CAST(strftime(
+              '%M', scheduledDepartureAt / 1000, 'unixepoch', '+1 hours'
+            ) AS INTEGER) AS slotMinutes,
+            completedAt,
+            outcome
+          FROM shared_scheduled_booking_attempts
+          WHERE attemptedAt >= ? AND attemptedAt < ?
+        )
+        SELECT
+          weekday, slotMinutes, COUNT(*) AS requested,
+          SUM(CASE WHEN completedAt IS NOT NULL THEN 1 ELSE 0 END) AS served,
+          SUM(CASE WHEN outcome = 'batch_full' THEN 1 ELSE 0 END) AS batchFull
+        FROM cohort
+        GROUP BY weekday, slotMinutes
+        ORDER BY weekday, slotMinutes
+      `).all(...baseParameters).map((row) => ({
+        weekday: Number(row.weekday),
+        slotMinutes: Number(row.slotMinutes),
+        requested: Number(row.requested),
+        served: Number(row.served),
+        batchFull: Number(row.batchFull),
+      }));
+      const unattributed = db.prepare(`
+        SELECT COUNT(*) AS total
+        FROM shared_scheduled_booking_attempts
+        WHERE attemptedAt >= ? AND attemptedAt < ?
+          AND (
+            pickupName IS NULL OR TRIM(pickupName) = ''
+            OR destinationName IS NULL OR TRIM(destinationName) = ''
+          )
+      `).get(...baseParameters);
+      return {
+        ...summary,
+        demandByRoute,
+        demandByTime,
+        routeTotalRows: Number(routeTotalRow?.totalRows ?? 0),
+        unattributedRequestCount: Number(unattributed?.total ?? 0),
       };
     },
   };

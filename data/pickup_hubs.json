@@ -41,7 +41,7 @@
 
   {
     "id": "etf_09",
-    "name": "ETF 09",
+    "name": "ETF 09, MLH, Jac LT, MBK 1, MBK 2",
     "lat": 11.813869455265738, 
     "lng": 13.202192879197563,
     "enabled": true,
@@ -70,16 +70,6 @@
     "sortOrder": 31
   },
 
-  {
-    "id": "jaclt",
-    "name": "Jac LT",
-    "lat": 11.812165487914875,
-    "lng": 13.202668636995908,
-    "enabled": true,
-    "pickupEnabled": false,
-    "destinationEnabled": true,
-    "sortOrder": 31
-  },
 
   {
     "id": "lac",
@@ -90,14 +80,6 @@
     "sortOrder": 32
   },
 
-  {
-    "id": "mlh",
-    "name": "MLH",
-    "enabled": true,
-    "pickupEnabled": false,
-    "destinationEnabled": true,
-    "sortOrder": 33
-  },
 
   {
     "id": "vet-th",

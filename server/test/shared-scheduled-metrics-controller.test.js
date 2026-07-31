@@ -10,11 +10,13 @@ test("admin shared scheduled metrics returns validated booking cohorts", async (
   const handler = getAdminSharedScheduledMetrics({
     now: () => 2_000_000,
     sharedScheduledMetrics: {
-      async getSummary(input) {
+      async getDashboard(input) {
         assert.deepEqual(input, {
           from: 1_000_000,
           to: 2_000_000,
           asOf: 2_000_000,
+          routeOffset: 0,
+          routeLimit: 50,
         });
         return {
           totalRideRequests: 10,
@@ -27,6 +29,26 @@ test("admin shared scheduled metrics returns validated booking cohorts", async (
           effectiveFrom: 1_000_000,
           coverageComplete: true,
           calculatedAt: 2_000_000,
+          unattributedRequestCount: 0,
+          routeTotalRows: 1,
+          demandByRoute: [{
+            weekday: 1,
+            slotMinutes: 600,
+            pickupId: "gate",
+            pickupName: "Gate",
+            destinationId: "library",
+            destinationName: "Library",
+            requested: 10,
+            grouped: 5,
+            notGrouped: 5,
+          }],
+          demandByTime: [{
+            weekday: 1,
+            slotMinutes: 600,
+            requested: 10,
+            served: 3,
+            batchFull: 1,
+          }],
         };
       },
     },
@@ -55,6 +77,15 @@ test("admin shared scheduled metrics returns validated booking cohorts", async (
     coverageComplete: true,
     calculatedAt: 2_000_000,
   });
+  assert.equal(response.body?.demandByRoute?.length, 1);
+  assert.equal(response.body?.demandByTime?.length, 1);
+  assert.deepEqual(response.body?.routePage, {
+    offset: 0,
+    limit: 50,
+    totalRows: 1,
+    hasPrevious: false,
+    hasNext: false,
+  });
   assert.equal(
     response.headers["Cache-Control"],
     "private, no-store, max-age=0"
@@ -65,7 +96,7 @@ test("admin shared scheduled metrics reports partial forward-only coverage", asy
   const handler = getAdminSharedScheduledMetrics({
     now: () => 2_000_000,
     sharedScheduledMetrics: {
-      async getSummary() {
+      async getDashboard() {
         return {
           totalRideRequests: 0,
           servedCount: 0,
@@ -77,6 +108,10 @@ test("admin shared scheduled metrics reports partial forward-only coverage", asy
           effectiveFrom: 1_500_000,
           coverageComplete: false,
           calculatedAt: 2_000_000,
+          unattributedRequestCount: 0,
+          routeTotalRows: 0,
+          demandByRoute: [],
+          demandByTime: [],
         };
       },
     },
@@ -98,7 +133,7 @@ test("admin shared scheduled metrics rejects invalid ranges and inconsistent tot
 
   const invalidRangeHandler = getAdminSharedScheduledMetrics({
     sharedScheduledMetrics: {
-      async getSummary() {
+      async getDashboard() {
         throw new Error("must not run");
       },
     },
@@ -107,11 +142,15 @@ test("admin shared scheduled metrics rejects invalid ranges and inconsistent tot
     query: { from: "2000", to: "1000" },
   });
   assert.equal(invalidRange.statusCode, 400);
+  const invalidPagination = await invokeHandler(invalidRangeHandler, {
+    query: { from: "1000", to: "2000", routeLimit: "101" },
+  });
+  assert.equal(invalidPagination.statusCode, 400);
 
   const inconsistentHandler = getAdminSharedScheduledMetrics({
     now: () => 2_000_000,
     sharedScheduledMetrics: {
-      async getSummary() {
+      async getDashboard() {
         return {
           totalRideRequests: 2,
           servedCount: 2,
@@ -123,6 +162,10 @@ test("admin shared scheduled metrics rejects invalid ranges and inconsistent tot
           effectiveFrom: 1_000_000,
           coverageComplete: true,
           calculatedAt: 2_000_000,
+          unattributedRequestCount: 0,
+          routeTotalRows: 0,
+          demandByRoute: [],
+          demandByTime: [],
         };
       },
     },
