@@ -50,8 +50,8 @@ select api.create_ride_request(
   'shared'::text,
   4::integer,
   5::integer,
-  4102460399000::bigint,
-  4102460399000::bigint,
+  4102459799000::bigint,
+  4102459799000::bigint,
   1000::integer,
   5000::integer,
   10000::integer,
@@ -82,8 +82,8 @@ select api.create_ride_request(
   'shared'::text,
   4::integer,
   5::integer,
-  4102460399001::bigint,
-  4102460399001::bigint,
+  4102459799001::bigint,
+  4102459799001::bigint,
   1000::integer,
   5000::integer,
   10000::integer,
@@ -129,8 +129,8 @@ select extensions.is(
       'shared'::text,
       2::integer,
       5::integer,
-      4102460399002::bigint,
-      4102460399002::bigint,
+      4102459799002::bigint,
+      4102459799002::bigint,
       1000::integer,
       5000::integer,
       10000::integer,
@@ -177,8 +177,8 @@ select extensions.is(
       'shared'::text,
       1::integer,
       5::integer,
-      4102460399005::bigint,
-      4102460399005::bigint,
+      4102459799005::bigint,
+      4102459799005::bigint,
       1000::integer,
       5000::integer,
       10000::integer,
@@ -215,8 +215,8 @@ select extensions.is(
       'shared'::text,
       2::integer,
       5::integer,
-      4102460399003::bigint,
-      4102460399003::bigint,
+      4102459799003::bigint,
+      4102459799003::bigint,
       1000::integer,
       5000::integer,
       10000::integer,
@@ -230,8 +230,8 @@ select extensions.is(
       45::integer
     )->'alternatives'->0->>'scheduledTimeLabel'
   ),
-  '6:40 AM',
-  'full scheduled departure returns the next available 20-minute alternative'
+  null::text,
+  'full scheduled departure omits removed alternative suggestions'
 );
 
 select extensions.is(

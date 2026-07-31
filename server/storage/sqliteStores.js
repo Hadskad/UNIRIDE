@@ -612,6 +612,83 @@ function createDb() {
       CAST(strftime('%s', 'now') AS INTEGER) * 1000,
       CAST(strftime('%s', 'now') AS INTEGER) * 1000
     );
+    CREATE TABLE IF NOT EXISTS shared_scheduled_booking_attempts (
+      id TEXT PRIMARY KEY,
+      requestId TEXT NOT NULL,
+      studentId TEXT,
+      rideId TEXT,
+      passengerId TEXT,
+      attemptedAt INTEGER NOT NULL,
+      scheduledDepartureAt INTEGER NOT NULL,
+      outcome TEXT NOT NULL CHECK (outcome IN ('admitted', 'batch_full')),
+      groupedAt INTEGER,
+      matchingFailedAt INTEGER,
+      cancelledBeforeGroupingAt INTEGER,
+      completedAt INTEGER,
+      createdAt INTEGER NOT NULL,
+      updatedAt INTEGER NOT NULL,
+      CHECK (
+        (outcome = 'admitted' AND rideId IS NOT NULL AND passengerId IS NOT NULL)
+        OR
+        (outcome = 'batch_full' AND rideId IS NULL AND passengerId IS NULL)
+      )
+    );
+
+    CREATE INDEX IF NOT EXISTS shared_scheduled_attempts_attempted_idx
+      ON shared_scheduled_booking_attempts(attemptedAt DESC);
+    CREATE INDEX IF NOT EXISTS shared_scheduled_attempts_outcome_attempted_idx
+      ON shared_scheduled_booking_attempts(outcome, attemptedAt DESC);
+    CREATE INDEX IF NOT EXISTS shared_scheduled_attempts_ride_idx
+      ON shared_scheduled_booking_attempts(rideId)
+      WHERE rideId IS NOT NULL;
+    CREATE INDEX IF NOT EXISTS shared_scheduled_attempts_passenger_idx
+      ON shared_scheduled_booking_attempts(passengerId)
+      WHERE passengerId IS NOT NULL;
+
+    CREATE TABLE IF NOT EXISTS shared_scheduled_metrics_metadata (
+      singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+      trackingCompleteFrom INTEGER NOT NULL,
+      updatedAt INTEGER NOT NULL
+    );
+
+    INSERT OR IGNORE INTO shared_scheduled_metrics_metadata (
+      singleton, trackingCompleteFrom, updatedAt
+    ) VALUES (
+      1,
+      CAST(strftime('%s', 'now') AS INTEGER) * 1000,
+      CAST(strftime('%s', 'now') AS INTEGER) * 1000
+    );
+
+    DROP TRIGGER IF EXISTS shared_scheduled_capture_grouped;
+    DROP TRIGGER IF EXISTS shared_scheduled_capture_matching_failed;
+    DROP TRIGGER IF EXISTS shared_scheduled_capture_completed;
+    DROP TRIGGER IF EXISTS shared_scheduled_capture_cancelled_before_grouping;
+
+    CREATE TRIGGER shared_scheduled_capture_grouped
+    AFTER UPDATE OF status ON rides
+    WHEN NEW.status = 'scheduled_confirmed'
+      AND OLD.status IS NOT 'scheduled_confirmed'
+    BEGIN
+      UPDATE shared_scheduled_booking_attempts
+      SET groupedAt = COALESCE(groupedAt, NEW.updatedAt),
+          updatedAt = MAX(updatedAt, NEW.updatedAt)
+      WHERE rideId = NEW.id
+        AND outcome = 'admitted'
+        AND cancelledBeforeGroupingAt IS NULL;
+    END;
+
+    CREATE TRIGGER shared_scheduled_capture_matching_failed
+    AFTER UPDATE OF studentStatusDetail ON rides
+    WHEN NEW.studentStatusDetail = 'matching_failed'
+      AND OLD.studentStatusDetail IS NOT 'matching_failed'
+    BEGIN
+      UPDATE shared_scheduled_booking_attempts
+      SET matchingFailedAt = COALESCE(matchingFailedAt, NEW.updatedAt),
+          updatedAt = MAX(updatedAt, NEW.updatedAt)
+      WHERE rideId = NEW.id
+        AND outcome = 'admitted'
+        AND groupedAt IS NULL;
+    END;
 
     DROP TRIGGER IF EXISTS driver_assignment_capture_insert;
     DROP TRIGGER IF EXISTS driver_assignment_capture_acceptance;
@@ -902,6 +979,34 @@ function createDb() {
       ON ride_passengers(studentId)
       WHERE studentId IS NOT NULL
         AND status = 'active';
+
+    CREATE TRIGGER shared_scheduled_capture_completed
+    AFTER UPDATE OF status ON ride_passengers
+    WHEN NEW.status = 'completed'
+      AND OLD.status IS NOT 'completed'
+    BEGIN
+      UPDATE shared_scheduled_booking_attempts
+      SET completedAt = COALESCE(completedAt, NEW.updatedAt),
+          updatedAt = MAX(updatedAt, NEW.updatedAt)
+      WHERE passengerId = NEW.id
+        AND outcome = 'admitted';
+    END;
+
+    CREATE TRIGGER shared_scheduled_capture_cancelled_before_grouping
+    AFTER UPDATE OF status ON ride_passengers
+    WHEN NEW.status = 'cancelled'
+      AND OLD.status IS NOT 'cancelled'
+    BEGIN
+      UPDATE shared_scheduled_booking_attempts
+      SET cancelledBeforeGroupingAt = COALESCE(
+            cancelledBeforeGroupingAt,
+            NEW.updatedAt
+          ),
+          updatedAt = MAX(updatedAt, NEW.updatedAt)
+      WHERE passengerId = NEW.id
+        AND outcome = 'admitted'
+        AND groupedAt IS NULL;
+    END;
 
     CREATE TABLE IF NOT EXISTS pickup_points (
       id TEXT PRIMARY KEY,
@@ -1684,6 +1789,12 @@ function createSqliteStores({ logger } = {}) {
       createdAt,
       updatedAt
     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `);
+  const sharedScheduledAttemptInsert = db.prepare(`
+    INSERT INTO shared_scheduled_booking_attempts (
+      id, requestId, studentId, rideId, passengerId, attemptedAt,
+      scheduledDepartureAt, outcome, groupedAt, createdAt, updatedAt
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `);
   const ridePassengersActiveByRide = db.prepare(`
     SELECT *
@@ -4888,7 +4999,20 @@ function createSqliteStores({ logger } = {}) {
                       scheduledDepartureAt
                     )?.totalSeats
                   ) || 0;
-                db.exec("ROLLBACK");
+                sharedScheduledAttemptInsert.run(
+                  randomUUID(),
+                  rideId,
+                  studentId ?? null,
+                  null,
+                  null,
+                  requestNow,
+                  Number(scheduledDepartureAt),
+                  "batch_full",
+                  null,
+                  requestNow,
+                  updatedAt ?? requestNow
+                );
+                db.exec("COMMIT");
                 return {
                   ok: false,
                   reason: "scheduled_batch_full",
@@ -4946,8 +5070,9 @@ function createSqliteStores({ logger } = {}) {
               groupCreated = true;
             }
 
+            const passengerId = randomUUID();
             ridePassengerInsert.run(
-              randomUUID(),
+              passengerId,
               group.id,
               studentId ?? null,
               studentName ?? null,
@@ -4961,6 +5086,33 @@ function createSqliteStores({ logger } = {}) {
               createdAt,
               updatedAt
             );
+
+            if (normalizedScheduleType === "scheduled") {
+              const groupedAt = [
+                "scheduled_confirmed",
+                "scheduled_dispatching",
+                "waiting",
+                "accepted",
+                "picked_up",
+                "in_progress",
+                "completed",
+              ].includes(group.status)
+                ? updatedAt ?? requestNow
+                : null;
+              sharedScheduledAttemptInsert.run(
+                randomUUID(),
+                rideId,
+                studentId ?? null,
+                group.id,
+                passengerId,
+                requestNow,
+                Number(scheduledDepartureAt),
+                "admitted",
+                groupedAt,
+                requestNow,
+                updatedAt ?? requestNow
+              );
+            }
 
             const activePassengers = ridePassengersActiveByRide.all(group.id);
             const totalSeats = activePassengers.reduce(
@@ -6292,6 +6444,49 @@ function createSqliteStores({ logger } = {}) {
     },
   };
 
+  const sharedScheduledMetrics = {
+    async getSummary({ from, to, asOf }) {
+      const metadata = db.prepare(`
+        SELECT trackingCompleteFrom
+        FROM shared_scheduled_metrics_metadata
+        WHERE singleton = 1
+      `).get();
+      const trackingCompleteFrom = Number(metadata?.trackingCompleteFrom ?? asOf);
+      const effectiveFrom = Math.max(from, trackingCompleteFrom);
+      const row = db.prepare(`
+        SELECT
+          COUNT(*) AS totalRideRequests,
+          SUM(CASE WHEN completedAt IS NOT NULL THEN 1 ELSE 0 END) AS servedCount,
+          SUM(CASE WHEN groupedAt IS NOT NULL THEN 1 ELSE 0 END) AS groupedCount,
+          SUM(CASE
+            WHEN outcome = 'admitted'
+              AND groupedAt IS NULL
+              AND cancelledBeforeGroupingAt IS NULL
+              AND (matchingFailedAt IS NOT NULL OR scheduledDepartureAt <= ?)
+            THEN 1 ELSE 0
+          END) AS groupingFailureCount,
+          SUM(CASE WHEN outcome = 'batch_full' THEN 1 ELSE 0 END)
+            AS batchFullErrorCount
+        FROM shared_scheduled_booking_attempts
+        WHERE attemptedAt >= ?
+          AND attemptedAt < ?
+      `).get(asOf, effectiveFrom, to);
+      const totalRideRequests = Number(row?.totalRideRequests ?? 0);
+      const groupedCount = Number(row?.groupedCount ?? 0);
+      return {
+        totalRideRequests,
+        servedCount: Number(row?.servedCount ?? 0),
+        groupedCount,
+        groupingFailureCount: Number(row?.groupingFailureCount ?? 0),
+        batchFullErrorCount: Number(row?.batchFullErrorCount ?? 0),
+        notGroupedCount: totalRideRequests - groupedCount,
+        trackingCompleteFrom,
+        effectiveFrom,
+        coverageComplete: from >= trackingCompleteFrom,
+        calculatedAt: asOf,
+      };
+    },
+  };
   const driverEfficiency = {
     async getSummary({ from, to }) {
       const row = db.prepare(`
@@ -6364,6 +6559,7 @@ function createSqliteStores({ logger } = {}) {
     runtime,
     workflow,
     driverEfficiency,
+    sharedScheduledMetrics,
     close: () => {
       try {
         db.close();

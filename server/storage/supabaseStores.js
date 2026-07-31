@@ -2120,6 +2120,28 @@ async function createSupabaseStores({ supabaseUrl, serviceKey, logger } = {}) {
     },
   };
 
+  const sharedScheduledMetrics = {
+    async getSummary({ from, to, asOf }) {
+      const data = await callApiRpc("get_shared_scheduled_booking_metrics", {
+        p_from: from,
+        p_to: to,
+        p_as_of: asOf,
+      });
+      const row = Array.isArray(data) ? data[0] : data;
+      return {
+        totalRideRequests: Number(row?.total_ride_requests ?? 0),
+        servedCount: Number(row?.served_count ?? 0),
+        groupedCount: Number(row?.grouped_count ?? 0),
+        groupingFailureCount: Number(row?.grouping_failure_count ?? 0),
+        batchFullErrorCount: Number(row?.batch_full_error_count ?? 0),
+        notGroupedCount: Number(row?.not_grouped_count ?? 0),
+        trackingCompleteFrom: Number(row?.tracking_complete_from),
+        effectiveFrom: Number(row?.effective_from),
+        coverageComplete: row?.coverage_complete === true,
+        calculatedAt: Number(row?.calculated_at),
+      };
+    },
+  };
   const driverEfficiency = {
     async getSummary({ from, to }) {
       const data = await callApiRpc("get_driver_efficiency_summary", {
@@ -2184,6 +2206,7 @@ async function createSupabaseStores({ supabaseUrl, serviceKey, logger } = {}) {
     runtime,
     workflow,
     driverEfficiency,
+    sharedScheduledMetrics,
     // Keeping signature consistent with sqliteStores.
     close: () => {},
   };

@@ -9,6 +9,7 @@ const walletController = require("./walletController");
 const manualPayoutController = require("./manualPayoutController");
 const driverController = require("./driverController");
 const driverEfficiencyController = require("./driverEfficiencyController");
+const sharedScheduledMetricsController = require("./sharedScheduledMetricsController");
 const pickupController = require("./pickupController");
 const fcmTokenController = require("./fcmTokenController");
 const firebase = require("./firebase");
@@ -275,6 +276,15 @@ async function main() {
     })
   );
   app.get(
+    "/admin/shared-scheduled-metrics",
+    requireVerifiedToken,
+    authReadLimiter,
+    requireAdmin,
+    sharedScheduledMetricsController.getAdminSharedScheduledMetrics({
+      sharedScheduledMetrics: stores.sharedScheduledMetrics,
+      logger,
+    })
+  );  app.get(
     "/admin/wallet-summary",
     requireVerifiedToken,
     authReadLimiter,

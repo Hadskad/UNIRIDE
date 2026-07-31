@@ -42,7 +42,7 @@ insert into public.rides (
     'Library',
     'waiting',
     'shared',
-    'scheduled',
+    'on_demand',
     'student_efficiency_2',
     2000,
     2000
