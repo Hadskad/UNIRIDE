@@ -171,7 +171,7 @@ export function MetricCards({
                 </span>
               </div>
               <p className="text-2xl font-semibold text-slate-900 mt-4">
-                {unavailable ? 'Not tracked' : count}
+                {unavailable ? <span className="inline-block h-7 w-16 animate-pulse rounded bg-slate-100" /> : count}
               </p>
             </button>
           </Card>

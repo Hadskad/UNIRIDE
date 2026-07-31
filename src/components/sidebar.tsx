@@ -14,6 +14,7 @@ import {
   ChevronRight,
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
+import { useRouter } from 'next/navigation';
 
 interface SidebarProps {
   className?: string;
@@ -39,6 +40,7 @@ export function Sidebar({
   expanded = true,
   onExpandedChange
 }: SidebarProps) {
+  const router = useRouter()
   return (
     <aside
       className={cn(
@@ -80,12 +82,12 @@ export function Sidebar({
             const Icon = item.icon;
             const active = item.id === activeItem;
             return (
-              <a
+              <button
                 key={item.name}
-                href={item.href}
+                onClick={() => router.push(item.href)}
                 title={!expanded ? item.name : undefined}
                 className={cn(
-                  "flex items-center py-3 text-sm font-medium rounded-xl transition-all duration-200",
+                  "flex items-center py-3 text-sm font-medium rounded-xl transition-all duration-200 w-full",
                   expanded ? "gap-3 px-4" : "justify-center px-0",
                   active
                     ? cn(
@@ -98,7 +100,7 @@ export function Sidebar({
               >
                 <Icon className={cn("w-5 h-5 shrink-0", active ? "text-blue-600" : "text-slate-400")} />
                 {expanded && <span className="truncate">{item.name}</span>}
-              </a>
+              </button>
             );
           })}
         </nav>
