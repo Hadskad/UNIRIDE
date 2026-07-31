@@ -162,10 +162,19 @@ function validResponse(response: AdminSharedScheduledMetricsResponse) {
         validDimension(row) &&
         Boolean(row.pickupName) &&
         Boolean(row.destinationName) &&
-        [row.requested, row.grouped, row.notGrouped].every(
+        [
+          row.requested,
+          row.grouped,
+          row.assigningDriver,
+          row.driverAssigned,
+          row.notGrouped,
+        ].every(
           (value) => Number.isSafeInteger(value) && value >= 0
         ) &&
-        row.notGrouped === row.requested - row.grouped
+        row.notGrouped === row.requested - row.grouped &&
+        row.assigningDriver <= row.grouped &&
+        row.driverAssigned <= row.grouped &&
+        row.assigningDriver + row.driverAssigned <= row.grouped
     ) &&
     response.demandByTime.every(
       (row) =>

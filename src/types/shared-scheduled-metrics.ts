@@ -42,6 +42,8 @@ export interface SharedScheduledDemandByRouteRow {
   destinationName: string;
   requested: number;
   grouped: number;
+  assigningDriver: number;
+  driverAssigned: number;
   notGrouped: number;
 }
 

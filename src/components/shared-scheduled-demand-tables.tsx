@@ -95,13 +95,15 @@ export function SharedScheduledDemandTables({
               <TableHead>Time</TableHead>
               <TableHead className="text-right">Requested</TableHead>
               <TableHead className="text-right">Grouped</TableHead>
+              <TableHead className="text-right">Assigning Driver</TableHead>
+              <TableHead className="text-right">Driver Assigned</TableHead>
               <TableHead className="text-right">Not grouped</TableHead>
             </TableRow>
           </TableHeader>
           <TableBody>
             {demandByRoute.length === 0 ? (
               <EmptyRow
-                columns={7}
+                columns={9}
                 loading={loading}
                 available={routePage != null}
               />
@@ -126,6 +128,12 @@ export function SharedScheduledDemandTables({
                   </TableCell>
                   <TableCell className="text-right font-medium text-emerald-700">
                     {row.grouped.toLocaleString()}
+                  </TableCell>
+                  <TableCell className="text-right font-medium text-blue-700">
+                    {row.assigningDriver.toLocaleString()}
+                  </TableCell>
+                  <TableCell className="text-right font-medium text-cyan-700">
+                    {row.driverAssigned.toLocaleString()}
                   </TableCell>
                   <TableCell className="text-right font-medium text-amber-700">
                     {row.notGrouped.toLocaleString()}
