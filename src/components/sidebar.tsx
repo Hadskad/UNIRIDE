@@ -17,16 +17,16 @@ import { cn } from '@/lib/utils';
 
 interface SidebarProps {
   className?: string;
-  activeItem?: 'money-movement' | 'drivers';
+  activeItem?: 'dashboard' | 'money-movement' | 'wallets' | 'drivers';
   expanded?: boolean;
   onExpandedChange?: (expanded: boolean) => void;
 }
 
 const navItems = [
-  { id: 'dashboard', name: 'Dashboard', icon: LayoutDashboard, href: '#' },
+  { id: 'dashboard', name: 'Dashboard', icon: LayoutDashboard, href: '/dashboard' },
   { id: 'money-movement', name: 'Money Movement', icon: ArrowUpDown, href: '/' },
   { id: 'reconciliation', name: 'Reconciliation', icon: FileSpreadsheet, href: '#' },
-  { id: 'wallets', name: 'Wallets', icon: Wallet, href: '#' },
+  { id: 'wallets', name: 'Wallets', icon: Wallet, href: '/wallets' },
   { id: 'users', name: 'Users', icon: Users, href: '#' },
   { id: 'drivers', name: 'Drivers', icon: Car, href: '/drivers' },
   { id: 'audit-logs', name: 'Audit Logs', icon: FileCode, href: '#' },

@@ -8,6 +8,11 @@ import {
   AdminPaymentListResponse,
 } from '@/types/payments';
 import { AdminOperationListOptions } from '@/types/operations';
+import { AdminWalletFinancialSummaryResponse } from '@/types/wallets';
+import {
+  AdminSharedScheduledMetricsOptions,
+  AdminSharedScheduledMetricsResponse,
+} from '@/types/shared-scheduled-metrics';
 import {
   AdminDriverEfficiencyOptions,
   AdminDriverEfficiencyResponse,
@@ -69,6 +74,30 @@ function operationListQuery(
   return query.toString();
 }
 
+export function getAdminWalletFinancialSummary(user: User) {
+  return authorizedRequest<AdminWalletFinancialSummaryResponse>(
+    user,
+    '/admin/wallet-summary'
+  );
+}
+
+export function getAdminSharedScheduledMetrics(
+  user: User,
+  options: AdminSharedScheduledMetricsOptions,
+  signal?: AbortSignal
+) {
+  const query = new URLSearchParams({
+    from: String(options.from),
+    to: String(options.to),
+    routeOffset: String(options.routeOffset ?? 0),
+    routeLimit: String(options.routeLimit ?? 50),
+  });
+  return authorizedRequest<AdminSharedScheduledMetricsResponse>(
+    user,
+    `/admin/shared-scheduled-metrics?${query.toString()}`,
+    { signal }
+  );
+}
 export function listAdminDeposits(
   user: User,
   options: AdminOperationListOptions | number = { limit: 50 }
