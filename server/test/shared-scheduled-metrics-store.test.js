@@ -160,6 +160,83 @@ test("SQLite metrics count admitted and every final Batch Full response", async 
       })),
       [{ requested: 3, served: 0, batchFull: 2 }]
     );
+
+    const routeState = async () => {
+      const snapshot = await ctx.stores.sharedScheduledMetrics.getDashboard({
+        from: attemptedAt - 1,
+        to: attemptedAt + 100,
+        asOf: attemptedAt + 100,
+        routeOffset: 0,
+        routeLimit: 50,
+      });
+      return snapshot.demandByRoute.find((row) => row.pickupId === "gate");
+    };
+
+    await ctx.stores.workflow.scheduledDispatch.claimDue({
+      now: departureAt - 60 * 60 * 1000,
+      limit: 10,
+      stepMeters: 1000,
+      maxMeters: 5000,
+      stepIntervalMs: 10_000,
+    });
+    assert.deepEqual(
+      {
+        assigningDriver: (await routeState()).assigningDriver,
+        driverAssigned: (await routeState()).driverAssigned,
+      },
+      { assigningDriver: 1, driverAssigned: 0 }
+    );
+
+    await ctx.stores.rides.acceptRide({
+      rideId: admitted.rideId,
+      driverId: "driver_metrics",
+      driverName: "Metrics Driver",
+      driverPhone: "+2348000000099",
+      vehicleInfo: "MET-001",
+      updatedAt: attemptedAt + 10,
+    });
+    assert.deepEqual(
+      {
+        assigningDriver: (await routeState()).assigningDriver,
+        driverAssigned: (await routeState()).driverAssigned,
+      },
+      { assigningDriver: 0, driverAssigned: 1 }
+    );
+
+    await ctx.stores.rides.revertAcceptedToWaiting({
+      rideId: admitted.rideId,
+      driverId: "driver_metrics",
+      updatedAt: attemptedAt + 20,
+    });
+    assert.deepEqual(
+      {
+        assigningDriver: (await routeState()).assigningDriver,
+        driverAssigned: (await routeState()).driverAssigned,
+      },
+      { assigningDriver: 1, driverAssigned: 0 }
+    );
+
+    await ctx.stores.rides.acceptRide({
+      rideId: admitted.rideId,
+      driverId: "driver_metrics",
+      driverName: "Metrics Driver",
+      driverPhone: "+2348000000099",
+      vehicleInfo: "MET-001",
+      updatedAt: attemptedAt + 30,
+    });
+    await ctx.stores.rides.updateRideStatus({
+      rideId: admitted.rideId,
+      status: "completed",
+      updatedAt: attemptedAt + 40,
+      completedAt: attemptedAt + 40,
+    });
+    assert.deepEqual(
+      {
+        assigningDriver: (await routeState()).assigningDriver,
+        driverAssigned: (await routeState()).driverAssigned,
+      },
+      { assigningDriver: 0, driverAssigned: 0 }
+    );
   } finally {
     ctx.cleanup();
   }

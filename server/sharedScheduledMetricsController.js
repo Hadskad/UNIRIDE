@@ -45,6 +45,8 @@ function normalizeBreakdowns(row, { routeOffset, routeLimit, summary }) {
         destinationName: String(item?.destinationName ?? ""),
         requested: Number(item?.requested),
         grouped: Number(item?.grouped),
+        assigningDriver: Number(item?.assigningDriver),
+        driverAssigned: Number(item?.driverAssigned),
         notGrouped: Number(item?.notGrouped),
       }))
     : [];
@@ -89,8 +91,17 @@ function normalizeBreakdowns(row, { routeOffset, routeLimit, summary }) {
         !validDimension(item) ||
         !item.pickupName ||
         !item.destinationName ||
-        !validCounts([item.requested, item.grouped, item.notGrouped]) ||
-        item.notGrouped !== item.requested - item.grouped
+        !validCounts([
+          item.requested,
+          item.grouped,
+          item.assigningDriver,
+          item.driverAssigned,
+          item.notGrouped,
+        ]) ||
+        item.notGrouped !== item.requested - item.grouped ||
+        item.assigningDriver > item.grouped ||
+        item.driverAssigned > item.grouped ||
+        item.assigningDriver + item.driverAssigned > item.grouped
     ) ||
     demandByTime.some(
       (item) =>

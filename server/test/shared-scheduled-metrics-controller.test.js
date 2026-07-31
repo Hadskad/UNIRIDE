@@ -40,6 +40,8 @@ test("admin shared scheduled metrics returns validated booking cohorts", async (
             destinationName: "Library",
             requested: 10,
             grouped: 5,
+            assigningDriver: 2,
+            driverAssigned: 1,
             notGrouped: 5,
           }],
           demandByTime: [{
@@ -174,4 +176,53 @@ test("admin shared scheduled metrics rejects invalid ranges and inconsistent tot
     query: { from: "1000000", to: "2000000" },
   });
   assert.equal(inconsistent.statusCode, 500);
+});
+
+test("admin shared scheduled metrics rejects overlapping route driver states", async () => {
+  const handler = getAdminSharedScheduledMetrics({
+    now: () => 2_000_000,
+    sharedScheduledMetrics: {
+      async getDashboard() {
+        return {
+          totalRideRequests: 1,
+          servedCount: 0,
+          groupedCount: 1,
+          groupingFailureCount: 0,
+          batchFullErrorCount: 0,
+          notGroupedCount: 0,
+          trackingCompleteFrom: 0,
+          effectiveFrom: 1_000_000,
+          coverageComplete: true,
+          calculatedAt: 2_000_000,
+          unattributedRequestCount: 0,
+          routeTotalRows: 1,
+          demandByRoute: [{
+            weekday: 1,
+            slotMinutes: 600,
+            pickupId: "gate",
+            pickupName: "Gate",
+            destinationId: "library",
+            destinationName: "Library",
+            requested: 1,
+            grouped: 1,
+            assigningDriver: 1,
+            driverAssigned: 1,
+            notGrouped: 0,
+          }],
+          demandByTime: [{
+            weekday: 1,
+            slotMinutes: 600,
+            requested: 1,
+            served: 0,
+            batchFull: 0,
+          }],
+        };
+      },
+    },
+  });
+
+  const response = await invokeHandler(handler, {
+    query: { from: "1000000", to: "2000000" },
+  });
+  assert.equal(response.statusCode, 500);
 });

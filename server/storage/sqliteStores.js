@@ -6544,26 +6544,28 @@ function createSqliteStores({ logger } = {}) {
         WITH cohort AS (
           SELECT
             CASE CAST(strftime(
-              '%w', scheduledDepartureAt / 1000, 'unixepoch', '+1 hours'
+              '%w', attempts.scheduledDepartureAt / 1000, 'unixepoch', '+1 hours'
             ) AS INTEGER)
               WHEN 0 THEN 7
               ELSE CAST(strftime(
-                '%w', scheduledDepartureAt / 1000, 'unixepoch', '+1 hours'
+                '%w', attempts.scheduledDepartureAt / 1000, 'unixepoch', '+1 hours'
               ) AS INTEGER)
             END AS weekday,
             CAST(strftime(
-              '%H', scheduledDepartureAt / 1000, 'unixepoch', '+1 hours'
+              '%H', attempts.scheduledDepartureAt / 1000, 'unixepoch', '+1 hours'
             ) AS INTEGER) * 60 + CAST(strftime(
-              '%M', scheduledDepartureAt / 1000, 'unixepoch', '+1 hours'
+              '%M', attempts.scheduledDepartureAt / 1000, 'unixepoch', '+1 hours'
             ) AS INTEGER) AS slotMinutes,
-            COALESCE(pickupId, '') AS pickupId,
-            COALESCE(NULLIF(TRIM(pickupName), ''), 'Unknown route') AS pickupName,
-            COALESCE(destinationId, '') AS destinationId,
+            COALESCE(attempts.pickupId, '') AS pickupId,
             COALESCE(
-              NULLIF(TRIM(destinationName), ''), 'Unknown route'
+              NULLIF(TRIM(attempts.pickupName), ''), 'Unknown route'
+            ) AS pickupName,
+            COALESCE(attempts.destinationId, '') AS destinationId,
+            COALESCE(
+              NULLIF(TRIM(attempts.destinationName), ''), 'Unknown route'
             ) AS destinationName
-          FROM shared_scheduled_booking_attempts
-          WHERE attemptedAt >= ? AND attemptedAt < ?
+          FROM shared_scheduled_booking_attempts AS attempts
+          WHERE attempts.attemptedAt >= ? AND attempts.attemptedAt < ?
         ), routeGroups AS (
           SELECT 1
           FROM cohort
@@ -6576,32 +6578,51 @@ function createSqliteStores({ logger } = {}) {
         WITH cohort AS (
           SELECT
             CASE CAST(strftime(
-              '%w', scheduledDepartureAt / 1000, 'unixepoch', '+1 hours'
+              '%w', attempts.scheduledDepartureAt / 1000, 'unixepoch', '+1 hours'
             ) AS INTEGER)
               WHEN 0 THEN 7
               ELSE CAST(strftime(
-                '%w', scheduledDepartureAt / 1000, 'unixepoch', '+1 hours'
+                '%w', attempts.scheduledDepartureAt / 1000, 'unixepoch', '+1 hours'
               ) AS INTEGER)
             END AS weekday,
             CAST(strftime(
-              '%H', scheduledDepartureAt / 1000, 'unixepoch', '+1 hours'
+              '%H', attempts.scheduledDepartureAt / 1000, 'unixepoch', '+1 hours'
             ) AS INTEGER) * 60 + CAST(strftime(
-              '%M', scheduledDepartureAt / 1000, 'unixepoch', '+1 hours'
+              '%M', attempts.scheduledDepartureAt / 1000, 'unixepoch', '+1 hours'
             ) AS INTEGER) AS slotMinutes,
-            COALESCE(pickupId, '') AS pickupId,
-            COALESCE(NULLIF(TRIM(pickupName), ''), 'Unknown route') AS pickupName,
-            COALESCE(destinationId, '') AS destinationId,
+            COALESCE(attempts.pickupId, '') AS pickupId,
             COALESCE(
-              NULLIF(TRIM(destinationName), ''), 'Unknown route'
+              NULLIF(TRIM(attempts.pickupName), ''), 'Unknown route'
+            ) AS pickupName,
+            COALESCE(attempts.destinationId, '') AS destinationId,
+            COALESCE(
+              NULLIF(TRIM(attempts.destinationName), ''), 'Unknown route'
             ) AS destinationName,
-            groupedAt
-          FROM shared_scheduled_booking_attempts
-          WHERE attemptedAt >= ? AND attemptedAt < ?
+            attempts.groupedAt,
+            rides.status AS currentRideStatus,
+            rides.studentStatusDetail AS currentStudentStatusDetail,
+            rides.driverId AS currentDriverId
+          FROM shared_scheduled_booking_attempts AS attempts
+          LEFT JOIN rides ON rides.id = attempts.rideId
+          WHERE attempts.attemptedAt >= ? AND attempts.attemptedAt < ?
         )
         SELECT
           weekday, slotMinutes, pickupId, pickupName, destinationId,
           destinationName, COUNT(*) AS requested,
-          SUM(CASE WHEN groupedAt IS NOT NULL THEN 1 ELSE 0 END) AS grouped
+          SUM(CASE WHEN groupedAt IS NOT NULL THEN 1 ELSE 0 END) AS grouped,
+          SUM(CASE
+            WHEN groupedAt IS NOT NULL
+              AND currentRideStatus IN ('scheduled_dispatching', 'waiting')
+              AND currentStudentStatusDetail IS NOT 'driver_assignment_failed'
+              AND NULLIF(TRIM(currentDriverId), '') IS NULL
+            THEN 1 ELSE 0
+          END) AS assigningDriver,
+          SUM(CASE
+            WHEN groupedAt IS NOT NULL
+              AND currentRideStatus IN ('accepted', 'picked_up', 'in_progress')
+              AND NULLIF(TRIM(currentDriverId), '') IS NOT NULL
+            THEN 1 ELSE 0
+          END) AS driverAssigned
         FROM cohort
         GROUP BY weekday, slotMinutes, pickupId, pickupName,
           destinationId, destinationName
@@ -6614,6 +6635,8 @@ function createSqliteStores({ logger } = {}) {
         slotMinutes: Number(row.slotMinutes),
         requested: Number(row.requested),
         grouped: Number(row.grouped),
+        assigningDriver: Number(row.assigningDriver),
+        driverAssigned: Number(row.driverAssigned),
         notGrouped: Number(row.requested) - Number(row.grouped),
       }));
       const demandByTime = db.prepare(`
