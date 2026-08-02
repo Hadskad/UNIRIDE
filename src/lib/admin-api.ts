@@ -25,6 +25,7 @@ import {
   ManualPayoutConfirmationResponse,
   ManualPayoutIntentResponse,
 } from '@/types/payouts';
+import { DeepHealthResponse } from '@/types/observability';
 
 function apiBaseUrl() {
   const value = process.env.NEXT_PUBLIC_UNIRIDE_API_BASE_URL?.trim();
@@ -79,6 +80,10 @@ export function getAdminWalletFinancialSummary(user: User) {
     user,
     '/admin/wallet-summary'
   );
+}
+
+export function getDeepHealth(user: User, signal?: AbortSignal) {
+  return authorizedRequest<DeepHealthResponse>(user, '/health/deep', { signal });
 }
 
 export function getAdminSharedScheduledMetrics(

@@ -9,6 +9,7 @@ import {
   Users,
   Car,
   FileCode,
+  Activity,
   Settings,
   ChevronLeft,
   ChevronRight,
@@ -18,7 +19,7 @@ import { useRouter } from 'next/navigation';
 
 interface SidebarProps {
   className?: string;
-  activeItem?: 'dashboard' | 'money-movement' | 'wallets' | 'drivers';
+  activeItem?: 'dashboard' | 'money-movement' | 'wallets' | 'drivers' | 'observability';
   expanded?: boolean;
   onExpandedChange?: (expanded: boolean) => void;
 }
@@ -31,6 +32,7 @@ const navItems = [
   { id: 'users', name: 'Users', icon: Users, href: '#' },
   { id: 'drivers', name: 'Drivers', icon: Car, href: '/drivers' },
   { id: 'audit-logs', name: 'Audit Logs', icon: FileCode, href: '#' },
+  { id: 'observability', name: 'Observability', icon: Activity, href: '/observability' },
   { id: 'settings', name: 'Settings', icon: Settings, href: '#' },
 ];
 
