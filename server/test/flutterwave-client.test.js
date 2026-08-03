@@ -35,7 +35,7 @@ test("initializeWalletDepositPayment sends Flutterwave Standard checkout payload
       purpose: "wallet_deposit",
       walletTransactionId: "dep_1770000000000_abc123",
     },
-    paymentOptions: "card, banktransfer, ussd",
+    paymentOptions: "banktransfer, card, ussd",
   });
 
   assert.deepEqual(result, {
@@ -60,7 +60,7 @@ test("initializeWalletDepositPayment sends Flutterwave Standard checkout payload
         amount: 1500,
         currency: "NGN",
         redirect_url: "https://api.uniride.app/payments/flutterwave/redirect",
-        payment_options: "card, banktransfer, ussd",
+        payment_options: " banktransfer, card, ussd",
         customer: {
           email: "student@example.com",
           name: "Student One",

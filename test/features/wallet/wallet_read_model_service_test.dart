@@ -4,6 +4,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:provider/provider.dart';
 import 'package:uniride/features/wallet/rider_wallet_screen.dart';
+import 'package:uniride/features/wallet/student_wallet_screen.dart';
+import 'package:uniride/features/wallet/widgets/wallet_transactions_section.dart';
 import 'package:uniride/services/wallet_read_model_service.dart';
 import 'package:uniride/services/wallet_withdrawal_service.dart';
 
@@ -12,13 +14,23 @@ class _FakeWalletReadModelService extends WalletReadModelService {
     this.walletStream, {
     this.withdrawalStream =
         const Stream<List<WalletWithdrawalReadModel>>.empty(),
+    this.transactionStream =
+        const Stream<List<WalletTransactionReadModel>>.empty(),
+    this.transactionPage = const WalletTransactionPage(
+      items: [],
+      hasMore: false,
+      nextPageToken: null,
+    ),
     this.refreshCompleter,
   }) : super();
 
   final Stream<WalletBalanceReadModel> walletStream;
   final Stream<List<WalletWithdrawalReadModel>> withdrawalStream;
+  final Stream<List<WalletTransactionReadModel>> transactionStream;
+  final WalletTransactionPage transactionPage;
   final Completer<List<WalletWithdrawalReadModel>>? refreshCompleter;
   int refreshRequests = 0;
+  int pageRequests = 0;
 
   @override
   Stream<WalletBalanceReadModel> watchCurrentUserWallet() => walletStream;
@@ -27,6 +39,22 @@ class _FakeWalletReadModelService extends WalletReadModelService {
   Stream<List<WalletWithdrawalReadModel>> watchRecentWithdrawals({
     int limit = 5,
   }) => withdrawalStream;
+
+  @override
+  Stream<List<WalletTransactionReadModel>> watchRecentWalletTransactions({
+    required WalletTransactionAudience audience,
+    int limit = 6,
+  }) => transactionStream;
+
+  @override
+  Future<WalletTransactionPage> fetchWalletTransactionsPage({
+    required WalletTransactionAudience audience,
+    int limit = 25,
+    Object? pageToken,
+  }) async {
+    pageRequests += 1;
+    return transactionPage;
+  }
 
   @override
   Future<List<WalletWithdrawalReadModel>> fetchRecentWithdrawalsOnce({
@@ -120,6 +148,8 @@ void main() {
         withdrawalId: 'wd_1',
         data: const {
           'amount': 1000,
+          'feeAmount': 10,
+          'netAmount': 990,
           'currency': 'NGN',
           'status': 'review_required',
           'bankName': 'GTBank',
@@ -128,8 +158,55 @@ void main() {
       );
 
       expect(withdrawal.displayStatus, 'Needs review');
+      expect(withdrawal.amountNaira, 1000);
+      expect(withdrawal.feeAmountNaira, 10);
+      expect(withdrawal.netAmountNaira, 990);
     },
   );
+
+  test('WalletTransactionReadModel parses successful deposits as credits', () {
+    final transaction = WalletTransactionReadModel.depositFromMap(
+      transactionId: 'dep_1',
+      data: const {
+        'amount': 1000,
+        'grossAmount': 1000,
+        'creditedAmount': 980,
+        'commissionAmount': 20,
+        'currency': 'NGN',
+        'status': 'successful',
+        'credited': true,
+      },
+    );
+
+    expect(transaction.kind, WalletTransactionKind.deposit);
+    expect(transaction.direction, WalletTransactionDirection.credit);
+    expect(transaction.amountNaira, 980);
+    expect(transaction.grossAmountNaira, 1000);
+    expect(transaction.commissionAmountNaira, 20);
+  });
+
+  test('WalletTransactionReadModel parses student QR payments as debits', () {
+    final transaction = WalletTransactionReadModel.qrPaymentSentFromMap(
+      transactionId: 'wtx_qr_1',
+      data: const {
+        'amount': 300,
+        'walletDebitAmount': 305,
+        'driverAmount': 295,
+        'commissionAmount': 5,
+        'serviceChargeAmount': 5,
+        'currency': 'NGN',
+        'status': 'successful',
+        'toUserName': 'Musa Driver',
+      },
+    );
+
+    expect(transaction.kind, WalletTransactionKind.qrPaymentSent);
+    expect(transaction.direction, WalletTransactionDirection.debit);
+    expect(transaction.amountNaira, 305);
+    expect(transaction.grossAmountNaira, 300);
+    expect(transaction.commissionAmountNaira, 5);
+    expect(transaction.counterpartyName, 'Musa Driver');
+  });
 
   testWidgets('RiderWalletContent renders the backend available balance only', (
     tester,
@@ -162,6 +239,126 @@ void main() {
     expect(find.text('No wallet transactions yet.'), findsOneWidget);
   });
 
+  testWidgets('RiderWalletContent opens full wallet transaction history', (
+    tester,
+  ) async {
+    final walletController = StreamController<WalletBalanceReadModel>();
+    final readModel = _FakeWalletReadModelService(
+      walletController.stream,
+      transactionPage: const WalletTransactionPage(
+        items: [
+          WalletTransactionReadModel(
+            transactionId: 'dep_1',
+            kind: WalletTransactionKind.deposit,
+            direction: WalletTransactionDirection.credit,
+            amountNaira: 1000,
+            currency: 'NGN',
+            status: 'successful',
+            createdAt: null,
+          ),
+        ],
+        hasMore: false,
+        nextPageToken: null,
+      ),
+    );
+    addTearDown(walletController.close);
+
+    await tester.pumpWidget(
+      Provider<WalletReadModelService>.value(
+        value: readModel,
+        child: const MaterialApp(home: Scaffold(body: RiderWalletContent())),
+      ),
+    );
+
+    walletController.add(
+      WalletBalanceReadModel.fromMap(
+        userId: 'rider_123',
+        exists: true,
+        data: const {'currency': 'NGN', 'availableBalance': 2750},
+      ),
+    );
+    await tester.pump();
+    await tester.tap(find.text('View More'));
+    await tester.pumpAndSettle();
+
+    expect(readModel.pageRequests, 1);
+    expect(find.text('Top up successful'), findsOneWidget);
+  });
+
+  testWidgets('StudentWalletScreen mirrors wallet transactions section', (
+    tester,
+  ) async {
+    final walletController = StreamController<WalletBalanceReadModel>();
+    final transactionController =
+        StreamController<List<WalletTransactionReadModel>>();
+    addTearDown(walletController.close);
+    addTearDown(transactionController.close);
+
+    await tester.pumpWidget(
+      Provider<WalletReadModelService>.value(
+        value: _FakeWalletReadModelService(
+          walletController.stream,
+          transactionStream: transactionController.stream,
+        ),
+        child: const MaterialApp(home: StudentWalletScreen()),
+      ),
+    );
+
+    walletController.add(
+      WalletBalanceReadModel.fromMap(
+        userId: 'student_123',
+        exists: true,
+        data: const {'currency': 'NGN', 'availableBalance': 1500},
+      ),
+    );
+    transactionController.add(const [
+      WalletTransactionReadModel(
+        transactionId: 'wtx_qr_1',
+        kind: WalletTransactionKind.qrPaymentSent,
+        direction: WalletTransactionDirection.debit,
+        amountNaira: 300,
+        commissionAmountNaira: 20,
+        currency: 'NGN',
+        status: 'successful',
+        counterpartyName: 'Musa Driver',
+        createdAt: null,
+      ),
+    ]);
+    await tester.pump();
+
+    expect(find.text('Wallet Transactions'), findsOneWidget);
+    expect(find.text('Payment to Musa Driver'), findsOneWidget);
+    expect(find.text('-\u20A6300'), findsOneWidget);
+  });
+
+  testWidgets('WalletTransactionsSection omits plus sign for failed top ups', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: WalletTransactionsSection(
+            transactions: const [
+              WalletTransactionReadModel(
+                transactionId: 'dep_failed_1',
+                kind: WalletTransactionKind.deposit,
+                direction: WalletTransactionDirection.credit,
+                amountNaira: 1000,
+                currency: 'NGN',
+                status: 'failed',
+                createdAt: null,
+              ),
+            ],
+            onViewMore: () {},
+          ),
+        ),
+      ),
+    );
+
+    expect(find.text('Top up failed'), findsOneWidget);
+    expect(find.text('\u20A61,000'), findsOneWidget);
+    expect(find.text('+\u20A61,000'), findsNothing);
+  });
   testWidgets(
     'RiderWalletContent shows support-facing banner for review-required withdrawals',
     (tester) async {
@@ -263,6 +460,12 @@ void main() {
       await tester.pump(const Duration(milliseconds: 350));
       await tester.enterText(find.byType(TextFormField).at(0), '1000');
       await tester.enterText(find.byType(TextFormField).at(1), '1234');
+      expect(find.text('Wallet debit'), findsOneWidget);
+      expect(find.text('Service charge'), findsOneWidget);
+      expect(find.text('Bank receives'), findsOneWidget);
+      expect(find.text('₦1000'), findsOneWidget);
+      expect(find.text('₦10'), findsOneWidget);
+      expect(find.text('₦990'), findsOneWidget);
       await tester.tap(find.text('Request withdrawal'));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 350));
@@ -331,7 +534,7 @@ void main() {
     await tester.tap(find.text('Request withdrawal'));
     await tester.pump();
 
-    expect(find.text('Minimum withdrawal is NGN 200.'), findsOneWidget);
+    expect(find.text('Minimum withdrawal is NGN 500.'), findsOneWidget);
     expect(find.text('Wallet PIN must be exactly 4 digits.'), findsOneWidget);
     expect(withdrawalService.requestCount, 0);
     expect(find.byType(SnackBar), findsNothing);

@@ -9,6 +9,7 @@
     "worker": "node worker.js",
     "test": "node --test",
     "backfill:wallet-operations": "node scripts/backfill-wallet-operation-buckets.js",
+    "backfill:withdrawal-active-pointers": "node scripts/backfill-withdrawal-active-pointers.js",
     "audit:wallet-summary": "node scripts/audit-wallet-summary.js",
     "backfill:driver-efficiency": "node scripts/backfill-driver-efficiency.js",
     "test:supabase-concurrency": "node scripts/supabase-shared-route-concurrency.js",

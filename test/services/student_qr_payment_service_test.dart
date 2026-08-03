@@ -68,39 +68,42 @@ void main() {
     },
   );
 
-  test('fetchDriverProfileByPaymentCode reads profile from code endpoint', () async {
-    final server = await _startJsonServer((request) async {
-      expect(request.method, 'GET');
-      expect(request.uri.path, '/payments/driver-profile/code/a1b2c');
-      expect(
-        request.headers.value(HttpHeaders.authorizationHeader),
-        'Bearer token_1',
+  test(
+    'fetchDriverProfileByPaymentCode reads profile from code endpoint',
+    () async {
+      final server = await _startJsonServer((request) async {
+        expect(request.method, 'GET');
+        expect(request.uri.path, '/payments/driver-profile/code/a1b2c');
+        expect(
+          request.headers.value(HttpHeaders.authorizationHeader),
+          'Bearer token_1',
+        );
+        return {
+          'profile': {
+            'driverId': 'driver_1',
+            'displayName': 'Ada Driver',
+            'paymentCode': 'a1b2c',
+            'photoUrl': null,
+            'vehicleLabel': 'Toyota Corolla',
+            'plateNumberLast4': '1234',
+            'canReceivePayment': true,
+          },
+        };
+      });
+      addTearDown(() => server.close(force: true));
+
+      final service = StudentQrPaymentService(
+        apiBaseUri: Uri.parse('http://127.0.0.1:${server.port}'),
+        currentUidProvider: () => 'student_1',
+        idTokenProvider: () async => 'token_1',
       );
-      return {
-        'profile': {
-          'driverId': 'driver_1',
-          'displayName': 'Ada Driver',
-          'paymentCode': 'a1b2c',
-          'photoUrl': null,
-          'vehicleLabel': 'Toyota Corolla',
-          'plateNumberLast4': '1234',
-          'canReceivePayment': true,
-        },
-      };
-    });
-    addTearDown(() => server.close(force: true));
 
-    final service = StudentQrPaymentService(
-      apiBaseUri: Uri.parse('http://127.0.0.1:${server.port}'),
-      currentUidProvider: () => 'student_1',
-      idTokenProvider: () async => 'token_1',
-    );
+      final profile = await service.fetchDriverProfileByPaymentCode('A1B2C');
 
-    final profile = await service.fetchDriverProfileByPaymentCode('A1B2C');
-
-    expect(profile.driverId, 'driver_1');
-    expect(profile.paymentCode, 'a1b2c');
-  });
+      expect(profile.driverId, 'driver_1');
+      expect(profile.paymentCode, 'a1b2c');
+    },
+  );
 
   test('resolveDriverProfileEntry accepts manual payment code input', () async {
     final server = await _startJsonServer((request) async {
@@ -201,6 +204,44 @@ void main() {
     await service.changeWalletPin(currentPin: '1234', newPin: '5678');
   });
 
+  test('fetchPayDriverQuote parses authoritative pricing', () async {
+    final server = await _startJsonServer((request) async {
+      expect(request.method, 'POST');
+      expect(request.uri.path, '/wallet/pay-driver/quote');
+      final body = jsonDecode(await utf8.decoder.bind(request).join());
+      expect(body, {'driverId': 'driver_1', 'amount': 300});
+      return {
+        'amount': 300,
+        'driverAmount': 295,
+        'commissionAmount': 5,
+        'serviceChargeAmount': 5,
+        'walletDebitAmount': 305,
+        'totalPlatformFeeAmount': 10,
+        'hasActiveRide': false,
+        'quoteToken': 'signed_quote',
+        'expiresAtMs': 1800000000000,
+        'currency': 'NGN',
+        'pricingPolicyVersion': 'qr_payment_v2',
+      };
+    });
+    addTearDown(() => server.close(force: true));
+    final service = StudentQrPaymentService(
+      apiBaseUri: Uri.parse('http://127.0.0.1:${server.port}'),
+      currentUidProvider: () => 'student_1',
+      idTokenProvider: () async => 'token_1',
+    );
+
+    final quote = await service.fetchPayDriverQuote(
+      driverId: 'driver_1',
+      amountNaira: 300,
+    );
+
+    expect(quote.serviceChargeAmountNaira, 5);
+    expect(quote.walletDebitAmountNaira, 305);
+    expect(quote.driverAmountNaira, 295);
+    expect(quote.hasActiveRide, isFalse);
+  });
+
   test(
     'payDriverWithRecovery reuses a persisted clientRequestId after bad response',
     () async {
@@ -251,6 +292,19 @@ void main() {
           driverId: 'driver_1',
           amountNaira: 300,
           pin: '1234',
+          quote: const QrPaymentQuote(
+            amountNaira: 300,
+            driverAmountNaira: 295,
+            commissionAmountNaira: 5,
+            serviceChargeAmountNaira: 5,
+            walletDebitAmountNaira: 305,
+            totalPlatformFeeAmountNaira: 10,
+            hasActiveRide: false,
+            quoteToken: 'signed_quote',
+            expiresAtMs: 1800000000000,
+            currency: 'NGN',
+            pricingPolicyVersion: 'qr_payment_v2',
+          ),
         ),
         throwsA(isA<QrPaymentStatusUnknownException>()),
       );
@@ -266,6 +320,8 @@ void main() {
       expect(result.txId, 'wtx_qr_123');
       expect(bodies, hasLength(2));
       expect(bodies[1]['clientRequestId'], bodies[0]['clientRequestId']);
+      expect(bodies[0]['pricingQuoteToken'], 'signed_quote');
+      expect(bodies[1]['pricingQuoteToken'], 'signed_quote');
       expect(await buildService().readPendingQrPaymentAttempt(), isNull);
     },
   );
@@ -374,5 +430,3 @@ Future<HttpServer> _startJsonServer(
   });
   return server;
 }
-
-

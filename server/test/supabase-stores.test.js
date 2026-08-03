@@ -390,6 +390,107 @@ test("workflow createRideRequest passes shared scheduled batch capacity to Supab
   });
 });
 
+test("getActiveRidePaymentContextByStudent uses one pricing RPC", async () => {
+  let rpcCall = null;
+  const fakeSupabase = {
+    from() {
+      throw new Error("table API should not be used for payment context.");
+    },
+    schema(name) {
+      assert.equal(name, "api");
+      return {
+        async rpc(functionName, args) {
+          rpcCall = { functionName, args };
+          return {
+            data: {
+              hasActiveRide: true,
+              rideId: "ride-shared",
+              rideStatus: "in_progress",
+            },
+            error: null,
+          };
+        },
+      };
+    },
+  };
+
+  await withMockedSupabaseClient(fakeSupabase, async () => {
+    const stores = await createSupabaseStores({
+      supabaseUrl: "https://example.supabase.co",
+      serviceKey: "service-role-key",
+    });
+    const context = await stores.rides.getActiveRidePaymentContextByStudent(
+      "student-1",
+      ["waiting", "in_progress"]
+    );
+
+    assert.deepEqual(context, {
+      hasActiveRide: true,
+      rideId: "ride-shared",
+      rideStatus: "in_progress",
+    });
+    assert.deepEqual(rpcCall, {
+      functionName: "get_student_active_ride_payment_context",
+      args: {
+        p_student_id: "student-1",
+        p_active_statuses: ["waiting", "in_progress"],
+      },
+    });
+  });
+});
+
+test("getActiveRidePaymentContextByStudentAndDriver uses one driver-matched RPC", async () => {
+  let rpcCall = null;
+  const fakeSupabase = {
+    from() {
+      throw new Error("table API should not be used for payment context.");
+    },
+    schema(name) {
+      assert.equal(name, "api");
+      return {
+        async rpc(functionName, args) {
+          rpcCall = { functionName, args };
+          return {
+            data: {
+              hasActiveRide: true,
+              rideId: "ride-driver-match",
+              rideStatus: "accepted",
+            },
+            error: null,
+          };
+        },
+      };
+    },
+  };
+
+  await withMockedSupabaseClient(fakeSupabase, async () => {
+    const stores = await createSupabaseStores({
+      supabaseUrl: "https://example.supabase.co",
+      serviceKey: "service-role-key",
+    });
+    const context =
+      await stores.rides.getActiveRidePaymentContextByStudentAndDriver(
+        "student-1",
+        "driver-1",
+        ["waiting", "in_progress"]
+      );
+
+    assert.deepEqual(context, {
+      hasActiveRide: true,
+      rideId: "ride-driver-match",
+      rideStatus: "accepted",
+    });
+    assert.deepEqual(rpcCall, {
+      functionName: "get_student_driver_active_ride_payment_context",
+      args: {
+        p_student_id: "student-1",
+        p_driver_id: "driver-1",
+        p_active_statuses: ["waiting", "in_progress"],
+      },
+    });
+  });
+});
+
 test("workflow scheduledRideLifecycle.scheduleReminderJobs passes reminder timing", async () => {
   let rpcCall = null;
   const fakeSupabase = {

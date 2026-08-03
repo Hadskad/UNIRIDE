@@ -31,6 +31,7 @@ const WALLET_PROVIDER_FLUTTERWAVE = "flutterwave";
 const DEPOSIT_COMMISSION_RATE_BPS = 0;
 const BASIS_POINTS = 10000;
 const ACCOUNTING_SCHEMA_VERSION = 1;
+const WITHDRAWAL_CONCURRENCY_VERSION = 2;
 const ACCOUNTING_MINOR_UNITS_PER_NAIRA = 100;
 const ADMIN_LIST_DEFAULT_LIMIT = 50;
 const ADMIN_LIST_MAX_LIMIT = 100;
@@ -109,6 +110,68 @@ function normalizeMoneyAmount(value, fieldName = "amount") {
     throw new Error(`${fieldName} must be a positive integer.`);
   }
   return amount;
+}
+
+function normalizeQrPaymentPricing({
+  amount,
+  commissionAmount = 0,
+  serviceChargeAmount = 0,
+  walletDebitAmount = null,
+  totalPlatformFeeAmount = null,
+  hasActiveRide = null,
+  activeRideId = null,
+  activeRideStatus = null,
+  pricingPolicyVersion = "qr_payment_v1",
+} = {}) {
+  const normalizedAmount = normalizeMoneyAmount(amount);
+  const normalizedCommissionAmount = Number(commissionAmount);
+  const normalizedServiceChargeAmount = Number(serviceChargeAmount);
+  if (
+    !Number.isInteger(normalizedCommissionAmount) ||
+    normalizedCommissionAmount < 0 ||
+    normalizedCommissionAmount >= normalizedAmount
+  ) {
+    throw new Error("commissionAmount must be a non-negative integer below amount.");
+  }
+  if (
+    !Number.isInteger(normalizedServiceChargeAmount) ||
+    normalizedServiceChargeAmount < 0
+  ) {
+    throw new Error("serviceChargeAmount must be a non-negative integer.");
+  }
+
+  const expectedWalletDebitAmount = normalizedAmount + normalizedServiceChargeAmount;
+  if (
+    walletDebitAmount != null &&
+    Number(walletDebitAmount) !== expectedWalletDebitAmount
+  ) {
+    throw new Error("walletDebitAmount must equal amount plus serviceChargeAmount.");
+  }
+  const expectedTotalPlatformFeeAmount =
+    normalizedCommissionAmount + normalizedServiceChargeAmount;
+  if (
+    totalPlatformFeeAmount != null &&
+    Number(totalPlatformFeeAmount) !== expectedTotalPlatformFeeAmount
+  ) {
+    throw new Error(
+      "totalPlatformFeeAmount must equal commissionAmount plus serviceChargeAmount."
+    );
+  }
+
+  return {
+    amount: normalizedAmount,
+    driverAmount: normalizedAmount - normalizedCommissionAmount,
+    commissionAmount: normalizedCommissionAmount,
+    serviceChargeAmount: normalizedServiceChargeAmount,
+    walletDebitAmount: expectedWalletDebitAmount,
+    totalPlatformFeeAmount: expectedTotalPlatformFeeAmount,
+    hasActiveRide:
+      hasActiveRide === true ? true : hasActiveRide === false ? false : null,
+    activeRideId: asNonEmptyString(activeRideId),
+    activeRideStatus: asNonEmptyString(activeRideStatus),
+    pricingPolicyVersion:
+      asNonEmptyString(pricingPolicyVersion) ?? "qr_payment_v1",
+  };
 }
 
 function normalizeCommissionRateBps(value, fieldName = "commissionRateBps") {
@@ -492,6 +555,9 @@ function buildWalletDocument({ userId, role, timestamp = FieldValue.serverTimest
     availableBalance: 0,
     pendingBalance: 0,
     pendingWithdrawalBalance: 0,
+    activeWithdrawalId: null,
+    activeWithdrawalStartedAt: null,
+    withdrawalConcurrencyVersion: WITHDRAWAL_CONCURRENCY_VERSION,
     totalDeposited: 0,
     totalDepositFees: 0,
     totalSpent: 0,
@@ -619,6 +685,17 @@ function serializeWalletPaymentAttempt(snapshot) {
       data.driverAmount == null ? null : Number(data.driverAmount),
     commissionAmount:
       data.commissionAmount == null ? null : Number(data.commissionAmount),
+    serviceChargeAmount: Number(data.serviceChargeAmount ?? 0),
+    walletDebitAmount: Number(data.walletDebitAmount ?? data.amount ?? 0),
+    totalPlatformFeeAmount: Number(
+      data.totalPlatformFeeAmount ??
+        Number(data.commissionAmount ?? 0) + Number(data.serviceChargeAmount ?? 0)
+    ),
+    hasActiveRide:
+      data.hasActiveRide === true ? true : data.hasActiveRide === false ? false : null,
+    activeRideId: data.activeRideId ?? null,
+    activeRideStatus: data.activeRideStatus ?? null,
+    pricingPolicyVersion: data.pricingPolicyVersion ?? "qr_payment_v1",
     currency: data.currency ?? WALLET_CURRENCY,
     status: data.status ?? "received",
     failureCode: data.failureCode ?? null,
@@ -656,6 +733,17 @@ function serializeQrPayment(snapshot) {
     amount: Number(data.amount ?? 0),
     driverAmount: Number(data.driverAmount ?? data.amount ?? 0),
     commissionAmount: Number(data.commissionAmount ?? 0),
+    serviceChargeAmount: Number(data.serviceChargeAmount ?? 0),
+    walletDebitAmount: Number(data.walletDebitAmount ?? data.amount ?? 0),
+    totalPlatformFeeAmount: Number(
+      data.totalPlatformFeeAmount ??
+        Number(data.commissionAmount ?? 0) + Number(data.serviceChargeAmount ?? 0)
+    ),
+    hasActiveRide:
+      data.hasActiveRide === true ? true : data.hasActiveRide === false ? false : null,
+    activeRideId: data.activeRideId ?? null,
+    activeRideStatus: data.activeRideStatus ?? null,
+    pricingPolicyVersion: data.pricingPolicyVersion ?? "qr_payment_v1",
     currency: data.currency ?? WALLET_CURRENCY,
     clientRequestId: data.clientRequestId ?? null,
     createdAt: data.createdAt ?? null,
@@ -721,6 +809,7 @@ function serializeWithdrawal(snapshot) {
     currency: data.currency ?? WALLET_CURRENCY,
     feeAmount: Number(data.feeAmount ?? 0),
     netAmount: Number(data.netAmount ?? data.amount ?? 0),
+    feePolicyVersion: data.feePolicyVersion ?? null,
     status: data.status,
     bankCode: data.bankCode ?? null,
     bankName: data.bankName ?? null,
@@ -753,6 +842,21 @@ function serializeWithdrawal(snapshot) {
   };
 }
 
+function isTerminalWithdrawal(withdrawal) {
+  if (!withdrawal) return false;
+  if (withdrawal.status === "successful") {
+    return withdrawal.finalizedAttemptId != null || withdrawal.completedAt != null;
+  }
+  if (["failed", "reversed"].includes(withdrawal.status)) {
+    return (
+      withdrawal.reversedAt != null ||
+      withdrawal.fundsReturnedAt != null ||
+      withdrawal.closedAt != null
+    );
+  }
+  return false;
+}
+
 function buildWithdrawalReversalLedgerId(withdrawalId) {
   return `ledger_${withdrawalId}_withdrawal_reversal`;
 }
@@ -780,6 +884,9 @@ function serializeWithdrawalAttempt(snapshot) {
     failureReason: data.failureReason ?? null,
     reviewReason: data.reviewReason ?? null,
     amount: data.amount == null ? null : Number(data.amount),
+    grossAmount: data.grossAmount == null ? null : Number(data.grossAmount),
+    feeAmount: Number(data.feeAmount ?? 0),
+    netAmount: data.netAmount == null ? null : Number(data.netAmount),
     currency: data.currency ?? null,
     createdBy: data.createdBy ?? "system",
     createdByAdminId: data.createdByAdminId ?? null,
@@ -1150,6 +1257,10 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
       throw error;
     }
     const walletData = walletSnapshot.data() ?? {};
+    const activeWithdrawalId = asNonEmptyString(walletData.activeWithdrawalId);
+    const clearsActiveWithdrawal = activeWithdrawalId === withdrawal.withdrawalId;
+    const activeWithdrawalMarkerMismatch =
+      activeWithdrawalId != null && !clearsActiveWithdrawal;
     const availableBefore = Number(walletData.availableBalance ?? 0);
     const pendingBefore = Number(walletData.pendingWithdrawalBalance ?? 0);
     if (
@@ -1185,9 +1296,21 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
     const ledgerDocumentRef = ledgerRef(buildWithdrawalReversalLedgerId(withdrawal.withdrawalId));
     const existingLedger = await transaction.get(ledgerDocumentRef);
     if (existingLedger.exists) {
+      if (clearsActiveWithdrawal) {
+        transaction.set(
+          walletDocumentRef,
+          {
+            activeWithdrawalId: null,
+            activeWithdrawalStartedAt: null,
+            updatedAt: now,
+          },
+          { merge: true }
+        );
+      }
       return {
         alreadyReversed: true,
         withdrawal,
+        activeWithdrawalMarkerMismatch,
       };
     }
     const safeDayKey = asNonEmptyString(withdrawal.dayKey);
@@ -1205,11 +1328,57 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
       withdrawal.failureReason ??
       "Withdrawal funds were returned to wallet.";
 
+    if (withdrawal.feePolicyVersion != null) {
+      const grossMinor = withdrawal.amount * ACCOUNTING_MINOR_UNITS_PER_NAIRA;
+      await postAccountingJournalInTransaction({
+        transaction,
+        journal: {
+          journalId: `${withdrawal.withdrawalId}_reversal`,
+          sourceType: "wallet_withdrawal_reversal",
+          sourceId: withdrawal.withdrawalId,
+          idempotencyKey: `${withdrawal.withdrawalId}_reversal`,
+          currency: WALLET_CURRENCY,
+          description: "Driver withdrawal funds returned",
+          metadata: {
+            driverId: withdrawal.driverId,
+            feeAmount: withdrawal.feeAmount,
+            feeRecognized: false,
+            feePolicyVersion: withdrawal.feePolicyVersion,
+          },
+        },
+        entries: [
+          {
+            accountId: buildUserPendingWithdrawalLiabilityAccountId(
+              withdrawal.driverId
+            ),
+            accountType: "liability",
+            ownerType: "user",
+            userId: withdrawal.driverId,
+            debitMinor: grossMinor,
+            creditMinor: 0,
+            currency: WALLET_CURRENCY,
+          },
+          {
+            accountId: buildUserAvailableLiabilityAccountId(withdrawal.driverId),
+            accountType: "liability",
+            ownerType: "user",
+            userId: withdrawal.driverId,
+            debitMinor: 0,
+            creditMinor: grossMinor,
+            currency: WALLET_CURRENCY,
+          },
+        ],
+      });
+    }
+
     transaction.set(
       walletDocumentRef,
       {
         availableBalance: availableAfter,
         pendingWithdrawalBalance: pendingAfter,
+        ...(clearsActiveWithdrawal
+          ? { activeWithdrawalId: null, activeWithdrawalStartedAt: null }
+          : {}),
         currency: WALLET_CURRENCY,
         updatedAt: now,
       },
@@ -1222,6 +1391,7 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
         providerTransferId: asNonEmptyString(providerTransferId) ?? attempt.providerTransferId,
         providerStatus: asNonEmptyString(providerStatus) ?? attempt.providerStatus,
         failureReason: safeFailureReason,
+        verifiedAt: attempt.verifiedAt ?? now,
         terminalAt: attempt.terminalAt ?? now,
         updatedAt: now,
       }),
@@ -1251,6 +1421,11 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
       type: "withdrawal_reversal",
       direction: "credit_available",
       amount: withdrawal.amount,
+      grossAmount: withdrawal.amount,
+      feeAmount: withdrawal.feeAmount,
+      netAmount: withdrawal.netAmount,
+      feeRecognized: false,
+      feePolicyVersion: withdrawal.feePolicyVersion,
       currency: WALLET_CURRENCY,
       availableBalanceBefore: availableBefore,
       availableBalanceAfter: availableAfter,
@@ -1292,6 +1467,7 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
         closedAt: now,
         closedByAdminId: asNonEmptyString(adminId) ?? null,
       },
+      activeWithdrawalMarkerMismatch,
     };
   }
 
@@ -2309,6 +2485,56 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
     return withdrawal;
   }
 
+  async function getWithdrawalStatusForDriver({ driverId, clientRequestId } = {}) {
+    const normalizedDriverId = requireNonEmptyString(driverId, "driverId");
+    const normalizedClientRequestId = normalizeClientRequestId(clientRequestId);
+    const idempotencySnapshot = await withdrawalIdempotencyRef({
+      driverId: normalizedDriverId,
+      clientRequestId: normalizedClientRequestId,
+    }).get();
+
+    if (!idempotencySnapshot.exists) {
+      return {
+        status: "not_found",
+        clientRequestId: normalizedClientRequestId,
+        terminal: false,
+        withdrawal: null,
+      };
+    }
+
+    const idempotency = idempotencySnapshot.data() ?? {};
+    if (idempotency.driverId !== normalizedDriverId) {
+      const error = new Error("Withdrawal idempotency ownership is inconsistent.");
+      error.code = "wallet/withdrawal-status-inconsistent";
+      throw error;
+    }
+
+    const withdrawalId = asNonEmptyString(idempotency.withdrawalId);
+    if (withdrawalId == null) {
+      const error = new Error("Withdrawal idempotency record has no withdrawal.");
+      error.code = "wallet/withdrawal-status-inconsistent";
+      throw error;
+    }
+
+    const withdrawal = serializeWithdrawal(await withdrawalRef(withdrawalId).get());
+    if (
+      !withdrawal ||
+      withdrawal.driverId !== normalizedDriverId ||
+      withdrawal.clientRequestId !== normalizedClientRequestId
+    ) {
+      const error = new Error("Withdrawal status record is inconsistent.");
+      error.code = "wallet/withdrawal-status-inconsistent";
+      throw error;
+    }
+
+    return {
+      status: withdrawal.status,
+      clientRequestId: normalizedClientRequestId,
+      terminal: isTerminalWithdrawal(withdrawal),
+      withdrawal,
+    };
+  }
+
   async function getWithdrawalForAdmin(withdrawalId) {
     const snapshot = await withdrawalRef(withdrawalId).get();
     return serializeWithdrawal(snapshot);
@@ -2325,6 +2551,7 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
     dayKey,
     dailyLimitAmount,
     feeAmount = 0,
+    feePolicyVersion = null,
   } = {}) {
     const normalizedWithdrawalId = requireNonEmptyString(withdrawalId, "withdrawalId");
     const normalizedDriverId = requireNonEmptyString(driverId, "driverId");
@@ -2340,6 +2567,7 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
       "idempotencyKey"
     );
     const normalizedDayKey = requireNonEmptyString(dayKey, "dayKey");
+    const normalizedFeePolicyVersion = asNonEmptyString(feePolicyVersion);
     const normalizedFeeAmount = Number(feeAmount);
     if (
       !Number.isInteger(normalizedFeeAmount) ||
@@ -2385,12 +2613,20 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
           error.code = "wallet/withdrawal-idempotency-conflict";
           throw error;
         }
-        const existingWithdrawal = await transaction.get(
-          withdrawalRef(idem.withdrawalId)
-        );
+        const existingWithdrawal = await transaction.get(withdrawalRef(idem.withdrawalId));
+        const withdrawal = serializeWithdrawal(existingWithdrawal);
+        if (
+          !withdrawal ||
+          withdrawal.driverId !== normalizedDriverId ||
+          withdrawal.clientRequestId !== normalizedClientRequestId
+        ) {
+          const error = new Error("Withdrawal idempotency state requires review.");
+          error.code = "wallet/withdrawal-status-inconsistent";
+          throw error;
+        }
         return {
           idempotent: true,
-          withdrawal: serializeWithdrawal(existingWithdrawal),
+          withdrawal,
           bankAccount: null,
         };
       }
@@ -2450,6 +2686,33 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
       }
 
       const walletData = walletSnapshot.data() ?? {};
+      if (
+        Number(walletData.withdrawalConcurrencyVersion) !==
+        WITHDRAWAL_CONCURRENCY_VERSION
+      ) {
+        const error = new Error("Withdrawal concurrency migration is incomplete.");
+        error.code = "wallet/withdrawal-concurrency-not-ready";
+        throw error;
+      }
+      const activeWithdrawalId = asNonEmptyString(walletData.activeWithdrawalId);
+      let repairedActiveWithdrawalId = null;
+      if (activeWithdrawalId != null) {
+        const activeWithdrawal = serializeWithdrawal(
+          await transaction.get(withdrawalRef(activeWithdrawalId))
+        );
+        if (!activeWithdrawal || activeWithdrawal.driverId !== normalizedDriverId) {
+          const error = new Error("Active withdrawal pointer requires review.");
+          error.code = "wallet/active-withdrawal-invalid";
+          throw error;
+        }
+        if (!isTerminalWithdrawal(activeWithdrawal)) {
+          const error = new Error("A withdrawal is already in progress.");
+          error.code = "wallet/active-withdrawal-exists";
+          error.withdrawal = activeWithdrawal;
+          throw error;
+        }
+        repairedActiveWithdrawalId = activeWithdrawalId;
+      }
       const availableBefore = Number(walletData.availableBalance ?? 0);
       const pendingBefore = Number(walletData.pendingWithdrawalBalance ?? 0);
       if (
@@ -2460,6 +2723,11 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
       ) {
         const error = new Error("Driver wallet balance requires review.");
         error.code = "wallet/negative-balance";
+        throw error;
+      }
+      if (activeWithdrawalId == null && pendingBefore > 0) {
+        const error = new Error("Pending withdrawal state requires review.");
+        error.code = "wallet/active-withdrawal-invalid";
         throw error;
       }
       if (availableBefore < normalizedAmount) {
@@ -2485,11 +2753,54 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
       const availableAfter = availableBefore - normalizedAmount;
       const pendingAfter = pendingBefore + normalizedAmount;
 
+      if (normalizedFeePolicyVersion != null) {
+        const grossMinor = normalizedAmount * ACCOUNTING_MINOR_UNITS_PER_NAIRA;
+        await postAccountingJournalInTransaction({
+          transaction,
+          journal: {
+            journalId: `${normalizedWithdrawalId}_lock`,
+            sourceType: "wallet_withdrawal_lock",
+            sourceId: normalizedWithdrawalId,
+            idempotencyKey: `${normalizedWithdrawalId}_lock`,
+            currency: WALLET_CURRENCY,
+            description: "Driver withdrawal funds locked",
+            metadata: {
+              driverId: normalizedDriverId,
+              feePolicyVersion: normalizedFeePolicyVersion,
+            },
+          },
+          entries: [
+            {
+              accountId: buildUserAvailableLiabilityAccountId(normalizedDriverId),
+              accountType: "liability",
+              ownerType: "user",
+              userId: normalizedDriverId,
+              debitMinor: grossMinor,
+              creditMinor: 0,
+              currency: WALLET_CURRENCY,
+            },
+            {
+              accountId: buildUserPendingWithdrawalLiabilityAccountId(
+                normalizedDriverId
+              ),
+              accountType: "liability",
+              ownerType: "user",
+              userId: normalizedDriverId,
+              debitMinor: 0,
+              creditMinor: grossMinor,
+              currency: WALLET_CURRENCY,
+            },
+          ],
+        });
+      }
+
       transaction.set(
         walletDocumentRef,
         {
           availableBalance: availableAfter,
           pendingWithdrawalBalance: pendingAfter,
+          activeWithdrawalId: normalizedWithdrawalId,
+          activeWithdrawalStartedAt: now,
           currency: WALLET_CURRENCY,
           updatedAt: now,
         },
@@ -2504,6 +2815,7 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
         currency: WALLET_CURRENCY,
         feeAmount: normalizedFeeAmount,
         netAmount,
+        feePolicyVersion: normalizedFeePolicyVersion,
         status: "processing",
         bankCode: bankAccount.bankCode,
         bankName: bankAccount.bankName,
@@ -2543,7 +2855,10 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
         dispatchStatus: "pending",
         failureReason: null,
         reviewReason: null,
-        amount: normalizedAmount,
+        amount: netAmount,
+        grossAmount: normalizedAmount,
+        feeAmount: normalizedFeeAmount,
+        netAmount,
         currency: WALLET_CURRENCY,
         createdBy: "driver",
         createdByAdminId: null,
@@ -2564,6 +2879,10 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
         type: "withdrawal_lock",
         direction: "debit_available",
         amount: normalizedAmount,
+        grossAmount: normalizedAmount,
+        feeAmount: normalizedFeeAmount,
+        netAmount,
+        feePolicyVersion: normalizedFeePolicyVersion,
         currency: WALLET_CURRENCY,
         balanceBefore: availableBefore,
         balanceAfter: availableAfter,
@@ -2578,6 +2897,9 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
         withdrawalId: normalizedWithdrawalId,
         bankAccountId: normalizedBankAccountId,
         amount: normalizedAmount,
+        feeAmount: normalizedFeeAmount,
+        netAmount,
+        feePolicyVersion: normalizedFeePolicyVersion,
         createdAt: now,
       });
 
@@ -2606,6 +2928,7 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
           data: () => attemptDocument,
         }),
         bankAccount,
+        repairedActiveWithdrawalId,
       };
     });
   }
@@ -3009,12 +3332,12 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
         throw error;
       }
 
-      const providerAmount = amount == null ? withdrawal.amount : Number(amount);
+      const providerAmount = amount == null ? withdrawal.netAmount : Number(amount);
       const providerCurrency = asNonEmptyString(currency) ?? withdrawal.currency;
       const expectedReference =
         attempt?.providerReference ?? withdrawal.flutterwaveReference ?? null;
       if (
-        Number(providerAmount) !== withdrawal.amount ||
+        Number(providerAmount) !== withdrawal.netAmount ||
         providerCurrency !== WALLET_CURRENCY ||
         (flutterwaveReference &&
           expectedReference !== asNonEmptyString(flutterwaveReference))
@@ -3051,23 +3374,6 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
 
       if (failed) {
         const now = FieldValue.serverTimestamp();
-        if (attemptRef != null) {
-          transaction.set(
-            attemptRef,
-            omitUndefined({
-              status: "failed",
-              providerTransferId:
-                asNonEmptyString(providerTransferId) ?? attempt?.providerTransferId,
-              providerStatus,
-              failureReason:
-                asNonEmptyString(failureReason) ?? "Flutterwave transfer failed.",
-              verifiedAt: now,
-              terminalAt: now,
-              updatedAt: now,
-            }),
-            { merge: true }
-          );
-        }
         const reversal = await applyWithdrawalPendingReversalInTransaction({
           transaction,
           withdrawal,
@@ -3111,6 +3417,10 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
         throw error;
       }
       const walletData = walletSnapshot.data() ?? {};
+      const activeWithdrawalId = asNonEmptyString(walletData.activeWithdrawalId);
+      const clearsActiveWithdrawal = activeWithdrawalId === normalizedWithdrawalId;
+      const activeWithdrawalMarkerMismatch =
+        activeWithdrawalId != null && !clearsActiveWithdrawal;
       const availableBefore = Number(walletData.availableBalance ?? 0);
       const pendingBefore = Number(walletData.pendingWithdrawalBalance ?? 0);
       if (!Number.isFinite(pendingBefore) || pendingBefore < withdrawal.amount) {
@@ -3137,12 +3447,75 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
       const ledgerDirection = "release_pending";
       const ledgerDocumentRef = ledgerRef(`ledger_${normalizedWithdrawalId}_${ledgerType}`);
 
+      if (withdrawal.feePolicyVersion != null) {
+        const grossMinor = withdrawal.amount * ACCOUNTING_MINOR_UNITS_PER_NAIRA;
+        const netMinor = withdrawal.netAmount * ACCOUNTING_MINOR_UNITS_PER_NAIRA;
+        const feeMinor = withdrawal.feeAmount * ACCOUNTING_MINOR_UNITS_PER_NAIRA;
+        const entries = [
+          {
+            accountId: buildUserPendingWithdrawalLiabilityAccountId(
+              withdrawal.driverId
+            ),
+            accountType: "liability",
+            ownerType: "user",
+            userId: withdrawal.driverId,
+            debitMinor: grossMinor,
+            creditMinor: 0,
+            currency: WALLET_CURRENCY,
+          },
+          {
+            accountId: buildFlutterwaveClearingAccountId(),
+            accountType: "asset",
+            ownerType: "provider",
+            provider: WALLET_PROVIDER_FLUTTERWAVE,
+            debitMinor: 0,
+            creditMinor: netMinor,
+            currency: WALLET_CURRENCY,
+          },
+        ];
+        if (feeMinor > 0) {
+          entries.push({
+            accountId: buildPlatformFeeRevenueAccountId("withdrawal_fee"),
+            accountType: "revenue",
+            ownerType: "platform",
+            ownerId: "platform",
+            debitMinor: 0,
+            creditMinor: feeMinor,
+            currency: WALLET_CURRENCY,
+          });
+        }
+        await postAccountingJournalInTransaction({
+          transaction,
+          journal: {
+            journalId: `${normalizedWithdrawalId}_success`,
+            sourceType: "wallet_withdrawal_success",
+            sourceId: normalizedWithdrawalId,
+            idempotencyKey: `${normalizedWithdrawalId}_success`,
+            currency: WALLET_CURRENCY,
+            description: "Driver withdrawal completed",
+            metadata: {
+              driverId: withdrawal.driverId,
+              provider: WALLET_PROVIDER_FLUTTERWAVE,
+              providerTransferId: asNonEmptyString(providerTransferId),
+              grossAmount: withdrawal.amount,
+              feeAmount: withdrawal.feeAmount,
+              netAmount: withdrawal.netAmount,
+              feePolicyVersion: withdrawal.feePolicyVersion,
+            },
+          },
+          entries,
+        });
+      }
+
       transaction.set(
         walletDocumentRef,
         {
           availableBalance: availableAfter,
           pendingWithdrawalBalance: pendingAfter,
           totalWithdrawn: Number(walletData.totalWithdrawn ?? 0) + withdrawal.netAmount,
+          ...(clearsActiveWithdrawal
+            ? { activeWithdrawalId: null, activeWithdrawalStartedAt: null }
+            : {}),
           currency: WALLET_CURRENCY,
           updatedAt: now,
         },
@@ -3187,6 +3560,12 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
         type: ledgerType,
         direction: ledgerDirection,
         amount: withdrawal.amount,
+        grossAmount: withdrawal.amount,
+        feeAmount: withdrawal.feeAmount,
+        netAmount: withdrawal.netAmount,
+        platformFeeRevenueAmount: withdrawal.feeAmount,
+        providerAmount: withdrawal.netAmount,
+        feePolicyVersion: withdrawal.feePolicyVersion,
         currency: WALLET_CURRENCY,
         availableBalanceBefore: availableBefore,
         availableBalanceAfter: availableAfter,
@@ -3198,6 +3577,7 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
       return {
         alreadyFinalized: false,
         withdrawal: { ...withdrawal, status: "successful" },
+        activeWithdrawalMarkerMismatch,
       };
     });
   }
@@ -3333,12 +3713,15 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
         providerReference: normalizedReference,
         providerIdempotencyKey: normalizedIdempotencyKey,
         providerStatus: null,
-        traceId: nextAttemptId,
+        traceId: normalizedReference,
         status: "processing",
         dispatchStatus: "pending",
         failureReason: null,
         reviewReason: null,
-        amount: withdrawal.amount,
+        amount: withdrawal.netAmount,
+        grossAmount: withdrawal.amount,
+        feeAmount: withdrawal.feeAmount,
+        netAmount: withdrawal.netAmount,
         currency: WALLET_CURRENCY,
         createdBy: "admin",
         createdByAdminId: asNonEmptyString(adminId),
@@ -3512,19 +3895,29 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
     amount,
     clientRequestId,
     commissionAmount = 0,
+    serviceChargeAmount = 0,
+    walletDebitAmount = null,
+    totalPlatformFeeAmount = null,
+    hasActiveRide = null,
+    activeRideId = null,
+    activeRideStatus = null,
+    pricingPolicyVersion = "qr_payment_v1",
   } = {}) {
     const normalizedStudentId = requireNonEmptyString(studentId, "studentId");
     const normalizedDriverId = requireNonEmptyString(driverId, "driverId");
     const normalizedClientRequestId = normalizeClientRequestId(clientRequestId);
-    const normalizedAmount = normalizeMoneyAmount(amount);
-    const normalizedCommissionAmount = Number(commissionAmount);
-    if (
-      !Number.isInteger(normalizedCommissionAmount) ||
-      normalizedCommissionAmount < 0 ||
-      normalizedCommissionAmount >= normalizedAmount
-    ) {
-      throw new Error("commissionAmount must be a non-negative integer below amount.");
-    }
+    const proposedPricing = normalizeQrPaymentPricing({
+      amount,
+      commissionAmount,
+      serviceChargeAmount,
+      walletDebitAmount,
+      totalPlatformFeeAmount,
+      hasActiveRide,
+      activeRideId,
+      activeRideStatus,
+      pricingPolicyVersion,
+    });
+    const normalizedAmount = proposedPricing.amount;
 
     const ref = walletPaymentAttemptRef({
       studentId: normalizedStudentId,
@@ -3548,14 +3941,36 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
 
       const now = FieldValue.serverTimestamp();
       const alreadySuccessful = existing?.status === "successful";
+      const pricing = existing
+        ? normalizeQrPaymentPricing({
+            amount: existing.amount,
+            commissionAmount:
+              existing.commissionAmount ?? proposedPricing.commissionAmount,
+            serviceChargeAmount: existing.serviceChargeAmount ?? 0,
+            walletDebitAmount:
+              existing.walletDebitAmount ?? existing.amount,
+            totalPlatformFeeAmount: existing.totalPlatformFeeAmount,
+            hasActiveRide: existing.hasActiveRide,
+            activeRideId: existing.activeRideId,
+            activeRideStatus: existing.activeRideStatus,
+            pricingPolicyVersion: existing.pricingPolicyVersion,
+          })
+        : proposedPricing;
       const update = {
         attemptId: ref.path.split("/").pop(),
         clientRequestId: normalizedClientRequestId,
         studentId: normalizedStudentId,
         driverId: normalizedDriverId,
         amount: normalizedAmount,
-        driverAmount: normalizedAmount - normalizedCommissionAmount,
-        commissionAmount: normalizedCommissionAmount,
+        driverAmount: pricing.driverAmount,
+        commissionAmount: pricing.commissionAmount,
+        serviceChargeAmount: pricing.serviceChargeAmount,
+        walletDebitAmount: pricing.walletDebitAmount,
+        totalPlatformFeeAmount: pricing.totalPlatformFeeAmount,
+        hasActiveRide: pricing.hasActiveRide,
+        activeRideId: pricing.activeRideId,
+        activeRideStatus: pricing.activeRideStatus,
+        pricingPolicyVersion: pricing.pricingPolicyVersion,
         currency: WALLET_CURRENCY,
         status: alreadySuccessful ? "successful" : "received",
         adminResolutionBucket: alreadySuccessful
@@ -3656,20 +4071,30 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
     amount,
     clientRequestId,
     commissionAmount = 0,
+    serviceChargeAmount = 0,
+    walletDebitAmount = null,
+    totalPlatformFeeAmount = null,
+    hasActiveRide = null,
+    activeRideId = null,
+    activeRideStatus = null,
+    pricingPolicyVersion = "qr_payment_v1",
   } = {}) {
     const normalizedTxId = requireNonEmptyString(txId, "txId");
     const normalizedStudentId = requireNonEmptyString(studentId, "studentId");
     const normalizedDriverId = requireNonEmptyString(driverId, "driverId");
     const normalizedClientRequestId = normalizeClientRequestId(clientRequestId);
-    const normalizedAmount = normalizeMoneyAmount(amount);
-    const normalizedCommissionAmount = Number(commissionAmount);
-    if (
-      !Number.isInteger(normalizedCommissionAmount) ||
-      normalizedCommissionAmount < 0 ||
-      normalizedCommissionAmount >= normalizedAmount
-    ) {
-      throw new Error("commissionAmount must be a non-negative integer below amount.");
-    }
+    const proposedPricing = normalizeQrPaymentPricing({
+      amount,
+      commissionAmount,
+      serviceChargeAmount,
+      walletDebitAmount,
+      totalPlatformFeeAmount,
+      hasActiveRide,
+      activeRideId,
+      activeRideStatus,
+      pricingPolicyVersion,
+    });
+    const normalizedAmount = proposedPricing.amount;
 
     if (normalizedStudentId === normalizedDriverId) {
       const error = new Error("Student cannot pay self.");
@@ -3677,7 +4102,6 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
       throw error;
     }
 
-    const driverAmount = normalizedAmount - normalizedCommissionAmount;
     const studentWalletRef = walletRef(normalizedStudentId);
     const driverWalletRef = walletRef(normalizedDriverId);
     const driverProfileRef = driverPaymentProfileRef(normalizedDriverId);
@@ -3720,6 +4144,25 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
               idempotency.driverAmount ?? idempotency.amount
             ),
             commissionAmount: Number(idempotency.commissionAmount ?? 0),
+            serviceChargeAmount: Number(idempotency.serviceChargeAmount ?? 0),
+            walletDebitAmount: Number(
+              idempotency.walletDebitAmount ?? idempotency.amount
+            ),
+            totalPlatformFeeAmount: Number(
+              idempotency.totalPlatformFeeAmount ??
+                Number(idempotency.commissionAmount ?? 0) +
+                  Number(idempotency.serviceChargeAmount ?? 0)
+            ),
+            hasActiveRide:
+              idempotency.hasActiveRide === true
+                ? true
+                : idempotency.hasActiveRide === false
+                  ? false
+                  : null,
+            activeRideId: idempotency.activeRideId ?? null,
+            activeRideStatus: idempotency.activeRideStatus ?? null,
+            pricingPolicyVersion:
+              idempotency.pricingPolicyVersion ?? "qr_payment_v1",
             currency: WALLET_CURRENCY,
             status: "successful",
             adminResolutionBucket: ADMIN_PAYMENT_BUCKETS.HEALTHY,
@@ -3739,6 +4182,25 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
           amount: Number(idempotency.amount),
           driverAmount: Number(idempotency.driverAmount ?? idempotency.amount),
           commissionAmount: Number(idempotency.commissionAmount ?? 0),
+          serviceChargeAmount: Number(idempotency.serviceChargeAmount ?? 0),
+          walletDebitAmount: Number(
+            idempotency.walletDebitAmount ?? idempotency.amount
+          ),
+          totalPlatformFeeAmount: Number(
+            idempotency.totalPlatformFeeAmount ??
+              Number(idempotency.commissionAmount ?? 0) +
+                Number(idempotency.serviceChargeAmount ?? 0)
+          ),
+          hasActiveRide:
+            idempotency.hasActiveRide === true
+              ? true
+              : idempotency.hasActiveRide === false
+                ? false
+                : null,
+          activeRideId: idempotency.activeRideId ?? null,
+          activeRideStatus: idempotency.activeRideStatus ?? null,
+          pricingPolicyVersion:
+            idempotency.pricingPolicyVersion ?? "qr_payment_v1",
           walletBalance: Number(idempotency.walletBalanceAfter ?? 0),
         };
       }
@@ -3747,11 +4209,46 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
         studentWalletSnapshot,
         driverWalletSnapshot,
         driverProfileSnapshot,
+        paymentAttemptSnapshot,
       ] = await Promise.all([
         transaction.get(studentWalletRef),
         transaction.get(driverWalletRef),
         transaction.get(driverProfileRef),
+        transaction.get(paymentAttemptRef),
       ]);
+
+      const attempt = serializeWalletPaymentAttempt(paymentAttemptSnapshot);
+      if (
+        attempt &&
+        (attempt.studentId !== normalizedStudentId ||
+          attempt.driverId !== normalizedDriverId ||
+          attempt.amount !== normalizedAmount)
+      ) {
+        const error = new Error("Payment request conflicts with a previous request.");
+        error.code = "wallet/idempotency-conflict";
+        throw error;
+      }
+      const pricing = attempt
+        ? normalizeQrPaymentPricing({
+            amount: attempt.amount,
+            commissionAmount:
+              attempt.commissionAmount ?? proposedPricing.commissionAmount,
+            serviceChargeAmount: attempt.serviceChargeAmount ?? 0,
+            walletDebitAmount: attempt.walletDebitAmount ?? attempt.amount,
+            totalPlatformFeeAmount: attempt.totalPlatformFeeAmount,
+            hasActiveRide: attempt.hasActiveRide,
+            activeRideId: attempt.activeRideId,
+            activeRideStatus: attempt.activeRideStatus,
+            pricingPolicyVersion: attempt.pricingPolicyVersion,
+          })
+        : proposedPricing;
+      const {
+        driverAmount,
+        commissionAmount: normalizedCommissionAmount,
+        serviceChargeAmount: normalizedServiceChargeAmount,
+        walletDebitAmount: normalizedWalletDebitAmount,
+        totalPlatformFeeAmount: normalizedTotalPlatformFeeAmount,
+      } = pricing;
 
       if (!studentWalletSnapshot.exists) {
         const error = new Error("Student wallet not found.");
@@ -3778,7 +4275,10 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
 
       const studentWallet = studentWalletSnapshot.data() ?? {};
       const studentBalanceBefore = Number(studentWallet.availableBalance ?? 0);
-      if (!Number.isFinite(studentBalanceBefore) || studentBalanceBefore < normalizedAmount) {
+      if (
+        !Number.isFinite(studentBalanceBefore) ||
+        studentBalanceBefore < normalizedWalletDebitAmount
+      ) {
         const error = new Error("Insufficient wallet balance.");
         error.code = "wallet/insufficient-balance";
         throw error;
@@ -3809,7 +4309,8 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
         ? studentProfileSnapshot.data() ?? {}
         : {};
       const fromUserName = asNonEmptyString(studentProfile.name);
-      const studentBalanceAfter = studentBalanceBefore - normalizedAmount;
+      const studentBalanceAfter =
+        studentBalanceBefore - normalizedWalletDebitAmount;
       const driverBalanceAfter = driverBalanceBefore + driverAmount;
       const now = FieldValue.serverTimestamp();
 
@@ -3821,10 +4322,18 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
         fromUserId: normalizedStudentId,
         fromUserName,
         toUserId: normalizedDriverId,
+        toUserName: asNonEmptyString(driverProfile.displayName),
         amount: normalizedAmount,
+        walletDebitAmount: normalizedWalletDebitAmount,
+        serviceChargeAmount: normalizedServiceChargeAmount,
+        totalPlatformFeeAmount: normalizedTotalPlatformFeeAmount,
         currency: WALLET_CURRENCY,
         commissionAmount: normalizedCommissionAmount,
         driverAmount,
+        hasActiveRide: pricing.hasActiveRide,
+        activeRideId: pricing.activeRideId,
+        activeRideStatus: pricing.activeRideStatus,
+        pricingPolicyVersion: pricing.pricingPolicyVersion,
         status: "successful",
         source: "driver_permanent_qr",
         clientRequestId: normalizedClientRequestId,
@@ -3836,7 +4345,7 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
         studentWalletRef,
         {
           availableBalance: studentBalanceAfter,
-          totalSpent: studentTotalSpentBefore + normalizedAmount,
+          totalSpent: studentTotalSpentBefore + normalizedWalletDebitAmount,
           currency: WALLET_CURRENCY,
           updatedAt: now,
         },
@@ -3873,7 +4382,11 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
         transactionId: normalizedTxId,
         direction: "debit",
         type: "qr_payment_sent",
-        amount: normalizedAmount,
+        amount: normalizedWalletDebitAmount,
+        grossAmount: normalizedAmount,
+        serviceChargeAmount: normalizedServiceChargeAmount,
+        commissionAmount: normalizedCommissionAmount,
+        totalPlatformFeeAmount: normalizedTotalPlatformFeeAmount,
         currency: WALLET_CURRENCY,
         balanceBefore: studentBalanceBefore,
         balanceAfter: studentBalanceAfter,
@@ -3892,6 +4405,8 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
         amount: driverAmount,
         grossAmount: normalizedAmount,
         commissionAmount: normalizedCommissionAmount,
+        serviceChargeAmount: normalizedServiceChargeAmount,
+        totalPlatformFeeAmount: normalizedTotalPlatformFeeAmount,
         currency: WALLET_CURRENCY,
         balanceBefore: driverBalanceBefore,
         balanceAfter: driverBalanceAfter,
@@ -3906,8 +4421,15 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
         transactionId: normalizedTxId,
         driverId: normalizedDriverId,
         amount: normalizedAmount,
+        walletDebitAmount: normalizedWalletDebitAmount,
+        serviceChargeAmount: normalizedServiceChargeAmount,
         driverAmount,
         commissionAmount: normalizedCommissionAmount,
+        totalPlatformFeeAmount: normalizedTotalPlatformFeeAmount,
+        hasActiveRide: pricing.hasActiveRide,
+        activeRideId: pricing.activeRideId,
+        activeRideStatus: pricing.activeRideStatus,
+        pricingPolicyVersion: pricing.pricingPolicyVersion,
         walletBalanceAfter: studentBalanceAfter,
         createdAt: now,
       });
@@ -3920,8 +4442,15 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
           studentId: normalizedStudentId,
           driverId: normalizedDriverId,
           amount: normalizedAmount,
+          walletDebitAmount: normalizedWalletDebitAmount,
+          serviceChargeAmount: normalizedServiceChargeAmount,
           driverAmount,
           commissionAmount: normalizedCommissionAmount,
+          totalPlatformFeeAmount: normalizedTotalPlatformFeeAmount,
+          hasActiveRide: pricing.hasActiveRide,
+          activeRideId: pricing.activeRideId,
+          activeRideStatus: pricing.activeRideStatus,
+          pricingPolicyVersion: pricing.pricingPolicyVersion,
           currency: WALLET_CURRENCY,
           status: "successful",
           adminResolutionBucket: ADMIN_PAYMENT_BUCKETS.HEALTHY,
@@ -3941,6 +4470,13 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
         amount: normalizedAmount,
         driverAmount,
         commissionAmount: normalizedCommissionAmount,
+        serviceChargeAmount: normalizedServiceChargeAmount,
+        walletDebitAmount: normalizedWalletDebitAmount,
+        totalPlatformFeeAmount: normalizedTotalPlatformFeeAmount,
+        hasActiveRide: pricing.hasActiveRide,
+        activeRideId: pricing.activeRideId,
+        activeRideStatus: pricing.activeRideStatus,
+        pricingPolicyVersion: pricing.pricingPolicyVersion,
         walletBalance: studentBalanceAfter,
       };
     });
@@ -4330,6 +4866,25 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
       driverId: idempotency.driverId,
       driverAmount: Number(idempotency.driverAmount ?? idempotency.amount),
       commissionAmount: Number(idempotency.commissionAmount ?? 0),
+      serviceChargeAmount: Number(idempotency.serviceChargeAmount ?? 0),
+      walletDebitAmount: Number(
+        idempotency.walletDebitAmount ?? idempotency.amount
+      ),
+      totalPlatformFeeAmount: Number(
+        idempotency.totalPlatformFeeAmount ??
+          Number(idempotency.commissionAmount ?? 0) +
+            Number(idempotency.serviceChargeAmount ?? 0)
+      ),
+      hasActiveRide:
+        idempotency.hasActiveRide === true
+          ? true
+          : idempotency.hasActiveRide === false
+            ? false
+            : null,
+      activeRideId: idempotency.activeRideId ?? null,
+      activeRideStatus: idempotency.activeRideStatus ?? null,
+      pricingPolicyVersion:
+        idempotency.pricingPolicyVersion ?? "qr_payment_v1",
       walletBalance: Number(idempotency.walletBalanceAfter ?? 0),
       currency: WALLET_CURRENCY,
     };
@@ -4410,6 +4965,7 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
     listWithdrawalsForDriver,
     listAdminWithdrawals,
     getWithdrawalForDriver,
+    getWithdrawalStatusForDriver,
     getWithdrawalForAdmin,
     lockWithdrawalRequest,
     setWithdrawalTransferDispatch,
@@ -4478,6 +5034,7 @@ module.exports = {
   WALLET_PROVIDER_FLUTTERWAVE,
   DEPOSIT_COMMISSION_RATE_BPS,
   ACCOUNTING_SCHEMA_VERSION,
+  WITHDRAWAL_CONCURRENCY_VERSION,
   ADMIN_DEPOSIT_BUCKETS,
   ADMIN_PAYMENT_BUCKETS,
   ACCOUNTING_MINOR_UNITS_PER_NAIRA,
@@ -4495,9 +5052,9 @@ module.exports = {
   serializeDriverBankAccount,
   serializeWithdrawal,
   serializeWithdrawalAttempt,
+  isTerminalWithdrawal,
   calculateDepositCommission,
   createWalletStore,
   deriveAdminDepositBucket,
   deriveAdminPaymentBucket,
 };
-

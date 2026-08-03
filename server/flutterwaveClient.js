@@ -205,7 +205,7 @@ function createFlutterwaveClient({
     customerName,
     customerPhone,
     meta,
-    paymentOptions = "card, banktransfer, ussd",
+    paymentOptions = "banktransfer, card, ussd",
   }) {
     const reference = asNonEmptyString(txRef);
     const redirect = asNonEmptyString(redirectUrl);

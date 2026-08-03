@@ -3,7 +3,7 @@ import 'package:provider/provider.dart';
 
 import '../../services/wallet_withdrawal_service.dart';
 
-const int kMinWalletWithdrawalNaira = 200;
+const int kMinWalletWithdrawalNaira = 500;
 const int kMaxWalletWithdrawalNaira = 20000;
 
 enum WalletWithdrawalFlowOutcome { none, submitted, checkingStatus }
@@ -14,15 +14,57 @@ Future<WalletWithdrawalFlowOutcome> startWalletWithdrawalFlow(
   final service = context.read<WalletWithdrawalService>();
   final messenger = ScaffoldMessenger.of(context);
   try {
-    final accounts = await _ensureBankAccount(context, service);
+    final recovery = await service.recoverPendingWithdrawal();
+    if (!context.mounted) return WalletWithdrawalFlowOutcome.none;
+    if (recovery != null && recovery.isTerminal) {
+      messenger.showSnackBar(
+        SnackBar(content: Text(recovery.withdrawal!.message)),
+      );
+      return WalletWithdrawalFlowOutcome.submitted;
+    }
+    if (recovery != null && !recovery.canRetryOriginal) {
+      final message =
+          recovery.withdrawal?.message ??
+          'Checking withdrawal status. Do not submit another withdrawal yet.';
+      messenger.showSnackBar(SnackBar(content: Text(message)));
+      return WalletWithdrawalFlowOutcome.checkingStatus;
+    }
+
+    late final List<DriverBankAccount> accounts;
+    if (recovery == null) {
+      if (!context.mounted) return WalletWithdrawalFlowOutcome.none;
+      accounts = await _ensureBankAccount(context, service);
+    } else {
+      accounts = await service.fetchBankAccounts();
+    }
     if (!context.mounted || accounts.isEmpty) {
       return WalletWithdrawalFlowOutcome.none;
+    }
+    DriverBankAccount? retryAccount;
+    if (recovery != null) {
+      for (final account in accounts) {
+        if (account.bankAccountId == recovery.attempt.bankAccountId) {
+          retryAccount = account;
+          break;
+        }
+      }
+      if (retryAccount == null) {
+        messenger.showSnackBar(
+          const SnackBar(
+            content: Text(
+              'The bank account for this withdrawal is unavailable.',
+            ),
+          ),
+        );
+        return WalletWithdrawalFlowOutcome.checkingStatus;
+      }
     }
     final request = await showModalBottomSheet<_WithdrawalRequest>(
       context: context,
       isScrollControlled: true,
       useSafeArea: true,
-      builder: (_) => _WithdrawalSheet(accounts: accounts),
+      builder: (_) =>
+          _WithdrawalSheet(accounts: accounts, retryAttempt: recovery?.attempt),
     );
     if (request == null || !context.mounted) {
       return WalletWithdrawalFlowOutcome.none;
@@ -81,9 +123,10 @@ class _WithdrawalRequest {
 }
 
 class _WithdrawalSheet extends StatefulWidget {
-  const _WithdrawalSheet({required this.accounts});
+  const _WithdrawalSheet({required this.accounts, this.retryAttempt});
 
   final List<DriverBankAccount> accounts;
+  final PendingWithdrawalAttempt? retryAttempt;
 
   @override
   State<_WithdrawalSheet> createState() => _WithdrawalSheetState();
@@ -99,10 +142,18 @@ class _WithdrawalSheetState extends State<_WithdrawalSheet> {
   @override
   void initState() {
     super.initState();
-    _selected = widget.accounts.firstWhere(
-      (account) => account.isDefault,
-      orElse: () => widget.accounts.first,
-    );
+    final retryAttempt = widget.retryAttempt;
+    _selected = retryAttempt == null
+        ? widget.accounts.firstWhere(
+            (account) => account.isDefault,
+            orElse: () => widget.accounts.first,
+          )
+        : widget.accounts.firstWhere(
+            (account) => account.bankAccountId == retryAttempt.bankAccountId,
+          );
+    if (retryAttempt != null) {
+      _amountController.text = retryAttempt.amountNaira.toString();
+    }
   }
 
   @override
@@ -125,25 +176,29 @@ class _WithdrawalSheetState extends State<_WithdrawalSheet> {
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             Text(
-              'Withdraw',
+              widget.retryAttempt == null ? 'Withdraw' : 'Retry withdrawal',
               style: Theme.of(
                 context,
               ).textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w800),
             ),
             const SizedBox(height: 18),
             DropdownButtonFormField<DriverBankAccount>(
-              value: _selected,
+              initialValue: _selected,
               items: [
                 for (final account in widget.accounts)
                   DropdownMenuItem(value: account, child: Text(account.label)),
               ],
-              onChanged: (value) => setState(() => _selected = value),
+              onChanged: widget.retryAttempt == null
+                  ? (value) => setState(() => _selected = value)
+                  : null,
               decoration: const InputDecoration(labelText: 'Bank account'),
             ),
             const SizedBox(height: 12),
             TextFormField(
               controller: _amountController,
+              readOnly: widget.retryAttempt != null,
               keyboardType: TextInputType.number,
+              onChanged: (_) => setState(() {}),
               decoration: InputDecoration(
                 labelText: 'Amount',
                 prefixText: 'NGN ',
@@ -153,6 +208,14 @@ class _WithdrawalSheetState extends State<_WithdrawalSheet> {
               validator: _validateAmount,
             ),
             const SizedBox(height: 12),
+            if (_enteredAmount != null && _enteredAmount! > _effectiveFeeAmount)
+              _WithdrawalFeeBreakdown(
+                grossAmountNaira: _enteredAmount!,
+                feeAmountNaira: _effectiveFeeAmount,
+                netAmountNaira: _effectiveNetAmount,
+              ),
+            if (_enteredAmount != null && _enteredAmount! > _effectiveFeeAmount)
+              const SizedBox(height: 12),
             TextFormField(
               controller: _pinController,
               keyboardType: TextInputType.number,
@@ -168,13 +231,26 @@ class _WithdrawalSheetState extends State<_WithdrawalSheet> {
             FilledButton.icon(
               onPressed: _submit,
               icon: const Icon(Icons.account_balance_rounded),
-              label: const Text('Request withdrawal'),
+              label: Text(
+                widget.retryAttempt == null
+                    ? 'Request withdrawal'
+                    : 'Retry withdrawal',
+              ),
             ),
           ],
         ),
       ),
     );
   }
+
+  int? get _enteredAmount => int.tryParse(_amountController.text.trim());
+
+  int get _effectiveFeeAmount =>
+      widget.retryAttempt?.feeAmountNaira ?? kWalletWithdrawalServiceFeeNaira;
+
+  int get _effectiveNetAmount =>
+      widget.retryAttempt?.netAmountNaira ??
+      ((_enteredAmount ?? 0) - _effectiveFeeAmount);
 
   void _submit() {
     final account = _selected;
@@ -215,6 +291,68 @@ class _WithdrawalSheetState extends State<_WithdrawalSheet> {
       return 'Wallet PIN must be exactly 4 digits.';
     }
     return null;
+  }
+}
+
+class _WithdrawalFeeBreakdown extends StatelessWidget {
+  const _WithdrawalFeeBreakdown({
+    required this.grossAmountNaira,
+    required this.feeAmountNaira,
+    required this.netAmountNaira,
+  });
+
+  final int grossAmountNaira;
+  final int feeAmountNaira;
+  final int netAmountNaira;
+
+  @override
+  Widget build(BuildContext context) {
+    final textStyle = Theme.of(context).textTheme.bodyMedium;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        _WithdrawalFeeRow(
+          label: 'Wallet debit',
+          value: '₦$grossAmountNaira',
+          textStyle: textStyle,
+        ),
+        const SizedBox(height: 4),
+        _WithdrawalFeeRow(
+          label: 'Service charge',
+          value: '₦$feeAmountNaira',
+          textStyle: textStyle,
+        ),
+        const SizedBox(height: 4),
+        _WithdrawalFeeRow(
+          label: 'Bank receives',
+          value: '₦$netAmountNaira',
+          textStyle: textStyle?.copyWith(fontWeight: FontWeight.w700),
+        ),
+      ],
+    );
+  }
+}
+
+class _WithdrawalFeeRow extends StatelessWidget {
+  const _WithdrawalFeeRow({
+    required this.label,
+    required this.value,
+    required this.textStyle,
+  });
+
+  final String label;
+  final String value;
+  final TextStyle? textStyle;
+
+  @override
+  Widget build(BuildContext context) {
+    return Row(
+      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+      children: [
+        Text(label, style: textStyle),
+        Text(value, style: textStyle),
+      ],
+    );
   }
 }
 
@@ -267,7 +405,7 @@ class _BankSetupSheetState extends State<_BankSetupSheet> {
             const Center(child: CircularProgressIndicator())
           else ...[
             DropdownButtonFormField<WithdrawalBank>(
-              value: _selectedBank,
+              initialValue: _selectedBank,
               items: [
                 for (final bank in _banks)
                   DropdownMenuItem(value: bank, child: Text(bank.name)),

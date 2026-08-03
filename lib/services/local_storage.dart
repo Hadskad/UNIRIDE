@@ -30,15 +30,25 @@ class LocalStorage {
     await _prefs.setString(key, jsonEncode(value));
   }
 
+  Future<bool> setJsonMapChecked(String key, Map<String, dynamic> value) {
+    return _prefs.setString(key, jsonEncode(value));
+  }
+
   List<Map<String, dynamic>> getJsonMapList(String key) {
     final raw = _prefs.getString(key);
     if (raw == null) return const [];
     final decoded = jsonDecode(raw);
     if (decoded is! List) return const [];
-    return decoded.whereType<Map>().map((m) => m.cast<String, dynamic>()).toList();
+    return decoded
+        .whereType<Map>()
+        .map((m) => m.cast<String, dynamic>())
+        .toList();
   }
 
-  Future<void> setJsonMapList(String key, List<Map<String, dynamic>> value) async {
+  Future<void> setJsonMapList(
+    String key,
+    List<Map<String, dynamic>> value,
+  ) async {
     await _prefs.setString(key, jsonEncode(value));
   }
 
@@ -46,4 +56,3 @@ class LocalStorage {
     await _prefs.remove(key);
   }
 }
-

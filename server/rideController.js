@@ -19,6 +19,7 @@ const {
   normalizeSharedScheduledPolicy,
   policyToRideConfigResponse,
 } = require("./services/sharedScheduledPolicy");
+const { ACTIVE_RIDE_STATUSES } = require("./services/activeRidePolicy");
 const {
   ACCEPT_RIDE_RESULT_CODES,
   CREATE_RIDE_RESULT_CODES,
@@ -42,15 +43,6 @@ const ALLOWED_STATUSES = new Set([
   "cancelled",
   "missed",
 ]);
-const ACTIVE_RIDE_STATUSES = [
-  "waiting_for_match",
-  "scheduled_confirmed",
-  "scheduled_dispatching",
-  "waiting",
-  "accepted",
-  "picked_up",
-  "in_progress",
-];
 const DRIVER_ACCEPTED_RIDE_STATUSES = ["accepted", "picked_up", "in_progress"];
 const MANUAL_PRICING_MESSAGE = "Please call driver for pricing";
 const SCHEDULED_PICKUP_GRACE_WINDOW_MS = 5 * 60 * 1000;

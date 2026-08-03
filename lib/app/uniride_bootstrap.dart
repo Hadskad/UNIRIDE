@@ -131,6 +131,7 @@ class _UnirideBootstrapState extends State<UnirideBootstrap> {
     final walletWithdrawalService = WalletWithdrawalService(
       apiBaseUri: apiBaseUri,
       auth: firebase?.auth,
+      storage: storage,
     );
     final driverPaymentQrService = DriverPaymentQrService(
       apiBaseUri: apiBaseUri,

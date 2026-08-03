@@ -22,8 +22,8 @@
   },
 
   {
-    "id": "complex",
-    "name": "Complex",
+    "id": "bonhall",
+    "name": "BON Hall",
     "enabled": true,
     "pickupEnabled": false,
     "destinationEnabled": true,
@@ -41,7 +41,7 @@
 
   {
     "id": "etf_09",
-    "name": "ETF 09, MLH, Jac LT, MBK 1, MBK 2",
+    "name": "ETF 09(MLH, Jac LT, MBK 1, MBK 2)",
     "lat": 11.813869455265738, 
     "lng": 13.202192879197563,
     "enabled": true,

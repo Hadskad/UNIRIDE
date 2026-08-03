@@ -73,7 +73,17 @@ class QrPaymentResult {
     required this.walletBalanceNaira,
     required this.currency,
     required this.idempotent,
-  });
+    this.serviceChargeAmountNaira = 0,
+    int? walletDebitAmountNaira,
+    int? totalPlatformFeeAmountNaira,
+    this.hasActiveRide,
+    this.activeRideId,
+    this.activeRideStatus,
+    this.pricingPolicyVersion,
+  }) : walletDebitAmountNaira = walletDebitAmountNaira ?? amountNaira,
+       totalPlatformFeeAmountNaira =
+           totalPlatformFeeAmountNaira ??
+           commissionAmountNaira + serviceChargeAmountNaira;
 
   final String txId;
   final int amountNaira;
@@ -82,6 +92,13 @@ class QrPaymentResult {
   final int walletBalanceNaira;
   final String currency;
   final bool idempotent;
+  final int serviceChargeAmountNaira;
+  final int walletDebitAmountNaira;
+  final int totalPlatformFeeAmountNaira;
+  final bool? hasActiveRide;
+  final String? activeRideId;
+  final String? activeRideStatus;
+  final String? pricingPolicyVersion;
 
   static QrPaymentResult? fromJson(Map<String, dynamic> json) {
     final txId = _readString(json['txId']);
@@ -106,6 +123,92 @@ class QrPaymentResult {
       walletBalanceNaira: walletBalance,
       currency: currency,
       idempotent: json['idempotent'] == true,
+      serviceChargeAmountNaira: _readInt(json['serviceChargeAmount']) ?? 0,
+      walletDebitAmountNaira: _readInt(json['walletDebitAmount']),
+      totalPlatformFeeAmountNaira: _readInt(json['totalPlatformFeeAmount']),
+      hasActiveRide: json['hasActiveRide'] is bool
+          ? json['hasActiveRide'] as bool
+          : null,
+      activeRideId: _readString(json['activeRideId']),
+      activeRideStatus: _readString(json['activeRideStatus']),
+      pricingPolicyVersion: _readString(json['pricingPolicyVersion']),
+    );
+  }
+}
+
+class QrPaymentQuote {
+  const QrPaymentQuote({
+    required this.amountNaira,
+    required this.driverAmountNaira,
+    required this.commissionAmountNaira,
+    required this.serviceChargeAmountNaira,
+    required this.walletDebitAmountNaira,
+    required this.totalPlatformFeeAmountNaira,
+    required this.hasActiveRide,
+    required this.quoteToken,
+    required this.expiresAtMs,
+    required this.currency,
+    required this.pricingPolicyVersion,
+    this.activeRideId,
+    this.activeRideStatus,
+  });
+
+  final int amountNaira;
+  final int driverAmountNaira;
+  final int commissionAmountNaira;
+  final int serviceChargeAmountNaira;
+  final int walletDebitAmountNaira;
+  final int totalPlatformFeeAmountNaira;
+  final bool hasActiveRide;
+  final String quoteToken;
+  final int expiresAtMs;
+  final String currency;
+  final String pricingPolicyVersion;
+  final String? activeRideId;
+  final String? activeRideStatus;
+
+  bool isUsableFor(int amountNaira) {
+    return this.amountNaira == amountNaira &&
+        quoteToken.isNotEmpty &&
+        expiresAtMs > DateTime.now().millisecondsSinceEpoch;
+  }
+
+  static QrPaymentQuote? fromJson(Map<String, dynamic> json) {
+    final amount = _readInt(json['amount']);
+    final driverAmount = _readInt(json['driverAmount']);
+    final commissionAmount = _readInt(json['commissionAmount']);
+    final serviceChargeAmount = _readInt(json['serviceChargeAmount']);
+    final walletDebitAmount = _readInt(json['walletDebitAmount']);
+    final totalPlatformFeeAmount = _readInt(json['totalPlatformFeeAmount']);
+    final quoteToken = _readString(json['quoteToken']);
+    final expiresAtMs = _readInt(json['expiresAtMs']);
+    final pricingPolicyVersion = _readString(json['pricingPolicyVersion']);
+    if (amount == null ||
+        driverAmount == null ||
+        commissionAmount == null ||
+        serviceChargeAmount == null ||
+        walletDebitAmount == null ||
+        totalPlatformFeeAmount == null ||
+        quoteToken == null ||
+        expiresAtMs == null ||
+        pricingPolicyVersion == null ||
+        json['hasActiveRide'] is! bool) {
+      return null;
+    }
+    return QrPaymentQuote(
+      amountNaira: amount,
+      driverAmountNaira: driverAmount,
+      commissionAmountNaira: commissionAmount,
+      serviceChargeAmountNaira: serviceChargeAmount,
+      walletDebitAmountNaira: walletDebitAmount,
+      totalPlatformFeeAmountNaira: totalPlatformFeeAmount,
+      hasActiveRide: json['hasActiveRide'] as bool,
+      quoteToken: quoteToken,
+      expiresAtMs: expiresAtMs,
+      currency: _readString(json['currency']) ?? 'NGN',
+      pricingPolicyVersion: pricingPolicyVersion,
+      activeRideId: _readString(json['activeRideId']),
+      activeRideStatus: _readString(json['activeRideStatus']),
     );
   }
 }
@@ -118,6 +221,10 @@ class PendingQrPaymentAttempt {
     required this.createdAtMs,
     required this.updatedAtMs,
     this.requestSentAtMs,
+    this.pricingQuoteToken,
+    this.serviceChargeAmountNaira,
+    this.walletDebitAmountNaira,
+    this.quoteExpiresAtMs,
   });
 
   final String clientRequestId;
@@ -126,6 +233,10 @@ class PendingQrPaymentAttempt {
   final int createdAtMs;
   final int updatedAtMs;
   final int? requestSentAtMs;
+  final String? pricingQuoteToken;
+  final int? serviceChargeAmountNaira;
+  final int? walletDebitAmountNaira;
+  final int? quoteExpiresAtMs;
 
   Map<String, dynamic> toJson() => {
     'clientRequestId': clientRequestId,
@@ -134,6 +245,10 @@ class PendingQrPaymentAttempt {
     'createdAtMs': createdAtMs,
     'updatedAtMs': updatedAtMs,
     'requestSentAtMs': requestSentAtMs,
+    'pricingQuoteToken': pricingQuoteToken,
+    'serviceChargeAmountNaira': serviceChargeAmountNaira,
+    'walletDebitAmountNaira': walletDebitAmountNaira,
+    'quoteExpiresAtMs': quoteExpiresAtMs,
   };
 
   PendingQrPaymentAttempt markRequestSent(int nowMs) {
@@ -144,6 +259,10 @@ class PendingQrPaymentAttempt {
       createdAtMs: createdAtMs,
       updatedAtMs: nowMs,
       requestSentAtMs: nowMs,
+      pricingQuoteToken: pricingQuoteToken,
+      serviceChargeAmountNaira: serviceChargeAmountNaira,
+      walletDebitAmountNaira: walletDebitAmountNaira,
+      quoteExpiresAtMs: quoteExpiresAtMs,
     );
   }
 
@@ -170,6 +289,10 @@ class PendingQrPaymentAttempt {
       createdAtMs: createdAtMs,
       updatedAtMs: updatedAtMs,
       requestSentAtMs: requestSentAtMs,
+      pricingQuoteToken: _readString(json['pricingQuoteToken']),
+      serviceChargeAmountNaira: _readInt(json['serviceChargeAmountNaira']),
+      walletDebitAmountNaira: _readInt(json['walletDebitAmountNaira']),
+      quoteExpiresAtMs: _readInt(json['quoteExpiresAtMs']),
     );
   }
 }
@@ -455,11 +578,51 @@ class StudentQrPaymentService {
     }
   }
 
+  Future<QrPaymentQuote> fetchPayDriverQuote({
+    required String driverId,
+    required int amountNaira,
+  }) async {
+    final base = _requireBase();
+    final client = HttpClient();
+    try {
+      final request = await client
+          .postUrl(_endpoint(base, '/wallet/pay-driver/quote'))
+          .timeout(const Duration(seconds: 8));
+      request.headers.contentType = ContentType.json;
+      await _attachAuth(request);
+      request.add(
+        utf8.encode(
+          jsonEncode({'driverId': driverId.trim(), 'amount': amountNaira}),
+        ),
+      );
+
+      final decoded = await _readResponse(
+        await request.close().timeout(const Duration(seconds: 20)),
+        fallbackError: 'Unable to load payment pricing.',
+      );
+      if (decoded is! Map) {
+        throw const StudentQrPaymentException(
+          'Payment pricing response was invalid.',
+        );
+      }
+      final quote = QrPaymentQuote.fromJson(Map<String, dynamic>.from(decoded));
+      if (quote == null || quote.amountNaira != amountNaira) {
+        throw const StudentQrPaymentException(
+          'Payment pricing response was invalid.',
+        );
+      }
+      return quote;
+    } finally {
+      client.close(force: true);
+    }
+  }
+
   Future<QrPaymentResult> payDriver({
     required String driverId,
     required int amountNaira,
     required String clientRequestId,
     required String pin,
+    String? pricingQuoteToken,
   }) async {
     _validatePin(pin);
     final base = _requireBase();
@@ -477,6 +640,9 @@ class StudentQrPaymentService {
             'amount': amountNaira,
             'clientRequestId': clientRequestId.trim(),
             'pin': pin.trim(),
+            if (pricingQuoteToken != null &&
+                pricingQuoteToken.trim().isNotEmpty)
+              'pricingQuoteToken': pricingQuoteToken.trim(),
           }),
         ),
       );
@@ -505,11 +671,13 @@ class StudentQrPaymentService {
     required String driverId,
     required int amountNaira,
     required String pin,
+    QrPaymentQuote? quote,
   }) async {
     _validatePin(pin);
     final attempt = await _createOrReusePendingAttempt(
       driverId: driverId,
       amountNaira: amountNaira,
+      quote: quote,
     );
     await _savePendingAttempt(attempt.markRequestSent(_nowMs));
 
@@ -519,6 +687,7 @@ class StudentQrPaymentService {
         amountNaira: amountNaira,
         clientRequestId: attempt.clientRequestId,
         pin: pin,
+        pricingQuoteToken: attempt.pricingQuoteToken,
       );
       await _clearPendingAttempt(attempt);
       return result;
@@ -649,6 +818,7 @@ class StudentQrPaymentService {
   Future<PendingQrPaymentAttempt> _createOrReusePendingAttempt({
     required String driverId,
     required int amountNaira,
+    QrPaymentQuote? quote,
   }) async {
     final normalizedDriverId = driverId.trim();
     if (normalizedDriverId.isEmpty) {
@@ -683,6 +853,10 @@ class StudentQrPaymentService {
       amountNaira: amountNaira,
       createdAtMs: nowMs,
       updatedAtMs: nowMs,
+      pricingQuoteToken: quote?.quoteToken,
+      serviceChargeAmountNaira: quote?.serviceChargeAmountNaira,
+      walletDebitAmountNaira: quote?.walletDebitAmountNaira,
+      quoteExpiresAtMs: quote?.expiresAtMs,
     );
     await _savePendingAttempt(attempt);
     return attempt;
@@ -714,6 +888,9 @@ class StudentQrPaymentService {
       'DRIVER_PROFILE_NOT_FOUND',
       'SELF_PAYMENT_NOT_ALLOWED',
       'IDEMPOTENCY_CONFLICT',
+      'INVALID_PRICING_QUOTE',
+      'PRICING_QUOTE_CONFLICT',
+      'PRICING_QUOTE_EXPIRED',
     }.contains(code);
   }
 

@@ -487,6 +487,8 @@ test("withdrawal reconciler verifies active attempts and finalizes successful tr
           withdrawalId: "wd_1",
           driverId: "driver_1",
           amount: 1000,
+          feeAmount: 10,
+          netAmount: 990,
           currency: "NGN",
         };
       },
@@ -494,7 +496,12 @@ test("withdrawal reconciler verifies active attempts and finalizes successful tr
         calls.push(["record", input.attemptId, input.providerStatus]);
       },
       async finalizeWithdrawal(input) {
-        calls.push(["finalize", input.withdrawalId, input.attemptId]);
+        calls.push([
+          "finalize",
+          input.withdrawalId,
+          input.attemptId,
+          input.amount,
+        ]);
         return { withdrawal: { status: "successful" } };
       },
     },
@@ -505,7 +512,7 @@ test("withdrawal reconciler verifies active attempts and finalizes successful tr
           id: "trf_1",
           reference: "UNIRIDE_WD_drv_20260531_a",
           status: "SUCCESSFUL",
-          amount: { value: 1000 },
+          amount: { value: 990 },
           currency: "NGN",
         };
       },
@@ -519,7 +526,7 @@ test("withdrawal reconciler verifies active attempts and finalizes successful tr
   assert.deepEqual(calls, [
     ["list", 25, 60000],
     ["record", "wd_1_attempt_1", "successful"],
-    ["finalize", "wd_1", "wd_1_attempt_1"],
+    ["finalize", "wd_1", "wd_1_attempt_1", 990],
   ]);
 });
 

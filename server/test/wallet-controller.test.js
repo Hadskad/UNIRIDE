@@ -53,6 +53,29 @@ function withPaymentAttemptTracking(wallets) {
   };
 }
 
+const TEST_PRICING_SECRET = "test-pricing-secret-12345678901234567890";
+
+function createLegacyActivePricingQuote() {
+  return walletController.createQrPaymentPricingQuote({
+    pricing: {
+      amount: 300,
+      serviceChargeAmount: 0,
+      walletDebitAmount: 300,
+      driverAmount: 280,
+      commissionAmount: 20,
+      totalPlatformFeeAmount: 20,
+      hasActiveRide: true,
+      activeRideId: "ride_1",
+      activeRideStatus: "accepted",
+      pricingPolicyVersion: "qr_payment_v2",
+    },
+    studentId: "student_1",
+    driverId: "driver_1",
+    pricingSecret: TEST_PRICING_SECRET,
+    nowMs: 1_800_000_000_000,
+  });
+}
+
 test("getWallet requires an authenticated Firebase user", async () => {
   const handler = walletController.getWallet({
     wallets: {
@@ -382,6 +405,20 @@ test("wallet PIN setup stores a hash and payDriver verifies PIN before charging"
         assert.equal(userId, "student_1");
       },
     }),
+    rides: {
+      async getActiveRidePaymentContextByStudentAndDriver(
+        studentId,
+        driverId
+      ) {
+        assert.equal(studentId, "student_1");
+        assert.equal(driverId, "driver_1");
+        return {
+          hasActiveRide: true,
+          rideId: "ride_1",
+          rideStatus: "accepted",
+        };
+      },
+    },
     logger: createTestLogger(),
     now: () => 123456789,
     randomToken: () => "abcdef12",
@@ -410,6 +447,304 @@ test("wallet PIN setup stores a hash and payDriver verifies PIN before charging"
   assert.equal(paymentInput.commissionAmount, 20);
 });
 
+test("quotePayDriver returns signed no-active-ride pricing", async () => {
+  const handler = walletController.quotePayDriver({
+    wallets: {
+      async getDriverPaymentProfile(driverId) {
+        assert.equal(driverId, "driver_1");
+        return { isActive: true, canReceivePayment: true };
+      },
+    },
+    rides: {
+      async getActiveRidePaymentContextByStudentAndDriver(
+        studentId,
+        driverId,
+        statuses
+      ) {
+        assert.equal(studentId, "student_1");
+        assert.equal(driverId, "driver_1");
+        assert.ok(statuses.includes("waiting_for_match"));
+        assert.ok(statuses.includes("in_progress"));
+        return { hasActiveRide: false, rideId: null, rideStatus: null };
+      },
+    },
+    logger: createTestLogger(),
+    now: () => 1_800_000_000_000,
+    pricingSecret: TEST_PRICING_SECRET,
+  });
+  const res = createJsonResponseCapture();
+
+  await handler(
+    {
+      auth: { uid: "student_1", appRole: "student" },
+      body: { driverId: "driver_1", amount: 300 },
+    },
+    res
+  );
+
+  assert.equal(res.statusCode, 200);
+  assert.equal(res.body.amount, 300);
+  assert.equal(res.body.serviceChargeAmount, 5);
+  assert.equal(res.body.walletDebitAmount, 305);
+  assert.equal(res.body.driverAmount, 295);
+  assert.equal(res.body.commissionAmount, 5);
+  assert.equal(res.body.totalPlatformFeeAmount, 10);
+  assert.equal(res.body.hasActiveRide, false);
+  assert.equal(res.body.pricingPolicyVersion, "qr_payment_v3");
+  assert.equal(typeof res.body.quoteToken, "string");
+
+  const verified = walletController.verifyQrPaymentPricingQuote({
+    token: res.body.quoteToken,
+    studentId: "student_1",
+    driverId: "driver_1",
+    amount: 300,
+    pricingSecret: TEST_PRICING_SECRET,
+    nowMs: 1_800_000_000_001,
+  });
+  assert.equal(verified.walletDebitAmount, 305);
+  assert.equal(verified.driverAmount, 295);
+});
+
+test("pricing quotes reject tampering and payment mismatches", () => {
+  const pricing = walletController.createQrPaymentPricingQuote({
+    pricing: {
+      amount: 300,
+      serviceChargeAmount: 0,
+      walletDebitAmount: 300,
+      driverAmount: 280,
+      commissionAmount: 20,
+      totalPlatformFeeAmount: 20,
+      hasActiveRide: true,
+      activeRideId: "ride_1",
+      activeRideStatus: "accepted",
+      pricingPolicyVersion: "qr_payment_v3",
+    },
+    studentId: "student_1",
+    driverId: "driver_1",
+    pricingSecret: TEST_PRICING_SECRET,
+    nowMs: 1_800_000_000_000,
+  });
+
+  assert.throws(
+    () =>
+      walletController.verifyQrPaymentPricingQuote({
+        token: `${pricing.quoteToken}x`,
+        studentId: "student_1",
+        driverId: "driver_1",
+        amount: 300,
+        pricingSecret: TEST_PRICING_SECRET,
+        nowMs: 1_800_000_000_001,
+      }),
+    (error) => error.code === "wallet/pricing-quote-invalid"
+  );
+  assert.throws(
+    () =>
+      walletController.verifyQrPaymentPricingQuote({
+        token: pricing.quoteToken,
+        studentId: "student_1",
+        driverId: "driver_1",
+        amount: 301,
+        pricingSecret: TEST_PRICING_SECRET,
+        nowMs: 1_800_000_000_001,
+      }),
+    (error) => error.code === "wallet/pricing-quote-conflict"
+  );
+
+  const legacyPricing = createLegacyActivePricingQuote();
+  const verifiedLegacy = walletController.verifyQrPaymentPricingQuote({
+    token: legacyPricing.quoteToken,
+    studentId: "student_1",
+    driverId: "driver_1",
+    amount: 300,
+    pricingSecret: TEST_PRICING_SECRET,
+    nowMs: 1_800_000_000_001,
+  });
+  assert.equal(verifiedLegacy.pricingPolicyVersion, "qr_payment_v2");
+});
+
+test("legacy active quotes are accepted only after driver-matched revalidation", async () => {
+  const security = await walletController.createWalletPinHash("1234");
+  let attemptInput = null;
+  const handler = walletController.payDriver({
+    wallets: withPaymentAttemptTracking({
+      async startWalletPaymentAttempt(input) {
+        attemptInput = input;
+        return input;
+      },
+      async getWalletSecurity() {
+        return security;
+      },
+      async recordWalletPinFailure() {
+        throw new Error("correct PIN should not record a failure");
+      },
+      async resetWalletPinFailures() {},
+      async payDriverWithWallet(input) {
+        return {
+          idempotent: false,
+          txId: input.txId,
+          ...input,
+          walletBalance: 1200,
+        };
+      },
+    }),
+    rides: {
+      async getActiveRidePaymentContextByStudentAndDriver(
+        studentId,
+        driverId
+      ) {
+        assert.equal(studentId, "student_1");
+        assert.equal(driverId, "driver_1");
+        return {
+          hasActiveRide: true,
+          rideId: "ride_1",
+          rideStatus: "picked_up",
+        };
+      },
+    },
+    logger: createTestLogger(),
+    pricingSecret: TEST_PRICING_SECRET,
+    now: () => 1_800_000_000_001,
+    randomToken: () => "abcdef12",
+  });
+  const res = createJsonResponseCapture();
+
+  await handler(
+    {
+      auth: { uid: "student_1", appRole: "student" },
+      body: {
+        driverId: "driver_1",
+        amount: 300,
+        clientRequestId: "qrpay_student_legacy_match",
+        pin: "1234",
+        pricingQuoteToken: createLegacyActivePricingQuote().quoteToken,
+      },
+    },
+    res
+  );
+
+  assert.equal(res.statusCode, 200);
+  assert.equal(attemptInput.hasActiveRide, true);
+  assert.equal(attemptInput.pricingPolicyVersion, "qr_payment_v3");
+  assert.equal(attemptInput.activeRideStatus, "picked_up");
+});
+
+test("legacy active quotes fail before payment when recipient driver does not match", async () => {
+  let attemptStarted = false;
+  const handler = walletController.payDriver({
+    wallets: withPaymentAttemptTracking({
+      async startWalletPaymentAttempt() {
+        attemptStarted = true;
+      },
+      async getWalletSecurity() {
+        throw new Error("pricing conflict must fail before PIN lookup");
+      },
+      async recordWalletPinFailure() {},
+      async resetWalletPinFailures() {},
+      async payDriverWithWallet() {
+        throw new Error("pricing conflict must fail before moving money");
+      },
+    }),
+    rides: {
+      async getActiveRidePaymentContextByStudentAndDriver() {
+        return { hasActiveRide: false, rideId: null, rideStatus: null };
+      },
+    },
+    logger: createTestLogger(),
+    pricingSecret: TEST_PRICING_SECRET,
+    now: () => 1_800_000_000_001,
+  });
+  const res = createJsonResponseCapture();
+
+  await handler(
+    {
+      auth: { uid: "student_1", appRole: "student" },
+      body: {
+        driverId: "driver_1",
+        amount: 300,
+        clientRequestId: "qrpay_student_legacy_mismatch",
+        pin: "1234",
+        pricingQuoteToken: createLegacyActivePricingQuote().quoteToken,
+      },
+    },
+    res
+  );
+
+  assert.equal(res.statusCode, 409);
+  assert.equal(res.body.code, "PRICING_QUOTE_CONFLICT");
+  assert.equal(attemptStarted, false);
+});
+
+test("tokenless payments immediately use authoritative no-active-ride pricing", async () => {
+  const security = await walletController.createWalletPinHash("1234");
+  let attemptInput = null;
+  let transferInput = null;
+  const handler = walletController.payDriver({
+    wallets: withPaymentAttemptTracking({
+      async startWalletPaymentAttempt(input) {
+        attemptInput = input;
+        return input;
+      },
+      async getWalletSecurity() {
+        return security;
+      },
+      async recordWalletPinFailure() {
+        throw new Error("correct PIN should not record a failure");
+      },
+      async resetWalletPinFailures() {},
+      async payDriverWithWallet(input) {
+        transferInput = input;
+        return {
+          idempotent: false,
+          txId: input.txId,
+          amount: input.amount,
+          driverAmount: input.driverAmount,
+          commissionAmount: input.commissionAmount,
+          serviceChargeAmount: input.serviceChargeAmount,
+          walletDebitAmount: input.walletDebitAmount,
+          totalPlatformFeeAmount: input.totalPlatformFeeAmount,
+          hasActiveRide: input.hasActiveRide,
+          pricingPolicyVersion: input.pricingPolicyVersion,
+          walletBalance: 1195,
+        };
+      },
+    }),
+    rides: {
+      async getActiveRidePaymentContextByStudentAndDriver(
+        studentId,
+        driverId
+      ) {
+        assert.equal(studentId, "student_1");
+        assert.equal(driverId, "driver_1");
+        return { hasActiveRide: false, rideId: null, rideStatus: null };
+      },
+    },
+    logger: createTestLogger(),
+    now: () => 123456789,
+    randomToken: () => "abcdef12",
+  });
+  const res = createJsonResponseCapture();
+
+  await handler(
+    {
+      auth: { uid: "student_1", appRole: "student" },
+      body: {
+        driverId: "driver_1",
+        amount: 300,
+        clientRequestId: "qrpay_student_123",
+        pin: "1234",
+      },
+    },
+    res
+  );
+
+  assert.equal(res.statusCode, 200);
+  assert.equal(attemptInput.walletDebitAmount, 305);
+  assert.equal(transferInput.walletDebitAmount, 305);
+  assert.equal(res.body.serviceChargeAmount, 5);
+  assert.equal(res.body.walletDebitAmount, 305);
+  assert.equal(res.body.driverAmount, 295);
+});
+
 test("payDriver rejects wrong wallet PIN before moving money", async () => {
   const storedSecurity = await walletController.createWalletPinHash("1234");
   const handler = walletController.payDriver({
@@ -430,6 +765,11 @@ test("payDriver rejects wrong wallet PIN before moving money", async () => {
         throw new Error("should not move money with wrong PIN");
       },
     }),
+    rides: {
+      async getActiveRidePaymentContextByStudentAndDriver() {
+        return { hasActiveRide: false, rideId: null, rideStatus: null };
+      },
+    },
     logger: createTestLogger(),
   });
   const res = createJsonResponseCapture();
@@ -616,6 +956,11 @@ test("payDriver locks wallet PIN after repeated failed attempts", async () => {
         throw new Error("should not move money with wrong PIN");
       },
     }),
+    rides: {
+      async getActiveRidePaymentContextByStudentAndDriver() {
+        return { hasActiveRide: false, rideId: null, rideStatus: null };
+      },
+    },
     logger: createTestLogger(),
     now: () => 123456789,
   });
@@ -788,7 +1133,7 @@ test("initiateDeposit creates a pending deposit for the authenticated user", asy
         purpose: "wallet_deposit",
         walletTransactionId: "dep_1770000000000_abc123",
       },
-      paymentOptions: "card, banktransfer, ussd",
+      paymentOptions: "banktransfer, card, ussd",
     },
   ]);
   assert.deepEqual(storedLinks, [
@@ -1813,6 +2158,8 @@ test("handleFlutterwaveDepositWebhook auto-reverses verified failed transfer web
           withdrawalId: "wd_1",
           driverId: "driver_1",
           amount: 1000,
+          feeAmount: 10,
+          netAmount: 990,
           currency: "NGN",
         };
       },
@@ -1820,7 +2167,12 @@ test("handleFlutterwaveDepositWebhook auto-reverses verified failed transfer web
         calls.push(["record", input.providerStatus, input.providerTransferId]);
       },
       async finalizeWithdrawal(input) {
-        calls.push(["finalize", input.providerStatus, input.attemptId]);
+        calls.push([
+          "finalize",
+          input.providerStatus,
+          input.attemptId,
+          input.amount,
+        ]);
         return { withdrawal: { status: "failed" }, alreadyFinalized: false };
       },
     },
@@ -1831,7 +2183,7 @@ test("handleFlutterwaveDepositWebhook auto-reverses verified failed transfer web
           id: "trf_1",
           reference: "UNIRIDE_WD_drv_20260531_a",
           status: "FAILED",
-          amount: { value: 1000 },
+          amount: { value: 990 },
           currency: "NGN",
         };
       },
@@ -1866,7 +2218,7 @@ test("handleFlutterwaveDepositWebhook auto-reverses verified failed transfer web
   });
   assert.deepEqual(calls, [
     ["record", "failed", "trf_1"],
-    ["finalize", "failed", "wd_1_attempt_1"],
+    ["finalize", "failed", "wd_1_attempt_1", 990],
   ]);
 });
 
@@ -1979,6 +2331,8 @@ test("retryAdminWithdrawal creates a new attempt only after verified failed tran
       withdrawalId: "wd_1",
       driverId: "driver_1",
       amount: 1000,
+      feeAmount: 10,
+      netAmount: 990,
       currency: "NGN",
       status: "processing",
       activeAttemptId: "wd_1_attempt_2",
@@ -2003,6 +2357,8 @@ test("retryAdminWithdrawal creates a new attempt only after verified failed tran
           withdrawalId: "wd_1",
           driverId: "driver_1",
           amount: 1000,
+          feeAmount: 10,
+          netAmount: 990,
           currency: "NGN",
           status: "review_required",
           activeAttemptId: "wd_1_attempt_1",
@@ -2046,7 +2402,7 @@ test("retryAdminWithdrawal creates a new attempt only after verified failed tran
           id: "trf_1",
           reference: "UNIRIDE_WD_drv_20260531_a",
           status: "FAILED",
-          amount: { value: 1000 },
+          amount: { value: 990 },
           currency: "NGN",
         };
       },
@@ -2177,7 +2533,13 @@ test("requestWithdrawal returns dispatch failure with reviewed withdrawal state"
         throw new Error("should not record failure");
       },
       async resetWalletPinFailures() {},
-      async lockWithdrawalRequest() {
+      async lockWithdrawalRequest(input) {
+        calls.push([
+          "lock",
+          input.amount,
+          input.feeAmount,
+          input.feePolicyVersion,
+        ]);
         return {
           idempotent: false,
           withdrawal: {
@@ -2185,6 +2547,8 @@ test("requestWithdrawal returns dispatch failure with reviewed withdrawal state"
             driverId: "driver_1",
             bankAccountId: "ba_1",
             amount: 1000,
+            feeAmount: 10,
+            netAmount: 990,
             currency: "NGN",
             status: "processing",
             activeAttemptId: "wd_1_attempt_1",
@@ -2221,7 +2585,8 @@ test("requestWithdrawal returns dispatch failure with reviewed withdrawal state"
       },
     },
     flutterwave: {
-      async createDirectBankTransfer() {
+      async createDirectBankTransfer(input) {
+        calls.push(["provider", input.amountNaira]);
         throw new Error("provider unavailable");
       },
     },
@@ -2233,6 +2598,7 @@ test("requestWithdrawal returns dispatch failure with reviewed withdrawal state"
     await handler(
       {
         auth: { uid: "driver_1", appRole: "rider" },
+        headers: { "x-uniride-withdrawal-protocol": "3" },
         body: {
           amount: 1000,
           bankAccountId: "ba_1",
@@ -2252,7 +2618,138 @@ test("requestWithdrawal returns dispatch failure with reviewed withdrawal state"
   assert.equal(res.statusCode, 502);
   assert.equal(res.body.code, "WITHDRAWAL_DISPATCH_FAILED");
   assert.equal(res.body.withdrawal.status, "review_required");
-  assert.deepEqual(calls, [["dispatch_failed", false]]);
+  assert.deepEqual(calls, [
+    ["lock", 1000, 10, "withdrawal_fee_v1"],
+    ["provider", 990],
+    ["dispatch_failed", false],
+  ]);
+});
+
+test("requestWithdrawal rejects clients without a supported protocol before any work", async () => {
+  let called = false;
+  const handler = walletController.requestWithdrawal({
+    wallets: {
+      async getWalletSecurity() {
+        called = true;
+      },
+    },
+    flutterwave: {
+      async createDirectBankTransfer() {
+        called = true;
+      },
+    },
+    logger: createTestLogger(),
+  });
+  const res = createJsonResponseCapture();
+
+  await handler(
+    {
+      auth: { uid: "driver_1", appRole: "rider" },
+      headers: {},
+      body: {},
+    },
+    res
+  );
+
+  assert.equal(res.statusCode, 426);
+  assert.equal(res.body.code, "WITHDRAWAL_CLIENT_UPGRADE_REQUIRED");
+  assert.equal(called, false);
+});
+
+test("requestWithdrawal accepts protocol v2 without applying the new fee", async () => {
+  const unavailable = async () => {
+    throw new Error("should not be called for an invalid body");
+  };
+  const handler = walletController.requestWithdrawal({
+    wallets: {
+      getWalletSecurity: unavailable,
+      recordWalletPinFailure: unavailable,
+      resetWalletPinFailures: unavailable,
+      lockWithdrawalRequest: unavailable,
+      setWithdrawalTransferDispatch: unavailable,
+      markWithdrawalAttemptDispatchFailed: unavailable,
+      reverseWithdrawalPending: unavailable,
+    },
+    flutterwave: { createDirectBankTransfer: unavailable },
+    logger: createTestLogger(),
+  });
+  const res = createJsonResponseCapture();
+
+  await handler(
+    {
+      auth: { uid: "driver_1", appRole: "rider" },
+      headers: { "x-uniride-withdrawal-protocol": "2" },
+      body: {},
+    },
+    res
+  );
+
+  assert.equal(res.statusCode, 400);
+  assert.deepEqual(
+    walletController.parseWithdrawalRequestBody(
+      {
+        amount: 1000,
+        bankAccountId: "bank_12345678",
+        clientRequestId: "request_12345678",
+        pin: "1234",
+      },
+      {
+        minWithdrawalNgn: 500,
+        maxWithdrawalNgn: 20000,
+        serviceFeeNgn: 0,
+      }
+    ),
+    {
+      ok: true,
+      amount: 1000,
+      feeAmount: 0,
+      netAmount: 1000,
+      bankAccountId: "bank_12345678",
+      clientRequestId: "request_12345678",
+      pin: "1234",
+    }
+  );
+});
+
+test("getWithdrawalStatus returns authenticated recovery state", async () => {
+  const calls = [];
+  const handler = walletController.getWithdrawalStatus({
+    wallets: {
+      async getWithdrawalStatusForDriver(input) {
+        calls.push(input);
+        return {
+          status: "processing",
+          clientRequestId: input.clientRequestId,
+          terminal: false,
+          withdrawal: {
+            withdrawalId: "wd_1",
+            driverId: input.driverId,
+            clientRequestId: input.clientRequestId,
+            status: "processing",
+          },
+        };
+      },
+    },
+    logger: createTestLogger(),
+  });
+  const res = createJsonResponseCapture();
+
+  await handler(
+    {
+      auth: { uid: "driver_1", appRole: "rider" },
+      headers: { "x-uniride-withdrawal-protocol": "3" },
+      params: { clientRequestId: "wd_12345678" },
+    },
+    res
+  );
+
+  assert.equal(res.statusCode, 200);
+  assert.equal(res.body.status, "processing");
+  assert.equal(res.body.terminal, false);
+  assert.equal(res.headers["Cache-Control"], "private, no-store, max-age=0");
+  assert.deepEqual(calls, [
+    { driverId: "driver_1", clientRequestId: "wd_12345678" },
+  ]);
 });
 
 test("requestWithdrawal returns funds immediately when dispatch fails before provider", async () => {
@@ -2335,6 +2832,7 @@ test("requestWithdrawal returns funds immediately when dispatch fails before pro
     await handler(
       {
         auth: { uid: "driver_1", appRole: "rider" },
+        headers: { "x-uniride-withdrawal-protocol": "3" },
         body: {
           amount: 1000,
           bankAccountId: "ba_1",
@@ -2456,6 +2954,7 @@ test("requestWithdrawal auto-reverses when Flutterwave rejects the request as in
     await handler(
       {
         auth: { uid: "driver_1", appRole: "rider" },
+        headers: { "x-uniride-withdrawal-protocol": "3" },
         body: {
           amount: 1000,
           bankAccountId: "ba_1",

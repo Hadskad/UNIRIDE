@@ -36,6 +36,14 @@ function normalizeTransferStatus(status) {
   return "processing";
 }
 
+function withdrawalProviderAmount(withdrawal) {
+  const amount = Number(withdrawal?.netAmount ?? withdrawal?.amount);
+  if (!Number.isInteger(amount) || amount <= 0) {
+    throw new Error("Withdrawal provider amount is invalid.");
+  }
+  return amount;
+}
+
 function readTransferFields(transfer) {
   const data = transfer && typeof transfer === "object" ? transfer : {};
   const amountObject = data.amount && typeof data.amount === "object" ? data.amount : null;
@@ -210,7 +218,7 @@ function createWalletWithdrawalReconciler({
           providerTransferId: fields.transferId ?? attempt.providerTransferId,
           providerReference: fields.reference ?? attempt.providerReference,
           providerStatus: fields.status,
-          amount: fields.amount ?? withdrawal.amount,
+          amount: fields.amount ?? withdrawalProviderAmount(withdrawal),
           currency: fields.currency ?? withdrawal.currency,
           providerResponse: sanitizeProviderTransferData(transfer),
           failureReason: fields.status === "failed" ? "Flutterwave transfer failed." : null,
@@ -221,10 +229,18 @@ function createWalletWithdrawalReconciler({
           flutterwaveReference: fields.reference ?? attempt.providerReference,
           providerTransferId: fields.transferId ?? attempt.providerTransferId,
           providerStatus: fields.status,
-          amount: fields.amount ?? withdrawal.amount,
+          amount: fields.amount ?? withdrawalProviderAmount(withdrawal),
           currency: fields.currency ?? withdrawal.currency,
           failureReason: fields.status === "failed" ? "Flutterwave transfer failed." : null,
         });
+        if (result.activeWithdrawalMarkerMismatch === true) {
+          logger?.error?.({
+            event: "wallet_active_withdrawal_marker_mismatch",
+            withdrawalId: withdrawal.withdrawalId,
+            driverId: withdrawal.driverId,
+            source: "withdrawal_reconciler",
+          });
+        }
         if (result.withdrawal?.status === "successful") summary.successful += 1;
         else if (result.withdrawal?.status === "failed") summary.failed += 1;
         else if (result.withdrawal?.status === "review_required") summary.reviewRequired += 1;

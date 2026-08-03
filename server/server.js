@@ -184,7 +184,10 @@ async function main() {
   app.use((req, res, next) => {
     res.header("Access-Control-Allow-Origin", "*");
     res.header("Access-Control-Allow-Methods", "GET,POST,OPTIONS");
-    res.header("Access-Control-Allow-Headers", "Content-Type, Authorization");
+    res.header(
+      "Access-Control-Allow-Headers",
+      "Content-Type, Authorization, X-Uniride-Withdrawal-Protocol"
+    );
     if (req.method === "OPTIONS") return res.sendStatus(204);
     next();
   });
@@ -623,6 +626,12 @@ async function main() {
     walletController.listWithdrawals({ wallets: walletStore, logger })
   );
   app.get(
+    "/wallet/withdrawals/status/:clientRequestId",
+    authReadLimiter,
+    requireRider,
+    walletController.getWithdrawalStatus({ wallets: walletStore, logger })
+  );
+  app.get(
     "/wallet/withdrawals/:id",
     authReadLimiter,
     requireRider,
@@ -653,6 +662,16 @@ async function main() {
     walletController.getPayDriverStatus({ wallets: walletStore, logger })
   );
   app.post(
+    "/wallet/pay-driver/quote",
+    authReadLimiter,
+    requireStudent,
+    walletController.quotePayDriver({
+      wallets: walletStore,
+      rides: stores.rides,
+      logger,
+    })
+  );
+  app.post(
     "/wallet/pin/setup",
     walletPinSetupLimiter,
     requireAuthenticated,
@@ -663,7 +682,11 @@ async function main() {
     walletPayDriverLimiter,
     requireRevocationCheckedToken,
     requireStudent,
-    walletController.payDriver({ wallets: walletStore, logger })
+    walletController.payDriver({
+      wallets: walletStore,
+      rides: stores.rides,
+      logger,
+    })
   );
   app.get(
     "/payments/driver-qr/me",
@@ -903,5 +926,3 @@ main().catch((e) => {
   logger.error({ event: "server_bootstrap_failed", ...toErrorLogFields(e) });
   process.exit(1);
 });
-
-

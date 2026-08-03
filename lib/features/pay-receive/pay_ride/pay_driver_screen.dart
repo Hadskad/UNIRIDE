@@ -11,7 +11,7 @@ import '../../../services/wallet_read_model_service.dart';
 
 const int kMinQrPaymentNaira = 50;
 const int kMaxQrPaymentNaira = 5000;
-const int kQrPaymentServiceFeeNaira = 20;
+const Duration _minimumQuoteValidity = Duration(minutes: 1);
 
 class PayDriverScreen extends StatefulWidget {
   const PayDriverScreen({
@@ -40,6 +40,8 @@ class _PayDriverScreenState extends State<PayDriverScreen> {
   bool _paying = false;
   bool _recoveringPayment = false;
   bool _pendingPaymentBlocksNewPayment = false;
+  bool _loadingQuote = false;
+  QrPaymentQuote? _quote;
   String? _errorMessage;
 
   @override
@@ -66,6 +68,16 @@ class _PayDriverScreenState extends State<PayDriverScreen> {
     if (!identical(_walletService, nextWalletService)) {
       _walletService = nextWalletService;
       _walletStream = nextWalletService.watchCurrentUserWallet();
+    }
+  }
+
+  @override
+  void didUpdateWidget(covariant PayDriverScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.driverProfile.driverId != widget.driverProfile.driverId) {
+      _quote = null;
+      _errorMessage = null;
+      unawaited(_recoverPendingPayment());
     }
   }
 
@@ -102,7 +114,53 @@ class _PayDriverScreenState extends State<PayDriverScreen> {
   }
 
   void _handleAmountChanged() {
-    if (mounted) setState(() {});
+    if (!mounted) return;
+    final amount = _readAmount();
+    setState(() {
+      if (_quote?.amountNaira != amount) _quote = null;
+      _errorMessage = null;
+    });
+  }
+
+  Future<QrPaymentQuote?> _quoteForPaymentIntent(int amount) async {
+    final cachedQuote = _usableQuoteFor(amount);
+    if (cachedQuote != null) return cachedQuote;
+    final service = _paymentService;
+    if (service == null || !_isAmountWithinLimits(amount)) return null;
+    setState(() {
+      _loadingQuote = true;
+      _errorMessage = null;
+    });
+    try {
+      final quote = await service.fetchPayDriverQuote(
+        driverId: widget.driverProfile.driverId,
+        amountNaira: amount,
+      );
+      if (!mounted) return null;
+      if (_readAmount() != amount) {
+        setState(() => _loadingQuote = false);
+        return null;
+      }
+      setState(() {
+        _quote = quote;
+        _loadingQuote = false;
+      });
+      return quote;
+    } on StudentQrPaymentException catch (error) {
+      if (!mounted) return null;
+      setState(() {
+        _loadingQuote = false;
+        _errorMessage = error.message;
+      });
+      return null;
+    } catch (_) {
+      if (!mounted) return null;
+      setState(() {
+        _loadingQuote = false;
+        _errorMessage = 'Unable to load payment pricing.';
+      });
+      return null;
+    }
   }
 
   Future<void> _recoverPendingPayment() async {
@@ -164,14 +222,15 @@ class _PayDriverScreenState extends State<PayDriverScreen> {
 
   Future<void> _pay(WalletBalanceReadModel? wallet) async {
     final service = _paymentService;
-    if (service == null || _paying) return;
+    if (service == null || _paying || _loadingQuote) return;
 
     final amount = _readAmount();
-    final validationError = _amountValidationError(amount, wallet);
+    final validationError = _amountValidationError(amount, wallet, null);
     if (validationError != null || amount == null) {
       setState(() => _errorMessage = validationError);
       return;
     }
+    final paymentAmount = amount;
 
     try {
       if (!_pinSet) {
@@ -185,11 +244,26 @@ class _PayDriverScreenState extends State<PayDriverScreen> {
         setState(() => _pinSet = true);
       }
 
+      final paymentQuote = await _quoteForPaymentIntent(paymentAmount);
+      if (!mounted || paymentQuote == null) return;
+      final quotedValidationError = _amountValidationError(
+        paymentAmount,
+        wallet,
+        paymentQuote,
+      );
+      if (quotedValidationError != null) {
+        setState(() => _errorMessage = quotedValidationError);
+        return;
+      }
+
       final confirmedPin = await _promptForPin(
         title: 'Confirm Payment',
         actionLabel: 'Pay Now',
         message:
-            'Confirm payment of ${formatNaira(amount)} to ${widget.driverProfile.displayName}.'
+            'Payment: ${formatNaira(paymentAmount)}\n'
+            'Service charge: ${formatNaira(paymentQuote.serviceChargeAmountNaira)}\n'
+            'Total wallet debit: ${formatNaira(paymentQuote.walletDebitAmountNaira)}\n\n'
+            'Pay ${widget.driverProfile.displayName}?',
       );
       if (confirmedPin == null) return;
 
@@ -200,8 +274,9 @@ class _PayDriverScreenState extends State<PayDriverScreen> {
 
       final result = await service.payDriverWithRecovery(
         driverId: widget.driverProfile.driverId,
-        amountNaira: amount,
+        amountNaira: paymentAmount,
         pin: confirmedPin,
+        quote: paymentQuote,
       );
       if (!mounted) return;
       await _showSuccess(result);
@@ -217,6 +292,13 @@ class _PayDriverScreenState extends State<PayDriverScreen> {
       setState(() {
         _paying = false;
         _errorMessage = error.message;
+        if (const {
+          'INVALID_PRICING_QUOTE',
+          'PRICING_QUOTE_CONFLICT',
+          'PRICING_QUOTE_EXPIRED',
+        }.contains(error.code)) {
+          _quote = null;
+        }
       });
     } catch (_) {
       if (!mounted) return;
@@ -282,11 +364,12 @@ class _PayDriverScreenState extends State<PayDriverScreen> {
         builder: (context, snapshot) {
           final wallet = snapshot.data;
           final amount = _readAmount();
-          final amountError = _amountValidationError(amount, wallet);
+          final amountError = _amountValidationError(amount, wallet, null);
           final canPay =
               !_loadingPinStatus &&
               !_paying &&
               !_recoveringPayment &&
+              !_loadingQuote &&
               !_pendingPaymentBlocksNewPayment &&
               widget.driverProfile.canReceivePayment &&
               amount != null &&
@@ -315,6 +398,7 @@ class _PayDriverScreenState extends State<PayDriverScreen> {
               const SizedBox(height: 24),
               TextField(
                 controller: _amountController,
+                enabled: !_loadingQuote && !_paying,
                 keyboardType: TextInputType.number,
                 inputFormatters: [FilteringTextInputFormatter.digitsOnly],
                 decoration: InputDecoration(
@@ -351,7 +435,7 @@ class _PayDriverScreenState extends State<PayDriverScreen> {
                     backgroundColor: UnirideTheme.splashBlueTop,
                     foregroundColor: Colors.white,
                   ),
-                  child: _paying
+                  child: _paying || _loadingQuote
                       ? const SizedBox(
                           width: 24,
                           height: 24,
@@ -383,12 +467,28 @@ class _PayDriverScreenState extends State<PayDriverScreen> {
     return int.tryParse(raw);
   }
 
-  int _driverReceivesNaira(int amount) {
-    final driverAmount = amount - kQrPaymentServiceFeeNaira;
-    return driverAmount < 0 ? 0 : driverAmount;
+  bool _isAmountWithinLimits(int? amount) {
+    return amount != null &&
+        amount >= kMinQrPaymentNaira &&
+        amount <= kMaxQrPaymentNaira;
   }
 
-  String? _amountValidationError(int? amount, WalletBalanceReadModel? wallet) {
+  QrPaymentQuote? _usableQuoteFor(int? amount) {
+    final quote = _quote;
+    if (amount == null || quote == null || quote.amountNaira != amount) {
+      return null;
+    }
+    final minimumExpiry =
+        DateTime.now().millisecondsSinceEpoch +
+        _minimumQuoteValidity.inMilliseconds;
+    return quote.expiresAtMs > minimumExpiry ? quote : null;
+  }
+
+  String? _amountValidationError(
+    int? amount,
+    WalletBalanceReadModel? wallet,
+    QrPaymentQuote? quote,
+  ) {
     if (amount == null) return null;
     if (amount < kMinQrPaymentNaira) {
       return 'Minimum payment is ${formatNaira(kMinQrPaymentNaira)}.';
@@ -397,7 +497,13 @@ class _PayDriverScreenState extends State<PayDriverScreen> {
       return 'Maximum payment is ${formatNaira(kMaxQrPaymentNaira)}.';
     }
     final balance = wallet?.availableBalanceNaira ?? 0;
-    if (amount > balance) {
+    final requiredBalance = quote?.walletDebitAmountNaira ?? amount;
+    if (requiredBalance > balance) {
+      if (quote != null) {
+        return 'Insufficient wallet balance. The total debit is '
+            '${formatNaira(quote.walletDebitAmountNaira)}, including a '
+            '${formatNaira(quote.serviceChargeAmountNaira)} service charge.';
+      }
       return 'Insufficient wallet balance.';
     }
     return null;
@@ -490,8 +596,3 @@ String formatNaira(int amount) {
   }
   return '₦$buffer';
 }
-
-
-
-
-

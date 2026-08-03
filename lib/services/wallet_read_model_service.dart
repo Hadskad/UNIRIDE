@@ -11,6 +11,29 @@ enum DriverWalletTransactionType { paymentReceived, withdrawal }
 
 enum DriverWalletTransactionDirection { credit, debit }
 
+enum WalletTransactionAudience { student, driver }
+
+enum WalletTransactionKind {
+  deposit,
+  qrPaymentSent,
+  qrPaymentReceived,
+  withdrawal,
+}
+
+enum WalletTransactionDirection { credit, debit }
+
+class WalletTransactionPage {
+  const WalletTransactionPage({
+    required this.items,
+    required this.hasMore,
+    required this.nextPageToken,
+  });
+
+  final List<WalletTransactionReadModel> items;
+  final bool hasMore;
+  final Object? nextPageToken;
+}
+
 class WalletBalanceReadModel {
   const WalletBalanceReadModel({
     required this.state,
@@ -100,20 +123,27 @@ class WalletWithdrawalReadModel {
   const WalletWithdrawalReadModel({
     required this.withdrawalId,
     required this.amountNaira,
+    this.feeAmountNaira = 0,
+    int? netAmountNaira,
     required this.currency,
     required this.status,
     required this.bankName,
     required this.accountNumberLast4,
     required this.createdAt,
-  });
+  }) : netAmountNaira = netAmountNaira ?? amountNaira;
 
   factory WalletWithdrawalReadModel.fromMap({
     required String withdrawalId,
     required Map<String, Object?> data,
   }) {
+    final amount = _readWholeNaira(data['amount']);
+    final feeAmount = _readWholeNaira(data['feeAmount']);
+    final storedNetAmount = _readWholeNaira(data['netAmount']);
     return WalletWithdrawalReadModel(
       withdrawalId: withdrawalId,
-      amountNaira: _readWholeNaira(data['amount']),
+      amountNaira: amount,
+      feeAmountNaira: feeAmount,
+      netAmountNaira: storedNetAmount > 0 ? storedNetAmount : amount,
       currency: _readCurrency(data['currency']),
       status: (data['status'] ?? 'processing').toString(),
       bankName: _readString(data['bankName']),
@@ -124,6 +154,8 @@ class WalletWithdrawalReadModel {
 
   final String withdrawalId;
   final int amountNaira;
+  final int feeAmountNaira;
+  final int netAmountNaira;
   final String currency;
   final String status;
   final String? bankName;
@@ -170,6 +202,156 @@ class DriverWalletTransactionReadModel {
   int get amountKobo => amountNaira * 100;
 }
 
+class WalletTransactionReadModel {
+  const WalletTransactionReadModel({
+    required this.transactionId,
+    required this.kind,
+    required this.direction,
+    required this.amountNaira,
+    this.grossAmountNaira,
+    this.commissionAmountNaira,
+    this.netAmountNaira,
+    required this.currency,
+    required this.status,
+    required this.createdAt,
+    this.counterpartyName,
+    this.bankName,
+    this.accountNumberLast4,
+  });
+
+  factory WalletTransactionReadModel.depositFromMap({
+    required String transactionId,
+    required Map<String, Object?> data,
+  }) {
+    final status = _readString(data['status']) ?? 'pending';
+    final credited = data['credited'] == true;
+    final creditedAmount = _readWholeNaira(data['creditedAmount']);
+    final grossAmount = _readWholeNaira(data['grossAmount'] ?? data['amount']);
+    final displayAmount = credited && creditedAmount > 0
+        ? creditedAmount
+        : grossAmount;
+    if (displayAmount <= 0) return _invalid(transactionId);
+    return WalletTransactionReadModel(
+      transactionId: transactionId,
+      kind: WalletTransactionKind.deposit,
+      direction: WalletTransactionDirection.credit,
+      amountNaira: displayAmount,
+      grossAmountNaira: grossAmount > 0 ? grossAmount : null,
+      commissionAmountNaira: _readWholeNaira(data['commissionAmount']),
+      currency: _readCurrency(data['currency']),
+      status: status,
+      createdAt: _readDateTime(data['createdAt']),
+    );
+  }
+
+  factory WalletTransactionReadModel.qrPaymentSentFromMap({
+    required String transactionId,
+    required Map<String, Object?> data,
+  }) {
+    final amount = _readWholeNaira(data['amount']);
+    final walletDebitAmount = _readWholeNaira(
+      data['walletDebitAmount'] ?? data['amount'],
+    );
+    if (amount <= 0 || walletDebitAmount <= 0) {
+      return _invalid(transactionId);
+    }
+    return WalletTransactionReadModel(
+      transactionId: transactionId,
+      kind: WalletTransactionKind.qrPaymentSent,
+      direction: WalletTransactionDirection.debit,
+      amountNaira: walletDebitAmount,
+      grossAmountNaira: amount,
+      commissionAmountNaira: _readWholeNaira(
+        data['serviceChargeAmount'] ?? data['commissionAmount'],
+      ),
+      currency: _readCurrency(data['currency']),
+      status: _readString(data['status']) ?? 'successful',
+      counterpartyName:
+          _readString(data['toUserName']) ?? _readString(data['driverName']),
+      createdAt: _readDateTime(data['createdAt']),
+    );
+  }
+
+  factory WalletTransactionReadModel.qrPaymentReceivedFromMap({
+    required String transactionId,
+    required Map<String, Object?> data,
+  }) {
+    final driverAmount = _readWholeNaira(
+      data['driverAmount'] ?? data['amount'],
+    );
+    final paidAmount = _readWholeNaira(data['amount']);
+    if (driverAmount <= 0 || paidAmount <= 0) return _invalid(transactionId);
+    return WalletTransactionReadModel(
+      transactionId: transactionId,
+      kind: WalletTransactionKind.qrPaymentReceived,
+      direction: WalletTransactionDirection.credit,
+      amountNaira: driverAmount,
+      grossAmountNaira: paidAmount,
+      commissionAmountNaira: _readWholeNaira(data['commissionAmount']),
+      currency: _readCurrency(data['currency']),
+      status: _readString(data['status']) ?? 'successful',
+      createdAt: _readDateTime(data['createdAt']),
+      counterpartyName: _readString(data['fromUserName']),
+    );
+  }
+
+  factory WalletTransactionReadModel.withdrawalFromMap({
+    required String withdrawalId,
+    required Map<String, Object?> data,
+  }) {
+    final amount = _readWholeNaira(data['amount']);
+    if (amount <= 0) return _invalid(withdrawalId);
+    final withdrawal = WalletWithdrawalReadModel.fromMap(
+      withdrawalId: withdrawalId,
+      data: data,
+    );
+    return WalletTransactionReadModel(
+      transactionId: withdrawalId,
+      kind: WalletTransactionKind.withdrawal,
+      direction: WalletTransactionDirection.debit,
+      amountNaira: amount,
+      grossAmountNaira: amount,
+      commissionAmountNaira: withdrawal.feeAmountNaira,
+      netAmountNaira: withdrawal.netAmountNaira,
+      currency: withdrawal.currency,
+      status: withdrawal.displayStatus,
+      createdAt: withdrawal.createdAt,
+      bankName: withdrawal.bankName,
+      accountNumberLast4: withdrawal.accountNumberLast4,
+    );
+  }
+
+  final String transactionId;
+  final WalletTransactionKind kind;
+  final WalletTransactionDirection direction;
+  final int amountNaira;
+  final int? grossAmountNaira;
+  final int? commissionAmountNaira;
+  final int? netAmountNaira;
+  final String currency;
+  final String status;
+  final DateTime? createdAt;
+  final String? counterpartyName;
+  final String? bankName;
+  final String? accountNumberLast4;
+
+  int get amountKobo => amountNaira * 100;
+
+  bool get isValid => amountNaira > 0;
+
+  static WalletTransactionReadModel _invalid(String transactionId) {
+    return WalletTransactionReadModel(
+      transactionId: transactionId,
+      kind: WalletTransactionKind.deposit,
+      direction: WalletTransactionDirection.credit,
+      amountNaira: 0,
+      currency: kWalletCurrencyNgn,
+      status: 'invalid',
+      createdAt: null,
+    );
+  }
+}
+
 class WalletReadModelService {
   WalletReadModelService({FirebaseAuth? auth, FirebaseFirestore? firestore})
     : _auth = auth,
@@ -208,56 +390,78 @@ class WalletReadModelService {
 
   Stream<List<DriverWalletTransactionReadModel>>
   watchRecentDriverWalletTransactions({int limit = 6}) {
+    return watchRecentWalletTransactions(
+      audience: WalletTransactionAudience.driver,
+      limit: limit,
+    ).map(_walletTransactionsToDriverTransactions);
+  }
+
+  Stream<List<WalletTransactionReadModel>> watchRecentWalletTransactions({
+    required WalletTransactionAudience audience,
+    int limit = 6,
+  }) {
     final auth = _auth;
     final firestore = _firestore;
     if (auth == null || firestore == null) {
-      return const Stream<List<DriverWalletTransactionReadModel>>.empty();
+      return const Stream<List<WalletTransactionReadModel>>.empty();
     }
 
     return auth.authStateChanges().asyncExpand((user) {
       if (user == null) {
-        return Stream<List<DriverWalletTransactionReadModel>>.value(const []);
+        return Stream<List<WalletTransactionReadModel>>.value(const []);
       }
 
-      final paymentsStream = _watchRecentReceivedQrPaymentsForUser(
+      final depositsStream = _watchRecentDepositsForUser(
         firestore,
         user.uid,
         limit: limit,
-      ).map(_receivedPaymentsToTransactions);
-      final withdrawalsStream = _watchRecentWithdrawalsForUser(
-        firestore,
-        user.uid,
-        limit: limit,
-      ).map(_withdrawalsToTransactions);
+      );
+      final paymentsStream = audience == WalletTransactionAudience.driver
+          ? _watchRecentReceivedWalletPaymentsForUser(
+              firestore,
+              user.uid,
+              limit: limit,
+            )
+          : _watchRecentSentWalletPaymentsForUser(
+              firestore,
+              user.uid,
+              limit: limit,
+            );
+      final withdrawalsStream = audience == WalletTransactionAudience.driver
+          ? _watchRecentWalletWithdrawalsForUser(
+              firestore,
+              user.uid,
+              limit: limit,
+            )
+          : Stream<List<WalletTransactionReadModel>>.value(const []);
 
-      return Stream<List<DriverWalletTransactionReadModel>>.multi((controller) {
-        List<DriverWalletTransactionReadModel> latestPayments =
-            const <DriverWalletTransactionReadModel>[];
-        List<DriverWalletTransactionReadModel> latestWithdrawals =
-            const <DriverWalletTransactionReadModel>[];
+      return Stream<List<WalletTransactionReadModel>>.multi((controller) {
+        List<WalletTransactionReadModel> latestDeposits =
+            const <WalletTransactionReadModel>[];
+        List<WalletTransactionReadModel> latestPayments =
+            const <WalletTransactionReadModel>[];
+        List<WalletTransactionReadModel> latestWithdrawals =
+            const <WalletTransactionReadModel>[];
 
         void emit() {
-          final combined =
-              <DriverWalletTransactionReadModel>[
-                ...latestPayments,
-                ...latestWithdrawals,
-              ]..sort((left, right) {
-                final leftTime = left.createdAt;
-                final rightTime = right.createdAt;
-                if (leftTime == null && rightTime == null) return 0;
-                if (leftTime == null) return 1;
-                if (rightTime == null) return -1;
-                return rightTime.compareTo(leftTime);
-              });
+          final combined = <WalletTransactionReadModel>[
+            ...latestDeposits,
+            ...latestPayments,
+            ...latestWithdrawals,
+          ]..sort(_compareWalletTransactions);
           controller.add(
             combined.length <= limit
-                ? List<DriverWalletTransactionReadModel>.unmodifiable(combined)
-                : List<DriverWalletTransactionReadModel>.unmodifiable(
+                ? List<WalletTransactionReadModel>.unmodifiable(combined)
+                : List<WalletTransactionReadModel>.unmodifiable(
                     combined.take(limit),
                   ),
           );
         }
 
+        final depositsSubscription = depositsStream.listen((deposits) {
+          latestDeposits = deposits;
+          emit();
+        }, onError: controller.addError);
         final paymentsSubscription = paymentsStream.listen((payments) {
           latestPayments = payments;
           emit();
@@ -268,11 +472,113 @@ class WalletReadModelService {
         }, onError: controller.addError);
 
         controller.onCancel = () async {
+          await depositsSubscription.cancel();
           await paymentsSubscription.cancel();
           await withdrawalsSubscription.cancel();
         };
       });
     });
+  }
+
+  Future<WalletTransactionPage> fetchWalletTransactionsPage({
+    required WalletTransactionAudience audience,
+    int limit = 25,
+    Object? pageToken,
+  }) async {
+    final auth = _auth;
+    final firestore = _firestore;
+    final user = auth?.currentUser;
+    if (auth == null || firestore == null || user == null) {
+      return const WalletTransactionPage(
+        items: [],
+        hasMore: false,
+        nextPageToken: null,
+      );
+    }
+
+    final safeLimit = limit > 0 ? limit.clamp(1, 50).toInt() : 25;
+    final cursor = pageToken is _WalletTransactionPageToken
+        ? pageToken
+        : const _WalletTransactionPageToken();
+    final queryLimit = safeLimit + 1;
+
+    final depositsFuture = _fetchDepositCandidates(
+      firestore,
+      user.uid,
+      limit: queryLimit,
+      startAfter: cursor.depositCursor,
+    );
+    final paymentsFuture = audience == WalletTransactionAudience.driver
+        ? _fetchReceivedPaymentCandidates(
+            firestore,
+            user.uid,
+            limit: queryLimit,
+            startAfter: cursor.receivedPaymentCursor,
+          )
+        : _fetchSentPaymentCandidates(
+            firestore,
+            user.uid,
+            limit: queryLimit,
+            startAfter: cursor.sentPaymentCursor,
+          );
+    final withdrawalsFuture = audience == WalletTransactionAudience.driver
+        ? _fetchWithdrawalCandidates(
+            firestore,
+            user.uid,
+            limit: queryLimit,
+            startAfter: cursor.withdrawalCursor,
+          )
+        : Future<List<_WalletTransactionCandidate>>.value(const []);
+
+    final pages = await Future.wait([
+      depositsFuture,
+      paymentsFuture,
+      withdrawalsFuture,
+    ]);
+    final combined = pages.expand((page) => page).toList()
+      ..sort(
+        (left, right) => _compareWalletTransactions(left.item, right.item),
+      );
+    final selected = combined.take(safeLimit).toList(growable: false);
+
+    DocumentSnapshot<Map<String, dynamic>>? nextDepositCursor =
+        cursor.depositCursor;
+    DocumentSnapshot<Map<String, dynamic>>? nextSentPaymentCursor =
+        cursor.sentPaymentCursor;
+    DocumentSnapshot<Map<String, dynamic>>? nextReceivedPaymentCursor =
+        cursor.receivedPaymentCursor;
+    DocumentSnapshot<Map<String, dynamic>>? nextWithdrawalCursor =
+        cursor.withdrawalCursor;
+
+    for (final candidate in selected) {
+      switch (candidate.source) {
+        case _WalletTransactionSource.deposit:
+          nextDepositCursor = candidate.snapshot;
+          break;
+        case _WalletTransactionSource.sentPayment:
+          nextSentPaymentCursor = candidate.snapshot;
+          break;
+        case _WalletTransactionSource.receivedPayment:
+          nextReceivedPaymentCursor = candidate.snapshot;
+          break;
+        case _WalletTransactionSource.withdrawal:
+          nextWithdrawalCursor = candidate.snapshot;
+          break;
+      }
+    }
+
+    return WalletTransactionPage(
+      items: List<WalletTransactionReadModel>.unmodifiable(
+        selected.map((candidate) => candidate.item),
+      ),
+      hasMore: combined.length > safeLimit,
+      nextPageToken: _WalletTransactionPageToken(
+        depositCursor: nextDepositCursor,
+        sentPaymentCursor: nextSentPaymentCursor,
+        receivedPaymentCursor: nextReceivedPaymentCursor,
+        withdrawalCursor: nextWithdrawalCursor,
+      ),
+    );
   }
 
   Stream<List<QrPaymentReadModel>> watchRecentReceivedQrPayments({
@@ -389,6 +695,234 @@ class WalletReadModelService {
               .toList(growable: false);
         });
   }
+
+  Stream<List<WalletTransactionReadModel>> _watchRecentDepositsForUser(
+    FirebaseFirestore firestore,
+    String userId, {
+    required int limit,
+  }) {
+    return firestore
+        .collection('wallet_transactions')
+        .where('userId', isEqualTo: userId)
+        .where('type', isEqualTo: 'deposit')
+        .orderBy('createdAt', descending: true)
+        .limit(limit)
+        .snapshots()
+        .map((snapshot) {
+          return snapshot.docs
+              .map((doc) {
+                return WalletTransactionReadModel.depositFromMap(
+                  transactionId: doc.id,
+                  data: doc.data(),
+                );
+              })
+              .where((transaction) => transaction.isValid)
+              .toList(growable: false);
+        });
+  }
+
+  Stream<List<WalletTransactionReadModel>>
+  _watchRecentReceivedWalletPaymentsForUser(
+    FirebaseFirestore firestore,
+    String userId, {
+    required int limit,
+  }) {
+    return firestore
+        .collection('wallet_transactions')
+        .where('toUserId', isEqualTo: userId)
+        .where('source', isEqualTo: 'driver_permanent_qr')
+        .orderBy('createdAt', descending: true)
+        .limit(limit)
+        .snapshots()
+        .map((snapshot) {
+          return snapshot.docs
+              .map((doc) {
+                return WalletTransactionReadModel.qrPaymentReceivedFromMap(
+                  transactionId: doc.id,
+                  data: doc.data(),
+                );
+              })
+              .where((transaction) => transaction.isValid)
+              .toList(growable: false);
+        });
+  }
+
+  Stream<List<WalletTransactionReadModel>>
+  _watchRecentSentWalletPaymentsForUser(
+    FirebaseFirestore firestore,
+    String userId, {
+    required int limit,
+  }) {
+    return firestore
+        .collection('wallet_transactions')
+        .where('fromUserId', isEqualTo: userId)
+        .where('source', isEqualTo: 'driver_permanent_qr')
+        .orderBy('createdAt', descending: true)
+        .limit(limit)
+        .snapshots()
+        .map((snapshot) {
+          return snapshot.docs
+              .map((doc) {
+                return WalletTransactionReadModel.qrPaymentSentFromMap(
+                  transactionId: doc.id,
+                  data: doc.data(),
+                );
+              })
+              .where((transaction) => transaction.isValid)
+              .toList(growable: false);
+        });
+  }
+
+  Stream<List<WalletTransactionReadModel>> _watchRecentWalletWithdrawalsForUser(
+    FirebaseFirestore firestore,
+    String userId, {
+    required int limit,
+  }) {
+    return firestore
+        .collection('withdrawals')
+        .where('driverId', isEqualTo: userId)
+        .orderBy('createdAt', descending: true)
+        .limit(limit)
+        .snapshots()
+        .map((snapshot) {
+          return snapshot.docs
+              .map((doc) {
+                return WalletTransactionReadModel.withdrawalFromMap(
+                  withdrawalId: doc.id,
+                  data: doc.data(),
+                );
+              })
+              .where((transaction) => transaction.isValid)
+              .toList(growable: false);
+        });
+  }
+
+  Future<List<_WalletTransactionCandidate>> _fetchDepositCandidates(
+    FirebaseFirestore firestore,
+    String userId, {
+    required int limit,
+    DocumentSnapshot<Map<String, dynamic>>? startAfter,
+  }) {
+    var query = firestore
+        .collection('wallet_transactions')
+        .where('userId', isEqualTo: userId)
+        .where('type', isEqualTo: 'deposit')
+        .orderBy('createdAt', descending: true)
+        .limit(limit);
+    if (startAfter != null) query = query.startAfterDocument(startAfter);
+    return query.get().then((snapshot) {
+      return snapshot.docs
+          .map((doc) {
+            final item = WalletTransactionReadModel.depositFromMap(
+              transactionId: doc.id,
+              data: doc.data(),
+            );
+            if (!item.isValid) return null;
+            return _WalletTransactionCandidate(
+              item: item,
+              source: _WalletTransactionSource.deposit,
+              snapshot: doc,
+            );
+          })
+          .whereType<_WalletTransactionCandidate>()
+          .toList(growable: false);
+    });
+  }
+
+  Future<List<_WalletTransactionCandidate>> _fetchReceivedPaymentCandidates(
+    FirebaseFirestore firestore,
+    String userId, {
+    required int limit,
+    DocumentSnapshot<Map<String, dynamic>>? startAfter,
+  }) {
+    var query = firestore
+        .collection('wallet_transactions')
+        .where('toUserId', isEqualTo: userId)
+        .where('source', isEqualTo: 'driver_permanent_qr')
+        .orderBy('createdAt', descending: true)
+        .limit(limit);
+    if (startAfter != null) query = query.startAfterDocument(startAfter);
+    return query.get().then((snapshot) {
+      return snapshot.docs
+          .map((doc) {
+            final item = WalletTransactionReadModel.qrPaymentReceivedFromMap(
+              transactionId: doc.id,
+              data: doc.data(),
+            );
+            if (!item.isValid) return null;
+            return _WalletTransactionCandidate(
+              item: item,
+              source: _WalletTransactionSource.receivedPayment,
+              snapshot: doc,
+            );
+          })
+          .whereType<_WalletTransactionCandidate>()
+          .toList(growable: false);
+    });
+  }
+
+  Future<List<_WalletTransactionCandidate>> _fetchSentPaymentCandidates(
+    FirebaseFirestore firestore,
+    String userId, {
+    required int limit,
+    DocumentSnapshot<Map<String, dynamic>>? startAfter,
+  }) {
+    var query = firestore
+        .collection('wallet_transactions')
+        .where('fromUserId', isEqualTo: userId)
+        .where('source', isEqualTo: 'driver_permanent_qr')
+        .orderBy('createdAt', descending: true)
+        .limit(limit);
+    if (startAfter != null) query = query.startAfterDocument(startAfter);
+    return query.get().then((snapshot) {
+      return snapshot.docs
+          .map((doc) {
+            final item = WalletTransactionReadModel.qrPaymentSentFromMap(
+              transactionId: doc.id,
+              data: doc.data(),
+            );
+            if (!item.isValid) return null;
+            return _WalletTransactionCandidate(
+              item: item,
+              source: _WalletTransactionSource.sentPayment,
+              snapshot: doc,
+            );
+          })
+          .whereType<_WalletTransactionCandidate>()
+          .toList(growable: false);
+    });
+  }
+
+  Future<List<_WalletTransactionCandidate>> _fetchWithdrawalCandidates(
+    FirebaseFirestore firestore,
+    String userId, {
+    required int limit,
+    DocumentSnapshot<Map<String, dynamic>>? startAfter,
+  }) {
+    var query = firestore
+        .collection('withdrawals')
+        .where('driverId', isEqualTo: userId)
+        .orderBy('createdAt', descending: true)
+        .limit(limit);
+    if (startAfter != null) query = query.startAfterDocument(startAfter);
+    return query.get().then((snapshot) {
+      return snapshot.docs
+          .map((doc) {
+            final item = WalletTransactionReadModel.withdrawalFromMap(
+              withdrawalId: doc.id,
+              data: doc.data(),
+            );
+            if (!item.isValid) return null;
+            return _WalletTransactionCandidate(
+              item: item,
+              source: _WalletTransactionSource.withdrawal,
+              snapshot: doc,
+            );
+          })
+          .whereType<_WalletTransactionCandidate>()
+          .toList(growable: false);
+    });
+  }
 }
 
 class QrPaymentReadModel {
@@ -443,39 +977,96 @@ class QrPaymentReadModel {
   }
 }
 
-List<DriverWalletTransactionReadModel> _receivedPaymentsToTransactions(
-  List<QrPaymentReadModel> payments,
+List<DriverWalletTransactionReadModel> _walletTransactionsToDriverTransactions(
+  List<WalletTransactionReadModel> transactions,
 ) {
-  return List<DriverWalletTransactionReadModel>.unmodifiable([
-    for (final payment in payments)
-      DriverWalletTransactionReadModel(
-        transactionId: payment.txId,
-        type: DriverWalletTransactionType.paymentReceived,
-        direction: DriverWalletTransactionDirection.credit,
-        amountNaira: payment.amountNaira,
-        paidAmountNaira: payment.paidAmountNaira,
-        createdAt: payment.createdAt,
-        payerName: payment.fromUserName,
-      ),
-  ]);
+  final driverTransactions = <DriverWalletTransactionReadModel>[];
+  for (final transaction in transactions) {
+    switch (transaction.kind) {
+      case WalletTransactionKind.qrPaymentReceived:
+        driverTransactions.add(
+          DriverWalletTransactionReadModel(
+            transactionId: transaction.transactionId,
+            type: DriverWalletTransactionType.paymentReceived,
+            direction: DriverWalletTransactionDirection.credit,
+            amountNaira: transaction.amountNaira,
+            paidAmountNaira: transaction.grossAmountNaira,
+            createdAt: transaction.createdAt,
+            payerName: transaction.counterpartyName,
+          ),
+        );
+        break;
+      case WalletTransactionKind.withdrawal:
+        driverTransactions.add(
+          DriverWalletTransactionReadModel(
+            transactionId: transaction.transactionId,
+            type: DriverWalletTransactionType.withdrawal,
+            direction: DriverWalletTransactionDirection.debit,
+            amountNaira: transaction.amountNaira,
+            createdAt: transaction.createdAt,
+            bankName: transaction.bankName,
+            accountNumberLast4: transaction.accountNumberLast4,
+            status: transaction.status,
+          ),
+        );
+        break;
+      case WalletTransactionKind.deposit:
+      case WalletTransactionKind.qrPaymentSent:
+        break;
+    }
+  }
+  return List<DriverWalletTransactionReadModel>.unmodifiable(
+    driverTransactions,
+  );
 }
 
-List<DriverWalletTransactionReadModel> _withdrawalsToTransactions(
-  List<WalletWithdrawalReadModel> withdrawals,
+int _compareWalletTransactions(
+  WalletTransactionReadModel left,
+  WalletTransactionReadModel right,
 ) {
-  return List<DriverWalletTransactionReadModel>.unmodifiable([
-    for (final withdrawal in withdrawals)
-      DriverWalletTransactionReadModel(
-        transactionId: withdrawal.withdrawalId,
-        type: DriverWalletTransactionType.withdrawal,
-        direction: DriverWalletTransactionDirection.debit,
-        amountNaira: withdrawal.amountNaira,
-        createdAt: withdrawal.createdAt,
-        bankName: withdrawal.bankName,
-        accountNumberLast4: withdrawal.accountNumberLast4,
-        status: withdrawal.displayStatus,
-      ),
-  ]);
+  final leftTime = left.createdAt;
+  final rightTime = right.createdAt;
+  if (leftTime == null && rightTime == null) {
+    return right.transactionId.compareTo(left.transactionId);
+  }
+  if (leftTime == null) return 1;
+  if (rightTime == null) return -1;
+  final timeCompare = rightTime.compareTo(leftTime);
+  if (timeCompare != 0) return timeCompare;
+  return right.transactionId.compareTo(left.transactionId);
+}
+
+enum _WalletTransactionSource {
+  deposit,
+  sentPayment,
+  receivedPayment,
+  withdrawal,
+}
+
+class _WalletTransactionCandidate {
+  const _WalletTransactionCandidate({
+    required this.item,
+    required this.source,
+    required this.snapshot,
+  });
+
+  final WalletTransactionReadModel item;
+  final _WalletTransactionSource source;
+  final DocumentSnapshot<Map<String, dynamic>> snapshot;
+}
+
+class _WalletTransactionPageToken {
+  const _WalletTransactionPageToken({
+    this.depositCursor,
+    this.sentPaymentCursor,
+    this.receivedPaymentCursor,
+    this.withdrawalCursor,
+  });
+
+  final DocumentSnapshot<Map<String, dynamic>>? depositCursor;
+  final DocumentSnapshot<Map<String, dynamic>>? sentPaymentCursor;
+  final DocumentSnapshot<Map<String, dynamic>>? receivedPaymentCursor;
+  final DocumentSnapshot<Map<String, dynamic>>? withdrawalCursor;
 }
 
 String _readCurrency(Object? value) {

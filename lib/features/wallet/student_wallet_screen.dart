@@ -6,6 +6,7 @@ import '../../services/wallet_read_model_service.dart';
 import '../pay-receive/pay_ride/pay_ride_screen.dart';
 import '../settings/settings_screen.dart';
 import '../student/student_bottom_nav_bar.dart';
+import 'widgets/wallet_transactions_section.dart';
 import 'wallet_deposit_flow.dart';
 
 class StudentWalletScreen extends StatelessWidget {
@@ -63,6 +64,7 @@ class _StudentWalletBody extends StatefulWidget {
 class _StudentWalletBodyState extends State<_StudentWalletBody> {
   WalletReadModelService? _walletReadModel;
   Stream<WalletBalanceReadModel>? _walletStream;
+  Stream<List<WalletTransactionReadModel>>? _transactionStream;
 
   @override
   void didChangeDependencies() {
@@ -71,6 +73,9 @@ class _StudentWalletBodyState extends State<_StudentWalletBody> {
     if (!identical(_walletReadModel, nextWalletReadModel)) {
       _walletReadModel = nextWalletReadModel;
       _walletStream = nextWalletReadModel.watchCurrentUserWallet();
+      _transactionStream = nextWalletReadModel.watchRecentWalletTransactions(
+        audience: WalletTransactionAudience.student,
+      );
     }
   }
 
@@ -79,17 +84,35 @@ class _StudentWalletBodyState extends State<_StudentWalletBody> {
     return StreamBuilder<WalletBalanceReadModel>(
       stream: _walletStream,
       builder: (context, snapshot) {
-        final wallet = snapshot.data;
-        return _WalletView(
-          balanceKobo: wallet?.availableBalanceKobo ?? 0,
-          balanceStatusMessage: _walletStatusMessage(snapshot),
-          transactions: const <_WalletTransactionUiModel>[],
-          onHelp: () {},
-          onTopUp: () => startWalletDepositFlow(context),
-          onDetails: () {},
-          onViewMore: () {},
+        return StreamBuilder<List<WalletTransactionReadModel>>(
+          stream: _transactionStream,
+          builder: (context, transactionsSnapshot) {
+            final wallet = snapshot.data;
+            final transactions =
+                transactionsSnapshot.data ??
+                const <WalletTransactionReadModel>[];
+            return _WalletView(
+              balanceKobo: wallet?.availableBalanceKobo ?? 0,
+              balanceStatusMessage: _walletStatusMessage(snapshot),
+              transactions: transactions,
+              onHelp: () {},
+              onTopUp: () => startWalletDepositFlow(context),
+              onDetails: () {},
+              onViewMore: _openTransactionHistory,
+            );
+          },
         );
       },
+    );
+  }
+
+  void _openTransactionHistory() {
+    Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (_) => const WalletTransactionHistoryScreen(
+          audience: WalletTransactionAudience.student,
+        ),
+      ),
     );
   }
 }
@@ -107,7 +130,7 @@ class _WalletView extends StatelessWidget {
 
   final int balanceKobo;
   final String? balanceStatusMessage;
-  final List<_WalletTransactionUiModel> transactions;
+  final List<WalletTransactionReadModel> transactions;
   final VoidCallback onHelp;
   final VoidCallback onTopUp;
   final VoidCallback onDetails;
@@ -120,8 +143,6 @@ class _WalletView extends StatelessWidget {
       child: ListView(
         padding: const EdgeInsets.fromLTRB(20, 17, 20, 120),
         children: [
-          
-
           Text(
             'My Wallet',
             style: Theme.of(context).textTheme.headlineSmall?.copyWith(
@@ -139,7 +160,12 @@ class _WalletView extends StatelessWidget {
             onDetails: onDetails,
           ),
           const SizedBox(height: 30),
-         // _TransactionsCard(transactions: transactions, onViewMore: onViewMore),
+          WalletTransactionsSection(
+            transactions: transactions,
+            onViewMore: onViewMore,
+            cardBorderRadius: 20,
+            horizontalPadding: 18,
+          ),
         ],
       ),
     );
@@ -371,164 +397,6 @@ class _WalletActionButton extends StatelessWidget {
       ),
     );
   }
-}
-
-class _TransactionsCard extends StatelessWidget {
-  const _TransactionsCard({
-    required this.transactions,
-    required this.onViewMore,
-  });
-
-  final List<_WalletTransactionUiModel> transactions;
-  final VoidCallback onViewMore;
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      padding: const EdgeInsets.fromLTRB(18, 19, 18, 20),
-      decoration: BoxDecoration(
-        color: Colors.white,
-        borderRadius: BorderRadius.circular(20),
-        border: Border.all(color: const Color(0xFFDADADA)),
-        boxShadow: [
-          BoxShadow(
-            color: Colors.black.withValues(alpha: 0.03),
-            blurRadius: 10,
-            offset: const Offset(0, 3),
-          ),
-        ],
-      ),
-      child: Column(
-        children: [
-          Row(
-            children: [
-              Expanded(
-                child: Text(
-                  'Wallet Transactions',
-                  style: Theme.of(context).textTheme.titleMedium?.copyWith(
-                    color: Colors.black,
-                    fontWeight: FontWeight.w500,
-                  ),
-                ),
-              ),
-              TextButton(
-                onPressed: onViewMore,
-                style: TextButton.styleFrom(
-                  foregroundColor: const Color(0xFF0A1E2A),
-                  padding: const EdgeInsets.symmetric(horizontal: 8),
-                  textStyle: const TextStyle(
-                    fontSize: 19,
-                    fontWeight: FontWeight.w500,
-                  ),
-                ),
-                child: const Text('View More'),
-              ),
-            ],
-          ),
-          const SizedBox(height: 11),
-          if (transactions.isEmpty)
-            Padding(
-              padding: const EdgeInsets.symmetric(vertical: 18),
-              child: Text(
-                'This section is coming soon...',
-                style: Theme.of(context).textTheme.bodyLarge?.copyWith(
-                  color: const Color(0xFF4B5563),
-                  fontWeight: FontWeight.w500,
-                ),
-              ),
-            )
-          else
-            for (var index = 0; index < transactions.length; index += 1) ...[
-              _TransactionTile(transaction: transactions[index]),
-              if (index < transactions.length - 1)
-                const Padding(
-                  padding: EdgeInsets.only(left: 77),
-                  child: Divider(height: 1, color: Color(0xFFE3E3E3)),
-                ),
-            ],
-        ],
-      ),
-    );
-  }
-}
-
-class _TransactionTile extends StatelessWidget {
-  const _TransactionTile({required this.transaction});
-
-  final _WalletTransactionUiModel transaction;
-
-  @override
-  Widget build(BuildContext context) {
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 14),
-      child: Row(
-        children: [
-          Container(
-            width: 59,
-            height: 59,
-            decoration: const BoxDecoration(
-              color: Color(0xFFFEFEFE),
-              shape: BoxShape.circle,
-            ),
-            child: Icon(
-              transaction.icon,
-              color: const Color(0xFF0A1E2A),
-              size: 29,
-            ),
-          ),
-          const SizedBox(width: 19),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  transaction.title,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: Theme.of(context).textTheme.titleMedium?.copyWith(
-                    color: Colors.black,
-                    fontWeight: FontWeight.w500,
-                  ),
-                ),
-                const SizedBox(height: 6),
-                Text(
-                  transaction.subtitle,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                    color: const Color(0xFF4B5563),
-                    fontWeight: FontWeight.w400,
-                  ),
-                ),
-              ],
-            ),
-          ),
-          const SizedBox(width: 16),
-          Text(
-            '\u20A6${_formatPlainAmount(transaction.amountKobo ~/ 100)}',
-            style: Theme.of(context).textTheme.titleLarge?.copyWith(
-              color: Colors.black,
-              fontWeight: FontWeight.w500,
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-class _WalletTransactionUiModel {
-  const _WalletTransactionUiModel({
-    required this.title,
-    required this.subtitle,
-    required this.amountKobo,
-    required this.icon,
-  });
-
-  final String title;
-  final String subtitle;
-  final int amountKobo;
-  final IconData icon;
 }
 
 String _formatPlainAmount(int amount) {

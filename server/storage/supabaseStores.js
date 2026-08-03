@@ -867,6 +867,57 @@ async function createSupabaseStores({ supabaseUrl, serviceKey, logger } = {}) {
       if (!passenger) return mappedRide;
       return mergeRidePassengerScope(mappedRide, ridePassengerFromDb(passenger));
     },
+    async getActiveRidePaymentContextByStudent(studentId, statuses) {
+      const id = asNonEmptyString(studentId);
+      const normalizedStatuses = Array.isArray(statuses)
+        ? statuses.map(asNonEmptyString).filter(Boolean)
+        : [];
+      if (!id || normalizedStatuses.length === 0) {
+        return { hasActiveRide: false, rideId: null, rideStatus: null };
+      }
+
+      const result = await callApiRpc("get_student_active_ride_payment_context", {
+        p_student_id: id,
+        p_active_statuses: normalizedStatuses,
+      });
+      return {
+        hasActiveRide: result?.hasActiveRide === true,
+        rideId: asNonEmptyString(result?.rideId),
+        rideStatus: asNonEmptyString(result?.rideStatus),
+      };
+    },
+    async getActiveRidePaymentContextByStudentAndDriver(
+      studentId,
+      driverId,
+      statuses
+    ) {
+      const normalizedStudentId = asNonEmptyString(studentId);
+      const normalizedDriverId = asNonEmptyString(driverId);
+      const normalizedStatuses = Array.isArray(statuses)
+        ? statuses.map(asNonEmptyString).filter(Boolean)
+        : [];
+      if (
+        !normalizedStudentId ||
+        !normalizedDriverId ||
+        normalizedStatuses.length === 0
+      ) {
+        return { hasActiveRide: false, rideId: null, rideStatus: null };
+      }
+
+      const result = await callApiRpc(
+        "get_student_driver_active_ride_payment_context",
+        {
+          p_student_id: normalizedStudentId,
+          p_driver_id: normalizedDriverId,
+          p_active_statuses: normalizedStatuses,
+        }
+      );
+      return {
+        hasActiveRide: result?.hasActiveRide === true,
+        rideId: asNonEmptyString(result?.rideId),
+        rideStatus: asNonEmptyString(result?.rideStatus),
+      };
+    },
     async getCurrentOrLatestScheduledRideByStudent(studentId, activeStatuses) {
       const id = asNonEmptyString(studentId);
       if (!id) return null;

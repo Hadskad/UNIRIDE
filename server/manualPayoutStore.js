@@ -21,6 +21,11 @@ function requiredString(value, fieldName) {
   return normalized;
 }
 
+function optionalString(value) {
+  const normalized = typeof value === "string" ? value.trim() : "";
+  return normalized || null;
+}
+
 function normalizeClientRequestId(value) {
   const normalized = requiredString(value, "clientRequestId");
   if (!/^[A-Za-z0-9_-]{8,128}$/.test(normalized)) {
@@ -212,6 +217,7 @@ function createManualPayoutStore({ firestore = firebase.firestore() } = {}) {
       const wallet = walletSnapshot.data() ?? {};
       const availableBalance = Number(wallet.availableBalance ?? 0);
       const pendingWithdrawalBalance = Number(wallet.pendingWithdrawalBalance ?? 0);
+      const activeWithdrawalId = optionalString(wallet.activeWithdrawalId);
       if (
         (wallet.currency ?? WALLET_CURRENCY) !== WALLET_CURRENCY ||
         !Number.isSafeInteger(availableBalance) ||
@@ -224,7 +230,7 @@ function createManualPayoutStore({ firestore = firebase.firestore() } = {}) {
       if (availableBalance === 0) {
         throw codedError("wallet/no-payout-balance", "Driver has no available payout balance.");
       }
-      if (pendingWithdrawalBalance !== 0) {
+      if (pendingWithdrawalBalance !== 0 || activeWithdrawalId != null) {
         throw codedError(
           "wallet/pending-withdrawal-active",
           "Driver has a withdrawal already in progress."
@@ -405,6 +411,7 @@ function createManualPayoutStore({ firestore = firebase.firestore() } = {}) {
       const wallet = walletSnapshot.data() ?? {};
       const availableBefore = Number(wallet.availableBalance ?? 0);
       const pendingBefore = Number(wallet.pendingWithdrawalBalance ?? 0);
+      const activeWithdrawalId = optionalString(wallet.activeWithdrawalId);
       const totalWithdrawnBefore = Number(wallet.totalWithdrawn ?? 0);
       if (
         (wallet.currency ?? WALLET_CURRENCY) !== WALLET_CURRENCY ||
@@ -422,7 +429,7 @@ function createManualPayoutStore({ firestore = firebase.firestore() } = {}) {
       const reviewReason =
         availableBefore < intent.amount
           ? "Available wallet balance is below the captured payout amount."
-          : pendingBefore !== 0
+          : pendingBefore !== 0 || activeWithdrawalId != null
             ? "Driver wallet has another pending withdrawal."
             : null;
       if (reviewReason != null) {
