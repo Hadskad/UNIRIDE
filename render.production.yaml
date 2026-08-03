@@ -26,7 +26,7 @@ services:
       - key: DRIVER_AVAILABILITY_REFRESH_MOVEMENT_METERS
         value: "150"
       - key: SHARED_SCHEDULED_DISPATCH_LEAD_MINUTES
-        value: "60"
+        value: "55"
       - key: HYBRID_OUTBOX_WRITE_ENABLED
         value: "true"
       - key: HYBRID_WORKER_PROCESSING_ENABLED
@@ -104,7 +104,7 @@ services:
       - key: DRIVER_AVAILABILITY_REFRESH_MOVEMENT_METERS
         value: "150"
       - key: SHARED_SCHEDULED_DISPATCH_LEAD_MINUTES
-        value: "60"
+        value: "55"
       - key: WORKER_BATCH_SIZE
         value: "12"
       - key: WORKER_IDLE_SLEEP_MS
