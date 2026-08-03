@@ -8,6 +8,7 @@
     "start": "node server.js",
     "worker": "node worker.js",
     "campaign-worker": "node campaignWorker.js",
+    "test:campaign-fcm": "node scripts/send-direct-campaign-fcm-test.js",
     "test": "node --test",
     "backfill:wallet-operations": "node scripts/backfill-wallet-operation-buckets.js",
     "backfill:withdrawal-active-pointers": "node scripts/backfill-withdrawal-active-pointers.js",
@@ -39,4 +40,6 @@
     "pg": "^8.20.0"
   }
 }
+
+
 

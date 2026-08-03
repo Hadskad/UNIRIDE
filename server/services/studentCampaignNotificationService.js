@@ -16,7 +16,7 @@ const STUDENT_DAILY_CAMPAIGNS = [
     hour: 5,
     minute: 0,
     title: "Lectures this morning?",
-    body: "Lectures this morning? Click to shedule your ride now! Avoid stress.",
+    body: "Click to shedule your ride now! Avoid stress.",
   },
   {
     campaignKey: "student_daily_afternoon_schedule_v1",
@@ -24,7 +24,7 @@ const STUDENT_DAILY_CAMPAIGNS = [
     hour: 12,
     minute: 0,
     title: "Afternoon lectures?",
-    body: "Afternoon lectures? Schedule now to get dropped directly at your lecture venue.",
+    body: "Schedule now and get dropped directly at your lecture venue.",
   },
 ];
 
