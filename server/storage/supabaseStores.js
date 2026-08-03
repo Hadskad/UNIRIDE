@@ -360,6 +360,27 @@ function notificationAttemptFromDb(row) {
   };
 }
 
+function campaignNotificationRunFromDb(row) {
+  if (!row) return null;
+  return {
+    id: row.id,
+    campaignKey: row.campaign_key,
+    slot: row.slot,
+    localDate: row.local_date,
+    status: row.status,
+    dueAt: row.due_at,
+    expiresAt: row.expires_at ?? null,
+    lockedAt: row.locked_at ?? null,
+    lockedBy: row.locked_by ?? null,
+    scannedCount: Number(row.scanned_count ?? 0),
+    sentCount: Number(row.sent_count ?? 0),
+    failedCount: Number(row.failed_count ?? 0),
+    lastError: row.last_error ?? null,
+    completedAt: row.completed_at ?? null,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
 function driverOfferFromDb(row) {
   if (!row) return null;
   return {
@@ -1144,14 +1165,28 @@ async function createSupabaseStores({ supabaseUrl, serviceKey, logger } = {}) {
   };
 
   const fcmTokens = {
-    async upsertToken({ uid, token, platform, updatedAt }) {
+    async upsertToken({ uid, token, platform, updatedAt, audience }) {
+      const row = {
+        uid,
+        token,
+        platform: platform ?? null,
+        updated_at: updatedAt,
+        audience: audience ?? null,
+      };
       const { error } = await supabase
         .from("user_fcm_tokens")
-        .upsert(
-          [{ uid, token, platform: platform ?? null, updated_at: updatedAt }],
-          { onConflict: "token" }
-        );
-      if (error) throw error;
+        .upsert([row], { onConflict: "token" });
+      if (error) {
+        const missingAudienceColumn =
+          error.code === "42703" || (error.message ?? "").toString().includes("audience");
+        if (!missingAudienceColumn) throw error;
+        const fallbackRow = { ...row };
+        delete fallbackRow.audience;
+        const { error: fallbackError } = await supabase
+          .from("user_fcm_tokens")
+          .upsert([fallbackRow], { onConflict: "token" });
+        if (fallbackError) throw fallbackError;
+      }
       return true;
     },
     async tokensForUid(uid) {
@@ -1162,10 +1197,31 @@ async function createSupabaseStores({ supabaseUrl, serviceKey, logger } = {}) {
         .order("updated_at", { ascending: false })
         .limit(50);
       if (error) throw error;
+      return (data ?? []).map((r) => (r.token ?? "").toString()).filter((t) => t.trim().length > 0);
+    },
+    async listCampaignRecipients({ audience, updatedAfter, updatedBefore, limit, offset } = {}) {
+      const safeAudience = asNonEmptyString(audience);
+      if (!safeAudience) return [];
+      const safeLimit = Math.max(1, Math.min(Number(limit) || 500, 500));
+      const safeOffset = Math.max(0, Math.trunc(Number(offset) || 0));
+      const { data, error } = await supabase
+        .from("user_fcm_tokens")
+        .select("uid,token,platform,updated_at,audience")
+        .eq("audience", safeAudience)
+        .gte("updated_at", Number(updatedAfter) || 0)
+        .lte("updated_at", Number(updatedBefore) || Date.now())
+        .order("updated_at", { ascending: false })
+        .range(safeOffset, safeOffset + safeLimit - 1);
+      if (error) throw error;
       return (data ?? [])
-        .map((r) => (r?.token ?? "").toString())
-        .map((t) => t.trim())
-        .filter(Boolean);
+        .map((row) => ({
+          uid: row.uid,
+          token: (row.token ?? "").toString().trim(),
+          platform: row.platform ?? null,
+          updatedAt: row.updated_at,
+          audience: row.audience ?? null,
+        }))
+        .filter((row) => row.uid && row.token);
     },
     async deleteToken(token) {
       const { error } = await supabase.from("user_fcm_tokens").delete().eq("token", token);
@@ -1337,6 +1393,77 @@ async function createSupabaseStores({ supabaseUrl, serviceKey, logger } = {}) {
         );
       if (error) throw error;
       return this.getRouteFare({ pickupId: safePickupId, destinationId: safeDestinationId });
+    },
+  };
+
+
+  const campaignNotifications = {
+    async upsertRun({ campaignKey, slot, localDate, dueAt, expiresAt, now }) {
+      const data = await callApiRpc("upsert_campaign_notification_run", {
+        p_campaign_key: campaignKey,
+        p_slot: slot,
+        p_local_date: localDate,
+        p_due_at: dueAt,
+        p_expires_at: expiresAt ?? null,
+        p_now: Number(now) || Date.now(),
+      });
+      const row = Array.isArray(data) ? data[0] : data;
+      return campaignNotificationRunFromDb(row);
+    },
+    async claimRun({ runId, workerId, now, processingLeaseMs }) {
+      const data = await callApiRpc("claim_campaign_notification_run", {
+        p_run_id: runId,
+        p_worker_id: workerId,
+        p_now: Number(now) || Date.now(),
+        p_processing_lease_ms: Math.max(10_000, Number(processingLeaseMs) || 600_000),
+      });
+      const row = Array.isArray(data) ? data[0] : data;
+      return row ? { ok: true, run: campaignNotificationRunFromDb(row) } : { ok: false, reason: "not_claimed" };
+    },
+    async completeRun({ runId, workerId, now, scannedCount, sentCount, failedCount }) {
+      return callApiRpc("complete_campaign_notification_run", {
+        p_run_id: runId,
+        p_worker_id: workerId,
+        p_now: Number(now) || Date.now(),
+        p_scanned_count: scannedCount ?? 0,
+        p_sent_count: sentCount ?? 0,
+        p_failed_count: failedCount ?? 0,
+      });
+    },
+    async failRun({ runId, workerId, now, error }) {
+      return callApiRpc("fail_campaign_notification_run", {
+        p_run_id: runId,
+        p_worker_id: workerId,
+        p_now: Number(now) || Date.now(),
+        p_error: (error ?? "").toString().slice(0, 2000),
+      });
+    },
+    async listSentTokenHashes({ runId, tokenHashes }) {
+      const hashes = Array.isArray(tokenHashes) ? tokenHashes.filter(Boolean) : [];
+      if (!runId || hashes.length === 0) return [];
+      const data = await callApiRpc("list_sent_campaign_delivery_token_hashes", {
+        p_run_id: runId,
+        p_token_hashes: hashes,
+      });
+      return (data ?? [])
+        .map((row) => (typeof row === "string" ? row : row?.token_hash))
+        .filter(Boolean);
+    },
+    async upsertDeliveries(rows) {
+      const safeRows = Array.isArray(rows) ? rows : [];
+      if (safeRows.length === 0) return { ok: true, count: 0 };
+      return callApiRpc("upsert_campaign_notification_deliveries", {
+        p_deliveries: safeRows.map((row) => ({
+          run_id: row.runId,
+          uid: row.uid,
+          token_hash: row.tokenHash,
+          status: row.status,
+          error_code: row.errorCode ?? null,
+          error_message: row.errorMessage ?? null,
+          sent_at: row.sentAt ?? null,
+          updated_at: row.updatedAt ?? Date.now(),
+        })),
+      });
     },
   };
 
@@ -2277,6 +2404,7 @@ async function createSupabaseStores({ supabaseUrl, serviceKey, logger } = {}) {
     pickupPoints,
     managedLocations,
     fcmTokens,
+    campaignNotifications,
     entitlements,
     subscriptions,
     billingEvents,
@@ -2303,5 +2431,6 @@ module.exports = {
   ridePickupGeographyEwkt,
   rideToDb,
 };
+
 
 

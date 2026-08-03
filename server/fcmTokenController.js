@@ -21,7 +21,9 @@ function registerFcmToken({ fcmTokens, notificationAttempts, logger }) {
 
     const now = Date.now();
     try {
-      await fcmTokens.upsertToken({ uid, token, platform, updatedAt: now });
+      const appRole = (req.auth?.appRole ?? "").toString().trim();
+      const audience = appRole === "student" || appRole === "rider" ? appRole : null;
+      await fcmTokens.upsertToken({ uid, token, platform, updatedAt: now, audience });
       const reactivation =
         typeof notificationAttempts?.reactivateRecipient === 'function'
           ? await notificationAttempts.reactivateRecipient({
@@ -66,3 +68,4 @@ module.exports = {
   registerFcmToken,
   unregisterFcmToken,
 };
+

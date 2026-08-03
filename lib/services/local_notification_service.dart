@@ -11,6 +11,7 @@ import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 const String kHighUrgencyNotificationsChannelId = 'ride_requests_v2';
 const String kRideRequestsChannelId = kHighUrgencyNotificationsChannelId;
 const String kRideUpdatesChannelId = 'ride_updates_v2';
+const String kStudentCampaignNotificationsChannelId = 'student_campaigns_v1';
 const String kLegacyUrgentRideUpdatesChannelId = 'ride_updates_urgent_v2';
 const String kRideRequestAlertSoundResourceName = 'ride_request_alert';
 
@@ -140,6 +141,16 @@ class LocalNotificationService {
         audioAttributesUsage: AudioAttributesUsage.notification,
       );
 
+  static const AndroidNotificationChannel _studentCampaignsChannel =
+      AndroidNotificationChannel(
+        kStudentCampaignNotificationsChannelId,
+        'Student reminders',
+        description: 'Daily ride scheduling reminders for students.',
+        importance: Importance.high,
+        playSound: true,
+        enableVibration: true,
+        audioAttributesUsage: AudioAttributesUsage.notification,
+      );
   final FlutterLocalNotificationsPlugin _plugin =
       FlutterLocalNotificationsPlugin();
   final StreamController<NotificationRoutePayload> _tapController =
@@ -252,9 +263,7 @@ class LocalNotificationService {
     final scheduledEvent = _optionalData(message, 'scheduledEvent');
     final highUrgency = isHighUrgencyScheduledRideEvent(scheduledEvent);
     final channelId = scheduledRideUpdateChannelIdForEvent(scheduledEvent);
-    final channel = highUrgency
-        ? _rideRequestsChannel
-        : _rideUpdatesChannel;
+    final channel = highUrgency ? _rideRequestsChannel : _rideUpdatesChannel;
 
     final title = message.notification?.title?.trim().isNotEmpty == true
         ? message.notification!.title!.trim()
@@ -294,6 +303,49 @@ class LocalNotificationService {
       body: body,
       notificationDetails: details,
       payload: payload.toJson(),
+    );
+    return true;
+  }
+
+  Future<bool> showForegroundStudentCampaignNotification(
+    RemoteMessage message,
+  ) async {
+    await init();
+
+    final type = (message.data['type'] ?? '').toString().trim();
+    if (type != 'student_daily_campaign') return false;
+
+    final title = message.notification?.title?.trim().isNotEmpty == true
+        ? message.notification!.title!.trim()
+        : 'Schedule your ride';
+    final body = message.notification?.body?.trim().isNotEmpty == true
+        ? message.notification!.body!.trim()
+        : 'Open DigiCamp to schedule your ride.';
+
+    final details = NotificationDetails(
+      android: AndroidNotificationDetails(
+        kStudentCampaignNotificationsChannelId,
+        _studentCampaignsChannel.name,
+        channelDescription: _studentCampaignsChannel.description,
+        icon: 'ic_stat_uniride',
+        importance: Importance.high,
+        priority: Priority.high,
+        playSound: true,
+        enableVibration: true,
+        visibility: NotificationVisibility.public,
+        category: AndroidNotificationCategory.reminder,
+        styleInformation: BigTextStyleInformation(body),
+        ticker: title,
+        audioAttributesUsage: AudioAttributesUsage.notification,
+        tag: _notificationTagForStudentCampaign(message),
+      ),
+    );
+
+    await _plugin.show(
+      id: _notificationIdForStudentCampaign(message),
+      title: title,
+      body: body,
+      notificationDetails: details,
     );
     return true;
   }
@@ -408,6 +460,7 @@ class LocalNotificationService {
     if (androidPlugin == null) return;
 
     await androidPlugin.createNotificationChannel(_rideUpdatesChannel);
+    await androidPlugin.createNotificationChannel(_studentCampaignsChannel);
     await androidPlugin.createNotificationChannel(_rideRequestsChannel);
     await androidPlugin.deleteNotificationChannel(
       channelId: kLegacyUrgentRideUpdatesChannelId,
@@ -476,6 +529,30 @@ class LocalNotificationService {
     final status = (message.data['status'] ?? '').toString().trim();
     if (status.isNotEmpty) return '${payload.rideId}:$status';
     return payload.rideId;
+  }
+
+  int _notificationIdForStudentCampaign(RemoteMessage message) {
+    return _studentCampaignNotificationIdentity(message).hashCode & 0x7fffffff;
+  }
+
+  String _notificationTagForStudentCampaign(RemoteMessage message) {
+    final safeIdentity = _studentCampaignNotificationIdentity(
+      message,
+    ).replaceAll(RegExp(r'[^A-Za-z0-9_.:-]'), '_');
+    return 'student_campaign_$safeIdentity';
+  }
+
+  String _studentCampaignNotificationIdentity(RemoteMessage message) {
+    final campaignKey = (message.data['campaignKey'] ?? '').toString().trim();
+    final slot = (message.data['slot'] ?? '').toString().trim();
+    final localDate = (message.data['localDate'] ?? '').toString().trim();
+    final identity = [
+      campaignKey,
+      slot,
+      localDate,
+    ].where((part) => part.isNotEmpty).join(':');
+    if (identity.isNotEmpty) return identity;
+    return (message.messageId ?? 'student_daily_campaign').trim();
   }
 
   @mustCallSuper

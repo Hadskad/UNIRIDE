@@ -190,6 +190,27 @@ function parseJsonText(value, fallback) {
   }
 }
 
+function campaignNotificationRunFromDb(row) {
+  if (!row) return null;
+  return {
+    id: row.id,
+    campaignKey: row.campaignKey,
+    slot: row.slot,
+    localDate: row.localDate,
+    status: row.status,
+    dueAt: row.dueAt,
+    expiresAt: row.expiresAt ?? null,
+    lockedAt: row.lockedAt ?? null,
+    lockedBy: row.lockedBy ?? null,
+    scannedCount: Number(row.scannedCount ?? 0),
+    sentCount: Number(row.sentCount ?? 0),
+    failedCount: Number(row.failedCount ?? 0),
+    lastError: row.lastError ?? null,
+    completedAt: row.completedAt ?? null,
+    createdAt: row.createdAt,
+    updatedAt: row.updatedAt,
+  };
+}
 function notificationAttemptFromDb(row) {
   if (!row) return null;
   return {
@@ -1055,10 +1076,50 @@ function createDb() {
       uid TEXT NOT NULL,
       token TEXT NOT NULL UNIQUE,
       platform TEXT,
+      audience TEXT,
       updatedAt INTEGER NOT NULL
     );
 
     CREATE INDEX IF NOT EXISTS user_fcm_tokens_uid_idx ON user_fcm_tokens(uid);
+    CREATE INDEX IF NOT EXISTS user_fcm_tokens_audience_updated_idx ON user_fcm_tokens(audience, updatedAt DESC);
+
+    CREATE TABLE IF NOT EXISTS campaign_notification_runs (
+      id TEXT PRIMARY KEY,
+      campaignKey TEXT NOT NULL,
+      slot TEXT NOT NULL,
+      localDate TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'pending',
+      dueAt INTEGER NOT NULL,
+      expiresAt INTEGER,
+      lockedAt INTEGER,
+      lockedBy TEXT,
+      scannedCount INTEGER NOT NULL DEFAULT 0,
+      sentCount INTEGER NOT NULL DEFAULT 0,
+      failedCount INTEGER NOT NULL DEFAULT 0,
+      lastError TEXT,
+      completedAt INTEGER,
+      createdAt INTEGER NOT NULL,
+      updatedAt INTEGER NOT NULL,
+      UNIQUE(campaignKey, slot, localDate)
+    );
+
+    CREATE INDEX IF NOT EXISTS campaign_notification_runs_status_due_idx
+      ON campaign_notification_runs(status, dueAt);
+
+    CREATE TABLE IF NOT EXISTS campaign_notification_deliveries (
+      runId TEXT NOT NULL,
+      uid TEXT NOT NULL,
+      tokenHash TEXT NOT NULL,
+      status TEXT NOT NULL,
+      errorCode TEXT,
+      errorMessage TEXT,
+      sentAt INTEGER,
+      updatedAt INTEGER NOT NULL,
+      PRIMARY KEY(runId, tokenHash)
+    );
+
+    CREATE INDEX IF NOT EXISTS campaign_notification_deliveries_run_status_idx
+      ON campaign_notification_deliveries(runId, status);
 
     -- Replace in-memory driver locations with durable storage (even in sqlite rollback mode).
     CREATE TABLE IF NOT EXISTS driver_locations (
@@ -1383,6 +1444,7 @@ function createDb() {
   alterIfMissing("ALTER TABLE driver_locations ADD COLUMN sampledAt INTEGER;");
   alterIfMissing("ALTER TABLE outbox_events ADD COLUMN lockToken TEXT;");
   alterIfMissing("ALTER TABLE notification_attempts ADD COLUMN targetTokensJson TEXT NOT NULL DEFAULT '[]';");
+  alterIfMissing("ALTER TABLE user_fcm_tokens ADD COLUMN audience TEXT;");
 
   alterIfMissing('ALTER TABLE notification_attempts ADD COLUMN apnsJson TEXT NOT NULL DEFAULT \'null\';');
   alterIfMissing('ALTER TABLE notification_attempts ADD COLUMN expiresAt INTEGER;');
@@ -2395,20 +2457,72 @@ function createSqliteStores({ logger } = {}) {
   `);
 
   const fcmUpsert = db.prepare(`
-    INSERT INTO user_fcm_tokens (uid, token, platform, updatedAt)
-    VALUES (?, ?, ?, ?)
+    INSERT INTO user_fcm_tokens (uid, token, platform, audience, updatedAt)
+    VALUES (?, ?, ?, ?, ?)
     ON CONFLICT(token) DO UPDATE SET
       uid = excluded.uid,
       platform = excluded.platform,
+      audience = excluded.audience,
       updatedAt = excluded.updatedAt
   `);
   const fcmTokensForUid = db.prepare(
     "SELECT token FROM user_fcm_tokens WHERE uid = ? ORDER BY updatedAt DESC LIMIT 50"
   );
+  const fcmCampaignRecipients = db.prepare(`
+    SELECT uid, token, platform, audience, updatedAt
+    FROM user_fcm_tokens
+    WHERE audience = ? AND updatedAt >= ? AND updatedAt <= ?
+    ORDER BY updatedAt DESC
+    LIMIT ? OFFSET ?
+  `);
   const fcmDeleteToken = db.prepare("DELETE FROM user_fcm_tokens WHERE token = ?");
   const fcmDeleteTokenForUid = db.prepare(
     'DELETE FROM user_fcm_tokens WHERE uid = ? AND token = ?'
   );
+  const campaignRunByKey = db.prepare(`
+    SELECT * FROM campaign_notification_runs
+    WHERE campaignKey = ? AND slot = ? AND localDate = ?
+    LIMIT 1
+  `);
+  const campaignRunById = db.prepare("SELECT * FROM campaign_notification_runs WHERE id = ? LIMIT 1");
+  const campaignRunInsert = db.prepare(`
+    INSERT OR IGNORE INTO campaign_notification_runs (
+      id, campaignKey, slot, localDate, status, dueAt, expiresAt, createdAt, updatedAt
+    ) VALUES (?, ?, ?, ?, 'pending', ?, ?, ?, ?)
+  `);
+  const campaignRunRefresh = db.prepare(`
+    UPDATE campaign_notification_runs
+       SET dueAt = ?, expiresAt = ?, updatedAt = ?
+     WHERE campaignKey = ? AND slot = ? AND localDate = ? AND status <> 'completed'
+  `);
+  const campaignRunClaim = db.prepare(`
+    UPDATE campaign_notification_runs
+       SET status = 'processing', lockedAt = ?, lockedBy = ?, updatedAt = ?
+     WHERE id = ?
+       AND (status IN ('pending', 'failed') OR (status = 'processing' AND lockedAt <= ?))
+  `);
+  const campaignRunComplete = db.prepare(`
+    UPDATE campaign_notification_runs
+       SET status = 'completed', scannedCount = ?, sentCount = ?, failedCount = ?, completedAt = ?, updatedAt = ?
+     WHERE id = ? AND lockedBy = ?
+  `);
+  const campaignRunFail = db.prepare(`
+    UPDATE campaign_notification_runs
+       SET status = 'failed', lastError = ?, updatedAt = ?
+     WHERE id = ? AND lockedBy = ?
+  `);
+  const campaignDeliveryUpsert = db.prepare(`
+    INSERT INTO campaign_notification_deliveries (
+      runId, uid, tokenHash, status, errorCode, errorMessage, sentAt, updatedAt
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(runId, tokenHash) DO UPDATE SET
+      uid = excluded.uid,
+      status = excluded.status,
+      errorCode = excluded.errorCode,
+      errorMessage = excluded.errorMessage,
+      sentAt = excluded.sentAt,
+      updatedAt = excluded.updatedAt
+  `);
   const appConfigByKey = db.prepare(`
     SELECT key, valueText, valueInt, updatedAt
     FROM app_config
@@ -4439,13 +4553,29 @@ function createSqliteStores({ logger } = {}) {
   };
 
   const fcmTokens = {
-    async upsertToken({ uid, token, platform, updatedAt }) {
-      fcmUpsert.run(uid, token, platform, updatedAt);
+    async upsertToken({ uid, token, platform, updatedAt, audience }) {
+      fcmUpsert.run(uid, token, platform, audience ?? null, updatedAt);
       return true;
     },
     async tokensForUid(uid) {
       const rows = fcmTokensForUid.all(uid);
       return rows.map((r) => (r.token ?? "").toString()).filter((t) => t.trim().length > 0);
+    },
+    async listCampaignRecipients({ audience, updatedAfter, updatedBefore, limit, offset } = {}) {
+      const safeAudience = (audience ?? "").toString().trim();
+      if (!safeAudience) return [];
+      const safeLimit = Math.max(1, Math.min(Number(limit) || 500, 500));
+      const safeOffset = Math.max(0, Math.trunc(Number(offset) || 0));
+      return fcmCampaignRecipients
+        .all(safeAudience, Number(updatedAfter) || 0, Number(updatedBefore) || Date.now(), safeLimit, safeOffset)
+        .map((row) => ({
+          uid: row.uid,
+          token: (row.token ?? "").toString().trim(),
+          platform: row.platform ?? null,
+          audience: row.audience ?? null,
+          updatedAt: row.updatedAt,
+        }))
+        .filter((row) => row.uid && row.token);
     },
     async deleteToken(token) {
       fcmDeleteToken.run(token);
@@ -4454,6 +4584,66 @@ function createSqliteStores({ logger } = {}) {
     async deleteTokenForUid({ uid, token }) {
       fcmDeleteTokenForUid.run(uid, token);
       return true;
+    },
+  };
+
+  const campaignNotifications = {
+    async upsertRun({ campaignKey, slot, localDate, dueAt, expiresAt, now }) {
+      const timestamp = Number(now) || Date.now();
+      const existing = campaignRunByKey.get(campaignKey, slot, localDate);
+      if (!existing) {
+        campaignRunInsert.run(randomUUID(), campaignKey, slot, localDate, dueAt, expiresAt ?? null, timestamp, timestamp);
+      } else if (existing.status !== "completed") {
+        campaignRunRefresh.run(dueAt, expiresAt ?? null, timestamp, campaignKey, slot, localDate);
+      }
+      return campaignNotificationRunFromDb(campaignRunByKey.get(campaignKey, slot, localDate));
+    },
+    async claimRun({ runId, workerId, now, processingLeaseMs }) {
+      const timestamp = Number(now) || Date.now();
+      const staleBefore = timestamp - Math.max(10_000, Number(processingLeaseMs) || 600_000);
+      const result = campaignRunClaim.run(timestamp, workerId, timestamp, runId, staleBefore);
+      if (result.changes < 1) return { ok: false, reason: "not_claimed" };
+      return { ok: true, run: campaignNotificationRunFromDb(campaignRunById.get(runId)) };
+    },
+    async completeRun({ runId, workerId, now, scannedCount, sentCount, failedCount }) {
+      const timestamp = Number(now) || Date.now();
+      campaignRunComplete.run(scannedCount ?? 0, sentCount ?? 0, failedCount ?? 0, timestamp, timestamp, runId, workerId);
+      return { ok: true, runId };
+    },
+    async failRun({ runId, workerId, now, error }) {
+      const timestamp = Number(now) || Date.now();
+      campaignRunFail.run((error ?? "").toString().slice(0, 2000), timestamp, runId, workerId);
+      return { ok: true, runId };
+    },
+    async listSentTokenHashes({ runId, tokenHashes }) {
+      const hashes = Array.isArray(tokenHashes) ? tokenHashes.filter(Boolean) : [];
+      if (!runId || hashes.length === 0) return [];
+      const placeholders = hashes.map(() => "?").join(",");
+      const rows = db.prepare(`
+        SELECT tokenHash FROM campaign_notification_deliveries
+        WHERE runId = ? AND status = 'sent' AND tokenHash IN (${placeholders})
+      `).all(runId, ...hashes);
+      return rows.map((row) => row.tokenHash).filter(Boolean);
+    },
+    async upsertDeliveries(rows) {
+      const safeRows = Array.isArray(rows) ? rows : [];
+      if (safeRows.length === 0) return { ok: true, count: 0 };
+      const tx = db.transaction((items) => {
+        for (const row of items) {
+          campaignDeliveryUpsert.run(
+            row.runId,
+            row.uid,
+            row.tokenHash,
+            row.status,
+            row.errorCode ?? null,
+            row.errorMessage ?? null,
+            row.sentAt ?? null,
+            row.updatedAt ?? Date.now()
+          );
+        }
+      });
+      tx(safeRows);
+      return { ok: true, count: safeRows.length };
     },
   };
 
@@ -6755,6 +6945,7 @@ function createSqliteStores({ logger } = {}) {
     pickupPoints,
     managedLocations,
     fcmTokens,
+    campaignNotifications,
     entitlements,
     subscriptions,
     billingEvents,
@@ -6776,6 +6967,8 @@ function createSqliteStores({ logger } = {}) {
 module.exports = {
   createSqliteStores,
 };
+
+
 
 
 
