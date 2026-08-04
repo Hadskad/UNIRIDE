@@ -6,7 +6,7 @@ import '../wallet_deposit_commission.dart';
 
 Future<int?> showWalletDepositAmountDialog(
   BuildContext context, {
-  int minAmountNaira = 1,
+  int minAmountNaira = 120,
   int? maxAmountNaira,
 }) {
   return showDialog<int>(

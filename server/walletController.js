@@ -16,7 +16,7 @@ const {
 } = require("./bankAccountCrypto");
 const { ACTIVE_RIDE_STATUSES } = require("./services/activeRidePolicy");
 
-const DEFAULT_MIN_DEPOSIT_NGN = 100;
+const DEFAULT_MIN_DEPOSIT_NGN = 120;
 const DEFAULT_MAX_DEPOSIT_NGN = 20000;
 const DEFAULT_WALLET_DEPOSIT_DEEP_LINK = "uniride://deposit-result";
 const ACTIVE_RIDE_DRIVER_DEDUCTION_NGN = 20;
