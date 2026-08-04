@@ -13,8 +13,8 @@ String? rideRequestWalletBlockMessage(WalletBalanceReadModel wallet) {
 
   switch (wallet.state) {
     case WalletReadModelState.ready:
-      return 'Your wallet balance is ${formatNaira(wallet.availableBalanceNaira)}. '
-          'Top up to at least ${formatNaira(kMinRideRequestWalletBalanceNaira)} to request a ride.';
+      return 'Top up to at least ${formatNaira(kMinRideRequestWalletBalanceNaira)} to request a ride.'
+      'Your wallet balance is ${formatNaira(wallet.availableBalanceNaira)}. ';
     case WalletReadModelState.signedOut:
       return 'Sign in again to load your wallet before requesting a ride.';
     case WalletReadModelState.unavailable:

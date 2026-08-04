@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import '../../app/uniride_theme.dart';
 import '../../screens/request_ride_screen.dart';
@@ -9,6 +10,10 @@ import 'student_bottom_nav_bar.dart';
 
 class StudentHome extends StatelessWidget {
   const StudentHome({super.key});
+
+  static const String _supportAssetPath = 'assets/images/support-icon.png';
+  static const String _supportPhoneNumber = '2349167193299';
+  static const String _supportMessage = 'Hello, my name is: , and my issue is:';
 
   @override
   Widget build(BuildContext context) {
@@ -35,7 +40,30 @@ class StudentHome extends StatelessWidget {
         onDestinationSelected: (destination) =>
             _onDestinationSelected(context, destination),
       ),
+      floatingActionButton: _SupportButton(
+        onPressed: () => _openSupportChat(context),
+      ),
     );
+  }
+
+  Future<void> _openSupportChat(BuildContext context) async {
+    final messenger = ScaffoldMessenger.of(context);
+    final uri = Uri.https('wa.me', '/$_supportPhoneNumber', {
+      'text': _supportMessage,
+    });
+
+    try {
+      final ok = await launchUrl(uri, mode: LaunchMode.externalApplication);
+      if (!ok) {
+        messenger.showSnackBar(
+          const SnackBar(content: Text('Could not open WhatsApp support.')),
+        );
+      }
+    } catch (_) {
+      messenger.showSnackBar(
+        const SnackBar(content: Text('Could not open WhatsApp support.')),
+      );
+    }
   }
 
   void _onDestinationSelected(
@@ -65,6 +93,38 @@ class StudentHome extends StatelessWidget {
         ).push(MaterialPageRoute(builder: (_) => const SettingsScreen()));
         break;
     }
+  }
+}
+
+class _SupportButton extends StatelessWidget {
+  const _SupportButton({required this.onPressed});
+
+  final VoidCallback onPressed;
+
+  @override
+  Widget build(BuildContext context) {
+    return FloatingActionButton(
+      heroTag: 'student-home-support',
+      tooltip: 'Contact support',
+      backgroundColor: Colors.white,
+      elevation: 5,
+      highlightElevation: 7,
+      shape: const CircleBorder(),
+      onPressed: onPressed,
+      child: Padding(
+        padding: const EdgeInsets.all(10),
+        child: Image.asset(
+          StudentHome._supportAssetPath,
+          fit: BoxFit.contain,
+          errorBuilder: (context, error, stackTrace) {
+            return const Icon(
+              Icons.support_agent_rounded,
+              color: UnirideTheme.splashBlueTop,
+            );
+          },
+        ),
+      ),
+    );
   }
 }
 

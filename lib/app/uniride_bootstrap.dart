@@ -47,6 +47,7 @@ import 'uniride_theme.dart';
 import 'uniride_root.dart';
 import 'splash/uniride_splash_screen.dart';
 import '../features/wallet/wallet_deposit_deep_link_host.dart';
+import 'app_update_prompt_host.dart';
 
 class UnirideBootstrap extends StatefulWidget {
   const UnirideBootstrap({super.key});
@@ -420,20 +421,22 @@ class _UnirideBootstrapState extends State<UnirideBootstrap> {
             debugShowCheckedModeBanner: false,
             theme: UnirideTheme.light(),
             navigatorKey: _navigatorKey,
-            home: boot.onboardingService.hasCompleted
-                ? WalletDepositDeepLinkHost(
-                    child: UnirideRoot(
-                      navigatorKey: _navigatorKey,
-                      supabaseAuthBridge: boot.supabaseAuthBridge,
+            home: AppUpdatePromptHost(
+              child: boot.onboardingService.hasCompleted
+                  ? WalletDepositDeepLinkHost(
+                      child: UnirideRoot(
+                        navigatorKey: _navigatorKey,
+                        supabaseAuthBridge: boot.supabaseAuthBridge,
+                      ),
+                    )
+                  : OnboardingScreen(
+                      onboardingService: boot.onboardingService,
+                      onFinished: () async {
+                        if (!mounted) return;
+                        setState(() {});
+                      },
                     ),
-                  )
-                : OnboardingScreen(
-                    onboardingService: boot.onboardingService,
-                    onFinished: () async {
-                      if (!mounted) return;
-                      setState(() {});
-                    },
-                  ),
+            ),
           ),
         );
       },
