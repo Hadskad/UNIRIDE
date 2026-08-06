@@ -38,15 +38,15 @@ class StudentBottomNavBar extends StatelessWidget {
           child: Padding(
             padding: const EdgeInsets.fromLTRB(18, 0, 18, 8),
             child: Row(
-              children: [
-                _StudentNavItem(
+              children: [ _StudentNavItem(
                   destination: StudentNavDestination.home,
                   current: current,
-                  icon: Icons.home_outlined,
-                  selectedIcon: Icons.home,
-                  label: 'Home',
+                  icon: Icons.electric_rickshaw_outlined,
+                  selectedIcon: Icons.electric_rickshaw_rounded,
+                  label: 'Ride',
                   onSelected: onDestinationSelected,
                 ),
+                
                 _StudentNavItem(
                   destination: StudentNavDestination.payRide,
                   current: current,
@@ -55,7 +55,7 @@ class StudentBottomNavBar extends StatelessWidget {
                   label: 'Pay Ride',
                   onSelected: onDestinationSelected,
                 ),
-                _StudentNavItem(
+               _StudentNavItem(
                   destination: StudentNavDestination.wallet,
                   current: current,
                   icon: Icons.account_balance_wallet_outlined,

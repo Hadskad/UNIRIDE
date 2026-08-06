@@ -20,7 +20,7 @@ const {
   createWalletStore,
 } = require("../walletStore");
 
-function createFakeFirestore() {
+function createFakeFirestore({ enforceReadBeforeWrite = false } = {}) {
   const documents = new Map();
 
   function snapshotFor(path) {
@@ -221,22 +221,35 @@ function createFakeFirestore() {
     lastTransactionOptions: null,
     async runTransaction(callback, options) {
       this.lastTransactionOptions = options ?? null;
+      let hasWritten = false;
+      const assertReadable = () => {
+        if (enforceReadBeforeWrite && hasWritten) {
+          throw new Error('Fake Firestore forbids transaction reads after writes.');
+        }
+      };
+      const markWrite = () => {
+        hasWritten = true;
+      };
       const transaction = {
         async get(ref) {
+          assertReadable();
           if (!ref.path && typeof ref.get === "function") return ref.get();
           return snapshotFor(ref.path);
         },
         create(ref, data) {
+          markWrite();
           if (documents.has(ref.path)) {
             throw new Error(`Document already exists: ${ref.path}`);
           }
           documents.set(ref.path, data);
         },
         set(ref, data, options) {
+          markWrite();
           const existing = documents.get(ref.path) ?? {};
           documents.set(ref.path, options?.merge ? { ...existing, ...data } : data);
         },
         update(ref, data) {
+          markWrite();
           if (!documents.has(ref.path)) {
             throw new Error(`Document does not exist: ${ref.path}`);
           }
@@ -981,6 +994,26 @@ test("creditVerifiedDeposit credits legacy pending deposits without retroactive 
   assert.equal(deposit.commissionAmount, 0);
   assert.equal(deposit.creditedAmount, 1000);
   assert.equal(ledger.amount, 1000);
+});
+
+test("ensureDriverPaymentProfile reads all transaction state before writing", async () => {
+  const firestore = createFakeFirestore({ enforceReadBeforeWrite: true });
+  const store = createWalletStore({ firestore });
+
+  const profile = await store.ensureDriverPaymentProfile({
+    driverId: "driver_1",
+    displayName: "Ada Driver",
+    vehicleLabel: "Toyota Corolla",
+    plateNumber: "ABC-1234",
+    photoUrl: null,
+  });
+
+  assert.equal(profile.driverId, "driver_1");
+  assert.match(profile.paymentCode, /^[a-z0-9]{5}$/);
+  assert.equal(
+    firestore.documents.get(`driver_payment_code_index/${profile.paymentCode}`).driverId,
+    "driver_1"
+  );
 });
 
 test("ensureDriverPaymentProfile stores only safe QR profile metadata", async () => {

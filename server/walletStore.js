@@ -969,31 +969,19 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
     const normalizedDriverId = requireNonEmptyString(driverId, "driverId");
     const profileRef = driverPaymentProfileRef(normalizedDriverId);
 
-    const assignWithinTransaction = async (activeTransaction, profileSnapshot) => {
+    const resolveDriverPaymentCodePlan = async (activeTransaction, profileSnapshot) => {
       const profileData = profileSnapshot?.data?.() ?? {};
       const existingCode = asNonEmptyString(profileData.paymentCode)?.toLowerCase() ?? null;
       if (existingCode != null) {
         const indexRef = driverPaymentCodeIndexRef(existingCode);
         const indexSnapshot = await activeTransaction.get(indexRef);
-        if (!indexSnapshot.exists || indexSnapshot.data()?.driverId !== normalizedDriverId) {
-          activeTransaction.set(indexRef, {
-            paymentCode: existingCode,
-            driverId: normalizedDriverId,
-            createdAt: profileData.createdAt ?? now,
-            updatedAt: now,
-          });
-        }
-        const qrPayload = buildDriverPaymentCodePayload(existingCode);
-        activeTransaction.set(
-          profileRef,
-          {
-            paymentCode: existingCode,
-            qrPayload,
-            updatedAt: now,
-          },
-          { merge: true }
-        );
-        return { paymentCode: existingCode, qrPayload };
+        return {
+          paymentCode: existingCode,
+          qrPayload: buildDriverPaymentCodePayload(existingCode),
+          indexRef,
+          indexSnapshot,
+          indexCreatedAt: profileData.createdAt ?? now,
+        };
       }
 
       for (let attempt = 0; attempt < 12; attempt += 1) {
@@ -1002,31 +990,51 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
         const indexSnapshot = await activeTransaction.get(indexRef);
         if (indexSnapshot.exists) continue;
 
-        const qrPayload = buildDriverPaymentCodePayload(candidate);
-        activeTransaction.create(indexRef, {
+        return {
           paymentCode: candidate,
-          driverId: normalizedDriverId,
-          createdAt: now,
-          updatedAt: now,
-        });
-        activeTransaction.set(
-          profileRef,
-          {
-            paymentCode: candidate,
-            qrPayload,
-            updatedAt: now,
-          },
-          { merge: true }
-        );
-        return { paymentCode: candidate, qrPayload };
+          qrPayload: buildDriverPaymentCodePayload(candidate),
+          indexRef,
+          indexSnapshot,
+          indexCreatedAt: now,
+        };
       }
 
       throw new Error("Unable to allocate a unique payment code.");
     };
 
+    const applyDriverPaymentCodePlan = (activeTransaction, plan) => {
+      const indexDocument = {
+        paymentCode: plan.paymentCode,
+        driverId: normalizedDriverId,
+        createdAt: plan.indexCreatedAt,
+        updatedAt: now,
+      };
+      if (!plan.indexSnapshot.exists) {
+        activeTransaction.create(plan.indexRef, indexDocument);
+      } else if (plan.indexSnapshot.data()?.driverId !== normalizedDriverId) {
+        activeTransaction.set(plan.indexRef, indexDocument);
+      }
+
+      activeTransaction.set(
+        profileRef,
+        {
+          paymentCode: plan.paymentCode,
+          qrPayload: plan.qrPayload,
+          updatedAt: now,
+        },
+        { merge: true }
+      );
+
+      return {
+        paymentCode: plan.paymentCode,
+        qrPayload: plan.qrPayload,
+      };
+    };
+
     if (transaction != null) {
       const profileSnapshot = snapshot ?? (await transaction.get(profileRef));
-      return assignWithinTransaction(transaction, profileSnapshot);
+      const plan = await resolveDriverPaymentCodePlan(transaction, profileSnapshot);
+      return applyDriverPaymentCodePlan(transaction, plan);
     }
 
     return firestore.runTransaction(async (activeTransaction) => {
@@ -1034,7 +1042,8 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
       if (!profileSnapshot.exists) {
         throw new Error("Driver payment profile not found.");
       }
-      return assignWithinTransaction(activeTransaction, profileSnapshot);
+      const plan = await resolveDriverPaymentCodePlan(activeTransaction, profileSnapshot);
+      return applyDriverPaymentCodePlan(activeTransaction, plan);
     });
   }
 
@@ -2166,6 +2175,11 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
     await firestore.runTransaction(async (transaction) => {
       const snapshot = await transaction.get(ref);
       const now = FieldValue.serverTimestamp();
+      const paymentCodePlan = await resolveDriverPaymentCodePlanForProfileTransaction({
+        transaction,
+        snapshot,
+        now,
+      });
       const baseProfile = omitUndefined({
         driverId: normalizedDriverId,
         displayName: normalizedDisplayName,
@@ -2186,15 +2200,67 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
         });
       }
 
-      await ensureDriverPaymentCode({
+      const indexDocument = {
+        paymentCode: paymentCodePlan.paymentCode,
         driverId: normalizedDriverId,
-        transaction,
-        snapshot,
-        now,
-      });
+        createdAt: paymentCodePlan.indexCreatedAt,
+        updatedAt: now,
+      };
+      if (!paymentCodePlan.indexSnapshot.exists) {
+        transaction.create(paymentCodePlan.indexRef, indexDocument);
+      } else if (paymentCodePlan.indexSnapshot.data()?.driverId !== normalizedDriverId) {
+        transaction.set(paymentCodePlan.indexRef, indexDocument);
+      }
+
+      transaction.set(
+        ref,
+        {
+          paymentCode: paymentCodePlan.paymentCode,
+          qrPayload: paymentCodePlan.qrPayload,
+          updatedAt: now,
+        },
+        { merge: true }
+      );
     });
 
     return getDriverPaymentProfile(normalizedDriverId);
+  }
+
+
+  async function resolveDriverPaymentCodePlanForProfileTransaction({
+    transaction,
+    snapshot,
+    now,
+  } = {}) {
+    const profileData = snapshot?.data?.() ?? {};
+    const existingCode = asNonEmptyString(profileData.paymentCode)?.toLowerCase() ?? null;
+    if (existingCode != null) {
+      const indexRef = driverPaymentCodeIndexRef(existingCode);
+      const indexSnapshot = await transaction.get(indexRef);
+      return {
+        paymentCode: existingCode,
+        qrPayload: buildDriverPaymentCodePayload(existingCode),
+        indexRef,
+        indexSnapshot,
+        indexCreatedAt: profileData.createdAt ?? now,
+      };
+    }
+
+    for (let attempt = 0; attempt < 12; attempt += 1) {
+      const candidate = createRandomPaymentCode();
+      const indexRef = driverPaymentCodeIndexRef(candidate);
+      const indexSnapshot = await transaction.get(indexRef);
+      if (indexSnapshot.exists) continue;
+      return {
+        paymentCode: candidate,
+        qrPayload: buildDriverPaymentCodePayload(candidate),
+        indexRef,
+        indexSnapshot,
+        indexCreatedAt: now,
+      };
+    }
+
+    throw new Error("Unable to allocate a unique payment code.");
   }
 
   async function createDriverBankAccount({
