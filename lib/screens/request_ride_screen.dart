@@ -13,6 +13,7 @@ import '../models/scheduled_batch_alternative.dart';
 import '../services/pickup_service.dart';
 import '../services/ride_config_service.dart';
 import '../services/ride_recovery_service.dart';
+import '../services/ride_scheduling_runtime.dart';
 import '../services/ride_service.dart';
 import '../services/ride_session_service.dart';
 import '../services/shared_scheduled_ride_onboarding_service.dart';
@@ -50,6 +51,7 @@ class _RequestRideScreenState extends State<RequestRideScreen> {
   String? _scheduleSelectionNotice;
   WalletReadModelService? _walletService;
   Stream<WalletBalanceReadModel>? _walletStream;
+  RideSchedulingRuntime? _rideSchedulingRuntime;
 
   @override
   void didChangeDependencies() {
@@ -59,8 +61,16 @@ class _RequestRideScreenState extends State<RequestRideScreen> {
       _walletService = walletService;
       _walletStream = walletService.watchCurrentUserWallet();
     }
-    final sharedScheduledPolicy =
-        context.read<RideConfigService>().sharedScheduledPolicy;
+    final rideSchedulingRuntime = context.read<RideSchedulingRuntime?>();
+    if (!identical(_rideSchedulingRuntime, rideSchedulingRuntime)) {
+      _rideSchedulingRuntime = rideSchedulingRuntime;
+      if (rideSchedulingRuntime != null) {
+        unawaited(_prepareRideSchedulingQuietly(rideSchedulingRuntime));
+      }
+    }
+    final sharedScheduledPolicy = context
+        .read<RideConfigService>()
+        .sharedScheduledPolicy;
     if (_scheduleEnabled &&
         sharedScheduledPolicy.enabled &&
         _selectedScheduleDate == null &&
@@ -475,10 +485,7 @@ class _RequestRideScreenState extends State<RequestRideScreen> {
     await _requestRide(context, wallet);
   }
 
-  Future<void> _showRideRequestNotice(
-    BuildContext context,
-    String message,
-  ) {
+  Future<void> _showRideRequestNotice(BuildContext context, String message) {
     return showDialog<void>(
       context: context,
       builder: (dialogContext) {
@@ -542,6 +549,8 @@ class _RequestRideScreenState extends State<RequestRideScreen> {
       ).showSnackBar(SnackBar(content: Text(walletBlockMessage)));
       return;
     }
+    if (!await _ensureRideSchedulingReady()) return;
+    if (!context.mounted) return;
     final pickup = _selectedPickup;
     final destination = _selectedDestination;
     if (pickup == null || destination == null) return;
@@ -767,6 +776,41 @@ class _RequestRideScreenState extends State<RequestRideScreen> {
       } else {
         _requesting = false;
       }
+    }
+  }
+
+  Future<bool> _ensureRideSchedulingReady() async {
+    final runtime = _rideSchedulingRuntime;
+    if (runtime == null || runtime.isReady) return true;
+
+    setState(() => _requesting = true);
+    try {
+      await runtime.ensureSubmissionReady();
+      return mounted;
+    } catch (_) {
+      if (!mounted) return false;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Could not prepare ride scheduling. Please try again.'),
+        ),
+      );
+      return false;
+    } finally {
+      if (mounted) {
+        setState(() => _requesting = false);
+      } else {
+        _requesting = false;
+      }
+    }
+  }
+
+  Future<void> _prepareRideSchedulingQuietly(
+    RideSchedulingRuntime runtime,
+  ) async {
+    try {
+      await runtime.prepare();
+    } catch (_) {
+      // Submission retries through the same runtime and reports any failure.
     }
   }
 

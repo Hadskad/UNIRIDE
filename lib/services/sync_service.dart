@@ -130,9 +130,9 @@ class SyncService extends ChangeNotifier {
 
   Future<void> _initImpl() async {
     if (_initialized) return;
-    _initialized = true;
     await _db.open();
     await _refreshPendingCounts();
+    _initialized = true;
   }
 
   RideRequest? cached(String requestId) => _cache[requestId];

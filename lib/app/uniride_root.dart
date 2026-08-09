@@ -89,6 +89,7 @@ class _UnirideRootState extends State<UnirideRoot> with WidgetsBindingObserver {
     // idempotent guard here so alternate/test bootstraps cannot initialize FCM
     // before the high-urgency channel exists.
     await localNotifications.init();
+    StartupTrace.mark('local notifications ready');
     await fcm.init();
     StartupTrace.mark('FCM ready', key: 'fcm-ready');
     if (!mounted) return;

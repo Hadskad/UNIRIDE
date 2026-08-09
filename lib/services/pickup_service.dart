@@ -101,7 +101,6 @@ class PickupService extends ChangeNotifier {
 
   Future<void> _initImpl() async {
     if (_initialized) return;
-    _initialized = true;
 
     _customBox = await Hive.openBox<Map>(_boxCustomPickups);
     _remoteBox = await Hive.openBox<Map>(_boxRemotePickups);
@@ -110,6 +109,7 @@ class PickupService extends ChangeNotifier {
     _loadManagedHubs();
     _loadCustomPickups();
     _loadRemotePickups();
+    _initialized = true;
     notifyListeners();
 
     if (_connectivity.isOnline) {

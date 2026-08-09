@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
 import '../../app/uniride_theme.dart';
+import '../../app/startup_trace.dart';
 import '../../services/wallet_read_model_service.dart';
 import '../pay-receive/pay_ride/pay_ride_screen.dart';
 import '../settings/settings_screen.dart';
@@ -17,6 +18,10 @@ class StudentWalletScreen extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    StartupTrace.markAfterNextFrame(
+      'wallet home frame',
+      key: 'wallet-home-frame',
+    );
     return Scaffold(
       extendBody: true,
       backgroundColor: Colors.white,

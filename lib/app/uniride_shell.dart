@@ -11,6 +11,7 @@ import '../features/auth/auth_service.dart';
 import '../features/auth/login_screen.dart';
 import '../features/auth/role_selection_screen.dart';
 import '../models/user_profile.dart';
+import '../services/ride_scheduling_runtime.dart';
 import '../ui/manual_retry_throttle.dart';
 import '../features/rider/rider_home.dart';
 import '../features/student/student_home.dart';
@@ -814,11 +815,27 @@ class _AuthedShell extends StatelessWidget {
       'first signed-in home frame (${resolvedType.name})',
       key: 'first-home-frame',
     );
+    final rideSchedulingRuntime = context.read<RideSchedulingRuntime?>();
+    if (rideSchedulingRuntime != null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        unawaited(_prepareRideSchedulingQuietly(rideSchedulingRuntime));
+      });
+    }
     switch (resolvedType) {
       case UserType.student:
         return const NotificationPermissionPromptGate(child: StudentHome());
       case UserType.rider:
         return const NotificationPermissionPromptGate(child: RiderHome());
     }
+  }
+}
+
+Future<void> _prepareRideSchedulingQuietly(
+  RideSchedulingRuntime runtime,
+) async {
+  try {
+    await runtime.prepare();
+  } catch (_) {
+    // The Ride screen exposes retry through the same idempotent runtime.
   }
 }

@@ -26,6 +26,9 @@ class StudentHome extends StatefulWidget {
 
 class _StudentHomeState extends State<StudentHome> {
   late StudentNavDestination _currentDestination = widget.initialDestination;
+  late final Set<StudentNavDestination> _mountedDestinations = {
+    widget.initialDestination,
+  };
 
   @override
   Widget build(BuildContext context) {
@@ -45,21 +48,21 @@ class _StudentHomeState extends State<StudentHome> {
         body: IndexedStack(
           index: _currentIndex,
           children: [
-            const StudentWalletScreen(showBottomNavigationBar: false),
-            PayRideScreen(
-              showBottomNavigationBar: false,
-              walletBuilder: (_) =>
-                  const StudentWalletScreen(showBottomNavigationBar: false),
+            _buildDestination(
+              StudentNavDestination.home,
+              bottomSafeInset: bottomSafeInset,
             ),
-            _RideTab(bottomSafeInset: bottomSafeInset),
-            const ColoredBox(
-              color: Colors.white,
-              child: Padding(
-                padding: EdgeInsets.only(
-                  bottom: StudentBottomNavBar.reservedBodyHeight,
-                ),
-                child: SettingsScreen(),
-              ),
+            _buildDestination(
+              StudentNavDestination.payRide,
+              bottomSafeInset: bottomSafeInset,
+            ),
+            _buildDestination(
+              StudentNavDestination.ride,
+              bottomSafeInset: bottomSafeInset,
+            ),
+            _buildDestination(
+              StudentNavDestination.settings,
+              bottomSafeInset: bottomSafeInset,
             ),
           ],
         ),
@@ -83,10 +86,41 @@ class _StudentHomeState extends State<StudentHome> {
     };
   }
 
+  Widget _buildDestination(
+    StudentNavDestination destination, {
+    required double bottomSafeInset,
+  }) {
+    if (!_mountedDestinations.contains(destination)) {
+      return const SizedBox.shrink();
+    }
+
+    return switch (destination) {
+      StudentNavDestination.home => const StudentWalletScreen(
+        showBottomNavigationBar: false,
+      ),
+      StudentNavDestination.payRide => PayRideScreen(
+        showBottomNavigationBar: false,
+        walletBuilder: (_) =>
+            const StudentWalletScreen(showBottomNavigationBar: false),
+      ),
+      StudentNavDestination.ride => _RideTab(bottomSafeInset: bottomSafeInset),
+      StudentNavDestination.settings => const ColoredBox(
+        color: Colors.white,
+        child: Padding(
+          padding: EdgeInsets.only(
+            bottom: StudentBottomNavBar.reservedBodyHeight,
+          ),
+          child: SettingsScreen(),
+        ),
+      ),
+    };
+  }
+
   void _selectDestination(StudentNavDestination destination) {
     if (destination == _currentDestination) return;
 
     setState(() {
+      _mountedDestinations.add(destination);
       _currentDestination = destination;
     });
   }

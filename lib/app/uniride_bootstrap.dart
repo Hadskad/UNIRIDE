@@ -27,6 +27,7 @@ import '../services/ride_action_service.dart';
 import '../services/ride_config_service.dart';
 import '../services/ride_realtime_service.dart';
 import '../services/ride_recovery_service.dart';
+import '../services/ride_scheduling_runtime.dart';
 import '../features/onboarding/onboarding_screen.dart';
 import '../services/onboarding_service.dart';
 import '../services/shared_scheduled_ride_onboarding_service.dart';
@@ -73,16 +74,17 @@ class _UnirideBootstrapState extends State<UnirideBootstrap> {
   Future<_Bootstrapped> _bootstrap() async {
     StartupTrace.mark('bootstrap start');
     _setProgress(0.08);
-    final storage = await LocalStorage.create();
+    final storageFuture = LocalStorage.create();
+    final firebaseFuture = _initFirebase();
+
+    final storage = await storageFuture;
     StartupTrace.mark('local storage ready');
     final localNotificationService = LocalNotificationService();
-    await localNotificationService.init();
-    StartupTrace.mark('local notifications ready');
     _setProgress(0.18);
     final connectivity = ConnectivityService();
     _setProgress(0.24);
 
-    final firebase = await _initFirebase();
+    final firebase = await firebaseFuture;
     StartupTrace.mark(
       firebase == null ? 'Firebase unavailable' : 'Firebase ready',
       key: 'firebase-ready',
@@ -188,11 +190,6 @@ class _UnirideBootstrapState extends State<UnirideBootstrap> {
       notificationSettings: notificationSettingsService,
     );
 
-    _setProgress(0.56);
-    await rideSessionService.init();
-    StartupTrace.mark('ride session cache ready');
-    _setProgress(0.64);
-
     final controller = AppController(
       storage: storage,
       connectivity: connectivity,
@@ -221,6 +218,19 @@ class _UnirideBootstrapState extends State<UnirideBootstrap> {
       syncService: syncService,
       rideService: rideService,
       connectivity: connectivity,
+    );
+    final rideSchedulingRuntime = RideSchedulingRuntime(
+      initializeConnectivity: connectivity.start,
+      initializeHive: Hive.initFlutter,
+      initializePickups: pickupService.init,
+      initializeSync: syncService.init,
+      initializeRideConfig: rideConfigService.init,
+      initializeRideSession: rideSessionService.init,
+      initializeSupabase: supabase.ensureInitialized,
+      startSupabaseAuthBridge: () async {
+        await supabaseAuthBridge?.start();
+      },
+      onMilestone: (label) => StartupTrace.mark(label),
     );
     _setProgress(0.92);
 
@@ -259,56 +269,11 @@ class _UnirideBootstrapState extends State<UnirideBootstrap> {
       supabaseAuthBridge: supabaseAuthBridge,
       driverOffersRealtimeService: driverOffersRealtimeService,
       rideRealtimeService: rideRealtimeService,
+      rideSchedulingRuntime: rideSchedulingRuntime,
     );
     _resolvedBootstrapped = boot;
     StartupTrace.mark('bootstrap complete');
-    unawaited(_startDeferredServices(boot));
     return boot;
-  }
-
-  Future<void> _startDeferredServices(_Bootstrapped boot) async {
-    StartupTrace.mark('deferred services start');
-    try {
-      await boot.connectivity.start();
-      StartupTrace.mark('connectivity ready');
-    } catch (error) {
-      debugPrint('[Bootstrap] deferred connectivity start failed: $error');
-    }
-
-    try {
-      await Hive.initFlutter();
-      StartupTrace.mark('Hive ready');
-    } catch (error) {
-      debugPrint('[Bootstrap] deferred Hive init failed: $error');
-    }
-
-    try {
-      await Future.wait([
-        boot.pickupService.init(),
-        boot.syncService.init(),
-        boot.rideConfigService.init(),
-      ]);
-      StartupTrace.mark('deferred local services ready');
-    } catch (error) {
-      debugPrint('[Bootstrap] deferred local service init failed: $error');
-    }
-
-    try {
-      await boot.supabase.ensureInitialized();
-      StartupTrace.mark('Supabase ready');
-    } catch (error) {
-      debugPrint('[Bootstrap] deferred Supabase init failed: $error');
-    }
-
-    try {
-      await boot.supabaseAuthBridge?.start();
-      StartupTrace.mark('Supabase auth bridge ready');
-    } catch (error) {
-      debugPrint(
-        '[Bootstrap] deferred Supabase auth bridge start failed: $error',
-      );
-    }
-    StartupTrace.mark('deferred services complete');
   }
 
   Future<FirebaseServices?> _initFirebase() async {
@@ -381,6 +346,9 @@ class _UnirideBootstrapState extends State<UnirideBootstrap> {
             ),
             ChangeNotifierProvider<RideRealtimeService>.value(
               value: boot.rideRealtimeService,
+            ),
+            ChangeNotifierProvider<RideSchedulingRuntime>.value(
+              value: boot.rideSchedulingRuntime,
             ),
             Provider<DriverRequestService>.value(
               value: boot.driverRequestService,
@@ -511,6 +479,7 @@ class _Bootstrapped {
     required this.supabaseAuthBridge,
     required this.driverOffersRealtimeService,
     required this.rideRealtimeService,
+    required this.rideSchedulingRuntime,
   });
 
   final LocalStorage storage;
@@ -547,6 +516,7 @@ class _Bootstrapped {
   final SupabaseAuthBridge? supabaseAuthBridge;
   final DriverOffersRealtimeService driverOffersRealtimeService;
   final RideRealtimeService rideRealtimeService;
+  final RideSchedulingRuntime rideSchedulingRuntime;
   bool _disposed = false;
 
   bool get isDisposed => _disposed;
@@ -556,6 +526,7 @@ class _Bootstrapped {
     _disposed = true;
     driverOffersRealtimeService.dispose();
     rideRealtimeService.dispose();
+    rideSchedulingRuntime.dispose();
     rideConfigService.dispose();
     supabaseAuthBridge?.dispose();
     unawaited(supabase.dispose());
