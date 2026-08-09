@@ -227,7 +227,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   ),
                   onPressed: _busy
                       ? null
-                      : () => _logout(controller, authService),
+                      : () => _confirmLogout(
+                          controller: controller,
+                          authService: authService,
+                        ),
                   child: _busy
                       ? const SizedBox(
                           width: 18,
@@ -446,11 +449,24 @@ class _SettingsScreenState extends State<SettingsScreen> {
     try {
       await authService?.signOut();
       await controller.reset();
-      if (!mounted) return;
-      Navigator.of(context).maybePop();
     } finally {
       if (mounted) setState(() => _busy = false);
     }
+  }
+
+  Future<void> _confirmLogout({
+    required AppController controller,
+    required AuthService? authService,
+  }) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      barrierDismissible: false,
+      builder: (_) => const _LogoutConfirmDialog(),
+    );
+
+    if (confirmed != true) return;
+
+    await _logout(controller, authService);
   }
 
   Future<void> _confirmDeleteAccount({
@@ -1079,13 +1095,7 @@ Future<void> _openTermsOfService() async {
                         ),
                       ],
                       const SizedBox(height: 8),
-                      Text(
-                        'Apple devices still require Push Notifications, Background Modes, valid signing, and an APNs key uploaded in Firebase.',
-                        style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                          color: Colors.black.withValues(alpha: 0.7),
-                          fontWeight: FontWeight.w600,
-                        ),
-                      ),
+                     
                     ],
                   ),
                 );
@@ -1113,6 +1123,30 @@ class _DeleteAccountDialog extends StatefulWidget {
 
   @override
   State<_DeleteAccountDialog> createState() => _DeleteAccountDialogState();
+}
+
+class _LogoutConfirmDialog extends StatelessWidget {
+  const _LogoutConfirmDialog();
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: const Text('Log out?'),
+      content: const Text(
+        'You will be signed out of this account on this device.',
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(false),
+          child: const Text('Cancel'),
+        ),
+        FilledButton(
+          onPressed: () => Navigator.of(context).pop(true),
+          child: const Text('Log out'),
+        ),
+      ],
+    );
+  }
 }
 
 class _DeleteAccountDialogState extends State<_DeleteAccountDialog> {

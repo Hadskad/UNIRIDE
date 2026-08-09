@@ -716,8 +716,19 @@ function withdrawalDayKey(nowMs = Date.now()) {
   return new Date(nowMs).toISOString().slice(0, 10);
 }
 
+function redactSensitiveText(value) {
+  return value
+    .replace(/Bearer\s+[A-Za-z0-9._~+/=-]+/gi, "Bearer [redacted]")
+    .replace(
+      /\b(api[_-]?key|secret|token|authorization|password|pin|otp|bvn)\s*[:=]\s*[^\s,;]+/gi,
+      "$1=[redacted]"
+    )
+    .replace(/\b\d{10,}\b/g, "[redacted]");
+}
+
 function sanitizeFlutterwaveTransferData(value) {
   if (Array.isArray(value)) return value.map((item) => sanitizeFlutterwaveTransferData(item));
+  if (typeof value === "string") return redactSensitiveText(value);
   if (value == null || typeof value !== "object") return value;
   const safe = {};
   for (const [key, entry] of Object.entries(value)) {
@@ -725,8 +736,14 @@ function sanitizeFlutterwaveTransferData(value) {
     if (
       normalized.includes("account_number") ||
       normalized.includes("accountnumber") ||
+      normalized.includes("idempotency") ||
       normalized.includes("authorization") ||
-      normalized.includes("secret")
+      normalized.includes("secret") ||
+      normalized.includes("token") ||
+      normalized.includes("password") ||
+      normalized.includes("otp") ||
+      normalized.includes("pin") ||
+      normalized.includes("bvn")
     ) {
       safe[key] = "[redacted]";
     } else {
@@ -764,6 +781,20 @@ function withdrawalDispatchLogContext({
 function sanitizeDispatchErrorResponse(error) {
   const responseBody = error?.responseBody;
   return responseBody == null ? null : sanitizeFlutterwaveTransferData(responseBody);
+}
+
+function withdrawalDispatchFailureDiagnostics(error, { beforeProvider = false } = {}) {
+  const providerErrorResponse = sanitizeDispatchErrorResponse(error);
+  const message = asOptionalString(error?.message);
+  if (providerErrorResponse == null && message == null && error?.statusCode == null) {
+    return null;
+  }
+  return sanitizeFlutterwaveTransferData({
+    source: beforeProvider ? "pre_provider_dispatch_error" : "provider_dispatch_error",
+    providerErrorStatus: error?.statusCode ?? null,
+    providerErrorResponse,
+    message,
+  });
 }
 
 function extractFlutterwaveTransferReference(payload) {
@@ -2304,11 +2335,16 @@ function requestWithdrawal({ wallets, flutterwave, logger, now = Date.now, rando
         });
       } catch (dispatchError) {
         const beforeProvider = isPreProviderDispatchError(dispatchError);
+        const rawSafeProviderResponse = withdrawalDispatchFailureDiagnostics(
+          dispatchError,
+          { beforeProvider }
+        );
         const review = await wallets.markWithdrawalAttemptDispatchFailed({
           withdrawalId: result.withdrawal.withdrawalId,
           attemptId: result.attempt?.attemptId ?? result.withdrawal.activeAttemptId,
           reason: "Transfer dispatch did not return a provider confirmation.",
           beforeProvider,
+          rawSafeProviderResponse,
         });
         logger?.error?.({
           event: "wallet_withdrawal_dispatch_failed",
@@ -3879,6 +3915,10 @@ function toAdminAttemptResponse(attempt) {
     sentAt: attempt.sentAt,
     verifiedAt: attempt.verifiedAt,
     terminalAt: attempt.terminalAt,
+    rawSafeProviderResponse:
+      attempt.rawSafeProviderResponse == null
+        ? null
+        : sanitizeFlutterwaveTransferData(attempt.rawSafeProviderResponse),
   };
 }
 
@@ -4411,11 +4451,16 @@ function retryAdminWithdrawal({
         }
       } catch (dispatchError) {
         const beforeProvider = isPreProviderDispatchError(dispatchError);
+        const rawSafeProviderResponse = withdrawalDispatchFailureDiagnostics(
+          dispatchError,
+          { beforeProvider }
+        );
         await wallets.markWithdrawalAttemptDispatchFailed({
           withdrawalId: retry.withdrawal.withdrawalId,
           attemptId: retry.attempt.attemptId,
           reason: "Retry dispatch did not return a provider confirmation.",
           beforeProvider,
+          rawSafeProviderResponse,
         });
         logger?.error?.({
           event: "wallet_admin_retry_dispatch_failed",

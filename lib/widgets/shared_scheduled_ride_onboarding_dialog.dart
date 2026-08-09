@@ -23,30 +23,31 @@ class _SharedScheduledRideOnboardingDialogState
     extends State<SharedScheduledRideOnboardingDialog> {
   static const _pages = <_OnboardingPageData>[
     _OnboardingPageData(
-      title: 'Schedule before\nlecture rush',
+      title: 'First come,\nFirst serve',
       body:
-          'Book your ride ahead of time (hours before, or even a night before, for those 7am classes) so you don\'t get stranded when many students are going to lectures.',
+          "When you click the 'Schedule' button, if you get a Batch Full error, it means students have filled the demand for the specific time you chose. e.g So if you selected 6:40 AM, you can try to 6:20 AM, or any time available before your lecture time. To avoid this in the future, schedule your ride earlier.",
+    ),
+    _OnboardingPageData(
+      title: 'Be in the know',
+      body:
+          "The latest you can schedule a ride for a time is 1 hour before that time. i.e if you want to schedule a ride for 6:40 AM, you need to schedule On or Before 5:40AM. So prioritize scheduling hours or a night before your lecture.",
     ),
     _OnboardingPageData(
       title: 'Shared ride,\nCheaper pay',
       body:
-          'DigiCamp groups students going through same routes, keeping the ride fare within reach.',
+          "DigiCamp groups students going the same route and time, so you don't need to pay for the whole tricycle.",
     ),
     _OnboardingPageData(
       title:
-          'Your selected time\nschedule should be\nbefore your lecture time,\nto avoid being late.',
+          'Be ON TIME',
       body:
-          'For 7:00am lectures, you may see options like 6:00am, 6:20am, and 6:40am.',
+          'Once you have scheduled your ride, you need to be at your pickup point On or Before your selected time, to avoid being charged a penalty fee.',
     ),
+    
     _OnboardingPageData(
-      title: 'First come,\nFirst serve',
+      title: 'Identify your driver',
       body:
-          'Each time batch has limited seats. Students who schedule earlier get higher priority. It\'s advisable to schedule hours before your lecture.',
-    ),
-    _OnboardingPageData(
-      title: 'We may suggest\nanother time',
-      body:
-          'If your selected batch is full, DigiCamp may suggest another available batch that can still get you to class on time.',
+          '',
     ),
     _OnboardingPageData(
       title: 'Keep up with time\nto avoid missing\nyour ride',

@@ -207,7 +207,7 @@ class _DestinationSearchSheetState extends State<_DestinationSearchSheet> {
               controller: _controller,
               decoration: const InputDecoration(
                 prefixIcon: Icon(Icons.search),
-                hintText: 'Search destinations…',
+                hintText: 'Search lecture/exam venues',
               ),
               onChanged: (_) => setState(() {}),
             ),

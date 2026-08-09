@@ -8,48 +8,93 @@ import '../settings/settings_screen.dart';
 import '../wallet/student_wallet_screen.dart';
 import 'student_bottom_nav_bar.dart';
 
-class StudentHome extends StatelessWidget {
-  const StudentHome({super.key});
+class StudentHome extends StatefulWidget {
+  const StudentHome({
+    super.key,
+    this.initialDestination = StudentNavDestination.home,
+  });
 
   static const String _supportAssetPath = 'assets/images/support-icon.png';
   static const String _supportPhoneNumber = '2349167193299';
   static const String _supportMessage = 'Hello, my name is: , and my issue is:';
 
+  final StudentNavDestination initialDestination;
+
+  @override
+  State<StudentHome> createState() => _StudentHomeState();
+}
+
+class _StudentHomeState extends State<StudentHome> {
+  late StudentNavDestination _currentDestination = widget.initialDestination;
+
   @override
   Widget build(BuildContext context) {
     final bottomSafeInset = MediaQuery.of(context).viewPadding.bottom;
-    return Scaffold(
-      extendBody: true,
-      backgroundColor: Colors.white,
-      body: SafeArea(
-        bottom: false,
-        child: Padding(
-          padding: EdgeInsets.only(
-            bottom: StudentBottomNavBar.reservedBodyHeight + bottomSafeInset,
-          ),
-          child: Column(
-            children: const [
-              _StudentHomeHeader(),
-              Expanded(child: RequestRideScreen()),
-            ],
-          ),
+    return PopScope<void>(
+      canPop: _currentDestination == StudentNavDestination.home,
+      onPopInvokedWithResult: (didPop, _) {
+        if (didPop || !mounted) return;
+
+        setState(() {
+          _currentDestination = StudentNavDestination.home;
+        });
+      },
+      child: Scaffold(
+        extendBody: true,
+        backgroundColor: Colors.white,
+        body: IndexedStack(
+          index: _currentIndex,
+          children: [
+            const StudentWalletScreen(showBottomNavigationBar: false),
+            PayRideScreen(
+              showBottomNavigationBar: false,
+              walletBuilder: (_) =>
+                  const StudentWalletScreen(showBottomNavigationBar: false),
+            ),
+            _RideTab(bottomSafeInset: bottomSafeInset),
+            const ColoredBox(
+              color: Colors.white,
+              child: Padding(
+                padding: EdgeInsets.only(
+                  bottom: StudentBottomNavBar.reservedBodyHeight,
+                ),
+                child: SettingsScreen(),
+              ),
+            ),
+          ],
         ),
-      ),
-      bottomNavigationBar: StudentBottomNavBar(
-        current: StudentNavDestination.home,
-        onDestinationSelected: (destination) =>
-            _onDestinationSelected(context, destination),
-      ),
-      floatingActionButton: _SupportButton(
-        onPressed: () => _openSupportChat(context),
+        bottomNavigationBar: StudentBottomNavBar(
+          current: _currentDestination,
+          onDestinationSelected: _selectDestination,
+        ),
+        floatingActionButton: _currentDestination == StudentNavDestination.ride
+            ? _SupportButton(onPressed: () => _openSupportChat(context))
+            : null,
       ),
     );
   }
 
+  int get _currentIndex {
+    return switch (_currentDestination) {
+      StudentNavDestination.home => 0,
+      StudentNavDestination.payRide => 1,
+      StudentNavDestination.ride => 2,
+      StudentNavDestination.settings => 3,
+    };
+  }
+
+  void _selectDestination(StudentNavDestination destination) {
+    if (destination == _currentDestination) return;
+
+    setState(() {
+      _currentDestination = destination;
+    });
+  }
+
   Future<void> _openSupportChat(BuildContext context) async {
     final messenger = ScaffoldMessenger.of(context);
-    final uri = Uri.https('wa.me', '/$_supportPhoneNumber', {
-      'text': _supportMessage,
+    final uri = Uri.https('wa.me', '/${StudentHome._supportPhoneNumber}', {
+      'text': StudentHome._supportMessage,
     });
 
     try {
@@ -65,34 +110,29 @@ class StudentHome extends StatelessWidget {
       );
     }
   }
+}
 
-  void _onDestinationSelected(
-    BuildContext context,
-    StudentNavDestination destination,
-  ) {
-    switch (destination) {
-      case StudentNavDestination.home:
-        break;
-      case StudentNavDestination.payRide:
-        Navigator.of(context).push(
-          MaterialPageRoute(
-            builder: (_) => PayRideScreen(
-              walletBuilder: (_) => const StudentWalletScreen(),
-            ),
-          ),
-        );
-        break;
-      case StudentNavDestination.wallet:
-        Navigator.of(
-          context,
-        ).push(MaterialPageRoute(builder: (_) => const StudentWalletScreen()));
-        break;
-      case StudentNavDestination.settings:
-        Navigator.of(
-          context,
-        ).push(MaterialPageRoute(builder: (_) => const SettingsScreen()));
-        break;
-    }
+class _RideTab extends StatelessWidget {
+  const _RideTab({required this.bottomSafeInset});
+
+  final double bottomSafeInset;
+
+  @override
+  Widget build(BuildContext context) {
+    return SafeArea(
+      bottom: false,
+      child: Padding(
+        padding: EdgeInsets.only(
+          bottom: StudentBottomNavBar.reservedBodyHeight + bottomSafeInset,
+        ),
+        child: Column(
+          children: const [
+            _StudentHomeHeader(),
+            Expanded(child: RequestRideScreen()),
+          ],
+        ),
+      ),
+    );
   }
 }
 

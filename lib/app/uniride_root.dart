@@ -18,6 +18,7 @@ import '../services/student_qr_payment_service.dart';
 import '../services/supabase_auth_bridge.dart';
 import '../models/realtime/recovery_reason.dart';
 import '../state/app_controller.dart';
+import 'startup_trace.dart';
 import 'uniride_shell.dart';
 
 class UnirideRoot extends StatefulWidget {
@@ -73,8 +74,12 @@ class _UnirideRootState extends State<UnirideRoot> with WidgetsBindingObserver {
   }
 
   Future<void> _initFcm() async {
+    StartupTrace.mark('FCM init start');
     final fcm = context.read<FcmService?>();
-    if (fcm == null) return;
+    if (fcm == null) {
+      StartupTrace.mark('FCM skipped', key: 'fcm-ready');
+      return;
+    }
     final auth = context.read<AuthService?>();
     final connectivity = context.read<ConnectivityService>();
     final localNotifications = context.read<LocalNotificationService>();
@@ -85,6 +90,7 @@ class _UnirideRootState extends State<UnirideRoot> with WidgetsBindingObserver {
     // before the high-urgency channel exists.
     await localNotifications.init();
     await fcm.init();
+    StartupTrace.mark('FCM ready', key: 'fcm-ready');
     if (!mounted) return;
 
     _latestFcmToken = fcm.currentToken?.trim();
@@ -134,6 +140,7 @@ class _UnirideRootState extends State<UnirideRoot> with WidgetsBindingObserver {
     _connectivity?.addListener(_handleConnectivityChange);
 
     unawaited(_registerTokenIfPossible());
+    StartupTrace.mark('FCM listeners ready');
   }
 
   @override

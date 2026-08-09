@@ -3132,10 +3132,19 @@ test("admin withdrawal list and detail include safe attempt context", async () =
     provider: "flutterwave",
     providerTransferId: "trf_1",
     providerReference: "UNIRIDE_WD_drv_20260531_a",
+    providerIdempotencyKey: "idem_secret",
     providerStatus: "failed",
     status: "failed",
     dispatchStatus: "sent",
     verifiedAt: "verified",
+    rawSafeProviderResponse: {
+      status: "failed",
+      idempotency_key: "idem_secret",
+      data: {
+        account_number: "1234567890",
+        message: "Transfer failed for account 1234567890.",
+      },
+    },
   };
   const wallets = {
     async listAdminWithdrawals() {
@@ -3183,6 +3192,22 @@ test("admin withdrawal list and detail include safe attempt context", async () =
   assert.equal(detailRes.statusCode, 200);
   assert.equal(detailRes.body.withdrawal.attempts.length, 1);
   assert.equal(detailRes.body.withdrawal.attempts[0].providerTransferId, "trf_1");
+  assert.equal(
+    Object.hasOwn(detailRes.body.withdrawal.attempts[0], "providerIdempotencyKey"),
+    false
+  );
+  assert.equal(
+    detailRes.body.withdrawal.attempts[0].rawSafeProviderResponse.idempotency_key,
+    "[redacted]"
+  );
+  assert.equal(
+    detailRes.body.withdrawal.attempts[0].rawSafeProviderResponse.data.account_number,
+    "[redacted]"
+  );
+  assert.equal(
+    detailRes.body.withdrawal.attempts[0].rawSafeProviderResponse.data.message,
+    "Transfer failed for account [redacted]."
+  );
 });
 
 

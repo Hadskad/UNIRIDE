@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 
+import 'startup_trace.dart';
 import 'uniride_theme.dart';
 import '../features/auth/auth_service.dart';
 import '../features/auth/login_screen.dart';
@@ -84,6 +85,12 @@ class UnirideShell extends StatelessWidget {
                     existingDoc: profileState.doc,
                   );
                 case UserProfileStatus.complete:
+                  StartupTrace.mark(
+                    profileState.isFromCache
+                        ? 'profile ready (cached)'
+                        : 'profile ready (remote)',
+                    key: 'profile-ready',
+                  );
                   final userDoc = profileState.doc;
                   if (userDoc == null) return const _AuthLoading();
                   final blockUntilVerified = _shouldBlockOnClaimVerification(
@@ -419,6 +426,7 @@ class _ClaimReadyGateState extends State<_ClaimReadyGate> {
       widget.userDoc.role,
       syncClaimsIfNeeded: true,
     );
+    StartupTrace.mark('claim role verified');
     if (!forceRepair) return;
     await Future<void>.delayed(const Duration(milliseconds: 250));
   }
@@ -802,6 +810,10 @@ class _AuthedShell extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    StartupTrace.markAfterNextFrame(
+      'first signed-in home frame (${resolvedType.name})',
+      key: 'first-home-frame',
+    );
     switch (resolvedType) {
       case UserType.student:
         return const NotificationPermissionPromptGate(child: StudentHome());

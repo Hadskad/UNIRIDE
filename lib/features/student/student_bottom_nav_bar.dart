@@ -2,7 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../../app/uniride_theme.dart';
 
-enum StudentNavDestination { home, payRide, wallet, settings }
+enum StudentNavDestination { home, payRide, ride, settings }
 
 class StudentBottomNavBar extends StatelessWidget {
   const StudentBottomNavBar({
@@ -38,15 +38,16 @@ class StudentBottomNavBar extends StatelessWidget {
           child: Padding(
             padding: const EdgeInsets.fromLTRB(18, 0, 18, 8),
             child: Row(
-              children: [ _StudentNavItem(
+              children: [
+                _StudentNavItem(
                   destination: StudentNavDestination.home,
                   current: current,
-                  icon: Icons.electric_rickshaw_outlined,
-                  selectedIcon: Icons.electric_rickshaw_rounded,
-                  label: 'Ride',
+                  icon: Icons.home_outlined,
+                  selectedIcon: Icons.home,
+                  label: 'Home',
                   onSelected: onDestinationSelected,
                 ),
-                
+
                 _StudentNavItem(
                   destination: StudentNavDestination.payRide,
                   current: current,
@@ -55,12 +56,12 @@ class StudentBottomNavBar extends StatelessWidget {
                   label: 'Pay Ride',
                   onSelected: onDestinationSelected,
                 ),
-               _StudentNavItem(
-                  destination: StudentNavDestination.wallet,
+                _StudentNavItem(
+                  destination: StudentNavDestination.ride,
                   current: current,
-                  icon: Icons.account_balance_wallet_outlined,
-                  selectedIcon: Icons.account_balance_wallet,
-                  label: 'Wallet',
+                  icon: Icons.directions_car_outlined,
+                  selectedIcon: Icons.directions_car,
+                  label: 'Ride',
                   onSelected: onDestinationSelected,
                 ),
                 _StudentNavItem(

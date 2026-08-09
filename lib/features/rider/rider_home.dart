@@ -32,11 +32,14 @@ class _RiderHomeState extends State<RiderHome> {
             child: RiderReceivePaymentContent(),
           ),
           RiderWalletContent(),
-          Padding(
-            padding: EdgeInsets.only(
-              bottom: RiderBottomNavBar.reservedBodyHeight,
+          ColoredBox(
+            color: Colors.white,
+            child: Padding(
+              padding: EdgeInsets.only(
+                bottom: RiderBottomNavBar.reservedBodyHeight,
+              ),
+              child: SettingsScreen(),
             ),
-            child: SettingsScreen(),
           ),
         ],
       ),

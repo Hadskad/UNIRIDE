@@ -3118,6 +3118,7 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
     attemptId,
     reason,
     beforeProvider = false,
+    rawSafeProviderResponse = null,
   } = {}) {
     const normalizedWithdrawalId = requireNonEmptyString(withdrawalId, "withdrawalId");
     const normalizedAttemptId = requireNonEmptyString(attemptId, "attemptId");
@@ -3143,6 +3144,7 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
           status: beforeProvider ? "failed" : "processing",
           dispatchStatus: beforeProvider ? "failed_before_provider" : "dispatch_unknown",
           failureReason: safeReason,
+          ...(rawSafeProviderResponse == null ? {} : { rawSafeProviderResponse }),
           updatedAt: now,
           terminalAt: beforeProvider ? now : null,
         },
@@ -3168,6 +3170,10 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
           status: beforeProvider ? "failed" : "processing",
           dispatchStatus: beforeProvider ? "failed_before_provider" : "dispatch_unknown",
           failureReason: safeReason,
+          rawSafeProviderResponse:
+            rawSafeProviderResponse == null
+              ? attempt.rawSafeProviderResponse
+              : rawSafeProviderResponse,
         },
       };
     });

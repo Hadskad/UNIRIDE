@@ -48,6 +48,7 @@ import 'uniride_root.dart';
 import 'splash/uniride_splash_screen.dart';
 import '../features/wallet/wallet_deposit_deep_link_host.dart';
 import 'app_update_prompt_host.dart';
+import 'startup_trace.dart';
 
 class UnirideBootstrap extends StatefulWidget {
   const UnirideBootstrap({super.key});
@@ -65,19 +66,27 @@ class _UnirideBootstrapState extends State<UnirideBootstrap> {
   @override
   void initState() {
     super.initState();
+    StartupTrace.mark('bootstrap widget initState');
     _bootstrapped = _bootstrap();
   }
 
   Future<_Bootstrapped> _bootstrap() async {
+    StartupTrace.mark('bootstrap start');
     _setProgress(0.08);
     final storage = await LocalStorage.create();
+    StartupTrace.mark('local storage ready');
     final localNotificationService = LocalNotificationService();
     await localNotificationService.init();
+    StartupTrace.mark('local notifications ready');
     _setProgress(0.18);
     final connectivity = ConnectivityService();
     _setProgress(0.24);
 
     final firebase = await _initFirebase();
+    StartupTrace.mark(
+      firebase == null ? 'Firebase unavailable' : 'Firebase ready',
+      key: 'firebase-ready',
+    );
     _setProgress(0.38);
     final authService = firebase == null
         ? null
@@ -181,6 +190,7 @@ class _UnirideBootstrapState extends State<UnirideBootstrap> {
 
     _setProgress(0.56);
     await rideSessionService.init();
+    StartupTrace.mark('ride session cache ready');
     _setProgress(0.64);
 
     final controller = AppController(
@@ -188,6 +198,7 @@ class _UnirideBootstrapState extends State<UnirideBootstrap> {
       connectivity: connectivity,
     );
     await controller.init();
+    StartupTrace.mark('app controller cache ready');
     _setProgress(0.76);
     final driverOffersPollingService = DriverOffersPollingService(
       controller: controller,
@@ -250,19 +261,23 @@ class _UnirideBootstrapState extends State<UnirideBootstrap> {
       rideRealtimeService: rideRealtimeService,
     );
     _resolvedBootstrapped = boot;
+    StartupTrace.mark('bootstrap complete');
     unawaited(_startDeferredServices(boot));
     return boot;
   }
 
   Future<void> _startDeferredServices(_Bootstrapped boot) async {
+    StartupTrace.mark('deferred services start');
     try {
       await boot.connectivity.start();
+      StartupTrace.mark('connectivity ready');
     } catch (error) {
       debugPrint('[Bootstrap] deferred connectivity start failed: $error');
     }
 
     try {
       await Hive.initFlutter();
+      StartupTrace.mark('Hive ready');
     } catch (error) {
       debugPrint('[Bootstrap] deferred Hive init failed: $error');
     }
@@ -273,23 +288,27 @@ class _UnirideBootstrapState extends State<UnirideBootstrap> {
         boot.syncService.init(),
         boot.rideConfigService.init(),
       ]);
+      StartupTrace.mark('deferred local services ready');
     } catch (error) {
       debugPrint('[Bootstrap] deferred local service init failed: $error');
     }
 
     try {
       await boot.supabase.ensureInitialized();
+      StartupTrace.mark('Supabase ready');
     } catch (error) {
       debugPrint('[Bootstrap] deferred Supabase init failed: $error');
     }
 
     try {
       await boot.supabaseAuthBridge?.start();
+      StartupTrace.mark('Supabase auth bridge ready');
     } catch (error) {
       debugPrint(
         '[Bootstrap] deferred Supabase auth bridge start failed: $error',
       );
     }
+    StartupTrace.mark('deferred services complete');
   }
 
   Future<FirebaseServices?> _initFirebase() async {

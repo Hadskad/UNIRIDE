@@ -6,11 +6,14 @@ import '../../services/wallet_read_model_service.dart';
 import '../pay-receive/pay_ride/pay_ride_screen.dart';
 import '../settings/settings_screen.dart';
 import '../student/student_bottom_nav_bar.dart';
+import '../student/student_home.dart';
 import 'widgets/wallet_transactions_section.dart';
 import 'wallet_deposit_flow.dart';
 
 class StudentWalletScreen extends StatelessWidget {
-  const StudentWalletScreen({super.key});
+  const StudentWalletScreen({super.key, this.showBottomNavigationBar = true});
+
+  final bool showBottomNavigationBar;
 
   @override
   Widget build(BuildContext context) {
@@ -18,11 +21,13 @@ class StudentWalletScreen extends StatelessWidget {
       extendBody: true,
       backgroundColor: Colors.white,
       body: const _StudentWalletBody(),
-      bottomNavigationBar: StudentBottomNavBar(
-        current: StudentNavDestination.wallet,
-        onDestinationSelected: (destination) =>
-            _onDestinationSelected(context, destination),
-      ),
+      bottomNavigationBar: showBottomNavigationBar
+          ? StudentBottomNavBar(
+              current: StudentNavDestination.home,
+              onDestinationSelected: (destination) =>
+                  _onDestinationSelected(context, destination),
+            )
+          : null,
     );
   }
 
@@ -43,7 +48,14 @@ class StudentWalletScreen extends StatelessWidget {
           ),
         );
         break;
-      case StudentNavDestination.wallet:
+      case StudentNavDestination.ride:
+        Navigator.of(context).pushReplacement(
+          MaterialPageRoute(
+            builder: (_) => const StudentHome(
+              initialDestination: StudentNavDestination.ride,
+            ),
+          ),
+        );
         break;
       case StudentNavDestination.settings:
         Navigator.of(
@@ -84,8 +96,11 @@ class _StudentWalletBodyState extends State<_StudentWalletBody> {
     return StreamBuilder<WalletBalanceReadModel>(
       stream: _walletStream,
       builder: (context, snapshot) {
+        final shouldListenForTransactions =
+            snapshot.hasData &&
+            snapshot.data!.state == WalletReadModelState.ready;
         return StreamBuilder<List<WalletTransactionReadModel>>(
-          stream: _transactionStream,
+          stream: shouldListenForTransactions ? _transactionStream : null,
           builder: (context, transactionsSnapshot) {
             final wallet = snapshot.data;
             final transactions =
@@ -97,6 +112,8 @@ class _StudentWalletBodyState extends State<_StudentWalletBody> {
               transactions: transactions,
               onHelp: () {},
               onTopUp: () => startWalletDepositFlow(context),
+              onPay: _openPayWithQrFlow,
+              onScheduleRide: _openRideScreen,
               onDetails: () {},
               onViewMore: _openTransactionHistory,
             );
@@ -115,6 +132,26 @@ class _StudentWalletBodyState extends State<_StudentWalletBody> {
       ),
     );
   }
+
+  void _openPayWithQrFlow() {
+    Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (_) => PayRideScreen(
+          walletBuilder: (_) => const StudentWalletScreen(),
+          launchQrScannerOnOpen: true,
+        ),
+      ),
+    );
+  }
+
+  void _openRideScreen() {
+    Navigator.of(context).pushReplacement(
+      MaterialPageRoute(
+        builder: (_) =>
+            const StudentHome(initialDestination: StudentNavDestination.ride),
+      ),
+    );
+  }
 }
 
 class _WalletView extends StatelessWidget {
@@ -124,6 +161,8 @@ class _WalletView extends StatelessWidget {
     required this.transactions,
     required this.onHelp,
     required this.onTopUp,
+    required this.onPay,
+    required this.onScheduleRide,
     required this.onDetails,
     required this.onViewMore,
   });
@@ -133,6 +172,8 @@ class _WalletView extends StatelessWidget {
   final List<WalletTransactionReadModel> transactions;
   final VoidCallback onHelp;
   final VoidCallback onTopUp;
+  final VoidCallback onPay;
+  final VoidCallback onScheduleRide;
   final VoidCallback onDetails;
   final VoidCallback onViewMore;
 
@@ -159,6 +200,8 @@ class _WalletView extends StatelessWidget {
             onTopUp: onTopUp,
             onDetails: onDetails,
           ),
+          const SizedBox(height: 26),
+          _WalletQuickActions(onPay: onPay, onScheduleRide: onScheduleRide),
           const SizedBox(height: 30),
           WalletTransactionsSection(
             transactions: transactions,
@@ -394,6 +437,184 @@ class _WalletActionButton extends StatelessWidget {
           child: Icon(icon, color: Colors.black, size: 17),
         ),
         label: Text(label, maxLines: 1, overflow: TextOverflow.ellipsis),
+      ),
+    );
+  }
+}
+
+class _WalletQuickActions extends StatelessWidget {
+  const _WalletQuickActions({
+    required this.onPay,
+    required this.onScheduleRide,
+  });
+
+  final VoidCallback onPay;
+  final VoidCallback onScheduleRide;
+
+  @override
+  Widget build(BuildContext context) {
+    return Row(
+      children: [
+        Expanded(
+          child: _WalletQuickActionCard(
+            title: 'Pay',
+            subtitle: 'Scan to pay quick & easy',
+            icon: Icons.qr_code_scanner_rounded,
+            accentColor: UnirideTheme.splashBlueTop,
+            accentAlignment: Alignment.bottomLeft,
+            onPressed: onPay,
+          ),
+        ),
+        const SizedBox(width: 14),
+        Expanded(
+          child: _WalletQuickActionCard(
+            title: 'Ride',
+            subtitle: 'Schedule your lecture ride ahead',
+            icon: Icons.calendar_month_rounded,
+            accentColor: UnirideTheme.splashGold,
+            accentAlignment: Alignment.bottomLeft,
+            leadingBadgeIcon: Icons.directions_car_filled_rounded,
+            onPressed: onScheduleRide,
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class _WalletQuickActionCard extends StatelessWidget {
+  const _WalletQuickActionCard({
+    required this.title,
+    required this.subtitle,
+    required this.icon,
+    required this.accentColor,
+    required this.accentAlignment,
+    required this.onPressed,
+    this.leadingBadgeIcon,
+  });
+
+  final String title;
+  final String subtitle;
+  final IconData icon;
+  final Color accentColor;
+  final Alignment accentAlignment;
+  final VoidCallback onPressed;
+  final IconData? leadingBadgeIcon;
+
+  @override
+  Widget build(BuildContext context) {
+    return Material(
+      color: Colors.white,
+      borderRadius: BorderRadius.circular(24),
+      elevation: 4,
+      shadowColor: Colors.black.withValues(alpha: 0.08),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(24),
+        onTap: onPressed,
+        child: Container(
+          height: 218,
+          padding: const EdgeInsets.fromLTRB(16, 16, 16, 16),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(24),
+            border: Border.all(color: const Color(0xFFE8EEF7)),
+            gradient: const LinearGradient(
+              begin: Alignment.topCenter,
+              end: Alignment.bottomCenter,
+              colors: [Colors.white, Color(0xFFFBFDFF)],
+            ),
+          ),
+          child: Stack(
+            clipBehavior: Clip.none,
+            children: [
+              Positioned(
+                left: -16,
+                bottom: -16,
+                child: Container(
+                  width: 58,
+                  height: 58,
+                  decoration: BoxDecoration(
+                    color: accentColor,
+                    borderRadius: BorderRadius.circular(40),
+                  ),
+                ),
+              ),
+              Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Container(
+                    width: 56,
+                    height: 56,
+                    decoration: BoxDecoration(
+                      color: const Color(0xFFF3F7FF),
+                      shape: BoxShape.circle,
+                    ),
+                    child: leadingBadgeIcon == null
+                        ? Icon(
+                            icon,
+                            color: UnirideTheme.splashBlueTop,
+                            size: 30,
+                          )
+                        : Stack(
+                            alignment: Alignment.center,
+                            children: [
+                              Icon(
+                                leadingBadgeIcon,
+                                color: UnirideTheme.splashBlueTop,
+                                size: 23,
+                              ),
+                              Positioned(
+                                right: 10,
+                                top: 12,
+                                child: Icon(
+                                  icon,
+                                  color: UnirideTheme.splashBlueTop,
+                                  size: 14,
+                                ),
+                              ),
+                            ],
+                          ),
+                  ),
+                  const Spacer(),
+                  Text(
+                    title,
+                    style: Theme.of(context).textTheme.titleLarge?.copyWith(
+                      color: const Color(0xFF101828),
+                      fontWeight: FontWeight.w800,
+                    ),
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    subtitle,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                      color: const Color(0xFF667085),
+                      fontWeight: FontWeight.w500,
+                      height: 1.25,
+                    ),
+                  ),
+                  const SizedBox(height: 20),
+                  Align(
+                    alignment: Alignment.centerRight,
+                    child: Container(
+                      width: 36,
+                      height: 36,
+                      decoration: const BoxDecoration(
+                        color: UnirideTheme.splashBlueTop,
+                        shape: BoxShape.circle,
+                      ),
+                      child: const Icon(
+                        Icons.arrow_forward_rounded,
+                        color: Colors.white,
+                        size: 21,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
       ),
     );
   }

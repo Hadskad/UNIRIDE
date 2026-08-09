@@ -1,51 +1,43 @@
 Critical Risks
-Reversible deposits can be converted into real payouts. Both students and drivers can deposit, and a successful Flutterwave transaction immediately becomes withdrawable balance ([walletController.js (line 46)](C:/Users/HP/flutter_projects/uniride-parent-folder/uniride/server/walletController.js:46), [walletDepositConfirmation.js (line 171)](C:/Users/HP/flutter_projects/uniride-parent-folder/uniride/server/walletDepositConfirmation.js:171)). There is no chargeback/refund handler, funding hold, settlement wait, or balance clawback. Already credited deposits skip subsequent provider verification entirely ([walletDepositConfirmation.js (line 118)](C:/Users/HP/flutter_projects/uniride-parent-folder/uniride/server/walletDepositConfirmation.js:118)). A stolen card can fund a rider directly or fund a student who pays a mule driver, followed by withdrawal. Flutterwave confirms that successful transactions are not settled immediately and chargebacks can debit the merchant’s balance later: settlements, chargebacks.
+
 
 Anyone can self-provision as a payout-capable driver. The user selects appRole: rider, may submit an unverified phone number, and receives a signed rider claim ([profileInput.js (line 20)](C:/Users/HP/flutter_projects/uniride-parent-folder/uniride/functions/src/profileInput.js:20), [userProfileClaims.js (line 74)](C:/Users/HP/flutter_projects/uniride-parent-folder/uniride/functions/src/userProfileClaims.js:74)). Generating a payment profile automatically sets isActive and canReceivePayment to true ([walletStore.js (line 2183)](C:/Users/HP/flutter_projects/uniride-parent-folder/uniride/server/walletStore.js:2183)). There is no KYC, vehicle approval, risk approval, or verified identity gate.
 
-Bank resolution is mistaken for account ownership verification. Drivers can submit any bank account and its resolved name; the server only checks that the client-supplied name matches Flutterwave’s response, not that it matches the driver’s verified legal identity ([walletController.js (line 1793)](C:/Users/HP/flutter_projects/uniride-parent-folder/uniride/server/walletController.js:1793)). Flutterwave account resolution only returns the account name; it does not prove that the logged-in driver owns it: bank-account verification.
+
 
 A privileged fake balance is immediately cashable. Client Firestore writes are correctly denied ([firestore.rules (line 130)](C:/Users/HP/flutter_projects/uniride-parent-folder/uniride/firestore.rules:130)), so a modified Flutter UI alone cannot create spendable money. However, withdrawal trusts the mutable wallet.availableBalance field without replaying the ledger or validating funding provenance ([walletStore.js (line 2717)](C:/Users/HP/flutter_projects/uniride-parent-folder/uniride/server/walletStore.js:2717)). A leaked Firebase service account, backend RCE, malicious insider, or server bug can insert a fake balance and then use the normal withdrawal API to drain real Flutterwave funds.
 
 Flutterwave transfer credentials are a direct dashboard-drain credential. The OAuth client ID/secret can initiate transfers independently of UniRide’s wallet controls ([flutterwaveClient.js (line 331)](C:/Users/HP/flutter_projects/uniride-parent-folder/uniride/server/flutterwaveClient.js:331)). They are provisioned to both the API and worker, increasing exposure ([render.production.yaml (line 62)](C:/Users/HP/flutter_projects/uniride-parent-folder/uniride/render.production.yaml:62)). If stolen, app PINs, wallet balances, daily limits, and Firebase authorization become irrelevant. Flutterwave requires transfer-origin IP whitelisting; whether it is enabled cannot be confirmed: transfer requirements.
 
-High Risks
-6. No fraud controls or money provenance. There are no fraud holds, per-card/device/bank velocity limits, beneficiary limits, linked-account detection, account-age rules, deposit-to-withdrawal cooling periods, driver reserves, or global payout ceilings. Per-user limits are easily bypassed with multiple self-created accounts.
-No App Check or device attestation. Any scripted client holding a Firebase token can call the backend. Firebase explicitly supports App Check for custom backends and sensitive endpoint replay protection: Firebase App Check.
+
 
 Bank changes lack step-up authentication. Bank create/delete routes require a rider token but no wallet PIN, recent authentication, OTP, revocation check, notification, or cooling period ([server.js (line 592)](C:/Users/HP/flutter_projects/uniride-parent-folder/uniride/server/server.js:592)). A stolen token can add an attacker-controlled beneficiary. If no PIN exists yet, the same token can set the initial PIN.
 
-The four-digit PIN has limited compromise resistance. It has a persistent five-attempt/15-minute lock and salted scrypt hashing, which is useful. But the 10,000-value keyspace is readily crackable if wallet_security data leaks, and an ongoing session compromise gets about 480 guesses daily. There is no progressive lock, fraud alert, or recent-login requirement ([walletController.js (line 30)](C:/Users/HP/flutter_projects/uniride-parent-folder/uniride/server/walletController.js:30)).
 
-Deposit and withdrawal economics permit cash-out arbitrage. Deposits credit 100% because DEPOSIT_COMMISSION_RATE_BPS is zero ([walletStore.js (line 31)](C:/Users/HP/flutter_projects/uniride-parent-folder/uniride/server/walletStore.js:31)). Attackers can explicitly request legacy withdrawal protocol v2 to avoid the current withdrawal fee ([walletController.js (line 40)](C:/Users/HP/flutter_projects/uniride-parent-folder/uniride/server/walletController.js:40)). Flutterwave collection and payout fees can therefore exceed platform revenue even with legitimate cards.
+
+
 
 Provider settlement reconciliation is not implemented. A provider_settlements collection exists but has no ingestion or reconciliation logic ([walletStore.js (line 925)](C:/Users/HP/flutter_projects/uniride-parent-folder/uniride/server/walletStore.js:925)). The admin summary only totals available balances and omits pending withdrawal liabilities ([walletStore.js (line 1519)](C:/Users/HP/flutter_projects/uniride-parent-folder/uniride/server/walletStore.js:1519)). It cannot detect insolvency against actual Flutterwave collection/payout balances.
 
 Accounting is incomplete. Deposits and QR payments update wallet fields and ledger rows but do not post comprehensive double-entry journals. Legacy withdrawals also skip journals. The ledger and balance live in the same Firestore trust domain and are not tamper-evident or independently enforced.
 
-No chargeback/refund event state machine. Chargeback or refund webhooks fall into the deposit handler, and already credited deposits return success without any debit or hold. There are no dispute cases, evidence deadlines, negative balances, or downstream driver recovery.
 
-Admin operations rely on one administrator. Bank changes, payout confirmation, return-funds, and retries have no maker-checker approval or value-based authorization. Withdrawal retry/return-funds routes use normal token verification rather than revocation checking ([server.js (line 454)](C:/Users/HP/flutter_projects/uniride-parent-folder/uniride/server/server.js:454)). A revoked admin token can remain usable until its ID token expires, normally up to an hour: Firebase session behavior.
+
+
 
 Account deletion does not protect financial investigations. Users can delete accounts with nonzero balances, pending withdrawals, recent deposits, or unresolved disputes. Identity data is erased while wallet and payout records remain, weakening fraud attribution and recovery.
 
 Production dependencies currently have known vulnerabilities. npm audit --omit=dev reported 25 advisories: 2 critical, 9 high, 13 moderate, and 1 low. The critical chains include protobufjs arbitrary code execution and websocket-driver message corruption. Reachability was not established, but this is unacceptable for a process holding Firebase and Flutterwave credentials.
 
-Additional Risks
-The webhook has no rate limiter or replay-event store, and legacy verif-hash bearer-secret authentication remains enabled. Provider re-verification prevents easy fake credit, but replay can produce API/Firestore denial of service ([server.js (line 247)](C:/Users/HP/flutter_projects/uniride-parent-folder/uniride/server/server.js:247)).
-Rate limits are in-process and therefore multiply across replicas. trust proxy = true also makes IP-based public limits dependent on perfectly sanitized proxy headers ([server.js (line 128)](C:/Users/HP/flutter_projects/uniride-parent-folder/uniride/server/server.js:128)).
-Authentication occurs before route rate limiting, allowing unauthenticated token-verification load.
-Withdrawal verification substitutes local expected amount/currency/reference when Flutterwave omits those fields instead of failing closed.
-Withdrawal references retain only 40 random bits, creating collision risk at high transaction volume ([walletController.js (line 880)](C:/Users/HP/flutter_projects/uniride-parent-folder/uniride/server/walletController.js:880)).
-Bank encryption uses AES-256-GCM correctly, but there is no key identifier or multi-key rotation strategy.
-There is no immediate application-level withdrawal kill switch, global daily dashboard cap, or payout-balance circuit breaker.
-Wallet and bank responses generally lack explicit Cache-Control: no-store.
-CORS allows every origin. This does not independently expose bearer tokens, but increases impact after token theft or browser compromise.
-Rooted devices, malicious builds, screen capture, clipboard monitoring, or TLS interception can capture the ID token and PIN; no client attestation mitigates this.
-Logging has no global Pino redaction policy. Current wallet paths mostly avoid sensitive fields, but future accidental object logging could expose tokens or bank details.
-The repository tracks a local SQLite database containing ride rows. It is not the production wallet store, but it remains an unnecessary privacy and repository-leak risk.
-Controls Already Working
-Client financial writes are denied; deposit status, amount, currency, and reference are server-verified; wallet movements are atomic; idempotency prevents duplicate credit/transfer; withdrawal funds are locked before dispatch; ambiguous dispatches are held for review; webhook signatures use constant-time comparison; and bank numbers are encrypted at rest.
-These controls stop casual fake-balance requests and duplicate-transfer races. They do not currently stop reversible-funding cash-out, fraudulent driver onboarding, account takeover, privileged balance fabrication, or transfer-credential theft.
-Validation
-The wallet/auth/provider suites ran 189 tests: 188 passed. One Flutterwave checkout contract test failed because production code still uses DigiCamp branding while the test expects UniRide. There are no tests for chargebacks, refunds, settlement insolvency, KYC, beneficiary cooling, App Check, or stolen-account cash-out.
+
+
+
+
+
+Balance never more than should be is false today because there is no implemented chargeback/refund/dispute state machine. Already-credited deposits short-circuit later verification in [walletDepositConfirmation.js (line 118)](/C:/Users/HP/flutter_projects/uniride-parent-folder/uniride/server/walletDepositConfirmation.js:118), and the repo’s own hardening note explicitly calls out missing chargeback/refund handling in [wallet-hardening-to-do.md (line 26)](/C:/Users/HP/flutter_projects/uniride-parent-folder/uniride/To-Dos/wallet-hardening-to-do.md:26). A post-settlement reversal can leave app balances overstated and withdrawable.
+
+Balance never less than or more than should be is also not formally guaranteed because the app reads the mutable wallets/{userId} snapshot directly in [wallet_read_model_service.dart (line 363)](/C:/Users/HP/flutter_projects/uniride-parent-folder/uniride/lib/services/wallet_read_model_service.dart:363), while write paths mutate that snapshot imperatively in [walletStore.js (line 1999)](/C:/Users/HP/flutter_projects/uniride-parent-folder/uniride/server/walletStore.js:1999) and [walletStore.js (line 4133)](/C:/Users/HP/flutter_projects/uniride-parent-folder/uniride/server/walletStore.js:4133). The repo still only has a plan, not an implementation, for ledger-first wallet reconciliation in [Wallet Balance Reconcillation Plan.md (line 5)](/C:/Users/HP/flutter_projects/uniride-parent-folder/uniride/To-Dos/Wallet Balance Reconcillation Plan.md:5) and [Wallet Balance Reconcillation Plan.md (line 66)](/C:/Users/HP/flutter_projects/uniride-parent-folder/uniride/To-Dos/Wallet Balance Reconcillation Plan.md:66).
+
+"1. Confirm that the worker withdrawal reconciliation is idempotent, doesn't return funds successfully withdrawn, and correctly returns funds when withdrawal explicitly failed."
+
+Transaction history is decent for UX, but not canonical enough for “perfect” financial history at scale. The client merges separate Firestore queries for deposits, QR payments, and withdrawals in [wallet_read_model_service.dart (line 483)](/C:/Users/HP/flutter_projects/uniride-parent-folder/uniride/lib/services/wallet_read_model_service.dart:483) through [wallet_read_model_service.dart (line 580)](/C:/Users/HP/flutter_projects/uniride-parent-folder/uniride/lib/services/wallet_read_model_service.dart:580). That gives good app behavior, but not a single authoritative snapshot boundary across collections under concurrent writes.

@@ -2146,6 +2146,54 @@ test("reverseWithdrawalPending returns locked funds only for safe failed attempt
   );
 });
 
+test("markWithdrawalAttemptDispatchFailed persists safe provider diagnostics", async () => {
+  const firestore = createFakeFirestore();
+  const store = createWalletStore({ firestore });
+
+  firestore.documents.set("withdrawals/wd_diag", {
+    withdrawalId: "wd_diag",
+    driverId: "driver_1",
+    amount: 1000,
+    currency: "NGN",
+    feeAmount: 0,
+    netAmount: 1000,
+    status: "processing",
+    activeAttemptId: "wd_diag_attempt_1",
+    finalizedAttemptId: null,
+  });
+  firestore.documents.set("withdrawal_attempts/wd_diag_attempt_1", {
+    attemptId: "wd_diag_attempt_1",
+    withdrawalId: "wd_diag",
+    driverId: "driver_1",
+    attemptNumber: 1,
+    provider: "flutterwave",
+    providerReference: "UNIRIDE_WD_drv_20260531_diag",
+    status: "processing",
+    dispatchStatus: "pending",
+  });
+
+  const diagnostics = {
+    source: "provider_dispatch_error",
+    providerErrorStatus: 400,
+    providerErrorResponse: {
+      status: "failed",
+      message: "Request is not valid",
+    },
+  };
+
+  const result = await store.markWithdrawalAttemptDispatchFailed({
+    withdrawalId: "wd_diag",
+    attemptId: "wd_diag_attempt_1",
+    reason: "Transfer dispatch did not return a provider confirmation.",
+    beforeProvider: false,
+    rawSafeProviderResponse: diagnostics,
+  });
+
+  const attempt = firestore.documents.get("withdrawal_attempts/wd_diag_attempt_1");
+  assert.deepEqual(attempt.rawSafeProviderResponse, diagnostics);
+  assert.deepEqual(result.attempt.rawSafeProviderResponse, diagnostics);
+});
+
 test("finalizeWithdrawal auto-reverses verified failed provider transfers and restores daily limit", async () => {
   const firestore = createFakeFirestore();
   const store = createWalletStore({ firestore });

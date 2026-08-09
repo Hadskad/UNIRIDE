@@ -9,6 +9,7 @@ import 'pay_driver_screen.dart';
 import 'qr_scanner_screen.dart';
 import '../../settings/settings_screen.dart';
 import '../../student/student_bottom_nav_bar.dart';
+import '../../student/student_home.dart';
 
 class PayRideScreen extends StatefulWidget {
   const PayRideScreen({
@@ -17,12 +18,16 @@ class PayRideScreen extends StatefulWidget {
     this.initialDriverId,
     this.initialAmountNaira,
     this.popOnPaymentFlowExit = false,
+    this.showBottomNavigationBar = true,
+    this.launchQrScannerOnOpen = false,
   });
 
   final WidgetBuilder walletBuilder;
   final String? initialDriverId;
   final int? initialAmountNaira;
   final bool popOnPaymentFlowExit;
+  final bool showBottomNavigationBar;
+  final bool launchQrScannerOnOpen;
 
   @override
   State<PayRideScreen> createState() => _PayRideScreenState();
@@ -38,6 +43,9 @@ class _PayRideScreenState extends State<PayRideScreen> {
     super.initState();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
+      if (widget.launchQrScannerOnOpen) {
+        unawaited(_openQrScanner());
+      }
       unawaited(_tryInitialDriverPaymentStart());
     });
   }
@@ -61,11 +69,13 @@ class _PayRideScreenState extends State<PayRideScreen> {
             ? null
             : () => unawaited(_openManualPaymentCodeEntry()),
       ),
-      bottomNavigationBar: StudentBottomNavBar(
-        current: StudentNavDestination.payRide,
-        onDestinationSelected: (destination) =>
-            _onDestinationSelected(context, destination),
-      ),
+      bottomNavigationBar: widget.showBottomNavigationBar
+          ? StudentBottomNavBar(
+              current: StudentNavDestination.payRide,
+              onDestinationSelected: (destination) =>
+                  _onDestinationSelected(context, destination),
+            )
+          : null,
     );
   }
 
@@ -80,14 +90,20 @@ class _PayRideScreenState extends State<PayRideScreen> {
   ) {
     switch (destination) {
       case StudentNavDestination.home:
-        Navigator.of(context).popUntil((route) => route.isFirst);
-        break;
-      case StudentNavDestination.payRide:
-        break;
-      case StudentNavDestination.wallet:
         Navigator.of(
           context,
         ).pushReplacement(MaterialPageRoute(builder: widget.walletBuilder));
+        break;
+      case StudentNavDestination.payRide:
+        break;
+      case StudentNavDestination.ride:
+        Navigator.of(context).pushReplacement(
+          MaterialPageRoute(
+            builder: (_) => const StudentHome(
+              initialDestination: StudentNavDestination.ride,
+            ),
+          ),
+        );
         break;
       case StudentNavDestination.settings:
         Navigator.of(
@@ -232,9 +248,9 @@ class _PayRideScreenState extends State<PayRideScreen> {
           driverProfile: profile,
           initialAmountNaira: initialAmountNaira,
           onTopUp: () {
-            Navigator.of(context).pushReplacement(
-              MaterialPageRoute(builder: widget.walletBuilder),
-            );
+            Navigator.of(
+              context,
+            ).pushReplacement(MaterialPageRoute(builder: widget.walletBuilder));
           },
         ),
       ),
