@@ -176,11 +176,11 @@ function normalizeWorkerHealth(workerHealth, outbox, nowMs) {
       lostClaimByEventType:
         sourceClaims.lostClaimByEventType && typeof sourceClaims.lostClaimByEventType === "object"
           ? Object.fromEntries(
-              Object.entries(sourceClaims.lostClaimByEventType).map(([eventType, count]) => [
-                eventType,
-                toCount(count),
-              ])
-            )
+            Object.entries(sourceClaims.lostClaimByEventType).map(([eventType, count]) => [
+              eventType,
+              toCount(count),
+            ])
+          )
           : {},
     },
     reconcile: {
@@ -289,6 +289,12 @@ function normalizeApiHealth(apiHealth) {
             lastErrorAt: toSafeInteger(metric.lastErrorAt),
             lastErrorReason: metric.lastErrorReason == null ? null : `${metric.lastErrorReason}`,
             latencyMs: normalizeLatency(metric.latencyMs),
+            errorEvents: Array.isArray(metric.errorEvents)
+              ? metric.errorEvents.map((e) => ({
+                at: toSafeInteger(e?.at),
+                reason: e?.reason == null ? null : `${e.reason}`,
+              }))
+              : [],
           },
         ])
       ),
@@ -301,6 +307,12 @@ function normalizeApiHealth(apiHealth) {
             lastErrorAt: toSafeInteger(metric.lastErrorAt),
             lastErrorCode: metric.lastErrorCode == null ? null : `${metric.lastErrorCode}`,
             latencyMs: normalizeLatency(metric.latencyMs),
+            errorEvents: Array.isArray(metric.errorEvents)
+              ? metric.errorEvents.map((e) => ({
+                at: toSafeInteger(e?.at),
+                reason: e?.reason == null ? null : `${e.reason}`,
+              }))
+              : [],
           },
         ])
       ),
@@ -328,9 +340,9 @@ async function buildHealthSnapshot({
   const rawWorkerHealth =
     typeof stores.runtime.getWorkerHealthMetrics === "function"
       ? await stores.runtime.getWorkerHealthMetrics({
-          now: currentNow,
-          claimConflictWindowMs: DEFAULT_CLAIM_CONFLICT_WINDOW_MS,
-        })
+        now: currentNow,
+        claimConflictWindowMs: DEFAULT_CLAIM_CONFLICT_WINDOW_MS,
+      })
       : null;
   const workerHealth = normalizeWorkerHealth(rawWorkerHealth, outboxMetrics, currentNow);
   const outbox = workerHealth.outbox;
@@ -360,8 +372,8 @@ async function buildHealthSnapshot({
         notificationDelivery == null
           ? "unknown"
           : Number(notificationDelivery.failedCount ?? 0) > 0 ||
-              Number(notificationDelivery.recentExpiredCount ?? 0) > 0 ||
-              Number(notificationDelivery.oldestReadyAgeMs ?? 0) > 60_000
+            Number(notificationDelivery.recentExpiredCount ?? 0) > 0 ||
+            Number(notificationDelivery.oldestReadyAgeMs ?? 0) > 60_000
             ? "warning"
             : "ok",
       apiWrites: apiWritesCheck,
