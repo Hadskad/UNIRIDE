@@ -4,6 +4,8 @@ import 'dart:io';
 import 'dart:math';
 
 import 'package:firebase_auth/firebase_auth.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/io_client.dart';
 
 import 'local_storage.dart';
 
@@ -349,6 +351,10 @@ class QrPaymentRecoveryResult {
 }
 
 class StudentQrPaymentService {
+  /// Creates a payment service with one lazily initialized persistent client.
+  ///
+  /// When [httpClient] is provided, ownership transfers to this service and the
+  /// client is closed by [dispose].
   StudentQrPaymentService({
     required Uri? apiBaseUri,
     FirebaseAuth? auth,
@@ -357,18 +363,23 @@ class StudentQrPaymentService {
     int Function()? nowMsProvider,
     String? Function()? currentUidProvider,
     Future<String?> Function()? idTokenProvider,
+    http.Client? httpClient,
   }) : _apiBaseUri = apiBaseUri,
        _auth = auth,
        _random = random ?? Random.secure(),
        _storage = storage,
        _nowMsProvider = nowMsProvider,
        _currentUidProvider = currentUidProvider,
-       _idTokenProvider = idTokenProvider;
+       _idTokenProvider = idTokenProvider,
+       _httpClient = httpClient;
 
   static const qrPayloadPrefix = 'uniride://pay/driver/';
   static const qrPaymentCodePayloadPrefix = 'uniride://pay/code/';
   static const _pendingAttemptPrefix = 'student_qr_payment_pending_v1';
+  static const _pinExistenceHintPrefix = 'student_wallet_pin_hint_v1';
   static const _sentAttemptNotFoundClearGraceMs = 2 * 60 * 1000;
+  static const _connectionTimeout = Duration(seconds: 8);
+  static const _responseHeaderTimeout = Duration(seconds: 20);
   static final RegExp _paymentCodePattern = RegExp(r'^[a-z0-9]{5}$');
 
   final Uri? _apiBaseUri;
@@ -378,6 +389,8 @@ class StudentQrPaymentService {
   final int Function()? _nowMsProvider;
   final String? Function()? _currentUidProvider;
   final Future<String?> Function()? _idTokenProvider;
+  http.Client? _httpClient;
+  bool _disposed = false;
 
   bool get isConfigured => _apiBaseUri != null;
 
@@ -459,15 +472,10 @@ class StudentQrPaymentService {
 
   Future<DriverPaymentProfile> _fetchDriverProfileFromPath(String path) async {
     final base = _requireBase();
-    final client = HttpClient();
     try {
-      final request = await client
-          .getUrl(_endpoint(base, path))
-          .timeout(const Duration(seconds: 8));
-      await _attachAuth(request);
-
       final decoded = await _readResponse(
-        await request.close().timeout(const Duration(seconds: 20)),
+        method: 'GET',
+        endpoint: _endpoint(base, path),
         fallbackError: 'Unable to load driver profile.',
       );
       final rawProfile = decoded is Map ? decoded['profile'] : null;
@@ -489,6 +497,10 @@ class StudentQrPaymentService {
       return profile;
     } on StudentQrPaymentException {
       rethrow;
+    } on http.ClientException {
+      throw const StudentQrPaymentException(
+        'Check your connection and try again.',
+      );
     } on SocketException {
       throw const StudentQrPaymentException(
         'Check your connection and try again.',
@@ -501,49 +513,50 @@ class StudentQrPaymentService {
       throw const StudentQrPaymentException(
         'Driver profile response was invalid.',
       );
-    } finally {
-      client.close(force: true);
     }
   }
 
   Future<bool> isWalletPinSet() async {
     final base = _requireBase();
-    final client = HttpClient();
-    try {
-      final request = await client
-          .getUrl(_endpoint(base, '/wallet/pin/status'))
-          .timeout(const Duration(seconds: 8));
-      await _attachAuth(request);
+    final decoded = await _readResponse(
+      method: 'GET',
+      endpoint: _endpoint(base, '/wallet/pin/status'),
+      fallbackError: 'Unable to load wallet PIN status.',
+    );
+    final rawPinSet = decoded is Map ? decoded['pinSet'] : null;
+    final pinSet = rawPinSet == true;
+    if (rawPinSet is bool) {
+      await _cacheWalletPinSet(pinSet);
+    }
+    return pinSet;
+  }
 
-      final decoded = await _readResponse(
-        await request.close().timeout(const Duration(seconds: 20)),
-        fallbackError: 'Unable to load wallet PIN status.',
-      );
-      return decoded is Map && decoded['pinSet'] == true;
-    } finally {
-      client.close(force: true);
+  /// Returns the last server-confirmed PIN existence state for the current
+  /// user. This is a UI hint only; payment authorization remains server-side.
+  bool? readCachedWalletPinSet() {
+    final storage = _storage;
+    final uid = _currentUid;
+    if (storage == null || uid == null) return null;
+    try {
+      final raw = storage.getJsonMap(_pinExistenceHintKey(uid));
+      final pinSet = raw?['pinSet'];
+      return pinSet is bool ? pinSet : null;
+    } on FormatException {
+      unawaited(storage.remove(_pinExistenceHintKey(uid)));
+      return null;
     }
   }
 
   Future<void> setupWalletPin(String pin) async {
     _validatePin(pin);
     final base = _requireBase();
-    final client = HttpClient();
-    try {
-      final request = await client
-          .postUrl(_endpoint(base, '/wallet/pin/setup'))
-          .timeout(const Duration(seconds: 8));
-      request.headers.contentType = ContentType.json;
-      await _attachAuth(request);
-      request.add(utf8.encode(jsonEncode({'pin': pin.trim()})));
-
-      await _readResponse(
-        await request.close().timeout(const Duration(seconds: 20)),
-        fallbackError: 'Unable to set wallet PIN.',
-      );
-    } finally {
-      client.close(force: true);
-    }
+    await _readResponse(
+      method: 'POST',
+      endpoint: _endpoint(base, '/wallet/pin/setup'),
+      body: {'pin': pin.trim()},
+      fallbackError: 'Unable to set wallet PIN.',
+    );
+    await _cacheWalletPinSet(true);
   }
 
   Future<void> changeWalletPin({
@@ -553,29 +566,13 @@ class StudentQrPaymentService {
     _validatePin(currentPin);
     _validatePin(newPin);
     final base = _requireBase();
-    final client = HttpClient();
-    try {
-      final request = await client
-          .postUrl(_endpoint(base, '/wallet/pin/setup'))
-          .timeout(const Duration(seconds: 8));
-      request.headers.contentType = ContentType.json;
-      await _attachAuth(request);
-      request.add(
-        utf8.encode(
-          jsonEncode({
-            'currentPin': currentPin.trim(),
-            'newPin': newPin.trim(),
-          }),
-        ),
-      );
-
-      await _readResponse(
-        await request.close().timeout(const Duration(seconds: 20)),
-        fallbackError: 'Unable to change wallet PIN.',
-      );
-    } finally {
-      client.close(force: true);
-    }
+    await _readResponse(
+      method: 'POST',
+      endpoint: _endpoint(base, '/wallet/pin/setup'),
+      body: {'currentPin': currentPin.trim(), 'newPin': newPin.trim()},
+      fallbackError: 'Unable to change wallet PIN.',
+    );
+    await _cacheWalletPinSet(true);
   }
 
   Future<QrPaymentQuote> fetchPayDriverQuote({
@@ -583,38 +580,24 @@ class StudentQrPaymentService {
     required int amountNaira,
   }) async {
     final base = _requireBase();
-    final client = HttpClient();
-    try {
-      final request = await client
-          .postUrl(_endpoint(base, '/wallet/pay-driver/quote'))
-          .timeout(const Duration(seconds: 8));
-      request.headers.contentType = ContentType.json;
-      await _attachAuth(request);
-      request.add(
-        utf8.encode(
-          jsonEncode({'driverId': driverId.trim(), 'amount': amountNaira}),
-        ),
+    final decoded = await _readResponse(
+      method: 'POST',
+      endpoint: _endpoint(base, '/wallet/pay-driver/quote'),
+      body: {'driverId': driverId.trim(), 'amount': amountNaira},
+      fallbackError: 'Unable to load payment pricing.',
+    );
+    if (decoded is! Map) {
+      throw const StudentQrPaymentException(
+        'Payment pricing response was invalid.',
       );
-
-      final decoded = await _readResponse(
-        await request.close().timeout(const Duration(seconds: 20)),
-        fallbackError: 'Unable to load payment pricing.',
-      );
-      if (decoded is! Map) {
-        throw const StudentQrPaymentException(
-          'Payment pricing response was invalid.',
-        );
-      }
-      final quote = QrPaymentQuote.fromJson(Map<String, dynamic>.from(decoded));
-      if (quote == null || quote.amountNaira != amountNaira) {
-        throw const StudentQrPaymentException(
-          'Payment pricing response was invalid.',
-        );
-      }
-      return quote;
-    } finally {
-      client.close(force: true);
     }
+    final quote = QrPaymentQuote.fromJson(Map<String, dynamic>.from(decoded));
+    if (quote == null || quote.amountNaira != amountNaira) {
+      throw const StudentQrPaymentException(
+        'Payment pricing response was invalid.',
+      );
+    }
+    return quote;
   }
 
   Future<QrPaymentResult> payDriver({
@@ -626,45 +609,42 @@ class StudentQrPaymentService {
   }) async {
     _validatePin(pin);
     final base = _requireBase();
-    final client = HttpClient();
+    final Object? decoded;
     try {
-      final request = await client
-          .postUrl(_endpoint(base, '/wallet/pay-driver'))
-          .timeout(const Duration(seconds: 8));
-      request.headers.contentType = ContentType.json;
-      await _attachAuth(request);
-      request.add(
-        utf8.encode(
-          jsonEncode({
-            'driverId': driverId.trim(),
-            'amount': amountNaira,
-            'clientRequestId': clientRequestId.trim(),
-            'pin': pin.trim(),
-            if (pricingQuoteToken != null &&
-                pricingQuoteToken.trim().isNotEmpty)
-              'pricingQuoteToken': pricingQuoteToken.trim(),
-          }),
-        ),
-      );
-
-      final decoded = await _readResponse(
-        await request.close().timeout(const Duration(seconds: 20)),
+      decoded = await _readResponse(
+        method: 'POST',
+        endpoint: _endpoint(base, '/wallet/pay-driver'),
+        body: {
+          'driverId': driverId.trim(),
+          'amount': amountNaira,
+          'clientRequestId': clientRequestId.trim(),
+          'pin': pin.trim(),
+          if (pricingQuoteToken != null && pricingQuoteToken.trim().isNotEmpty)
+            'pricingQuoteToken': pricingQuoteToken.trim(),
+        },
         fallbackError: 'Unable to pay driver.',
       );
-      if (decoded is! Map) {
-        throw const StudentQrPaymentException('Payment response was invalid.');
+    } on StudentQrPaymentException catch (error) {
+      if (error.code == 'WALLET_PIN_NOT_SET') {
+        await _cacheWalletPinSet(false);
+      } else if (const {
+        'INVALID_WALLET_PIN',
+        'WALLET_PIN_LOCKED',
+      }.contains(error.code)) {
+        await _cacheWalletPinSet(true);
       }
-
-      final result = QrPaymentResult.fromJson(
-        Map<String, dynamic>.from(decoded),
-      );
-      if (result == null) {
-        throw const StudentQrPaymentException('Payment response was invalid.');
-      }
-      return result;
-    } finally {
-      client.close(force: true);
+      rethrow;
     }
+    if (decoded is! Map) {
+      throw const StudentQrPaymentException('Payment response was invalid.');
+    }
+
+    final result = QrPaymentResult.fromJson(Map<String, dynamic>.from(decoded));
+    if (result == null) {
+      throw const StudentQrPaymentException('Payment response was invalid.');
+    }
+    await _cacheWalletPinSet(true);
+    return result;
   }
 
   Future<QrPaymentResult> payDriverWithRecovery({
@@ -699,6 +679,8 @@ class StudentQrPaymentService {
     } on TimeoutException {
       throw const QrPaymentStatusUnknownException();
     } on SocketException {
+      throw const QrPaymentStatusUnknownException();
+    } on http.ClientException {
       throw const QrPaymentStatusUnknownException();
     } on FormatException {
       throw const QrPaymentStatusUnknownException();
@@ -739,6 +721,8 @@ class StudentQrPaymentService {
       return QrPaymentRecoveryResult(attempt: attempt, status: 'pending');
     } on SocketException {
       return QrPaymentRecoveryResult(attempt: attempt, status: 'pending');
+    } on http.ClientException {
+      return QrPaymentRecoveryResult(attempt: attempt, status: 'pending');
     }
   }
 
@@ -746,44 +730,35 @@ class StudentQrPaymentService {
     PendingQrPaymentAttempt attempt,
   ) async {
     final base = _requireBase();
-    final client = HttpClient();
-    try {
-      final endpoint =
-          _endpoint(
-            base,
-            '/wallet/pay-driver/status/${Uri.encodeComponent(attempt.clientRequestId)}',
-          ).replace(
-            queryParameters: {
-              'driverId': attempt.driverId,
-              'amount': attempt.amountNaira.toString(),
-            },
-          );
-      final request = await client
-          .getUrl(endpoint)
-          .timeout(const Duration(seconds: 8));
-      await _attachAuth(request);
-
-      final decoded = await _readResponse(
-        await request.close().timeout(const Duration(seconds: 20)),
-        fallbackError: 'Unable to check payment status.',
-      );
-      if (decoded is! Map) {
-        throw const StudentQrPaymentException(
-          'Payment status response was invalid.',
+    final endpoint =
+        _endpoint(
+          base,
+          '/wallet/pay-driver/status/${Uri.encodeComponent(attempt.clientRequestId)}',
+        ).replace(
+          queryParameters: {
+            'driverId': attempt.driverId,
+            'amount': attempt.amountNaira.toString(),
+          },
         );
-      }
-      final status = QrPaymentStatusResult.fromJson(
-        Map<String, dynamic>.from(decoded),
+    final decoded = await _readResponse(
+      method: 'GET',
+      endpoint: endpoint,
+      fallbackError: 'Unable to check payment status.',
+    );
+    if (decoded is! Map) {
+      throw const StudentQrPaymentException(
+        'Payment status response was invalid.',
       );
-      if (status == null) {
-        throw const StudentQrPaymentException(
-          'Payment status response was invalid.',
-        );
-      }
-      return status;
-    } finally {
-      client.close(force: true);
     }
+    final status = QrPaymentStatusResult.fromJson(
+      Map<String, dynamic>.from(decoded),
+    );
+    if (status == null) {
+      throw const StudentQrPaymentException(
+        'Payment status response was invalid.',
+      );
+    }
+    return status;
   }
 
   Future<PendingQrPaymentAttempt?> readPendingQrPaymentAttempt() async {
@@ -904,6 +879,24 @@ class StudentQrPaymentService {
     return '$_pendingAttemptPrefix.${_safeIdSegment(uid)}';
   }
 
+  String _pinExistenceHintKey(String uid) {
+    return '$_pinExistenceHintPrefix.${_safeIdSegment(uid)}';
+  }
+
+  Future<void> _cacheWalletPinSet(bool pinSet) async {
+    final storage = _storage;
+    final uid = _currentUid;
+    if (storage == null || uid == null) return;
+    try {
+      await storage.setJsonMap(_pinExistenceHintKey(uid), {
+        'pinSet': pinSet,
+        'updatedAtMs': _nowMs,
+      });
+    } catch (_) {
+      // This cache is only a latency hint and must never affect a payment.
+    }
+  }
+
   Uri _requireBase() {
     final base = _apiBaseUri;
     if (base == null) {
@@ -915,14 +908,14 @@ class StudentQrPaymentService {
     return base;
   }
 
-  Future<void> _attachAuth(HttpClientRequest request) async {
+  Future<void> _attachAuth(http.BaseRequest request) async {
     final tokenProvider = _idTokenProvider;
     if (tokenProvider != null) {
       final token = (await tokenProvider())?.trim();
       if (token == null || token.isEmpty) {
         throw const StudentQrPaymentException('Authentication required.');
       }
-      request.headers.set(HttpHeaders.authorizationHeader, 'Bearer $token');
+      request.headers[HttpHeaders.authorizationHeader] = 'Bearer $token';
       return;
     }
 
@@ -935,14 +928,27 @@ class StudentQrPaymentService {
       throw const StudentQrPaymentException('Authentication required.');
     }
     final token = await user.getIdToken();
-    request.headers.set(HttpHeaders.authorizationHeader, 'Bearer $token');
+    request.headers[HttpHeaders.authorizationHeader] = 'Bearer $token';
   }
 
-  Future<Object?> _readResponse(
-    HttpClientResponse response, {
+  Future<Object?> _readResponse({
+    required String method,
+    required Uri endpoint,
+    Object? body,
     required String fallbackError,
   }) async {
-    final bodyBytes = await response.fold<List<int>>(
+    final client = _requireHttpClient();
+    final request = http.Request(method, endpoint);
+    request.headers[HttpHeaders.acceptHeader] = ContentType.json.mimeType;
+    if (body != null) {
+      request.headers[HttpHeaders.contentTypeHeader] =
+          ContentType.json.mimeType;
+      request.bodyBytes = utf8.encode(jsonEncode(body));
+    }
+    await _attachAuth(request);
+
+    final response = await client.send(request).timeout(_responseHeaderTimeout);
+    final bodyBytes = await response.stream.fold<List<int>>(
       <int>[],
       (acc, e) => acc..addAll(e),
     );
@@ -954,6 +960,22 @@ class StudentQrPaymentService {
       );
     }
     return decoded;
+  }
+
+  http.Client _requireHttpClient() {
+    if (_disposed) {
+      throw StateError('StudentQrPaymentService has been disposed.');
+    }
+    return _httpClient ??= IOClient(
+      HttpClient()..connectionTimeout = _connectionTimeout,
+    );
+  }
+
+  void dispose() {
+    if (_disposed) return;
+    _disposed = true;
+    _httpClient?.close();
+    _httpClient = null;
   }
 
   Object? _decodeBody(List<int> bodyBytes) {

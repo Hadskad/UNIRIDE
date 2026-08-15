@@ -1,10 +1,12 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/foundation.dart';
 import 'package:provider/provider.dart';
 
 import '../../../app/uniride_theme.dart';
 import '../../../services/student_qr_payment_service.dart';
+import '../../../services/google_code_scanner_service.dart';
 import 'pay_driver_screen.dart';
 import 'qr_scanner_screen.dart';
 import '../../settings/settings_screen.dart';
@@ -20,6 +22,7 @@ class PayRideScreen extends StatefulWidget {
     this.popOnPaymentFlowExit = false,
     this.showBottomNavigationBar = true,
     this.launchQrScannerOnOpen = false,
+    this.googleCodeScannerGateway,
   });
 
   final WidgetBuilder walletBuilder;
@@ -28,6 +31,7 @@ class PayRideScreen extends StatefulWidget {
   final bool popOnPaymentFlowExit;
   final bool showBottomNavigationBar;
   final bool launchQrScannerOnOpen;
+  final GoogleCodeScannerGateway? googleCodeScannerGateway;
 
   @override
   State<PayRideScreen> createState() => _PayRideScreenState();
@@ -36,7 +40,13 @@ class PayRideScreen extends StatefulWidget {
 class _PayRideScreenState extends State<PayRideScreen> {
   bool _resolvingDriverPayment = false;
   bool _attemptedInitialDriverStart = false;
+  bool _scanLaunchInProgress = false;
+  String? _scannerPreparationMessage;
   String? _entryErrorMessage;
+
+  GoogleCodeScannerGateway get _googleCodeScannerGateway =>
+      widget.googleCodeScannerGateway ??
+      const MethodChannelGoogleCodeScannerGateway();
 
   @override
   void initState() {
@@ -57,15 +67,16 @@ class _PayRideScreenState extends State<PayRideScreen> {
       backgroundColor: Colors.white,
       body: _PayRideView(
         resolvingDriverPayment: _resolvingDriverPayment,
+        scannerPreparationMessage: _scannerPreparationMessage,
         entryErrorMessage: _entryErrorMessage,
         canRetryAssignedDriver: _hasInitialDriverId,
-        onRetryAssignedDriver: _hasInitialDriverId
+        onRetryAssignedDriver: _hasInitialDriverId && !_scanLaunchInProgress
             ? () => unawaited(_openPaymentForAssignedDriver())
             : null,
-        onQrCodePressed: _resolvingDriverPayment
+        onQrCodePressed: _resolvingDriverPayment || _scanLaunchInProgress
             ? null
             : () => unawaited(_openQrScanner()),
-        onPaymentCodePressed: _resolvingDriverPayment
+        onPaymentCodePressed: _resolvingDriverPayment || _scanLaunchInProgress
             ? null
             : () => unawaited(_openManualPaymentCodeEntry()),
       ),
@@ -130,13 +141,143 @@ class _PayRideScreenState extends State<PayRideScreen> {
   }
 
   Future<void> _openQrScanner() async {
+    if (_scanLaunchInProgress || _resolvingDriverPayment) return;
+    setState(() => _scanLaunchInProgress = true);
+
+    try {
+      if (_usesGoogleCodeScanner) {
+        await _openGoogleQrScanner();
+      } else {
+        await _openCustomQrScannerAndContinue();
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _scanLaunchInProgress = false);
+      }
+    }
+  }
+
+  bool get _usesGoogleCodeScanner =>
+      !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
+
+  Future<void> _openGoogleQrScanner({
+    bool allowRepair = true,
+    bool allowModuleRetry = true,
+  }) async {
+    try {
+      _setScannerPreparationMessage('Preparing Google scanner...');
+      await _googleCodeScannerGateway.prepareScanner();
+      if (!mounted) return;
+      _setScannerPreparationMessage(null);
+      final entry = await _googleCodeScannerGateway.scanQrCode();
+      await _continueWithScannedEntry(entry);
+    } on GoogleCodeScannerException catch (error) {
+      _setScannerPreparationMessage(null);
+      await _handleGoogleScannerFailure(
+        error,
+        allowRepair: allowRepair,
+        allowModuleRetry: allowModuleRetry,
+      );
+    } catch (_) {
+      _setScannerPreparationMessage(null);
+      await _handleGoogleScannerFailure(
+        _unknownGoogleScannerFailure,
+        allowRepair: false,
+        allowModuleRetry: false,
+      );
+    } finally {
+      _setScannerPreparationMessage(null);
+    }
+  }
+
+  void _setScannerPreparationMessage(String? message) {
+    if (!mounted || _scannerPreparationMessage == message) return;
+    setState(() => _scannerPreparationMessage = message);
+  }
+
+  Future<void> _handleGoogleScannerFailure(
+    GoogleCodeScannerException error, {
+    required bool allowRepair,
+    required bool allowModuleRetry,
+  }) async {
+    if (!mounted) return;
+    final choice = await showModalBottomSheet<_GoogleScannerFallbackChoice>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.white,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+      ),
+      builder: (context) => _GoogleScannerFallbackSheet(
+        failureKind: error.kind,
+        canRepairPlayServices: allowRepair && error.canResolvePlayServices,
+        canRetryGoogleScanner:
+            allowModuleRetry &&
+            error.kind == GoogleCodeScannerFailureKind.moduleUnavailable,
+      ),
+    );
+    if (!mounted || choice == null) return;
+
+    switch (choice) {
+      case _GoogleScannerFallbackChoice.repairPlayServices:
+        await _repairPlayServicesAndRetry();
+        return;
+      case _GoogleScannerFallbackChoice.retryGoogleScanner:
+        await _retryGoogleScannerOnce();
+        return;
+      case _GoogleScannerFallbackChoice.customScanner:
+        await _openCustomQrScannerAndContinue();
+        return;
+      case _GoogleScannerFallbackChoice.manualEntry:
+        final entry = await _showManualPaymentCodeSheet();
+        await _continueWithScannedEntry(entry);
+        return;
+    }
+  }
+
+  Future<void> _repairPlayServicesAndRetry() async {
+    var repaired = false;
+    try {
+      repaired = await _googleCodeScannerGateway.makePlayServicesAvailable();
+    } on GoogleCodeScannerException {
+      repaired = false;
+    } catch (_) {
+      repaired = false;
+    }
+    if (!mounted) return;
+
+    if (repaired) {
+      await _openGoogleQrScanner(allowRepair: false, allowModuleRetry: true);
+      return;
+    }
+
+    await _handleGoogleScannerFailure(
+      const GoogleCodeScannerException(
+        kind: GoogleCodeScannerFailureKind.playServicesUnavailable,
+        code: 'play_services_unavailable',
+        canResolvePlayServices: false,
+      ),
+      allowRepair: false,
+      allowModuleRetry: false,
+    );
+  }
+
+  Future<void> _retryGoogleScannerOnce() async {
+    await _openGoogleQrScanner(allowRepair: true, allowModuleRetry: false);
+  }
+
+  Future<void> _openCustomQrScannerAndContinue() async {
+    if (!mounted) return;
     final entry = await Navigator.of(
       context,
     ).push<String>(MaterialPageRoute(builder: (_) => const QrScannerScreen()));
+    await _continueWithScannedEntry(entry);
+  }
+
+  Future<void> _continueWithScannedEntry(String? entry) async {
     if (!mounted) return;
     final value = entry?.trim();
     if (value == null || value.isEmpty) return;
-
     await _openPaymentForEntry(value);
   }
 
@@ -283,6 +424,7 @@ class _PayRideScreenState extends State<PayRideScreen> {
 class _PayRideView extends StatelessWidget {
   const _PayRideView({
     required this.resolvingDriverPayment,
+    required this.scannerPreparationMessage,
     required this.entryErrorMessage,
     required this.canRetryAssignedDriver,
     required this.onRetryAssignedDriver,
@@ -291,6 +433,7 @@ class _PayRideView extends StatelessWidget {
   });
 
   final bool resolvingDriverPayment;
+  final String? scannerPreparationMessage;
   final String? entryErrorMessage;
   final bool canRetryAssignedDriver;
   final VoidCallback? onRetryAssignedDriver;
@@ -328,6 +471,10 @@ class _PayRideView extends StatelessWidget {
           if (resolvingDriverPayment) ...[
             const SizedBox(height: 24),
             const _PaymentLoadCard(),
+          ],
+          if (scannerPreparationMessage != null) ...[
+            const SizedBox(height: 24),
+            _PaymentLoadCard(message: scannerPreparationMessage!),
           ],
           if (entryErrorMessage != null) ...[
             const SizedBox(height: 24),
@@ -376,7 +523,11 @@ class _PayRideHeader extends StatelessWidget {
 }
 
 class _PaymentLoadCard extends StatelessWidget {
-  const _PaymentLoadCard();
+  const _PaymentLoadCard({
+    this.message = 'Loading assigned driver payment details...',
+  });
+
+  final String message;
 
   @override
   Widget build(BuildContext context) {
@@ -386,20 +537,20 @@ class _PaymentLoadCard extends StatelessWidget {
         borderRadius: BorderRadius.circular(22),
         border: Border.all(color: const Color(0xFFE2E8F0)),
       ),
-      child: const Padding(
-        padding: EdgeInsets.fromLTRB(18, 16, 18, 16),
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(18, 16, 18, 16),
         child: Row(
           children: [
-            SizedBox(
+            const SizedBox(
               width: 22,
               height: 22,
               child: CircularProgressIndicator(strokeWidth: 2.6),
             ),
-            SizedBox(width: 14),
+            const SizedBox(width: 14),
             Expanded(
               child: Text(
-                'Loading assigned driver payment details...',
-                style: TextStyle(
+                message,
+                style: const TextStyle(
                   color: Color(0xFF0F172A),
                   fontSize: 14,
                   fontWeight: FontWeight.w700,
@@ -612,5 +763,142 @@ class _ManualPaymentCodeEntrySheetState
         ],
       ),
     );
+  }
+}
+
+const _unknownGoogleScannerFailure = GoogleCodeScannerException(
+  kind: GoogleCodeScannerFailureKind.unknown,
+  code: 'scanner_unknown',
+  canResolvePlayServices: false,
+);
+
+enum _GoogleScannerFallbackChoice {
+  repairPlayServices,
+  retryGoogleScanner,
+  customScanner,
+  manualEntry,
+}
+
+class _GoogleScannerFallbackSheet extends StatelessWidget {
+  const _GoogleScannerFallbackSheet({
+    required this.failureKind,
+    required this.canRepairPlayServices,
+    required this.canRetryGoogleScanner,
+  });
+
+  final GoogleCodeScannerFailureKind failureKind;
+  final bool canRepairPlayServices;
+  final bool canRetryGoogleScanner;
+
+  @override
+  Widget build(BuildContext context) {
+    final bottomInset = MediaQuery.of(context).viewInsets.bottom;
+    return SafeArea(
+      top: false,
+      child: Padding(
+        padding: EdgeInsets.fromLTRB(20, 20, 20, 20 + bottomInset),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    'Google scanner unavailable',
+                    style: Theme.of(context).textTheme.titleLarge?.copyWith(
+                      color: Colors.black,
+                      fontWeight: FontWeight.w900,
+                    ),
+                  ),
+                ),
+                IconButton(
+                  tooltip: 'Close',
+                  onPressed: () => Navigator.of(context).pop(),
+                  icon: const Icon(Icons.close_rounded),
+                ),
+              ],
+            ),
+            const SizedBox(height: 8),
+            Text(
+              _message,
+              style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                color: const Color(0xFF475569),
+                fontWeight: FontWeight.w600,
+                height: 1.35,
+              ),
+            ),
+            const SizedBox(height: 20),
+            if (canRepairPlayServices) ...[
+              SizedBox(
+                width: double.infinity,
+                child: FilledButton.icon(
+                  onPressed: () => Navigator.of(
+                    context,
+                  ).pop(_GoogleScannerFallbackChoice.repairPlayServices),
+                  icon: const Icon(Icons.system_update_alt_rounded),
+                  label: const Text('Update Google Play services'),
+                ),
+              ),
+              const SizedBox(height: 10),
+            ],
+            if (canRetryGoogleScanner) ...[
+              SizedBox(
+                width: double.infinity,
+                child: FilledButton.icon(
+                  onPressed: () => Navigator.of(
+                    context,
+                  ).pop(_GoogleScannerFallbackChoice.retryGoogleScanner),
+                  icon: const Icon(Icons.refresh_rounded),
+                  label: const Text('Try Google scanner again'),
+                ),
+              ),
+              const SizedBox(height: 10),
+            ],
+            SizedBox(
+              width: double.infinity,
+              child: OutlinedButton.icon(
+                onPressed: () => Navigator.of(
+                  context,
+                ).pop(_GoogleScannerFallbackChoice.customScanner),
+                icon: const Icon(Icons.qr_code_scanner_rounded),
+                label: const Text('Use DigiCamp scanner'),
+              ),
+            ),
+            const SizedBox(height: 10),
+            SizedBox(
+              width: double.infinity,
+              child: TextButton.icon(
+                onPressed: () => Navigator.of(
+                  context,
+                ).pop(_GoogleScannerFallbackChoice.manualEntry),
+                icon: const Icon(Icons.keyboard_rounded),
+                label: const Text('Enter payment code'),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  String get _message {
+    return switch (failureKind) {
+      GoogleCodeScannerFailureKind.playServicesUnavailable ||
+      GoogleCodeScannerFailureKind.playServicesUpdateRequired =>
+        'Google Play services must be installed, enabled, and up to date to use the Google scanner.',
+      GoogleCodeScannerFailureKind.moduleUnavailable =>
+        'The Google scanner may still be downloading. Keep this device online, wait a moment, then try again or continue without it.',
+      GoogleCodeScannerFailureKind.permissionDenied =>
+        'Google Play services could not access the camera. You can use DigiCamp\'s scanner instead.',
+      GoogleCodeScannerFailureKind.unsupported =>
+        'This device does not support Google Code Scanner. You can continue with another method.',
+      GoogleCodeScannerFailureKind.busy =>
+        'Another scanner task is still active. Close it or continue with another method.',
+      GoogleCodeScannerFailureKind.pipelineFailure ||
+      GoogleCodeScannerFailureKind.emptyResult ||
+      GoogleCodeScannerFailureKind.unknown =>
+        'Google Code Scanner could not complete the scan. You can continue with another method.',
+    };
   }
 }

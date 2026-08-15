@@ -45,10 +45,14 @@ You just need to validate the phone number to +234, but it doesn't need to be di
 20. Add Active Ride button to the top of the student section, to allow users navigate to their active rides.
 
 
-flutter run --release --dart-define=APP_ENV=production --dart-define=UNIRIDE_API_BASE_URL=https://uniride-api-production.onrender.com
+flutter run --release --flavor production --dart-define=APP_ENV=production --dart-define=UNIRIDE_API_BASE_URL=https://uniride-api-production.onrender.com
+
+flutter run --release --flavor production --dart-define=APP_ENV=production --dart-define=UNIRIDE_API_BASE_URL=https://uniride-api-production.onrender.com
 
 flutter build appbundle --release --dart-define=UNIRIDE_API_BASE_URL=https://uniride-api-production.onrender.com
 
+
+help draft a proposal letter to be submitted to the school regarding the implementation of the DigiCamp app. The letter should explain what DigiCamp is; A Campus Transport and Payment app aimed at easing the movement of students to lectures, as well as eliminating the stress of getting cash to pay transport fare
 
 flutter run --flavor production --dart-define=APP_ENV=production --dart-define=UNIRIDE_API_BASE_URL=https://uniride-api-production.onrender.com
 

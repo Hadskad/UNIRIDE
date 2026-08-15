@@ -13,7 +13,7 @@ function asNumber(value) {
   return Number.isFinite(parsed) ? parsed : null;
 }
 
-function requestJson({ method, url, headers, body, form }) {
+function requestJson({ method, url, headers, body, form, family }) {
   return new Promise((resolve, reject) => {
     const parsed = new URL(url);
     const payload =
@@ -30,6 +30,7 @@ function requestJson({ method, url, headers, body, form }) {
         port: parsed.port || undefined,
         path: `${parsed.pathname}${parsed.search}`,
         method,
+        family: family === 4 || family === 6 ? family : undefined,
         headers: {
           Accept: "application/json",
           ...(payload == null
@@ -122,7 +123,7 @@ function createFlutterwaveClient({
     if (
       transferTokenCache?.token &&
       Number.isFinite(transferTokenCache.expiresAt) &&
-      transferTokenCache.expiresAt - currentNow > 30_000
+      transferTokenCache.expiresAt - currentNow > 60_000
     ) {
       return transferTokenCache.token;
     }
@@ -512,6 +513,7 @@ function createFlutterwaveClient({
 
 module.exports = {
   createFlutterwaveClient,
+  requestJson,
   asNonEmptyString,
   asNumber,
 };

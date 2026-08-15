@@ -26,7 +26,7 @@ Firebase CLI supports deploying Firestore rules and indexes with firebase deploy
 
 Deploy Cloud Functions.
 Build and deploy the functions in [functions/package.json (line 9)](/C:/Users/HP/flutter_projects/uniride/functions/package.json:9).
-The repo exposes completeUserProfile and syncUserClaims only, so that is the Firebase Functions surface you need live.
+The repo exposes completeUserProfile, syncUserClaims, and the Driver account request submit/list/approve callables, so deploy the complete Functions surface.
 From the repo root, firebase deploy --project production --only functions is the simplest path.
 The official CLI docs say --only functions deploys Cloud Functions, and --only firestore deploys Firestore rules and indexes.
 

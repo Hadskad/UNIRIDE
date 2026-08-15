@@ -1,0 +1,8 @@
+**
+!server/
+!server/flutterwaveClient.js
+!server/payoutGatewayAuth.js
+!payout-gateway/
+!payout-gateway/Dockerfile
+!payout-gateway/package.json
+!payout-gateway/server.js

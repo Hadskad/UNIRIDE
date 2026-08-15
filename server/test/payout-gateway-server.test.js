@@ -1,0 +1,280 @@
+const assert = require("node:assert/strict");
+const http = require("node:http");
+const test = require("node:test");
+
+const { decodeHmacSecret, signGatewayRequest } = require("../payoutGatewayAuth");
+const {
+  createGatewayHandler,
+  createNonceStore,
+  createRateLimiter,
+} = require("../../payout-gateway/server");
+
+const HMAC_SECRET = Buffer.alloc(32, 11).toString("base64");
+const HMAC_KEYS = new Map([["v1", decodeHmacSecret(HMAC_SECRET)]]);
+const NOW_MS = 1786800000000;
+
+function createLogger() {
+  return { info() {}, warn() {}, error() {} };
+}
+
+function signedHeaders(path, rawBody, nonce = "0123456789abcdef0123456789abcdef") {
+  return {
+    "content-type": "application/json",
+    ...signGatewayRequest({
+      keyId: "v1",
+      secret: HMAC_SECRET,
+      timestamp: NOW_MS.toString(),
+      nonce,
+      method: "POST",
+      path,
+      rawBody,
+    }),
+  };
+}
+
+async function requestHandler(handler, { path, body, headers }) {
+  const server = http.createServer(handler);
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const address = server.address();
+  try {
+    return await new Promise((resolve, reject) => {
+      const request = http.request(
+        {
+          host: "127.0.0.1",
+          port: address.port,
+          method: "POST",
+          path,
+          headers: { "content-length": Buffer.byteLength(body), ...headers },
+        },
+        (response) => {
+          const chunks = [];
+          response.on("data", (chunk) => chunks.push(chunk));
+          response.on("end", () => {
+            resolve({
+              statusCode: response.statusCode,
+              body: JSON.parse(Buffer.concat(chunks).toString("utf8")),
+            });
+          });
+        }
+      );
+      request.on("error", reject);
+      request.end(body);
+    });
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+  }
+}
+
+function createHandler(flutterwave, overrides = {}) {
+  return createGatewayHandler({
+    flutterwave,
+    hmacKeys: HMAC_KEYS,
+    callbackUrl: "https://api.uniride.app/webhooks/flutterwave",
+    logger: createLogger(),
+    now: () => NOW_MS,
+    nonceStore: createNonceStore(),
+    rateLimiter: createRateLimiter(),
+    ...overrides,
+  });
+}
+
+function validCreateBody() {
+  return {
+    bankCode: "058",
+    accountNumber: "0123456789",
+    amountNaira: 990,
+    reference: "UNIRIDEWDdriver120260815abc123",
+    providerIdempotencyKey: "UNIRIDEWD1234567890abcdef",
+    providerTraceId: "UNIRIDEWDdriver120260815abc123",
+    withdrawalId: "withdrawal_123456",
+    attemptId: "withdrawal_123456_attempt_1",
+  };
+}
+
+test("gateway creates only a validated NGN transfer and returns no bank details", async () => {
+  const calls = [];
+  const flutterwave = {
+    async getTransferAccessToken() {
+      return "token";
+    },
+    async createDirectBankTransfer(input) {
+      calls.push(input);
+      return {
+        id: "trf_123",
+        reference: input.reference,
+        status: "NEW",
+        amount: { value: input.amountNaira },
+        destination_currency: "NGN",
+        recipient: { bank: { account_number: input.accountNumber } },
+      };
+    },
+  };
+  const path = "/internal/v1/transfers:create";
+  const rawBody = JSON.stringify(validCreateBody());
+  const response = await requestHandler(createHandler(flutterwave), {
+    path,
+    body: rawBody,
+    headers: signedHeaders(path, rawBody),
+  });
+
+  assert.equal(response.statusCode, 201);
+  assert.deepEqual(calls[0], {
+    accountBank: "058",
+    accountNumber: "0123456789",
+    amountNaira: 990,
+    currency: "NGN",
+    callbackUrl: "https://api.uniride.app/webhooks/flutterwave",
+    narration: "DigiCamp Driver Withdrawal",
+    reference: "UNIRIDEWDdriver120260815abc123",
+    idempotencyKey: "UNIRIDEWD1234567890abcdef",
+    traceId: "UNIRIDEWDdriver120260815abc123",
+    meta: { withdrawalId: "withdrawal_123456", attemptId: "withdrawal_123456_attempt_1" },
+  });
+  assert.deepEqual(response.body.transfer, {
+    id: "trf_123",
+    reference: "UNIRIDEWDdriver120260815abc123",
+    status: "NEW",
+    amount: 990,
+    currency: "NGN",
+  });
+  assert.equal(response.body.transfer.accountNumber, undefined);
+  assert.equal(response.body.transfer.recipient, undefined);
+});
+
+test("gateway rejects invalid signatures before invoking Flutterwave", async () => {
+  let providerCalls = 0;
+  const flutterwave = {
+    async getTransferAccessToken() {},
+    async createDirectBankTransfer() {
+      providerCalls += 1;
+    },
+  };
+  const path = "/internal/v1/transfers:create";
+  const rawBody = JSON.stringify(validCreateBody());
+  const headers = signedHeaders(path, rawBody);
+  headers["x-digicamp-signature"] = Buffer.alloc(32).toString("base64");
+
+  const response = await requestHandler(createHandler(flutterwave), {
+    path,
+    body: rawBody,
+    headers,
+  });
+
+  assert.equal(response.statusCode, 401);
+  assert.equal(response.body.error.dispatchOutcome, "not_sent");
+  assert.equal(providerCalls, 0);
+});
+
+test("gateway rejects a replayed authenticated request nonce", async () => {
+  let providerCalls = 0;
+  const flutterwave = {
+    async getTransferAccessToken() {},
+    async createDirectBankTransfer(input) {
+      providerCalls += 1;
+      return { id: "trf_123", reference: input.reference, status: "NEW", amount: 990 };
+    },
+  };
+  const nonceStore = createNonceStore();
+  const handler = createHandler(flutterwave, { nonceStore });
+  const path = "/internal/v1/transfers:create";
+  const rawBody = JSON.stringify(validCreateBody());
+  const request = { path, body: rawBody, headers: signedHeaders(path, rawBody) };
+
+  const first = await requestHandler(handler, request);
+  const replay = await requestHandler(handler, request);
+
+  assert.equal(first.statusCode, 201);
+  assert.equal(replay.statusCode, 409);
+  assert.equal(replay.body.error.code, "REPLAYED_REQUEST");
+  assert.equal(providerCalls, 1);
+});
+
+test("gateway distinguishes provider rejection from an ambiguous provider outcome", async () => {
+  const path = "/internal/v1/transfers:create";
+  const rawBody = JSON.stringify(validCreateBody());
+  let calls = 0;
+  const flutterwave = {
+    async getTransferAccessToken() {},
+    async createDirectBankTransfer() {
+      calls += 1;
+      const error = new Error("provider failure");
+      error.statusCode = calls === 1 ? 400 : 500;
+      throw error;
+    },
+  };
+  const handler = createHandler(flutterwave);
+
+  const rejected = await requestHandler(handler, {
+    path,
+    body: rawBody,
+    headers: signedHeaders(path, rawBody, "0123456789abcdef0123456789abcdef"),
+  });
+  const unknown = await requestHandler(handler, {
+    path,
+    body: rawBody,
+    headers: signedHeaders(path, rawBody, "fedcba9876543210fedcba9876543210"),
+  });
+
+  assert.equal(rejected.statusCode, 422);
+  assert.equal(rejected.body.error.dispatchOutcome, "provider_rejected");
+  assert.equal(unknown.statusCode, 502);
+  assert.equal(unknown.body.error.dispatchOutcome, "outcome_unknown");
+});
+
+test("gateway readiness proves Flutterwave OAuth is usable", async () => {
+  let tokenCalls = 0;
+  const flutterwave = {
+    async getTransferAccessToken() {
+      tokenCalls += 1;
+      return "token";
+    },
+    async createDirectBankTransfer() {},
+  };
+  const path = "/internal/v1/readiness";
+  const rawBody = "{}";
+  const response = await requestHandler(createHandler(flutterwave), {
+    path,
+    body: rawBody,
+    headers: signedHeaders(path, rawBody),
+  });
+
+  assert.equal(response.statusCode, 200);
+  assert.equal(response.body.status, "ready");
+  assert.equal(tokenCalls, 1);
+});
+
+test("gateway safely translates legacy retrieve headers without changing transfer identity", async () => {
+  const calls = [];
+  const flutterwave = {
+    async getTransferAccessToken() {},
+    async createDirectBankTransfer() {},
+    async retrieveTransfer(transferId, headers) {
+      calls.push({ transferId, headers });
+      return {
+        id: transferId,
+        reference: "UNIRIDE_WD_driver_legacy",
+        status: "PENDING",
+        amount: { value: 990 },
+        destination_currency: "NGN",
+      };
+    },
+  };
+  const path = "/internal/v1/transfers:retrieve";
+  const rawBody = JSON.stringify({
+    transferId: "trf_legacy_1",
+    providerIdempotencyKey: "driver_1_withdraw_123",
+    providerTraceId: "UNIRIDE_WD_driver_legacy",
+  });
+  const response = await requestHandler(createHandler(flutterwave), {
+    path,
+    body: rawBody,
+    headers: signedHeaders(path, rawBody),
+  });
+
+  assert.equal(response.statusCode, 200);
+  assert.equal(calls[0].transferId, "trf_legacy_1");
+  assert.match(calls[0].headers.idempotencyKey, /^[A-Za-z0-9]{12,255}$/);
+  assert.match(calls[0].headers.traceId, /^[A-Za-z0-9]{12,255}$/);
+  assert.notEqual(calls[0].headers.idempotencyKey, "driver_1_withdraw_123");
+  assert.equal(response.body.transfer.id, "trf_legacy_1");
+});

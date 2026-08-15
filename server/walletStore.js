@@ -877,6 +877,8 @@ function serializeWithdrawalAttempt(snapshot) {
     providerTransferId: data.providerTransferId ?? null,
     providerReference: data.providerReference ?? null,
     providerIdempotencyKey: data.providerIdempotencyKey ?? null,
+    providerTransport: data.providerTransport ?? null,
+    providerKeyVersion: data.providerKeyVersion ?? null,
     providerStatus: data.providerStatus ?? null,
     traceId: data.traceId ?? null,
     status: data.status ?? "processing",
@@ -894,8 +896,11 @@ function serializeWithdrawalAttempt(snapshot) {
     createdAt: data.createdAt ?? null,
     updatedAt: data.updatedAt ?? null,
     sentAt: data.sentAt ?? null,
+    dispatchStartedAt: data.dispatchStartedAt ?? null,
     verifiedAt: data.verifiedAt ?? null,
     terminalAt: data.terminalAt ?? null,
+    dispatchRecoveryCount: Number(data.dispatchRecoveryCount ?? 0),
+    dispatchRecoveryClaimedAt: data.dispatchRecoveryClaimedAt ?? null,
     rawSafeProviderResponse: data.rawSafeProviderResponse ?? null,
   };
 }
@@ -2356,11 +2361,13 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
     const manualPayoutLockDocumentRef = firestore
       .collection(MANUAL_PAYOUT_LOCKS_COLLECTION)
       .doc(normalizedDriverId);
+    const walletDocumentRef = walletRef(normalizedDriverId);
 
     await firestore.runTransaction(async (transaction) => {
-      const [snapshot, manualPayoutLockSnapshot] = await Promise.all([
+      const [snapshot, manualPayoutLockSnapshot, walletSnapshot] = await Promise.all([
         transaction.get(ref),
         transaction.get(manualPayoutLockDocumentRef),
+        transaction.get(walletDocumentRef),
       ]);
       if (
         manualPayoutLockSnapshot.exists &&
@@ -2371,6 +2378,19 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
         );
         error.code = "wallet/manual-payout-active";
         throw error;
+      }
+      const activeWithdrawalId = asNonEmptyString(walletSnapshot.data()?.activeWithdrawalId);
+      if (activeWithdrawalId != null) {
+        const activeWithdrawal = serializeWithdrawal(
+          await transaction.get(withdrawalRef(activeWithdrawalId))
+        );
+        if (!activeWithdrawal || !isTerminalWithdrawal(activeWithdrawal)) {
+          const error = new Error(
+            "Bank accounts cannot be changed while a withdrawal is in progress."
+          );
+          error.code = "wallet/active-withdrawal-exists";
+          throw error;
+        }
       }
       const account = serializeDriverBankAccount(snapshot);
       if (!account || account.userId !== normalizedDriverId || account.isDeleted) {
@@ -2431,11 +2451,13 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
     const manualPayoutLockDocumentRef = firestore
       .collection(MANUAL_PAYOUT_LOCKS_COLLECTION)
       .doc(normalizedDriverId);
+    const walletDocumentRef = walletRef(normalizedDriverId);
 
     return firestore.runTransaction(async (transaction) => {
-      const [snapshot, manualPayoutLockSnapshot] = await Promise.all([
+      const [snapshot, manualPayoutLockSnapshot, walletSnapshot] = await Promise.all([
         transaction.get(ref),
         transaction.get(manualPayoutLockDocumentRef),
+        transaction.get(walletDocumentRef),
       ]);
       if (
         manualPayoutLockSnapshot.exists &&
@@ -2446,6 +2468,19 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
         );
         error.code = "wallet/manual-payout-active";
         throw error;
+      }
+      const activeWithdrawalId = asNonEmptyString(walletSnapshot.data()?.activeWithdrawalId);
+      if (activeWithdrawalId != null) {
+        const activeWithdrawal = serializeWithdrawal(
+          await transaction.get(withdrawalRef(activeWithdrawalId))
+        );
+        if (!activeWithdrawal || !isTerminalWithdrawal(activeWithdrawal)) {
+          const error = new Error(
+            "Bank accounts cannot be deleted while a withdrawal is in progress."
+          );
+          error.code = "wallet/active-withdrawal-exists";
+          throw error;
+        }
       }
       const account = serializeDriverBankAccount(snapshot);
       if (!account || account.userId !== normalizedDriverId || account.isDeleted) {
@@ -2618,6 +2653,8 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
     dailyLimitAmount,
     feeAmount = 0,
     feePolicyVersion = null,
+    providerTransport = null,
+    providerKeyVersion = null,
   } = {}) {
     const normalizedWithdrawalId = requireNonEmptyString(withdrawalId, "withdrawalId");
     const normalizedDriverId = requireNonEmptyString(driverId, "driverId");
@@ -2893,6 +2930,8 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
         flutterwaveReference: normalizedFlutterwaveReference,
         flutterwaveStatus: null,
         idempotencyKey: normalizedIdempotencyKey,
+        providerTransport: asNonEmptyString(providerTransport),
+        providerKeyVersion: asNonEmptyString(providerKeyVersion),
         clientRequestId: normalizedClientRequestId,
         failureReason: null,
         reviewReason: null,
@@ -2915,6 +2954,8 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
         providerTransferId: null,
         providerReference: normalizedFlutterwaveReference,
         providerIdempotencyKey: normalizedIdempotencyKey,
+        providerTransport: asNonEmptyString(providerTransport),
+        providerKeyVersion: asNonEmptyString(providerKeyVersion),
         providerStatus: null,
         traceId: normalizedWithdrawalId,
         status: "processing",
@@ -2933,8 +2974,11 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
         createdAt: now,
         updatedAt: now,
         sentAt: null,
+        dispatchStartedAt: null,
         verifiedAt: null,
         terminalAt: null,
+        dispatchRecoveryCount: 0,
+        dispatchRecoveryClaimedAt: null,
       };
       transaction.create(initialAttemptRef, attemptDocument);
 
@@ -3006,6 +3050,7 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
     flutterwaveTransferId = null,
     flutterwaveStatus = null,
     providerResponse = null,
+    allowClaimedRecovery = false,
   } = {}) {
     const normalizedWithdrawalId = requireNonEmptyString(withdrawalId, "withdrawalId");
     const normalizedDriverId = requireNonEmptyString(driverId, "driverId");
@@ -3022,9 +3067,6 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
         error.code = "wallet/withdrawal-not-found";
         throw error;
       }
-      if (withdrawal.status !== "processing") {
-        return { updated: false, withdrawal };
-      }
       let attempt = null;
       if (attemptRef != null) {
         const attemptSnapshot = await transaction.get(attemptRef);
@@ -3040,14 +3082,34 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
         }
       }
 
+      const isClaimedRecovery =
+        allowClaimedRecovery === true &&
+        withdrawal.status === "review_required" &&
+        withdrawal.activeAttemptId === normalizedAttemptId &&
+        attempt?.status === "processing" &&
+        attempt?.dispatchStatus === "dispatch_recovery_started" &&
+        Number(attempt?.dispatchRecoveryCount ?? 0) === 1 &&
+        attempt?.providerTransferId == null;
+      if (withdrawal.status !== "processing" && !isClaimedRecovery) {
+        return { updated: false, withdrawal };
+      }
+
+      const now = FieldValue.serverTimestamp();
       transaction.set(
         ref,
         omitUndefined({
           flutterwaveTransferId: asNonEmptyString(flutterwaveTransferId),
           flutterwaveStatus: asNonEmptyString(flutterwaveStatus),
           flutterwaveDispatchResponse: providerResponse ?? undefined,
-          sentToFlutterwaveAt: FieldValue.serverTimestamp(),
-          updatedAt: FieldValue.serverTimestamp(),
+          sentToFlutterwaveAt: now,
+          updatedAt: now,
+          ...(isClaimedRecovery
+            ? {
+                status: "processing",
+                reviewReason: null,
+                dispatchRecoveredAt: now,
+              }
+            : {}),
         }),
         { merge: true }
       );
@@ -3059,13 +3121,74 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
             providerStatus: asNonEmptyString(flutterwaveStatus),
             dispatchStatus: "sent",
             rawSafeProviderResponse: providerResponse ?? undefined,
-            sentAt: FieldValue.serverTimestamp(),
-            updatedAt: FieldValue.serverTimestamp(),
+            sentAt: now,
+            updatedAt: now,
           }),
           { merge: true }
         );
       }
-      return { updated: true, withdrawal };
+      return {
+        updated: true,
+        recoveryApplied: isClaimedRecovery,
+        withdrawal: isClaimedRecovery
+          ? { ...withdrawal, status: "processing", reviewReason: null }
+          : withdrawal,
+      };
+    });
+  }
+
+  async function markWithdrawalDispatchStarted({
+    withdrawalId,
+    driverId,
+    attemptId,
+  } = {}) {
+    const normalizedWithdrawalId = requireNonEmptyString(withdrawalId, "withdrawalId");
+    const normalizedDriverId = requireNonEmptyString(driverId, "driverId");
+    const normalizedAttemptId = requireNonEmptyString(attemptId, "attemptId");
+    const ref = withdrawalRef(normalizedWithdrawalId);
+    const attemptRef = withdrawalAttemptRef(normalizedAttemptId);
+    return firestore.runTransaction(async (transaction) => {
+      const [withdrawalSnapshot, attemptSnapshot] = await Promise.all([
+        transaction.get(ref),
+        transaction.get(attemptRef),
+      ]);
+      const withdrawal = serializeWithdrawal(withdrawalSnapshot);
+      const attempt = serializeWithdrawalAttempt(attemptSnapshot);
+      if (
+        !withdrawal ||
+        !attempt ||
+        withdrawal.driverId !== normalizedDriverId ||
+        attempt.driverId !== normalizedDriverId ||
+        attempt.withdrawalId !== normalizedWithdrawalId ||
+        withdrawal.activeAttemptId !== normalizedAttemptId ||
+        withdrawal.status !== "processing" ||
+        attempt.status !== "processing"
+      ) {
+        const error = new Error("Withdrawal attempt is not dispatchable.");
+        error.code = "wallet/withdrawal-attempt-not-dispatchable";
+        throw error;
+      }
+      if (attempt.dispatchStatus !== "pending") {
+        const error = new Error("Withdrawal dispatch has already been claimed.");
+        error.code = "wallet/withdrawal-dispatch-already-claimed";
+        error.dispatchOutcome = "outcome_unknown";
+        throw error;
+      }
+      const now = FieldValue.serverTimestamp();
+      transaction.set(
+        attemptRef,
+        {
+          dispatchStatus: "dispatch_started",
+          dispatchStartedAt: now,
+          updatedAt: now,
+        },
+        { merge: true }
+      );
+      return {
+        ...attempt,
+        dispatchStatus: "dispatch_started",
+        dispatchStartedAt: now,
+      };
     });
   }
 
@@ -3705,12 +3828,57 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
     return snapshot.docs.map((doc) => serializeWithdrawal(doc)).filter(Boolean);
   }
 
+  async function claimWithdrawalDispatchRecovery({ attemptId } = {}) {
+    const normalizedAttemptId = requireNonEmptyString(attemptId, "attemptId");
+    const attemptRef = withdrawalAttemptRef(normalizedAttemptId);
+    return firestore.runTransaction(async (transaction) => {
+      const snapshot = await transaction.get(attemptRef);
+      const attempt = serializeWithdrawalAttempt(snapshot);
+      if (!attempt) {
+        const error = new Error("Withdrawal attempt not found.");
+        error.code = "wallet/withdrawal-attempt-not-found";
+        throw error;
+      }
+      const recoverable =
+        attempt.status === "processing" &&
+        ["pending", "dispatch_started", "dispatch_unknown"].includes(
+          attempt.dispatchStatus
+        ) &&
+        attempt.providerTransferId == null &&
+        attempt.providerTransport === "fly_gateway_v1" &&
+        Number(attempt.dispatchRecoveryCount ?? 0) === 0;
+      if (!recoverable) return { claimed: false, attempt };
+      const now = FieldValue.serverTimestamp();
+      transaction.set(
+        attemptRef,
+        {
+          dispatchStatus: "dispatch_recovery_started",
+          dispatchRecoveryCount: 1,
+          dispatchRecoveryClaimedAt: now,
+          updatedAt: now,
+        },
+        { merge: true }
+      );
+      return {
+        claimed: true,
+        attempt: {
+          ...attempt,
+          dispatchStatus: "dispatch_recovery_started",
+          dispatchRecoveryCount: 1,
+          dispatchRecoveryClaimedAt: now,
+        },
+      };
+    });
+  }
+
   async function createWithdrawalRetryAttempt({
     withdrawalId,
     providerReference,
     idempotencyKey,
     adminId = null,
     reason = null,
+    providerTransport = null,
+    providerKeyVersion = null,
   } = {}) {
     const normalizedWithdrawalId = requireNonEmptyString(withdrawalId, "withdrawalId");
     const normalizedReference = requireNonEmptyString(
@@ -3784,6 +3952,8 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
         providerTransferId: null,
         providerReference: normalizedReference,
         providerIdempotencyKey: normalizedIdempotencyKey,
+        providerTransport: asNonEmptyString(providerTransport),
+        providerKeyVersion: asNonEmptyString(providerKeyVersion),
         providerStatus: null,
         traceId: normalizedReference,
         status: "processing",
@@ -3802,8 +3972,11 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
         createdAt: now,
         updatedAt: now,
         sentAt: null,
+        dispatchStartedAt: null,
         verifiedAt: null,
         terminalAt: null,
+        dispatchRecoveryCount: 0,
+        dispatchRecoveryClaimedAt: null,
       };
       transaction.create(nextAttemptRef, attemptDocument);
       transaction.set(
@@ -5041,6 +5214,7 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
     getWithdrawalForAdmin,
     lockWithdrawalRequest,
     setWithdrawalTransferDispatch,
+    markWithdrawalDispatchStarted,
     markWithdrawalReview,
     markWithdrawalAttemptDispatchFailed,
     reverseWithdrawalPending,
@@ -5049,6 +5223,7 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
     listProcessingWithdrawalsForReconciliation,
     listProcessingWithdrawalAttemptsForReconciliation,
     listReviewRequiredWithdrawalsForAlert,
+    claimWithdrawalDispatchRecovery,
     createWithdrawalRetryAttempt,
     getWalletSecurity,
     setWalletPin,

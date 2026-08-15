@@ -9,6 +9,11 @@ service cloud.firestore {
       return isSignedIn() && request.auth.uid == userId;
     }
 
+    function hasStoredRoleClaim(value) {
+      return isSignedIn() &&
+        request.auth.token.app_role == value.role;
+    }
+
     function allowedRole(role) {
       return role in ["student", "rider"];
     }
@@ -109,25 +114,22 @@ service cloud.firestore {
       ]);
     }
 
-    function clientCreateDoesNotSetServerManagedState() {
-      return !request.resource.data.keys().hasAny([
-        "updatedAt",
-        "claimsSync",
-      ]);
-    }
-
     match /users/{userId} {
       allow read: if isOwner(userId);
 
-      allow create: if isOwner(userId) &&
-        validUserShape(request.resource.data) &&
-        clientCreateDoesNotSetServerManagedState();
+      allow create: if false;
 
       allow update: if isOwner(userId) &&
+        hasStoredRoleClaim(resource.data) &&
         validUserShape(request.resource.data) &&
         serverManagedUserFieldsUnchanged();
 
       allow delete: if false;
+    }
+
+    match /driver_account_creation_requests/{userId} {
+      allow get: if isOwner(userId);
+      allow list, create, update, delete: if false;
     }
 
     match /wallets/{userId} {

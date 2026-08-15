@@ -35,6 +35,7 @@ const { createStores } = require("./storage");
 const { createWalletStore } = require("./walletStore");
 const { createManualPayoutStore } = require("./manualPayoutStore");
 const { createFlutterwaveClient } = require("./flutterwaveClient");
+const { configureWithdrawalProvider } = require("./withdrawalProvider");
 const { createRealtimePublisher } = require("./services/realtimePublisher");
 const { apiObservability } = require("./services/apiObservability");
 const { createRequestObservabilityMiddleware } = require("./services/requestObservability");
@@ -101,7 +102,7 @@ async function main() {
       hybridFlags.broadcastPublishEnabled &&
       hybridFlags.rideStateRealtimeServerEnabled,
   });
-  const flutterwave =
+  const baseFlutterwave =
     (process.env.FLW_SECRET_KEY ?? "").toString().trim().length > 0 ||
     ((process.env.FLW_CLIENT_ID ?? "").toString().trim().length > 0 &&
       (process.env.FLW_CLIENT_SECRET ?? "").toString().trim().length > 0)
@@ -114,6 +115,11 @@ async function main() {
           logger,
         })
       : null;
+  const flutterwave = configureWithdrawalProvider({
+    flutterwave: baseFlutterwave,
+    env: process.env,
+    logger,
+  });
   const stopRideNotificationSweep = shouldRunLegacySideEffects(hybridFlags)
     ? notificationService.startRideRequestNotificationSweep({
         rides: stores.rides,

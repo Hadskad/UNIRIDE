@@ -239,6 +239,29 @@ test("fund movement routes require revocation-checked Firebase auth", () => {
   }
 });
 
+test("production Render services route withdrawals through Fly without transfer OAuth secrets", () => {
+  const source = fs.readFileSync(
+    path.join(__dirname, "..", "..", "render.production.yaml"),
+    "utf8"
+  );
+  const apiStart = source.indexOf("- name: uniride-api-production");
+  const workerStart = source.indexOf("- name: uniride-worker-production");
+  const campaignStart = source.indexOf("- name: uniride-campaign-worker-production");
+  assert.notEqual(apiStart, -1);
+  assert.notEqual(workerStart, -1);
+  assert.notEqual(campaignStart, -1);
+
+  for (const service of [
+    source.slice(apiStart, workerStart),
+    source.slice(workerStart, campaignStart),
+  ]) {
+    assert.match(service, /WITHDRAWAL_PROVIDER_TRANSPORT\s*\n\s*value: "fly_gateway_v1"/);
+    assert.match(service, /PAYOUT_GATEWAY_HMAC_SECRET/);
+    assert.doesNotMatch(service, /FLW_CLIENT_ID|FLW_CLIENT_SECRET/);
+    assert.doesNotMatch(service, /FLW_TRANSFER_API_BASE_URL|FLW_IDP_BASE_URL/);
+  }
+});
+
 test("non-fund wallet routes keep normal token verification", () => {
   const source = fs.readFileSync(
     path.join(__dirname, "..", "server.js"),

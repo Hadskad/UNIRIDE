@@ -12,6 +12,7 @@ import '../../../services/wallet_read_model_service.dart';
 const int kMinQrPaymentNaira = 50;
 const int kMaxQrPaymentNaira = 5000;
 const Duration _minimumQuoteValidity = Duration(minutes: 1);
+const Duration _quotePrefetchDebounce = Duration(milliseconds: 450);
 
 class PayDriverScreen extends StatefulWidget {
   const PayDriverScreen({
@@ -35,12 +36,17 @@ class _PayDriverScreenState extends State<PayDriverScreen> {
   StudentQrPaymentService? _paymentService;
   WalletReadModelService? _walletService;
   Stream<WalletBalanceReadModel>? _walletStream;
-  bool _loadingPinStatus = true;
-  bool _pinSet = false;
+  Future<void>? _pinStatusRefresh;
+  bool? _pinSet;
+  bool _pinStatusVerified = false;
   bool _paying = false;
+  bool _preparingPayment = false;
   bool _recoveringPayment = false;
   bool _pendingPaymentBlocksNewPayment = false;
-  bool _loadingQuote = false;
+  Timer? _quotePrefetchTimer;
+  Future<QrPaymentQuote>? _quoteRequest;
+  int? _quoteRequestAmount;
+  String? _quoteRequestDriverId;
   QrPaymentQuote? _quote;
   String? _errorMessage;
 
@@ -60,8 +66,11 @@ class _PayDriverScreenState extends State<PayDriverScreen> {
     final nextPaymentService = context.read<StudentQrPaymentService>();
     if (!identical(_paymentService, nextPaymentService)) {
       _paymentService = nextPaymentService;
-      unawaited(_loadPinStatus());
+      _pinSet = nextPaymentService.readCachedWalletPinSet();
+      _pinStatusVerified = false;
+      _pinStatusRefresh = _loadPinStatus(nextPaymentService);
       unawaited(_recoverPendingPayment());
+      _scheduleQuotePrefetch();
     }
 
     final nextWalletService = context.read<WalletReadModelService>();
@@ -75,41 +84,35 @@ class _PayDriverScreenState extends State<PayDriverScreen> {
   void didUpdateWidget(covariant PayDriverScreen oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.driverProfile.driverId != widget.driverProfile.driverId) {
+      _quotePrefetchTimer?.cancel();
       _quote = null;
       _errorMessage = null;
       unawaited(_recoverPendingPayment());
+      _scheduleQuotePrefetch();
     }
   }
 
   @override
   void dispose() {
+    _quotePrefetchTimer?.cancel();
     _amountController
       ..removeListener(_handleAmountChanged)
       ..dispose();
     super.dispose();
   }
 
-  Future<void> _loadPinStatus() async {
-    final service = _paymentService;
-    if (service == null) return;
-    setState(() {
-      _loadingPinStatus = true;
-      _errorMessage = null;
-    });
-
+  Future<void> _loadPinStatus(StudentQrPaymentService service) async {
     try {
       final pinSet = await service.isWalletPinSet();
-      if (!mounted) return;
+      if (!mounted || !identical(_paymentService, service)) return;
       setState(() {
         _pinSet = pinSet;
-        _loadingPinStatus = false;
+        _pinStatusVerified = true;
       });
     } catch (_) {
-      if (!mounted) return;
-      setState(() {
-        _loadingPinStatus = false;
-        _errorMessage = 'Unable to load wallet PIN status.';
-      });
+      if (identical(_paymentService, service)) {
+        _pinStatusRefresh = null;
+      }
     }
   }
 
@@ -120,46 +123,71 @@ class _PayDriverScreenState extends State<PayDriverScreen> {
       if (_quote?.amountNaira != amount) _quote = null;
       _errorMessage = null;
     });
+    _scheduleQuotePrefetch();
   }
 
-  Future<QrPaymentQuote?> _quoteForPaymentIntent(int amount) async {
+  void _scheduleQuotePrefetch() {
+    _quotePrefetchTimer?.cancel();
+    final amount = _readAmount();
+    if (_paymentService == null || !_isAmountWithinLimits(amount)) return;
+    _quotePrefetchTimer = Timer(_quotePrefetchDebounce, () {
+      if (!mounted || _readAmount() != amount) return;
+      unawaited(_quoteForPaymentIntent(amount!, surfaceErrors: false));
+    });
+  }
+
+  Future<QrPaymentQuote?> _quoteForPaymentIntent(
+    int amount, {
+    required bool surfaceErrors,
+  }) async {
     final cachedQuote = _usableQuoteFor(amount);
     if (cachedQuote != null) return cachedQuote;
     final service = _paymentService;
     if (service == null || !_isAmountWithinLimits(amount)) return null;
-    setState(() {
-      _loadingQuote = true;
-      _errorMessage = null;
-    });
-    try {
-      final quote = await service.fetchPayDriverQuote(
-        driverId: widget.driverProfile.driverId,
+    final driverId = widget.driverProfile.driverId;
+    final existingRequest = _quoteRequest;
+    final Future<QrPaymentQuote> request;
+    if (existingRequest != null &&
+        _quoteRequestAmount == amount &&
+        _quoteRequestDriverId == driverId) {
+      request = existingRequest;
+    } else {
+      request = service.fetchPayDriverQuote(
+        driverId: driverId,
         amountNaira: amount,
       );
+      _quoteRequest = request;
+      _quoteRequestAmount = amount;
+      _quoteRequestDriverId = driverId;
+    }
+
+    try {
+      final quote = await request;
       if (!mounted) return null;
-      if (_readAmount() != amount) {
-        setState(() => _loadingQuote = false);
+      if (_readAmount() != amount ||
+          widget.driverProfile.driverId != driverId) {
         return null;
       }
-      setState(() {
-        _quote = quote;
-        _loadingQuote = false;
-      });
+      setState(() => _quote = quote);
       return quote;
     } on StudentQrPaymentException catch (error) {
-      if (!mounted) return null;
-      setState(() {
-        _loadingQuote = false;
-        _errorMessage = error.message;
-      });
+      if (surfaceErrors && mounted && _readAmount() == amount) {
+        setState(() => _errorMessage = error.message);
+      }
       return null;
     } catch (_) {
-      if (!mounted) return null;
-      setState(() {
-        _loadingQuote = false;
-        _errorMessage = 'Unable to load payment pricing.';
-      });
+      if (surfaceErrors && mounted && _readAmount() == amount) {
+        setState(() {
+          _errorMessage = 'Unable to load payment pricing.';
+        });
+      }
       return null;
+    } finally {
+      if (identical(_quoteRequest, request)) {
+        _quoteRequest = null;
+        _quoteRequestAmount = null;
+        _quoteRequestDriverId = null;
+      }
     }
   }
 
@@ -222,7 +250,7 @@ class _PayDriverScreenState extends State<PayDriverScreen> {
 
   Future<void> _pay(WalletBalanceReadModel? wallet) async {
     final service = _paymentService;
-    if (service == null || _paying || _loadingQuote) return;
+    if (service == null || _paying || _preparingPayment) return;
 
     final amount = _readAmount();
     final validationError = _amountValidationError(amount, wallet, null);
@@ -231,20 +259,45 @@ class _PayDriverScreenState extends State<PayDriverScreen> {
       return;
     }
     final paymentAmount = amount;
+    _quotePrefetchTimer?.cancel();
+    setState(() {
+      _preparingPayment = true;
+      _errorMessage = null;
+    });
 
     try {
-      if (!_pinSet) {
+      if (_pinSet != true && !_pinStatusVerified) {
+        _pinStatusRefresh ??= _loadPinStatus(service);
+        await _pinStatusRefresh;
+        if (!mounted) return;
+      }
+      if (_pinSet == null) {
+        setState(() {
+          _errorMessage =
+              'Unable to verify wallet PIN status. Check your connection and try again.';
+        });
+        return;
+      }
+      if (_pinSet == false) {
+        setState(() => _preparingPayment = false);
         final setupPin = await _promptForPin(
           title: 'Set Wallet PIN',
           actionLabel: 'Set PIN',
         );
         if (setupPin == null) return;
+        setState(() => _preparingPayment = true);
         await service.setupWalletPin(setupPin);
         if (!mounted) return;
-        setState(() => _pinSet = true);
+        setState(() {
+          _pinSet = true;
+          _pinStatusVerified = true;
+        });
       }
 
-      final paymentQuote = await _quoteForPaymentIntent(paymentAmount);
+      final paymentQuote = await _quoteForPaymentIntent(
+        paymentAmount,
+        surfaceErrors: true,
+      );
       if (!mounted || paymentQuote == null) return;
       final quotedValidationError = _amountValidationError(
         paymentAmount,
@@ -256,6 +309,7 @@ class _PayDriverScreenState extends State<PayDriverScreen> {
         return;
       }
 
+      setState(() => _preparingPayment = false);
       final confirmedPin = await _promptForPin(
         title: 'Confirm Payment',
         actionLabel: 'Pay Now',
@@ -268,6 +322,7 @@ class _PayDriverScreenState extends State<PayDriverScreen> {
       if (confirmedPin == null) return;
 
       setState(() {
+        _preparingPayment = false;
         _paying = true;
         _errorMessage = null;
       });
@@ -284,12 +339,14 @@ class _PayDriverScreenState extends State<PayDriverScreen> {
     } on QrPaymentStatusUnknownException catch (error) {
       if (!mounted) return;
       setState(() {
+        _preparingPayment = false;
         _paying = false;
         _errorMessage = error.message;
       });
     } on StudentQrPaymentException catch (error) {
       if (!mounted) return;
       setState(() {
+        _preparingPayment = false;
         _paying = false;
         _errorMessage = error.message;
         if (const {
@@ -303,9 +360,14 @@ class _PayDriverScreenState extends State<PayDriverScreen> {
     } catch (_) {
       if (!mounted) return;
       setState(() {
+        _preparingPayment = false;
         _paying = false;
         _errorMessage = 'Unable to pay driver.';
       });
+    } finally {
+      if (mounted && _preparingPayment) {
+        setState(() => _preparingPayment = false);
+      }
     }
   }
 
@@ -331,19 +393,83 @@ class _PayDriverScreenState extends State<PayDriverScreen> {
 
   Future<void> _showSuccess(QrPaymentResult result) {
     return showDialog<void>(
+      barrierDismissible: false,
       context: context,
       builder: (context) {
-        return AlertDialog(
-          title: const Text('Payment successful'),
-          content: Text(
-            '${formatNaira(result.amountNaira)} paid to ${widget.driverProfile.displayName}. ',
+        return Dialog(
+          insetPadding: const EdgeInsets.symmetric(
+            horizontal: 16,
+            vertical: 24,
           ),
-          actions: [
-            FilledButton(
-              onPressed: () => Navigator.of(context).pop(),
-              child: const Text('Done'),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(28),
+          ),
+          child: Container(
+            width: double.infinity,
+            padding: const EdgeInsets.fromLTRB(24, 40, 24, 24),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const Icon(
+                  Icons.check_circle_rounded,
+                  size: 72,
+                  color: Colors.green,
+                ),
+
+                const SizedBox(height: 24),
+
+                const Text(
+                  'Payment Successful',
+                  textAlign: TextAlign.center,
+                  style: TextStyle(fontSize: 24, fontWeight: FontWeight.w700),
+                ),
+
+                const SizedBox(height: 32),
+
+                Text(
+                  formatNaira(result.amountNaira),
+                  textAlign: TextAlign.center,
+                  style: const TextStyle(
+                    fontSize: 42,
+                    fontWeight: FontWeight.w800,
+                  ),
+                ),
+
+                const SizedBox(height: 12),
+
+                Text(
+                  widget.driverProfile.displayName,
+                  textAlign: TextAlign.center,
+                  style: const TextStyle(
+                    fontSize: 35,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+
+                const SizedBox(height: 40),
+
+                SizedBox(
+                  width: double.infinity,
+                  height: 54,
+                  child: FilledButton(
+                    onPressed: () => Navigator.of(context).pop(),
+                    style: FilledButton.styleFrom(
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(16),
+                      ),
+                    ),
+                    child: const Text(
+                      'Done',
+                      style: TextStyle(
+                        fontSize: 17,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                ),
+              ],
             ),
-          ],
+          ),
         );
       },
     );
@@ -366,10 +492,9 @@ class _PayDriverScreenState extends State<PayDriverScreen> {
           final amount = _readAmount();
           final amountError = _amountValidationError(amount, wallet, null);
           final canPay =
-              !_loadingPinStatus &&
               !_paying &&
+              !_preparingPayment &&
               !_recoveringPayment &&
-              !_loadingQuote &&
               !_pendingPaymentBlocksNewPayment &&
               widget.driverProfile.canReceivePayment &&
               amount != null &&
@@ -398,7 +523,7 @@ class _PayDriverScreenState extends State<PayDriverScreen> {
               const SizedBox(height: 24),
               TextField(
                 controller: _amountController,
-                enabled: !_loadingQuote && !_paying,
+                enabled: !_preparingPayment && !_paying,
                 keyboardType: TextInputType.number,
                 inputFormatters: [FilteringTextInputFormatter.digitsOnly],
                 decoration: InputDecoration(
@@ -435,7 +560,7 @@ class _PayDriverScreenState extends State<PayDriverScreen> {
                     backgroundColor: UnirideTheme.splashBlueTop,
                     foregroundColor: Colors.white,
                   ),
-                  child: _paying || _loadingQuote
+                  child: _paying || _preparingPayment
                       ? const SizedBox(
                           width: 24,
                           height: 24,

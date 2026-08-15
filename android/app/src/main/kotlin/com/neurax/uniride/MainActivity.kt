@@ -18,10 +18,18 @@ class MainActivity : FlutterActivity() {
 
     private var deepLinksChannel: MethodChannel? = null
     private var initialDeepLink: String? = null
+    private var googleCodeScannerBridge: GoogleCodeScannerBridge? = null
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
         initialDeepLink = extractDepositDeepLink(intent)
+        googleCodeScannerBridge =
+            GoogleCodeScannerBridge(
+                activity = this,
+                messenger = flutterEngine.dartExecutor.binaryMessenger,
+            ).also { bridge ->
+                bridge.requestDeferredModuleInstall()
+            }
 
         deepLinksChannel =
             MethodChannel(
@@ -61,6 +69,14 @@ class MainActivity : FlutterActivity() {
                 else -> result.notImplemented()
             }
         }
+    }
+
+    override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
+        googleCodeScannerBridge?.dispose()
+        googleCodeScannerBridge = null
+        deepLinksChannel?.setMethodCallHandler(null)
+        deepLinksChannel = null
+        super.cleanUpFlutterEngine(flutterEngine)
     }
 
     override fun onNewIntent(intent: Intent) {

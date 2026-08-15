@@ -528,6 +528,7 @@ class _Bootstrapped {
     rideRealtimeService.dispose();
     rideSchedulingRuntime.dispose();
     rideConfigService.dispose();
+    studentQrPaymentService.dispose();
     supabaseAuthBridge?.dispose();
     unawaited(supabase.dispose());
   }

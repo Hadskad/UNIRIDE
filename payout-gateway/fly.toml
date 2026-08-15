@@ -1,0 +1,30 @@
+app = "digicamp-payout-service"
+primary_region = "fra"
+
+[build]
+  dockerfile = "Dockerfile"
+  ignorefile = ".dockerignore"
+
+[env]
+  NODE_ENV = "production"
+  FLW_TRANSFER_API_BASE_URL = "https://f4bexperience.flutterwave.com"
+  FLW_IDP_BASE_URL = "https://idp.flutterwave.com/realms/flutterwave/protocol/openid-connect"
+
+[http_service]
+  internal_port = 8080
+  force_https = true
+  auto_stop_machines = "off"
+  auto_start_machines = false
+  min_machines_running = 1
+  processes = ["app"]
+
+  [[http_service.checks]]
+    interval = "15s"
+    timeout = "3s"
+    grace_period = "10s"
+    method = "GET"
+    path = "/healthz"
+
+[[vm]]
+  size = "shared-cpu-1x"
+  memory = "256mb"

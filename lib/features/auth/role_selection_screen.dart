@@ -109,7 +109,8 @@ class _RoleSelectionScreenState extends State<RoleSelectionScreen> {
                 labelText: 'Name',
                 prefixIcon: Icon(Icons.badge),
               ),
-              validator: (v) => (v == null || v.trim().isEmpty) ? 'Enter your name.' : null,
+              validator: (v) =>
+                  (v == null || v.trim().isEmpty) ? 'Enter your name.' : null,
             ),
             const SizedBox(height: 12),
             TextFormField(
@@ -124,12 +125,19 @@ class _RoleSelectionScreenState extends State<RoleSelectionScreen> {
               validator: (v) {
                 final raw = normalizeNigeriaPhoneNumber(v ?? '');
                 if (raw.isEmpty) return 'Enter your phone number.';
-                if (!isE164PhoneNumber(raw)) return 'Enter a valid Nigerian phone number.';
+                if (!isE164PhoneNumber(raw)) {
+                  return 'Enter a valid Nigerian phone number.';
+                }
                 return null;
               },
             ),
             const SizedBox(height: 16),
-            Text('Role', style: Theme.of(context).textTheme.titleMedium?.copyWith(color: Colors.white)),
+            Text(
+              'Role',
+              style: Theme.of(
+                context,
+              ).textTheme.titleMedium?.copyWith(color: Colors.white),
+            ),
             const SizedBox(height: 8),
             Row(
               children: [
@@ -138,7 +146,9 @@ class _RoleSelectionScreenState extends State<RoleSelectionScreen> {
                     selected: _role == AppRole.student,
                     icon: Icons.school,
                     label: 'User',
-                    onPressed: _saving ? null : () => setState(() => _role = AppRole.student),
+                    onPressed: _saving
+                        ? null
+                        : () => setState(() => _role = AppRole.student),
                   ),
                 ),
                 const SizedBox(width: 10),
@@ -147,7 +157,9 @@ class _RoleSelectionScreenState extends State<RoleSelectionScreen> {
                     selected: _role == AppRole.rider,
                     icon: Icons.electric_rickshaw,
                     label: 'Keke Driver',
-                    onPressed: _saving ? null : () => setState(() => _role = AppRole.rider),
+                    onPressed: _saving
+                        ? null
+                        : () => setState(() => _role = AppRole.rider),
                   ),
                 ),
               ],
@@ -210,22 +222,55 @@ class _RoleSelectionScreenState extends State<RoleSelectionScreen> {
     final plateNumber = _plateNumber.text.trim();
 
     try {
+      if (role == AppRole.rider) {
+        await widget.authService.submitDriverAccountCreationRequest(
+          name: name,
+          phone: phone,
+          plateNumber: plateNumber,
+        );
+
+        if (!mounted) return;
+        await showDialog<void>(
+          context: context,
+          barrierDismissible: false,
+          builder: (dialogContext) => PopScope(
+            canPop: false,
+            child: AlertDialog(
+              icon: const Icon(Icons.hourglass_top),
+              title: const Text('Processing your Driver account creation.'),
+              content: const Text(
+                'Your request has been sent for administrator approval. You can sign in later to check its status.',
+              ),
+              actions: [
+                FilledButton(
+                  onPressed: () => Navigator.of(dialogContext).pop(),
+                  child: const Text('OK'),
+                ),
+              ],
+            ),
+          ),
+        );
+        if (!mounted) return;
+        await widget.authService.signOut();
+        return;
+      }
+
       await widget.authService.completeUserProfile(
         name: name,
         phone: phone,
         role: role,
-        plateNumber: role == AppRole.rider ? plateNumber : null,
+        plateNumber: null,
       );
 
       if (!mounted) return;
       final controller = context.read<AppController>();
       await controller.hydrateFromRemote(
-        type: role == AppRole.student ? UserType.student : UserType.rider,
+        type: UserType.student,
         profile: UserProfile(
           id: widget.user.uid,
           name: name,
           phone: phone,
-          plateNumber: role == AppRole.rider ? plateNumber : null,
+          plateNumber: null,
         ),
       );
     } catch (e) {
@@ -256,9 +301,13 @@ class _RoleButton extends StatelessWidget {
       onPressed: onPressed,
       style: OutlinedButton.styleFrom(
         foregroundColor: Colors.white,
-        backgroundColor: selected ? scheme.primary.withValues(alpha: 0.25) : Colors.white.withValues(alpha: 0.06),
+        backgroundColor: selected
+            ? scheme.primary.withValues(alpha: 0.25)
+            : Colors.white.withValues(alpha: 0.06),
         side: BorderSide(
-          color: selected ? Colors.white.withValues(alpha: 0.65) : Colors.white.withValues(alpha: 0.22),
+          color: selected
+              ? Colors.white.withValues(alpha: 0.65)
+              : Colors.white.withValues(alpha: 0.22),
         ),
         padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 14),
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),

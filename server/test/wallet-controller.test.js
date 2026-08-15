@@ -2286,6 +2286,7 @@ test("retryAdminWithdrawal blocks retry while provider transfer is pending", asy
       async recordWithdrawalAttemptProviderStatus(input) {
         calls.push(["record", input.providerStatus]);
       },
+      async markWithdrawalDispatchStarted() {},
       async markWithdrawalReview(input) {
         calls.push(["review", input.reason]);
       },
@@ -2386,6 +2387,9 @@ test("retryAdminWithdrawal creates a new attempt only after verified failed tran
       async setWithdrawalTransferDispatch(input) {
         calls.push(["dispatch", input.attemptId, input.flutterwaveTransferId]);
       },
+      async markWithdrawalDispatchStarted(input) {
+        calls.push(["dispatch_started", input.attemptId]);
+      },
       async markWithdrawalReview() {
         throw new Error("should not mark review");
       },
@@ -2475,6 +2479,7 @@ test("retryAdminWithdrawal finalizes instead of retrying successful provider tra
       async recordWithdrawalAttemptProviderStatus(input) {
         calls.push(["record", input.providerStatus]);
       },
+      async markWithdrawalDispatchStarted() {},
       async finalizeWithdrawal(input) {
         calls.push(["finalize", input.withdrawalId, input.attemptId]);
         return { withdrawal: { status: "successful" } };
@@ -2570,6 +2575,9 @@ test("requestWithdrawal returns dispatch failure with reviewed withdrawal state"
       async setWithdrawalTransferDispatch() {
         throw new Error("should not store provider dispatch");
       },
+      async markWithdrawalDispatchStarted(input) {
+        calls.push(["dispatch_started", input.attemptId]);
+      },
       async markWithdrawalAttemptDispatchFailed(input) {
         calls.push(["dispatch_failed", input.beforeProvider]);
         return {
@@ -2620,6 +2628,7 @@ test("requestWithdrawal returns dispatch failure with reviewed withdrawal state"
   assert.equal(res.body.withdrawal.status, "review_required");
   assert.deepEqual(calls, [
     ["lock", 1000, 10, "withdrawal_fee_v1"],
+    ["dispatch_started", "wd_1_attempt_1"],
     ["provider", 990],
     ["dispatch_failed", false],
   ]);
@@ -2656,6 +2665,52 @@ test("requestWithdrawal rejects clients without a supported protocol before any 
   assert.equal(called, false);
 });
 
+test("requestWithdrawal requires an explicit kill-switch enable in gateway mode", async () => {
+  const previousTransport = process.env.WITHDRAWAL_PROVIDER_TRANSPORT;
+  const previousEnabled = process.env.WITHDRAWALS_ENABLED;
+  process.env.WITHDRAWAL_PROVIDER_TRANSPORT = "fly_gateway_v1";
+  delete process.env.WITHDRAWALS_ENABLED;
+  let called = false;
+  const unavailable = async () => {
+    called = true;
+  };
+  const handler = walletController.requestWithdrawal({
+    wallets: {
+      getWalletSecurity: unavailable,
+      recordWalletPinFailure: unavailable,
+      resetWalletPinFailures: unavailable,
+      lockWithdrawalRequest: unavailable,
+      markWithdrawalDispatchStarted: unavailable,
+      setWithdrawalTransferDispatch: unavailable,
+      markWithdrawalAttemptDispatchFailed: unavailable,
+      reverseWithdrawalPending: unavailable,
+    },
+    flutterwave: { createDirectBankTransfer: unavailable },
+    logger: createTestLogger(),
+  });
+  const res = createJsonResponseCapture();
+
+  try {
+    await handler(
+      {
+        auth: { uid: "driver_1", appRole: "rider" },
+        headers: { "x-uniride-withdrawal-protocol": "3" },
+        body: {},
+      },
+      res
+    );
+  } finally {
+    if (previousTransport == null) delete process.env.WITHDRAWAL_PROVIDER_TRANSPORT;
+    else process.env.WITHDRAWAL_PROVIDER_TRANSPORT = previousTransport;
+    if (previousEnabled == null) delete process.env.WITHDRAWALS_ENABLED;
+    else process.env.WITHDRAWALS_ENABLED = previousEnabled;
+  }
+
+  assert.equal(res.statusCode, 503);
+  assert.equal(res.body.code, "WITHDRAWALS_DISABLED");
+  assert.equal(called, false);
+});
+
 test("requestWithdrawal accepts protocol v2 without applying the new fee", async () => {
   const unavailable = async () => {
     throw new Error("should not be called for an invalid body");
@@ -2666,6 +2721,7 @@ test("requestWithdrawal accepts protocol v2 without applying the new fee", async
       recordWalletPinFailure: unavailable,
       resetWalletPinFailures: unavailable,
       lockWithdrawalRequest: unavailable,
+      markWithdrawalDispatchStarted: unavailable,
       setWithdrawalTransferDispatch: unavailable,
       markWithdrawalAttemptDispatchFailed: unavailable,
       reverseWithdrawalPending: unavailable,
@@ -2799,6 +2855,7 @@ test("requestWithdrawal returns funds immediately when dispatch fails before pro
       async setWithdrawalTransferDispatch() {
         throw new Error("should not store provider dispatch");
       },
+      async markWithdrawalDispatchStarted() {},
       async markWithdrawalAttemptDispatchFailed(input) {
         calls.push(["dispatch_failed", input.beforeProvider]);
         return {
@@ -2905,6 +2962,7 @@ test("requestWithdrawal auto-reverses when Flutterwave rejects the request as in
       async setWithdrawalTransferDispatch() {
         throw new Error("should not store provider dispatch");
       },
+      async markWithdrawalDispatchStarted() {},
       async markWithdrawalAttemptDispatchFailed(input) {
         calls.push(["dispatch_failed", input.beforeProvider]);
         return {

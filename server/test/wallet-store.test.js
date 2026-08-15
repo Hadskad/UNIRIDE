@@ -1770,6 +1770,8 @@ test("lockWithdrawalRequest creates an immutable provider attempt record", async
     dailyLimitAmount: 50000,
     feeAmount: 10,
     feePolicyVersion: "withdrawal_fee_v1",
+    providerTransport: "fly_gateway_v1",
+    providerKeyVersion: "sha256_v1",
   });
 
   const wallet = firestore.documents.get("wallets/driver_1");
@@ -1786,6 +1788,9 @@ test("lockWithdrawalRequest creates an immutable provider attempt record", async
   assert.equal(withdrawal.feePolicyVersion, "withdrawal_fee_v1");
   assert.equal(attempt.providerReference, "UNIRIDE_WD_drv_20260531_a");
   assert.equal(attempt.providerIdempotencyKey, "driver_1_withdraw_123");
+  assert.equal(attempt.providerTransport, "fly_gateway_v1");
+  assert.equal(attempt.providerKeyVersion, "sha256_v1");
+  assert.equal(attempt.dispatchRecoveryCount, 0);
   assert.equal(attempt.amount, 990);
   assert.equal(attempt.grossAmount, 1000);
   assert.equal(attempt.feeAmount, 10);
@@ -1794,6 +1799,25 @@ test("lockWithdrawalRequest creates an immutable provider attempt record", async
   assert.equal(
     firestore.documents.get("accounting_journals/wd_1_lock").totalDebitsMinor,
     100000
+  );
+
+  const started = await store.markWithdrawalDispatchStarted({
+    withdrawalId: "wd_1",
+    driverId: "driver_1",
+    attemptId: "wd_1_attempt_1",
+  });
+  assert.equal(started.dispatchStatus, "dispatch_started");
+  assert.equal(
+    firestore.documents.get("withdrawal_attempts/wd_1_attempt_1").dispatchStatus,
+    "dispatch_started"
+  );
+  await assert.rejects(
+    store.markWithdrawalDispatchStarted({
+      withdrawalId: "wd_1",
+      driverId: "driver_1",
+      attemptId: "wd_1_attempt_1",
+    }),
+    (error) => error.code === "wallet/withdrawal-dispatch-already-claimed"
   );
 
   const replay = await store.lockWithdrawalRequest({
@@ -1950,6 +1974,84 @@ test("getWithdrawalStatusForDriver resolves only the authenticated driver's requ
   assert.equal(hidden.status, "not_found");
   assert.equal(hidden.withdrawal, null);
 });
+
+test("claimWithdrawalDispatchRecovery permits exactly one gateway replay", async () => {
+  const firestore = createFakeFirestore();
+  const store = createWalletStore({ firestore });
+  firestore.documents.set("withdrawal_attempts/wd_recover_attempt_1", {
+    attemptId: "wd_recover_attempt_1",
+    withdrawalId: "wd_recover",
+    driverId: "driver_1",
+    status: "processing",
+    dispatchStatus: "dispatch_unknown",
+    providerTransferId: null,
+    providerTransport: "fly_gateway_v1",
+    dispatchRecoveryCount: 0,
+  });
+
+  const first = await store.claimWithdrawalDispatchRecovery({
+    attemptId: "wd_recover_attempt_1",
+  });
+  const second = await store.claimWithdrawalDispatchRecovery({
+    attemptId: "wd_recover_attempt_1",
+  });
+
+  assert.equal(first.claimed, true);
+  assert.equal(second.claimed, false);
+  assert.equal(second.attempt.dispatchStatus, "dispatch_recovery_started");
+  assert.equal(second.attempt.dispatchRecoveryCount, 1);
+  assert.equal(
+    firestore.documents.get("withdrawal_attempts/wd_recover_attempt_1")
+      .dispatchRecoveryCount,
+    1
+  );
+});
+
+test("setWithdrawalTransferDispatch persists only a claimed review recovery", async () => {
+  const firestore = createFakeFirestore();
+  const store = createWalletStore({ firestore });
+  firestore.documents.set("withdrawals/wd_recover", {
+    withdrawalId: "wd_recover",
+    driverId: "driver_1",
+    status: "review_required",
+    reviewReason: "Provider outcome was unknown.",
+    activeAttemptId: "wd_recover_attempt_1",
+    finalizedAttemptId: null,
+  });
+  firestore.documents.set("withdrawal_attempts/wd_recover_attempt_1", {
+    attemptId: "wd_recover_attempt_1",
+    withdrawalId: "wd_recover",
+    driverId: "driver_1",
+    status: "processing",
+    dispatchStatus: "dispatch_recovery_started",
+    dispatchRecoveryCount: 1,
+    providerTransferId: null,
+  });
+
+  const result = await store.setWithdrawalTransferDispatch({
+    withdrawalId: "wd_recover",
+    driverId: "driver_1",
+    attemptId: "wd_recover_attempt_1",
+    flutterwaveTransferId: "trf_recovered",
+    flutterwaveStatus: "NEW",
+    allowClaimedRecovery: true,
+  });
+
+  assert.equal(result.updated, true);
+  assert.equal(result.recoveryApplied, true);
+  assert.equal(firestore.documents.get("withdrawals/wd_recover").status, "processing");
+  assert.equal(firestore.documents.get("withdrawals/wd_recover").reviewReason, null);
+  assert.equal(
+    firestore.documents.get("withdrawal_attempts/wd_recover_attempt_1")
+      .providerTransferId,
+    "trf_recovered"
+  );
+  assert.equal(
+    firestore.documents.get("withdrawal_attempts/wd_recover_attempt_1").dispatchStatus,
+    "sent"
+  );
+});
+
 test("deleteDriverBankAccount is blocked while a manual payout is active", async () => {
   const firestore = createFakeFirestore();
   const store = createWalletStore({ firestore });
@@ -1976,6 +2078,55 @@ test("deleteDriverBankAccount is blocked while a manual payout is active", async
     firestore.documents.get("driver_bank_accounts/ba_locked").isDeleted,
     false
   );
+});
+
+test("bank account changes are blocked while a driver withdrawal is active", async () => {
+  const firestore = createFakeFirestore();
+  const store = createWalletStore({ firestore });
+  firestore.documents.set("wallets/driver_1", {
+    ...buildWalletDocument({ userId: "driver_1", role: "rider" }),
+    activeWithdrawalId: "wd_active",
+  });
+  firestore.documents.set("withdrawals/wd_active", {
+    withdrawalId: "wd_active",
+    driverId: "driver_1",
+    status: "processing",
+    finalizedAttemptId: null,
+  });
+  firestore.documents.set("driver_bank_accounts/ba_active", {
+    bankAccountId: "ba_active",
+    userId: "driver_1",
+    bankName: "Old Bank",
+    bankCode: "001",
+    encryptedAccountNumber: "old-ciphertext",
+    accountNumberLast4: "1111",
+    accountName: "DRIVER ONE",
+    isVerified: true,
+    isDefault: true,
+    isDeleted: false,
+  });
+
+  await assert.rejects(
+    store.updateDriverBankAccount({
+      bankAccountId: "ba_active",
+      driverId: "driver_1",
+      bankName: "New Bank",
+      bankCode: "058",
+      encryptedAccountNumber: "new-ciphertext",
+      accountNumberLast4: "6789",
+      accountName: "DRIVER ONE",
+    }),
+    (error) => error.code === "wallet/active-withdrawal-exists"
+  );
+  await assert.rejects(
+    store.deleteDriverBankAccount({
+      driverId: "driver_1",
+      bankAccountId: "ba_active",
+    }),
+    (error) => error.code === "wallet/active-withdrawal-exists"
+  );
+  assert.equal(firestore.documents.get("driver_bank_accounts/ba_active").isDeleted, false);
+  assert.equal(firestore.documents.get("driver_bank_accounts/ba_active").bankName, "Old Bank");
 });
 test("createWithdrawalRetryAttempt requires a verified failed active attempt", async () => {
   const firestore = createFakeFirestore();

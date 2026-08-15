@@ -8,16 +8,27 @@ import 'package:uniride/services/student_qr_payment_service.dart';
 import 'package:uniride/services/wallet_read_model_service.dart';
 
 class _FakeStudentQrPaymentService extends StudentQrPaymentService {
-  _FakeStudentQrPaymentService({this.hasActiveRide = false})
-    : super(apiBaseUri: null);
+  _FakeStudentQrPaymentService({
+    this.hasActiveRide = false,
+    this.cachedPinSet = true,
+    this.pinStatusFuture,
+    this.quoteHandler,
+  }) : super(apiBaseUri: null);
 
   final bool hasActiveRide;
+  final bool? cachedPinSet;
+  final Future<bool>? pinStatusFuture;
+  final Future<QrPaymentQuote> Function(String driverId, int amountNaira)?
+  quoteHandler;
   int quoteRequestCount = 0;
 
   final payments = <({String driverId, int amountNaira, String pin})>[];
 
   @override
-  Future<bool> isWalletPinSet() async => true;
+  bool? readCachedWalletPinSet() => cachedPinSet;
+
+  @override
+  Future<bool> isWalletPinSet() => pinStatusFuture ?? Future.value(true);
 
   @override
   String createClientRequestId() => 'qrpay_student_123';
@@ -28,6 +39,12 @@ class _FakeStudentQrPaymentService extends StudentQrPaymentService {
     required int amountNaira,
   }) async {
     quoteRequestCount++;
+    final handler = quoteHandler;
+    if (handler != null) return handler(driverId, amountNaira);
+    return quoteFor(amountNaira);
+  }
+
+  QrPaymentQuote quoteFor(int amountNaira) {
     final serviceCharge = hasActiveRide ? 0 : 5;
     final commission = hasActiveRide ? 20 : 5;
     return QrPaymentQuote(
@@ -136,7 +153,7 @@ void main() {
 
     await tester.enterText(find.byType(TextField).first, '300');
     await tester.pump(const Duration(seconds: 1));
-    expect(paymentService.quoteRequestCount, 0);
+    expect(paymentService.quoteRequestCount, 1);
     expect(find.textContaining('Service charge:'), findsNothing);
 
     await tester.tap(find.text('Pay Now'));
@@ -200,7 +217,7 @@ void main() {
       await tester.pump(const Duration(seconds: 1));
       await tester.pumpAndSettle();
 
-      expect(paymentService.quoteRequestCount, 0);
+      expect(paymentService.quoteRequestCount, 1);
       expect(find.textContaining('Service charge:'), findsNothing);
 
       await tester.tap(find.text('Pay Now'));
@@ -274,5 +291,162 @@ void main() {
       ),
       findsOneWidget,
     );
+  });
+
+  testWidgets('Pay joins an in-flight prefetched quote', (tester) async {
+    final quoteCompleter = Completer<QrPaymentQuote>();
+    late _FakeStudentQrPaymentService paymentService;
+    paymentService = _FakeStudentQrPaymentService(
+      quoteHandler: (_, _) => quoteCompleter.future,
+    );
+
+    await tester.pumpWidget(
+      MultiProvider(
+        providers: [
+          Provider<StudentQrPaymentService>.value(value: paymentService),
+          Provider<WalletReadModelService>.value(
+            value: _FakeWalletReadModelService(
+              Stream.value(
+                WalletBalanceReadModel.fromMap(
+                  userId: 'student_1',
+                  exists: true,
+                  data: const {'currency': 'NGN', 'availableBalance': 1500},
+                ),
+              ),
+            ),
+          ),
+        ],
+        child: const MaterialApp(
+          home: PayDriverScreen(
+            driverProfile: DriverPaymentProfile(
+              driverId: 'driver_1',
+              displayName: 'Ada Driver',
+              canReceivePayment: true,
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.enterText(find.byType(TextField).first, '300');
+    await tester.pump(const Duration(milliseconds: 500));
+    expect(paymentService.quoteRequestCount, 1);
+
+    await tester.tap(find.text('Pay Now'));
+    await tester.pump();
+    expect(paymentService.quoteRequestCount, 1);
+    expect(find.text('Confirm Payment'), findsNothing);
+
+    quoteCompleter.complete(paymentService.quoteFor(300));
+    await tester.pumpAndSettle();
+
+    expect(paymentService.quoteRequestCount, 1);
+    expect(find.text('Confirm Payment'), findsOneWidget);
+  });
+
+  testWidgets('Pay retries after a silent quote prefetch failure', (
+    tester,
+  ) async {
+    late _FakeStudentQrPaymentService paymentService;
+    paymentService = _FakeStudentQrPaymentService(
+      quoteHandler: (_, amountNaira) async {
+        if (paymentService.quoteRequestCount == 1) {
+          throw const StudentQrPaymentException('Unable to fetch quote.');
+        }
+        return paymentService.quoteFor(amountNaira);
+      },
+    );
+
+    await tester.pumpWidget(
+      MultiProvider(
+        providers: [
+          Provider<StudentQrPaymentService>.value(value: paymentService),
+          Provider<WalletReadModelService>.value(
+            value: _FakeWalletReadModelService(
+              Stream.value(
+                WalletBalanceReadModel.fromMap(
+                  userId: 'student_1',
+                  exists: true,
+                  data: const {'currency': 'NGN', 'availableBalance': 1500},
+                ),
+              ),
+            ),
+          ),
+        ],
+        child: const MaterialApp(
+          home: PayDriverScreen(
+            driverProfile: DriverPaymentProfile(
+              driverId: 'driver_1',
+              displayName: 'Ada Driver',
+              canReceivePayment: true,
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.enterText(find.byType(TextField).first, '300');
+    await tester.pump(const Duration(milliseconds: 500));
+    await tester.pump();
+    expect(paymentService.quoteRequestCount, 1);
+    expect(find.text('Unable to fetch quote.'), findsNothing);
+
+    await tester.tap(find.text('Pay Now'));
+    await tester.pumpAndSettle();
+
+    expect(paymentService.quoteRequestCount, 2);
+    expect(find.text('Confirm Payment'), findsOneWidget);
+  });
+
+  testWidgets('cached PIN allows payment while server status refreshes', (
+    tester,
+  ) async {
+    final pinStatusCompleter = Completer<bool>();
+    final paymentService = _FakeStudentQrPaymentService(
+      cachedPinSet: true,
+      pinStatusFuture: pinStatusCompleter.future,
+    );
+
+    await tester.pumpWidget(
+      MultiProvider(
+        providers: [
+          Provider<StudentQrPaymentService>.value(value: paymentService),
+          Provider<WalletReadModelService>.value(
+            value: _FakeWalletReadModelService(
+              Stream.value(
+                WalletBalanceReadModel.fromMap(
+                  userId: 'student_1',
+                  exists: true,
+                  data: const {'currency': 'NGN', 'availableBalance': 1500},
+                ),
+              ),
+            ),
+          ),
+        ],
+        child: const MaterialApp(
+          home: PayDriverScreen(
+            driverProfile: DriverPaymentProfile(
+              driverId: 'driver_1',
+              displayName: 'Ada Driver',
+              canReceivePayment: true,
+            ),
+            initialAmountNaira: 300,
+          ),
+        ),
+      ),
+    );
+
+    await tester.pump(const Duration(milliseconds: 500));
+    await tester.tap(find.text('Pay Now'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
+
+    expect(find.text('Confirm Payment'), findsOneWidget);
+    expect(pinStatusCompleter.isCompleted, isFalse);
+
+    pinStatusCompleter.complete(true);
+    await tester.pump();
   });
 }

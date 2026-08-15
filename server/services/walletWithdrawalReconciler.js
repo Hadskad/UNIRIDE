@@ -1,4 +1,5 @@
 const { toErrorLogFields } = require("../errorUtils");
+const { decryptBankAccountNumber } = require("../bankAccountCrypto");
 
 const DEFAULT_PENDING_AGE_MS = 2 * 60 * 1000;
 const DEFAULT_BATCH_SIZE = 25;
@@ -185,11 +186,107 @@ function createWalletWithdrawalReconciler({
           summary.reviewRequired += 1;
           return;
         }
-        const createdAtMs = timestampMillis(attempt.createdAt ?? withdrawal.createdAt);
+        let effectiveAttempt = attempt;
+        if (
+          !effectiveAttempt.providerTransferId &&
+          ["pending", "dispatch_started", "dispatch_unknown"].includes(
+            effectiveAttempt.dispatchStatus
+          ) &&
+          effectiveAttempt.providerTransport === "fly_gateway_v1" &&
+          wallets?.claimWithdrawalDispatchRecovery &&
+          wallets?.getDriverBankAccount &&
+          wallets?.setWithdrawalTransferDispatch &&
+          flutterwave?.createDirectBankTransfer
+        ) {
+          const recovery = await wallets.claimWithdrawalDispatchRecovery({
+            attemptId: effectiveAttempt.attemptId,
+          });
+          if (recovery.claimed) {
+            const bankAccount = await wallets.getDriverBankAccount({
+              driverId: withdrawal.driverId,
+              bankAccountId: withdrawal.bankAccountId,
+              includeSecret: true,
+            });
+            if (!bankAccount?.encryptedAccountNumber) {
+              await wallets.markWithdrawalReview?.({
+                withdrawalId: withdrawal.withdrawalId,
+                reason: "Ambiguous dispatch could not be recovered because the bank account is unavailable.",
+              });
+              summary.reviewRequired += 1;
+              return;
+            }
+            try {
+              const replayed = await flutterwave.createDirectBankTransfer({
+                accountBank: bankAccount.bankCode,
+                accountNumber: decryptBankAccountNumber(bankAccount.encryptedAccountNumber),
+                amountNaira: withdrawalProviderAmount(withdrawal),
+                currency: withdrawal.currency,
+                narration: "DigiCamp Driver Withdrawal",
+                reference: effectiveAttempt.providerReference,
+                idempotencyKey: effectiveAttempt.providerIdempotencyKey,
+                traceId: effectiveAttempt.traceId,
+                meta: {
+                  withdrawalId: withdrawal.withdrawalId,
+                  attemptId: effectiveAttempt.attemptId,
+                },
+              });
+              const replayedFields = readTransferFields(replayed);
+              if (!replayedFields.transferId) {
+                throw new Error("Recovered transfer did not include a provider transfer ID.");
+              }
+              const dispatchUpdate = await wallets.setWithdrawalTransferDispatch({
+                withdrawalId: withdrawal.withdrawalId,
+                driverId: withdrawal.driverId,
+                attemptId: effectiveAttempt.attemptId,
+                flutterwaveTransferId: replayedFields.transferId,
+                flutterwaveStatus: replayedFields.status,
+                providerResponse: sanitizeProviderTransferData(replayed),
+                allowClaimedRecovery: true,
+              });
+              if (dispatchUpdate?.updated !== true) {
+                throw new Error("Recovered transfer identity could not be persisted.");
+              }
+              effectiveAttempt = {
+                ...effectiveAttempt,
+                providerTransferId: replayedFields.transferId,
+                providerReference:
+                  replayedFields.reference ?? effectiveAttempt.providerReference,
+                providerStatus: replayedFields.status,
+                dispatchStatus: "sent",
+                dispatchRecoveryCount: 1,
+              };
+              logger?.warn?.({
+                event: "wallet_withdrawal_ambiguous_dispatch_recovered",
+                withdrawalId: withdrawal.withdrawalId,
+                driverId: withdrawal.driverId,
+                attemptId: effectiveAttempt.attemptId,
+                providerTransferId: effectiveAttempt.providerTransferId,
+              });
+            } catch (recoveryError) {
+              await wallets.markWithdrawalReview?.({
+                withdrawalId: withdrawal.withdrawalId,
+                reason: "Ambiguous transfer dispatch remained unresolved after one idempotent recovery replay.",
+              });
+              logger?.error?.({
+                event: "wallet_withdrawal_ambiguous_dispatch_recovery_failed",
+                withdrawalId: withdrawal.withdrawalId,
+                driverId: withdrawal.driverId,
+                attemptId: effectiveAttempt.attemptId,
+                ...toErrorLogFields(recoveryError),
+              });
+              summary.reviewRequired += 1;
+              return;
+            }
+          } else {
+            effectiveAttempt = recovery.attempt ?? effectiveAttempt;
+          }
+        }
+
+        const createdAtMs = timestampMillis(effectiveAttempt.createdAt ?? withdrawal.createdAt);
         if (
           createdAtMs != null &&
           currentNow - createdAtMs >= safeReviewAfterMs &&
-          !attempt.providerTransferId
+          !effectiveAttempt.providerTransferId
         ) {
           await wallets.markWithdrawalReview({
             withdrawalId: withdrawal.withdrawalId,
@@ -199,14 +296,14 @@ function createWalletWithdrawalReconciler({
           return;
         }
 
-        if (!attempt.providerTransferId) {
+        if (!effectiveAttempt.providerTransferId) {
           summary.pending += 1;
           return;
         }
 
-        const transfer = await flutterwave.retrieveTransfer(attempt.providerTransferId, {
-          idempotencyKey: attempt.providerIdempotencyKey,
-          traceId: attempt.traceId,
+        const transfer = await flutterwave.retrieveTransfer(effectiveAttempt.providerTransferId, {
+          idempotencyKey: effectiveAttempt.providerIdempotencyKey,
+          traceId: effectiveAttempt.traceId,
         });
         const fields = readTransferFields(transfer);
         if (fields.status === "processing") {
@@ -214,9 +311,9 @@ function createWalletWithdrawalReconciler({
           return;
         }
         await wallets.recordWithdrawalAttemptProviderStatus?.({
-          attemptId: attempt.attemptId,
-          providerTransferId: fields.transferId ?? attempt.providerTransferId,
-          providerReference: fields.reference ?? attempt.providerReference,
+          attemptId: effectiveAttempt.attemptId,
+          providerTransferId: fields.transferId ?? effectiveAttempt.providerTransferId,
+          providerReference: fields.reference ?? effectiveAttempt.providerReference,
           providerStatus: fields.status,
           amount: fields.amount ?? withdrawalProviderAmount(withdrawal),
           currency: fields.currency ?? withdrawal.currency,
@@ -225,9 +322,9 @@ function createWalletWithdrawalReconciler({
         });
         const result = await wallets.finalizeWithdrawal({
           withdrawalId: withdrawal.withdrawalId,
-          attemptId: attempt.attemptId,
-          flutterwaveReference: fields.reference ?? attempt.providerReference,
-          providerTransferId: fields.transferId ?? attempt.providerTransferId,
+          attemptId: effectiveAttempt.attemptId,
+          flutterwaveReference: fields.reference ?? effectiveAttempt.providerReference,
+          providerTransferId: fields.transferId ?? effectiveAttempt.providerTransferId,
           providerStatus: fields.status,
           amount: fields.amount ?? withdrawalProviderAmount(withdrawal),
           currency: fields.currency ?? withdrawal.currency,

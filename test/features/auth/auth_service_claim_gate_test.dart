@@ -16,23 +16,36 @@ void main() {
   );
 
   test(
-    'driver sign-up hydrates cached rider state only after profile completion returns',
+    'driver sign-up submits a review request instead of completing a profile',
     () {
       final source = File(
         'lib/features/auth/role_selection_screen.dart',
       ).readAsStringSync();
 
-      final completeIndex = source.indexOf(
+      final riderBranchIndex = source.indexOf('if (role == AppRole.rider)');
+      final submitIndex = source.indexOf(
+        'await widget.authService.submitDriverAccountCreationRequest(',
+      );
+      final studentCompleteIndex = source.indexOf(
         'await widget.authService.completeUserProfile(',
       );
-      final hydrateIndex = source.indexOf(
-        'await controller.hydrateFromRemote(',
-      );
 
-      expect(completeIndex, greaterThanOrEqualTo(0));
-      expect(hydrateIndex, greaterThan(completeIndex));
+      expect(riderBranchIndex, greaterThanOrEqualTo(0));
+      expect(submitIndex, greaterThan(riderBranchIndex));
+      expect(studentCompleteIndex, greaterThan(submitIndex));
+      expect(source, contains('Processing your Driver account creation.'));
+      expect(source, contains('await widget.authService.signOut();'));
     },
   );
+
+  test('missing profiles fail closed through the Driver request gate', () {
+    final source = File('lib/app/uniride_shell.dart').readAsStringSync();
+
+    expect(source, contains('return _ProfileSetupGate('));
+    expect(source, contains('fetchDriverAccountCreationRequest('));
+    expect(source, contains('Could not verify account status'));
+    expect(source, contains('DriverAccountRequestStatusScreen('));
+  });
 
   test(
     'driver shell reaches rider home through the claim verification gate',

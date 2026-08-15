@@ -23,6 +23,7 @@ const firebase = require("./firebase");
 const fcmService = require("./services/fcmService");
 const { createStores } = require("./storage");
 const { createFlutterwaveClient } = require("./flutterwaveClient");
+const { configureWithdrawalProvider } = require("./withdrawalProvider");
 const { createWalletStore } = require("./walletStore");
 const { createWorkerDispatcher } = require("./worker/dispatcher");
 const { toErrorLogFields } = require("./errorUtils");
@@ -440,7 +441,7 @@ async function main() {
       })
     : null;
   const walletStore = createWalletStore({ firestore });
-  const flutterwave =
+  const baseFlutterwave =
     (process.env.FLW_SECRET_KEY ?? "").toString().trim().length > 0 ||
     ((process.env.FLW_CLIENT_ID ?? "").toString().trim().length > 0 &&
       (process.env.FLW_CLIENT_SECRET ?? "").toString().trim().length > 0)
@@ -453,6 +454,11 @@ async function main() {
           logger,
         })
       : null;
+  const flutterwave = configureWithdrawalProvider({
+    flutterwave: baseFlutterwave,
+    env: process.env,
+    logger,
+  });
   const walletReconcile = createWalletDepositReconciler({
     wallets: walletStore,
     flutterwave,

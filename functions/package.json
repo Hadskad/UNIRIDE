@@ -11,6 +11,7 @@
     "deploy:staging": "firebase deploy --project staging --only functions",
     "deploy:production": "firebase deploy --project production --only functions",
     "test": "node --test",
+    "audit:legacy-riders": "node ./src/auditLegacyRiders.js",
     "backfill:claims": "node ./src/backfillClaims.js"
   },
   "dependencies": {

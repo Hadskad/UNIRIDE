@@ -9,6 +9,7 @@ const {
 const {
   createWalletWithdrawalReconciler,
 } = require("../services/walletWithdrawalReconciler");
+const { encryptBankAccountNumber } = require("../bankAccountCrypto");
 
 function createDeposit(overrides = {}) {
   return {
@@ -583,6 +584,128 @@ test("withdrawal reconciler auto-reverses verified failed transfers", async () =
   assert.deepEqual(calls, [
     ["record", "wd_1_attempt_1", "failed"],
     ["finalize", "wd_1", "wd_1_attempt_1", "failed"],
+  ]);
+});
+
+test("withdrawal reconciler recovers one ambiguous gateway dispatch with the original key", async () => {
+  const previousKey = process.env.WALLET_BANK_ACCOUNT_ENCRYPTION_KEY;
+  process.env.WALLET_BANK_ACCOUNT_ENCRYPTION_KEY =
+    "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+  const encryptedAccountNumber = encryptBankAccountNumber("0123456789");
+  const calls = [];
+  const reconciler = createWalletWithdrawalReconciler({
+    wallets: {
+      async listProcessingWithdrawalAttemptsForReconciliation() {
+        return [
+          {
+            attemptId: "wd_recover_attempt_1",
+            withdrawalId: "wd_recover",
+            driverId: "driver_1",
+            providerTransferId: null,
+            providerReference: "UNIRIDEWDdriver120260815abc123",
+            providerIdempotencyKey: "UNIRIDEWD1234567890abcdef",
+            providerTransport: "fly_gateway_v1",
+            traceId: "UNIRIDEWDdriver120260815abc123",
+            status: "processing",
+            dispatchStatus: "dispatch_unknown",
+            dispatchRecoveryCount: 0,
+            createdAt: new Date(0),
+          },
+        ];
+      },
+      async getWithdrawalForAdmin() {
+        return {
+          withdrawalId: "wd_recover",
+          driverId: "driver_1",
+          bankAccountId: "ba_1",
+          amount: 1000,
+          feeAmount: 10,
+          netAmount: 990,
+          currency: "NGN",
+        };
+      },
+      async claimWithdrawalDispatchRecovery(input) {
+        calls.push(["claim", input.attemptId]);
+        return { claimed: true };
+      },
+      async getDriverBankAccount(input) {
+        calls.push(["bank", input.bankAccountId, input.includeSecret]);
+        return { bankCode: "058", encryptedAccountNumber };
+      },
+      async setWithdrawalTransferDispatch(input) {
+        calls.push([
+          "dispatch",
+          input.attemptId,
+          input.flutterwaveTransferId,
+          input.allowClaimedRecovery,
+        ]);
+        return { updated: true, recoveryApplied: true };
+      },
+      async recordWithdrawalAttemptProviderStatus(input) {
+        calls.push(["record", input.providerStatus, input.amount]);
+      },
+      async finalizeWithdrawal(input) {
+        calls.push(["finalize", input.providerTransferId, input.amount]);
+        return { withdrawal: { status: "successful" } };
+      },
+    },
+    flutterwave: {
+      async createDirectBankTransfer(input) {
+        calls.push([
+          "replay",
+          input.accountNumber,
+          input.amountNaira,
+          input.idempotencyKey,
+          input.traceId,
+        ]);
+        return {
+          id: "trf_recovered",
+          reference: input.reference,
+          status: "NEW",
+          amount: { value: 990 },
+          destination_currency: "NGN",
+        };
+      },
+      async retrieveTransfer(id, headers) {
+        calls.push(["retrieve", id, headers.idempotencyKey, headers.traceId]);
+        return {
+          id,
+          reference: "UNIRIDEWDdriver120260815abc123",
+          status: "SUCCESSFUL",
+          amount: { value: 990 },
+          destination_currency: "NGN",
+        };
+      },
+    },
+  });
+
+  try {
+    const summary = await reconciler({ logger: createLogger(), now: () => 180000 });
+    assert.equal(summary.successful, 1);
+  } finally {
+    if (previousKey == null) delete process.env.WALLET_BANK_ACCOUNT_ENCRYPTION_KEY;
+    else process.env.WALLET_BANK_ACCOUNT_ENCRYPTION_KEY = previousKey;
+  }
+
+  assert.deepEqual(calls, [
+    ["claim", "wd_recover_attempt_1"],
+    ["bank", "ba_1", true],
+    [
+      "replay",
+      "0123456789",
+      990,
+      "UNIRIDEWD1234567890abcdef",
+      "UNIRIDEWDdriver120260815abc123",
+    ],
+    ["dispatch", "wd_recover_attempt_1", "trf_recovered", true],
+    [
+      "retrieve",
+      "trf_recovered",
+      "UNIRIDEWD1234567890abcdef",
+      "UNIRIDEWDdriver120260815abc123",
+    ],
+    ["record", "successful", 990],
+    ["finalize", "trf_recovered", 990],
   ]);
 });
 

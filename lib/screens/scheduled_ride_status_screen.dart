@@ -637,10 +637,10 @@ class ScheduledRideActionSpec {
 
 class ScheduledRideViewState {
   const ScheduledRideViewState({
+    required this.showDriverCard,
     required this.screenTitle,
     required this.lifecycle,
     required this.timelinePhase,
-    required this.showDriverCard,
     required this.showFareCard,
     required this.showGraceCard,
     required this.showCallDriverAction,
@@ -746,11 +746,12 @@ class ScheduledRideViewState {
           statusLabel: 'Seat reserved',
           headline: 'Building your shared ride',
           message:
-              "We're matching you with students going for this lecture at this time. Your seat is reserved.",
+              "We'll match you with students going to the same venue at the same scheduled time. Your seat is reserved.",
           notes: [
-            'Your driver will assigned 1 hour before your pickup time',
-            "We'll notify you on any update",
-            'Please be at your pickup point on or before your pickup time.',
+            'You can go prepare for class now.',
+            "You'll receive a notification once a driver is assigned to your ride. This usually happens 1 hour to your scheduled time.",
+            "To identify your driver, tap the Driver Assigned notification sent or click My Active Ride button at the top left of the homescreen. Then scroll down to the Driver Information section, you should see something like Tricycle ID, Driver ID, or Plate Number",
+            
           ],
           icon: Icons.check_circle,
           color: Color(0xFF16A34A),
@@ -801,7 +802,7 @@ class ScheduledRideViewState {
           statusLabel: 'Assigning your driver',
           headline: 'Assigning your driver',
           message:
-              "We're assigning a driver now. Keep getting ready for pickup.",
+              "We're assigning a driver now. Keep getting ready for pickup. Remember, you may miss the ride if you're more than 5 minutes late.",
           icon: Icons.directions_car_filled_outlined,
           color: Color(0xFFF59E0B),
         ),
@@ -850,7 +851,7 @@ class ScheduledRideViewState {
         lifecycle: ScheduledRideLifecycleSpec(
           statusLabel: '${_minuteCountLabel(pickupReminderLeadMinutes)} to pickup',
           headline: 'Pickup is almost time',
-          message: 'Please start heading to your pickup point.',
+          message: 'Please start heading to your pickup point. Scroll down to see the driver\'s details and payment information',
           icon: Icons.access_time_filled_rounded,
           color: const Color(0xFFF59E0B),
         ),
@@ -874,7 +875,7 @@ class ScheduledRideViewState {
         lifecycle: ScheduledRideLifecycleSpec(
           statusLabel: '${_minuteCountLabel(finalReminderLeadMinutes)} to pickup',
           headline: 'Pickup is almost time',
-          message: 'Please head to your pickup point now.',
+          message: 'Please head to your pickup point now. Scroll down to see the driver\'s details and payment information',
           icon: Icons.access_time_filled_rounded,
           color: const Color(0xFFEA580C),
         ),

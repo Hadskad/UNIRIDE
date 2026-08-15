@@ -35,8 +35,12 @@ function normalizeUserProfileForClaims(uid, data) {
   return { appRole };
 }
 
-async function persistClaimsSyncState({ uid, state, errorMessage = null }) {
-  const firestore = getFirestore();
+async function persistClaimsSyncState({
+  uid,
+  state,
+  errorMessage = null,
+  firestore = getFirestore(),
+}) {
   const userRef = firestore.collection("users").doc(uid);
   await userRef.set(
     {
@@ -50,8 +54,11 @@ async function persistClaimsSyncState({ uid, state, errorMessage = null }) {
   );
 }
 
-async function syncClaimsForExistingProfile({ uid, auth }) {
-  const firestore = getFirestore();
+async function syncClaimsForExistingProfile({
+  uid,
+  auth,
+  firestore = getFirestore(),
+}) {
   const userRef = firestore.collection("users").doc(uid);
   const snapshot = await userRef.get();
 
@@ -63,6 +70,7 @@ async function syncClaimsForExistingProfile({ uid, auth }) {
   await persistClaimsSyncState({
     uid,
     state: CLAIMS_SYNC_STATES.pending,
+    firestore,
   });
 
   const userRecord = await auth.getUser(uid);
@@ -75,6 +83,7 @@ async function syncClaimsForExistingProfile({ uid, auth }) {
   await persistClaimsSyncState({
     uid,
     state: CLAIMS_SYNC_STATES.synced,
+    firestore,
   });
 
   return { appRole, claimsUpdated: true };

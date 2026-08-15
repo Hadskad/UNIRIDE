@@ -363,7 +363,7 @@ class _DriverQrCard extends StatelessWidget {
           ),
           child: QrImageView(
             data: qr.qrPayload,
-            version: QrVersions.auto,
+            version: 2,
             errorCorrectionLevel: QrErrorCorrectLevel.M,
             backgroundColor: Colors.white,
           ),

@@ -15,6 +15,10 @@ const {
   encryptBankAccountNumber,
 } = require("./bankAccountCrypto");
 const { ACTIVE_RIDE_STATUSES } = require("./services/activeRidePolicy");
+const {
+  GATEWAY_KEY_VERSION,
+  createProviderIdempotencyKey,
+} = require("./payoutGatewayClient");
 
 const DEFAULT_MIN_DEPOSIT_NGN = 120;
 const DEFAULT_MAX_DEPOSIT_NGN = 20000;
@@ -134,6 +138,17 @@ function getFlutterwaveTransferCallbackUrl() {
   const base = process.env.UNIRIDE_PUBLIC_API_BASE_URL?.toString().trim();
   if (!base) return null;
   return `${base.replace(/\/+$/, "")}/webhooks/flutterwave`;
+}
+
+function areWithdrawalsEnabled() {
+  const value = process.env.WITHDRAWALS_ENABLED?.toString().trim().toLowerCase();
+  if (value == null) {
+    return (
+      process.env.WITHDRAWAL_PROVIDER_TRANSPORT?.toString().trim() !==
+      "fly_gateway_v1"
+    );
+  }
+  return !["false", "0", "off", "disabled"].includes(value);
 }
 
 function scryptAsync(secret, salt, keyLength = WALLET_PIN_KEY_LENGTH) {
@@ -2008,6 +2023,9 @@ function deleteDriverBankAccount({ wallets, logger } = {}) {
       if (error?.code === "wallet/manual-payout-active") {
         return res.status(409).json({ error: error.message });
       }
+      if (error?.code === "wallet/active-withdrawal-exists") {
+        return res.status(409).json({ error: error.message });
+      }
       return res.status(404).json({ error: "Bank account not found." });
     }
   };
@@ -2091,6 +2109,11 @@ async function dispatchWithdrawalTransfer({
   if (!callbackUrl) {
     throw new Error("Flutterwave transfer callback URL is not configured.");
   }
+  await wallets.markWithdrawalDispatchStarted({
+    withdrawalId: withdrawal.withdrawalId,
+    driverId: withdrawal.driverId,
+    attemptId: attempt?.attemptId ?? withdrawal.activeAttemptId,
+  });
   logger?.info?.({
     event: "wallet_withdrawal_transfer_dispatch_started",
     ...withdrawalDispatchLogContext({
@@ -2147,6 +2170,11 @@ async function dispatchWithdrawalRetry({
   if (!callbackUrl) {
     throw new Error("Flutterwave transfer callback URL is not configured.");
   }
+  await wallets.markWithdrawalDispatchStarted({
+    withdrawalId: withdrawal.withdrawalId,
+    driverId: withdrawal.driverId,
+    attemptId: attempt.attemptId,
+  });
   const response = await flutterwave.retryTransfer({
     transferId: retryOfAttempt.providerTransferId,
     reference: attempt.providerReference,
@@ -2182,6 +2210,8 @@ async function dispatchWithdrawalRetry({
 }
 
 function isPreProviderDispatchError(error) {
+  if (["not_sent", "provider_rejected"].includes(error?.dispatchOutcome)) return true;
+  if (error?.dispatchOutcome === "outcome_unknown") return false;
   const message = error?.message?.toString?.() ?? "";
   const statusCode = Number(error?.statusCode);
   const responseBody = error?.responseBody;
@@ -2216,11 +2246,24 @@ function requestWithdrawal({ wallets, flutterwave, logger, now = Date.now, rando
     if (!driverId) return res.status(401).json({ error: "Authentication required." });
     const withdrawalProtocol = requireWithdrawalProtocol(req, res);
     if (withdrawalProtocol == null) return;
+    if (!areWithdrawalsEnabled()) {
+      return res.status(503).json({
+        error: "Withdrawals are temporarily unavailable.",
+        code: "WITHDRAWALS_DISABLED",
+      });
+    }
+    if (flutterwave?.canDispatchTransfer && !flutterwave.canDispatchTransfer()) {
+      return res.status(503).json({
+        error: "Withdrawals are temporarily unavailable.",
+        code: "WITHDRAWAL_PROVIDER_UNAVAILABLE",
+      });
+    }
     if (
       !wallets?.getWalletSecurity ||
       !wallets?.recordWalletPinFailure ||
       !wallets?.resetWalletPinFailures ||
       !wallets?.lockWithdrawalRequest ||
+      !wallets?.markWithdrawalDispatchStarted ||
       !wallets?.setWithdrawalTransferDispatch ||
       !wallets?.markWithdrawalAttemptDispatchFailed ||
       !wallets?.reverseWithdrawalPending
@@ -2270,6 +2313,11 @@ function requestWithdrawal({ wallets, flutterwave, logger, now = Date.now, rando
         randomToken: randomToken(),
       });
       const flutterwaveReference = withdrawalId;
+      const providerIdempotencyKey = createProviderIdempotencyKey({
+        withdrawalId,
+        operation: "create",
+        attemptIdentity: "1",
+      });
       const result = await wallets.lockWithdrawalRequest({
         withdrawalId,
         driverId,
@@ -2277,7 +2325,9 @@ function requestWithdrawal({ wallets, flutterwave, logger, now = Date.now, rando
         amount: parsed.amount,
         clientRequestId: parsed.clientRequestId,
         flutterwaveReference,
-        idempotencyKey: `${driverId}_${parsed.clientRequestId}`,
+        idempotencyKey: providerIdempotencyKey,
+        providerTransport: flutterwave.providerTransport ?? "direct_legacy",
+        providerKeyVersion: flutterwave.providerKeyVersion ?? GATEWAY_KEY_VERSION,
         dayKey: withdrawalDayKey(nowMs),
         dailyLimitAmount: limits.dailyWithdrawalLimitNgn,
         feeAmount: parsed.feeAmount,
@@ -4246,6 +4296,12 @@ function retryAdminWithdrawal({
   randomToken = createRandomToken,
 } = {}) {
   return async (req, res) => {
+    if (!areWithdrawalsEnabled()) {
+      return res.status(503).json({ error: "Withdrawals are temporarily unavailable." });
+    }
+    if (flutterwave?.canDispatchTransfer && !flutterwave.canDispatchTransfer()) {
+      return res.status(503).json({ error: "Withdrawal provider is temporarily unavailable." });
+    }
     if (!flutterwave?.createDirectBankTransfer || !flutterwave?.retrieveTransfer) {
       return res.status(503).json({ error: "Withdrawal provider is unavailable." });
     }
@@ -4254,6 +4310,7 @@ function retryAdminWithdrawal({
       !wallets?.getWithdrawalAttempt ||
       !wallets?.createWithdrawalRetryAttempt ||
       !wallets?.recordWithdrawalAttemptProviderStatus ||
+      !wallets?.markWithdrawalDispatchStarted ||
       !wallets?.markWithdrawalAttemptDispatchFailed ||
       !wallets?.reverseWithdrawalPending
     ) {
@@ -4379,7 +4436,13 @@ function retryAdminWithdrawal({
       const retry = await wallets.createWithdrawalRetryAttempt({
         withdrawalId: withdrawal.withdrawalId,
         providerReference: retryReference,
-        idempotencyKey: `${withdrawal.withdrawalId}_${retryReference}`,
+        idempotencyKey: createProviderIdempotencyKey({
+          withdrawalId: withdrawal.withdrawalId,
+          operation: "retry",
+          attemptIdentity: retryReference,
+        }),
+        providerTransport: flutterwave.providerTransport ?? "direct_legacy",
+        providerKeyVersion: flutterwave.providerKeyVersion ?? GATEWAY_KEY_VERSION,
         adminId: req.auth?.uid,
         reason: asOptionalString(req.body?.reason) ?? "Retry created by admin.",
       });

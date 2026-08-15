@@ -1,5 +1,6 @@
 const { initializeApp, getApps } = require("firebase-admin/app");
 const { getAuth } = require("firebase-admin/auth");
+const { getFirestore } = require("firebase-admin/firestore");
 const { HttpsError, onCall } = require("firebase-functions/v2/https");
 const logger = require("firebase-functions/logger");
 
@@ -8,6 +9,7 @@ const {
   persistClaimsSyncState,
   syncClaimsForExistingProfile,
 } = require("./userProfileClaims");
+const { assertNoDriverRequest } = require("./driverAccountCreationRequests");
 
 if (getApps().length === 0) {
   initializeApp();
@@ -20,10 +22,15 @@ async function handleSyncUserClaims(request) {
   }
 
   const auth = getAuth();
+  const firestore = getFirestore();
+  let claimsSyncStarted = false;
   try {
+    await assertNoDriverRequest({ uid: authContext.uid, firestore });
+    claimsSyncStarted = true;
     const result = await syncClaimsForExistingProfile({
       uid: authContext.uid,
       auth,
+      firestore,
     });
 
     return {
@@ -32,17 +39,23 @@ async function handleSyncUserClaims(request) {
       claimsUpdated: result.claimsUpdated,
     };
   } catch (error) {
-    try {
-      await persistClaimsSyncState({
-        uid: authContext.uid,
-        state: CLAIMS_SYNC_STATES.failed,
-        errorMessage: error instanceof Error ? error.message : String(error),
-      });
-    } catch (persistError) {
-      logger.error("sync_user_claims_state_failed", {
-        uid: authContext.uid,
-        message: persistError instanceof Error ? persistError.message : String(persistError),
-      });
+    if (claimsSyncStarted) {
+      try {
+        await persistClaimsSyncState({
+          uid: authContext.uid,
+          state: CLAIMS_SYNC_STATES.failed,
+          errorMessage: error instanceof Error ? error.message : String(error),
+          firestore,
+        });
+      } catch (persistError) {
+        logger.error("sync_user_claims_state_failed", {
+          uid: authContext.uid,
+          message:
+            persistError instanceof Error
+              ? persistError.message
+              : String(persistError),
+        });
+      }
     }
     logger.error("sync_user_claims_failed", {
       uid: authContext.uid,

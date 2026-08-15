@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:provider/provider.dart';
 import 'package:uniride/features/pay-receive/pay_ride/pay_ride_screen.dart';
+import 'package:uniride/services/google_code_scanner_service.dart';
 import 'package:uniride/services/student_qr_payment_service.dart';
 import 'package:uniride/services/wallet_read_model_service.dart';
 
@@ -12,8 +13,7 @@ class _FakeStudentQrPaymentService extends StudentQrPaymentService {
     this.profile,
     this.fetchError,
     this.resolveError,
-  })
-    : super(apiBaseUri: null);
+  }) : super(apiBaseUri: null);
 
   final DriverPaymentProfile? profile;
   final StudentQrPaymentException? fetchError;
@@ -55,6 +55,44 @@ class _FakeWalletReadModelService extends WalletReadModelService {
 
   @override
   Stream<WalletBalanceReadModel> watchCurrentUserWallet() => walletStream;
+}
+
+class _FakeGoogleCodeScannerGateway implements GoogleCodeScannerGateway {
+  _FakeGoogleCodeScannerGateway({
+    required List<Object?> scanResults,
+    List<Object?> prepareResults = const [],
+    this.repairResult = false,
+  }) : _scanResults = List<Object?>.of(scanResults),
+       _prepareResults = List<Object?>.of(prepareResults);
+
+  final List<Object?> _scanResults;
+  final List<Object?> _prepareResults;
+  final bool repairResult;
+  int prepareCount = 0;
+  int scanCount = 0;
+  int repairCount = 0;
+
+  @override
+  Future<void> prepareScanner() async {
+    prepareCount += 1;
+    if (_prepareResults.isEmpty) return;
+    final result = _prepareResults.removeAt(0);
+    if (result != null) throw result;
+  }
+
+  @override
+  Future<String?> scanQrCode() async {
+    scanCount += 1;
+    final result = _scanResults.removeAt(0);
+    if (result is Object && result is! String) throw result;
+    return result as String?;
+  }
+
+  @override
+  Future<bool> makePlayServicesAvailable() async {
+    repairCount += 1;
+    return repairResult;
+  }
 }
 
 void main() {
@@ -162,9 +200,55 @@ void main() {
     },
   );
 
-  testWidgets('PayRideScreen manual payment code reuses the normal payment flow', (
+  testWidgets(
+    'PayRideScreen manual payment code reuses the normal payment flow',
+    (tester) async {
+      final paymentService = _FakeStudentQrPaymentService(
+        profile: const DriverPaymentProfile(
+          driverId: 'driver_1',
+          displayName: 'Ada Driver',
+          paymentCode: 'a1b2c',
+          canReceivePayment: true,
+        ),
+      );
+
+      await tester.pumpWidget(
+        MultiProvider(
+          providers: [
+            Provider<StudentQrPaymentService>.value(value: paymentService),
+            Provider<WalletReadModelService>.value(
+              value: _FakeWalletReadModelService(
+                const Stream<WalletBalanceReadModel>.empty(),
+              ),
+            ),
+          ],
+          child: MaterialApp(
+            home: PayRideScreen(walletBuilder: (_) => const SizedBox.shrink()),
+          ),
+        ),
+      );
+
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Enter Payment Code'));
+      await tester.pumpAndSettle();
+
+      await tester.enterText(find.byType(TextField), 'A1B2C');
+      await tester.tap(find.text('Continue'));
+      await tester.pumpAndSettle();
+
+      expect(paymentService.resolveCount, 1);
+      expect(paymentService.lastResolvedEntry, 'a1b2c');
+      expect(find.text('Pay Driver'), findsOneWidget);
+      expect(find.text('Ada Driver'), findsOneWidget);
+    },
+  );
+
+  testWidgets('Android Google scanner result reuses the payment flow', (
     tester,
   ) async {
+    final scanner = _FakeGoogleCodeScannerGateway(
+      scanResults: const ['uniride://pay/code/a1b2c'],
+    );
     final paymentService = _FakeStudentQrPaymentService(
       profile: const DriverPaymentProfile(
         driverId: 'driver_1',
@@ -185,22 +269,282 @@ void main() {
           ),
         ],
         child: MaterialApp(
-          home: PayRideScreen(walletBuilder: (_) => const SizedBox.shrink()),
+          home: PayRideScreen(
+            walletBuilder: (_) => const SizedBox.shrink(),
+            googleCodeScannerGateway: scanner,
+          ),
         ),
       ),
     );
 
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('Enter Payment Code'));
+    await tester.tap(find.text('Pay with QR Code'));
     await tester.pumpAndSettle();
 
-    await tester.enterText(find.byType(TextField), 'A1B2C');
-    await tester.tap(find.text('Continue'));
+    expect(scanner.scanCount, 1);
+    expect(paymentService.resolveCount, 1);
+    expect(paymentService.lastResolvedEntry, 'uniride://pay/code/a1b2c');
+    expect(find.text('Pay Driver'), findsOneWidget);
+  });
+
+  testWidgets('Android Google scanner cancellation stays on Pay', (
+    tester,
+  ) async {
+    final scanner = _FakeGoogleCodeScannerGateway(scanResults: const [null]);
+    final paymentService = _FakeStudentQrPaymentService();
+
+    await tester.pumpWidget(
+      MultiProvider(
+        providers: [
+          Provider<StudentQrPaymentService>.value(value: paymentService),
+          Provider<WalletReadModelService>.value(
+            value: _FakeWalletReadModelService(
+              const Stream<WalletBalanceReadModel>.empty(),
+            ),
+          ),
+        ],
+        child: MaterialApp(
+          home: PayRideScreen(
+            walletBuilder: (_) => const SizedBox.shrink(),
+            googleCodeScannerGateway: scanner,
+          ),
+        ),
+      ),
+    );
+
+    await tester.tap(find.text('Pay with QR Code'));
+    await tester.pumpAndSettle();
+
+    expect(scanner.scanCount, 1);
+    expect(paymentService.resolveCount, 0);
+    expect(find.text('Google scanner unavailable'), findsNothing);
+    expect(find.text('Pay with QR Code'), findsOneWidget);
+  });
+
+  testWidgets('Android Google scan surfaces payment resolution errors', (
+    tester,
+  ) async {
+    final scanner = _FakeGoogleCodeScannerGateway(scanResults: const ['a1b2c']);
+    final paymentService = _FakeStudentQrPaymentService(
+      resolveError: const StudentQrPaymentException(
+        'Driver payment profile not found.',
+        code: 'DRIVER_PROFILE_NOT_FOUND',
+      ),
+    );
+
+    await tester.pumpWidget(
+      MultiProvider(
+        providers: [
+          Provider<StudentQrPaymentService>.value(value: paymentService),
+          Provider<WalletReadModelService>.value(
+            value: _FakeWalletReadModelService(
+              const Stream<WalletBalanceReadModel>.empty(),
+            ),
+          ),
+        ],
+        child: MaterialApp(
+          home: PayRideScreen(
+            walletBuilder: (_) => const SizedBox.shrink(),
+            googleCodeScannerGateway: scanner,
+          ),
+        ),
+      ),
+    );
+
+    await tester.tap(find.text('Pay with QR Code'));
     await tester.pumpAndSettle();
 
     expect(paymentService.resolveCount, 1);
     expect(paymentService.lastResolvedEntry, 'a1b2c');
+    expect(find.text('Driver payment profile not found.'), findsOneWidget);
+  });
+
+  testWidgets('Android scanner failure offers repair and fallbacks', (
+    tester,
+  ) async {
+    final scanner = _FakeGoogleCodeScannerGateway(
+      scanResults: const [
+        GoogleCodeScannerException(
+          kind: GoogleCodeScannerFailureKind.playServicesUpdateRequired,
+          code: 'play_services_update_required',
+          canResolvePlayServices: true,
+        ),
+      ],
+    );
+    final paymentService = _FakeStudentQrPaymentService();
+
+    await tester.pumpWidget(
+      MultiProvider(
+        providers: [
+          Provider<StudentQrPaymentService>.value(value: paymentService),
+          Provider<WalletReadModelService>.value(
+            value: _FakeWalletReadModelService(
+              const Stream<WalletBalanceReadModel>.empty(),
+            ),
+          ),
+        ],
+        child: MaterialApp(
+          home: PayRideScreen(
+            walletBuilder: (_) => const SizedBox.shrink(),
+            googleCodeScannerGateway: scanner,
+          ),
+        ),
+      ),
+    );
+
+    await tester.tap(find.text('Pay with QR Code'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Google scanner unavailable'), findsOneWidget);
+    expect(find.text('Update Google Play services'), findsOneWidget);
+    expect(find.text('Use DigiCamp scanner'), findsOneWidget);
+    expect(find.text('Enter payment code'), findsOneWidget);
+  });
+
+  testWidgets('Unexpected Android scanner errors still offer fallbacks', (
+    tester,
+  ) async {
+    final scanner = _FakeGoogleCodeScannerGateway(
+      scanResults: [StateError('scanner bridge failed')],
+    );
+    final paymentService = _FakeStudentQrPaymentService();
+
+    await tester.pumpWidget(
+      MultiProvider(
+        providers: [
+          Provider<StudentQrPaymentService>.value(value: paymentService),
+          Provider<WalletReadModelService>.value(
+            value: _FakeWalletReadModelService(
+              const Stream<WalletBalanceReadModel>.empty(),
+            ),
+          ),
+        ],
+        child: MaterialApp(
+          home: PayRideScreen(
+            walletBuilder: (_) => const SizedBox.shrink(),
+            googleCodeScannerGateway: scanner,
+          ),
+        ),
+      ),
+    );
+
+    await tester.tap(find.text('Pay with QR Code'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Google scanner unavailable'), findsOneWidget);
+    expect(find.text('Update Google Play services'), findsNothing);
+    expect(find.text('Use DigiCamp scanner'), findsOneWidget);
+    expect(find.text('Enter payment code'), findsOneWidget);
+  });
+
+  testWidgets('Android installs a missing scanner module before retrying', (
+    tester,
+  ) async {
+    final scanner = _FakeGoogleCodeScannerGateway(
+      prepareResults: const [
+        GoogleCodeScannerException(
+          kind: GoogleCodeScannerFailureKind.moduleUnavailable,
+          code: 'scanner_module_unavailable',
+          canResolvePlayServices: false,
+        ),
+        null,
+      ],
+      scanResults: const ['a1b2c'],
+    );
+    final paymentService = _FakeStudentQrPaymentService(
+      profile: const DriverPaymentProfile(
+        driverId: 'driver_1',
+        displayName: 'Ada Driver',
+        paymentCode: 'a1b2c',
+        canReceivePayment: true,
+      ),
+    );
+
+    await tester.pumpWidget(
+      MultiProvider(
+        providers: [
+          Provider<StudentQrPaymentService>.value(value: paymentService),
+          Provider<WalletReadModelService>.value(
+            value: _FakeWalletReadModelService(
+              const Stream<WalletBalanceReadModel>.empty(),
+            ),
+          ),
+        ],
+        child: MaterialApp(
+          home: PayRideScreen(
+            walletBuilder: (_) => const SizedBox.shrink(),
+            googleCodeScannerGateway: scanner,
+          ),
+        ),
+      ),
+    );
+
+    await tester.tap(find.text('Pay with QR Code'));
+    await tester.pumpAndSettle();
+
+    expect(scanner.prepareCount, 1);
+    expect(scanner.scanCount, 0);
+    expect(find.text('Try Google scanner again'), findsOneWidget);
+
+    await tester.tap(find.text('Try Google scanner again'));
+    await tester.pumpAndSettle();
+
+    expect(scanner.prepareCount, 2);
+    expect(scanner.scanCount, 1);
+    expect(paymentService.resolveCount, 1);
     expect(find.text('Pay Driver'), findsOneWidget);
-    expect(find.text('Ada Driver'), findsOneWidget);
+  });
+
+  testWidgets('Play services repair retries Google scanner only once', (
+    tester,
+  ) async {
+    final scanner = _FakeGoogleCodeScannerGateway(
+      scanResults: const [
+        GoogleCodeScannerException(
+          kind: GoogleCodeScannerFailureKind.playServicesUpdateRequired,
+          code: 'play_services_update_required',
+          canResolvePlayServices: true,
+        ),
+        'a1b2c',
+      ],
+      repairResult: true,
+    );
+    final paymentService = _FakeStudentQrPaymentService(
+      profile: const DriverPaymentProfile(
+        driverId: 'driver_1',
+        displayName: 'Ada Driver',
+        paymentCode: 'a1b2c',
+        canReceivePayment: true,
+      ),
+    );
+
+    await tester.pumpWidget(
+      MultiProvider(
+        providers: [
+          Provider<StudentQrPaymentService>.value(value: paymentService),
+          Provider<WalletReadModelService>.value(
+            value: _FakeWalletReadModelService(
+              const Stream<WalletBalanceReadModel>.empty(),
+            ),
+          ),
+        ],
+        child: MaterialApp(
+          home: PayRideScreen(
+            walletBuilder: (_) => const SizedBox.shrink(),
+            googleCodeScannerGateway: scanner,
+          ),
+        ),
+      ),
+    );
+
+    await tester.tap(find.text('Pay with QR Code'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Update Google Play services'));
+    await tester.pumpAndSettle();
+
+    expect(scanner.repairCount, 1);
+    expect(scanner.scanCount, 2);
+    expect(paymentService.resolveCount, 1);
+    expect(paymentService.lastResolvedEntry, 'a1b2c');
+    expect(find.text('Pay Driver'), findsOneWidget);
   });
 }
