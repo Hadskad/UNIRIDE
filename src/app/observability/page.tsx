@@ -10,38 +10,12 @@ import { Sidebar } from '@/components/sidebar';
 import { Button } from '@/components/ui/button';
 import { getDeepHealth } from '@/lib/admin-api';
 import { useAuth } from '@/lib/auth-context';
-import { DeepHealthResponse } from '@/types/observability';
-
-function isDeepHealthResponse(value: unknown): value is DeepHealthResponse {
-  if (!value || typeof value !== 'object') return false;
-  const data = value as Partial<DeepHealthResponse>;
-  return Boolean(
-    data.summary &&
-      data.keyMetrics &&
-      Array.isArray(data.services) &&
-      Array.isArray(data.traffic) &&
-      Array.isArray(data.apiPerformance) &&
-      Array.isArray(data.infrastructure) &&
-      Array.isArray(data.recentEvents)
-  );
-}
-
-function formatCheckedAt(value: string) {
-  const timestamp = new Date(value);
-  return Number.isNaN(timestamp.getTime())
-    ? value
-    : new Intl.DateTimeFormat('en-NG', {
-        day: 'numeric',
-        month: 'short',
-        hour: 'numeric',
-        minute: '2-digit',
-        second: '2-digit',
-      }).format(timestamp);
-}
+import { mapDeepHealthResponse } from '@/lib/observability-mapping';
+import { ObservabilityDashboardData } from '@/types/observability';
 
 function ObservabilityContent() {
   const { user } = useAuth();
-  const [data, setData] = useState<DeepHealthResponse | null>(null);
+  const [data, setData] = useState<ObservabilityDashboardData | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [expanded, setExpanded] = useState(false);
@@ -60,10 +34,11 @@ function ObservabilityContent() {
     try {
       const response = await getDeepHealth(user, nextController.signal);
       if (requestId !== activeRequest.current) return;
-      if (!isDeepHealthResponse(response)) {
-        throw new Error('The health service returned an incomplete observability payload.');
+      const dashboardData = mapDeepHealthResponse(response);
+      if (!dashboardData) {
+        throw new Error('The health service response does not contain an API observability snapshot.');
       }
-      setData(response);
+      setData(dashboardData);
     } catch (requestError) {
       if (requestId !== activeRequest.current || nextController.signal.aborted) return;
       setError(requestError instanceof Error ? requestError.message : 'Unable to load observability data.');
@@ -94,7 +69,7 @@ function ObservabilityContent() {
     <div className="min-w-0 flex-1 overflow-x-hidden">
       <header className="border-b border-slate-200 bg-white px-4 py-4 sm:px-6 lg:px-8">
         <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-          <div className="min-w-0"><div className="flex items-center gap-2"><h1 className="text-xl font-semibold text-slate-900">Observability</h1>{data && <StatusBadge status={data.summary.status} />}</div><p className="mt-1 text-sm text-slate-500">System health, performance, and events across UniRide services.{data ? ` Last updated ${formatCheckedAt(data.checkedAt)}.` : ''}</p></div>
+          <div className="min-w-0"><div className="flex items-center gap-2"><h1 className="text-xl font-semibold text-slate-900">Observability</h1>{data && <StatusBadge status={data.overallStatus} />}</div><p className="mt-1 text-sm text-slate-500">API write and RPC health for the current monitoring window.</p></div>
           <Button variant="outline" size="icon" aria-label="Refresh observability data" title="Refresh" onClick={() => void loadHealth()} disabled={loading}><RefreshCw className={loading ? 'animate-spin' : ''} /></Button>
         </div>
       </header>
@@ -105,7 +80,7 @@ function ObservabilityContent() {
         {data && <ObservabilityDashboard data={data} />}
       </main>
     </div>
-  </div>;
+  </div>
 }
 
 export default function ObservabilityPage() {
