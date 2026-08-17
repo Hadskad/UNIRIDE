@@ -218,6 +218,9 @@ function createPayoutGatewayClient({
         bankCode: input.accountBank,
         accountNumber: input.accountNumber,
         amountNaira: input.amountNaira,
+        currency: input.currency,
+        callbackUrl: input.callbackUrl,
+        narration: input.narration,
         reference: input.reference,
         providerIdempotencyKey: input.idempotencyKey,
         providerTraceId: input.traceId,
@@ -238,23 +241,6 @@ function createPayoutGatewayClient({
     return transferToProviderShape(result.transfer, result.gatewayRequestId);
   }
 
-  async function retryTransfer(input = {}) {
-    const result = await call(
-      "/internal/v1/transfers:retry",
-      {
-        transferId: input.transferId,
-        reference: input.reference,
-        providerIdempotencyKey: input.idempotencyKey,
-        providerTraceId: input.traceId,
-        withdrawalId: input.meta?.withdrawalId,
-        attemptId: input.meta?.attemptId,
-        retryOfAttemptId: input.meta?.retryOfAttemptId,
-      },
-      { moneyMoving: true }
-    );
-    return transferToProviderShape(result.transfer, result.gatewayRequestId);
-  }
-
   async function checkReadiness() {
     await call("/internal/v1/readiness", {});
     return true;
@@ -268,7 +254,6 @@ function createPayoutGatewayClient({
     checkReadiness,
     createDirectBankTransfer,
     retrieveTransfer,
-    retryTransfer,
   };
 }
 

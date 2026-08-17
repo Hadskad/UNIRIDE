@@ -83,6 +83,9 @@ function validCreateBody() {
     bankCode: "058",
     accountNumber: "0123456789",
     amountNaira: 990,
+    currency: "NGN",
+    callbackUrl: "https://api.uniride.app/webhooks/flutterwave",
+    narration: "UniRide Driver Withdrawal",
     reference: "UNIRIDEWDdriver120260815abc123",
     providerIdempotencyKey: "UNIRIDEWD1234567890abcdef",
     providerTraceId: "UNIRIDEWDdriver120260815abc123",
@@ -124,7 +127,7 @@ test("gateway creates only a validated NGN transfer and returns no bank details"
     amountNaira: 990,
     currency: "NGN",
     callbackUrl: "https://api.uniride.app/webhooks/flutterwave",
-    narration: "DigiCamp Driver Withdrawal",
+    narration: "UniRide Driver Withdrawal",
     reference: "UNIRIDEWDdriver120260815abc123",
     idempotencyKey: "UNIRIDEWD1234567890abcdef",
     traceId: "UNIRIDEWDdriver120260815abc123",
@@ -139,6 +142,32 @@ test("gateway creates only a validated NGN transfer and returns no bank details"
   });
   assert.equal(response.body.transfer.accountNumber, undefined);
   assert.equal(response.body.transfer.recipient, undefined);
+});
+
+test("gateway rejects a signed create command with a different callback URL", async () => {
+  let providerCalled = false;
+  const flutterwave = {
+    async getTransferAccessToken() {
+      return "token";
+    },
+    async createDirectBankTransfer() {
+      providerCalled = true;
+    },
+  };
+  const path = "/internal/v1/transfers:create";
+  const rawBody = JSON.stringify({
+    ...validCreateBody(),
+    callbackUrl: "https://attacker.example/webhook",
+  });
+  const response = await requestHandler(createHandler(flutterwave), {
+    path,
+    body: rawBody,
+    headers: signedHeaders(path, rawBody),
+  });
+
+  assert.equal(response.statusCode, 400);
+  assert.equal(providerCalled, false);
+  assert.equal(response.body.error.dispatchOutcome, "not_sent");
 });
 
 test("gateway rejects invalid signatures before invoking Flutterwave", async () => {
@@ -277,4 +306,27 @@ test("gateway safely translates legacy retrieve headers without changing transfe
   assert.match(calls[0].headers.traceId, /^[A-Za-z0-9]{12,255}$/);
   assert.notEqual(calls[0].headers.idempotencyKey, "driver_1_withdraw_123");
   assert.equal(response.body.transfer.id, "trf_legacy_1");
+});
+
+test("gateway does not expose a transfer retry operation", async () => {
+  let retryCalls = 0;
+  const flutterwave = {
+    async getTransferAccessToken() {},
+    async createDirectBankTransfer() {},
+    async retrieveTransfer() {},
+    async retryTransfer() {
+      retryCalls += 1;
+    },
+  };
+  const path = "/internal/v1/transfers:retry";
+  const rawBody = JSON.stringify({ transferId: "trf_legacy_1" });
+
+  const response = await requestHandler(createHandler(flutterwave), {
+    path,
+    body: rawBody,
+    headers: signedHeaders(path, rawBody),
+  });
+
+  assert.equal(response.statusCode, 404);
+  assert.equal(retryCalls, 0);
 });

@@ -297,8 +297,9 @@ GET  /wallet/withdrawals
 GET  /wallet/withdrawals/:id
 Admin/reconciliation
 GET /admin/withdrawals
-POST /admin/withdrawals/:id/retry
 POST /admin/withdrawals/:id/mark-review
+POST /admin/withdrawals/:id/reverify
+POST /admin/withdrawals/:id/return-funds
 Webhook
 POST /webhooks/flutterwave
 6. Speed + safety strategy
@@ -389,9 +390,20 @@ Add a reconciliation job.
 Every few minutes:
 
 Find withdrawals with status = processing
-Check Flutterwave transfer status
+If a provider transfer ID exists, check that exact Flutterwave transfer using a read-only lookup
 If successful, finalize
 If failed, reverse
-If too old, mark review_required
+If the dispatch response is lost, recover the same create operation at most twice using
+the original reference, payload, and Flutterwave idempotency key
+
+There are no automatic or admin retries that create a new payout attempt. A terminal failed
+withdrawal returns the full reserved amount, and the driver must submit a new withdrawal
+with a new clientRequestId. Idempotent dispatch recovery is only for a lost response and
+cannot change the destination, amount, currency, reference, or idempotency key.
+
+For review_required withdrawals, an admin uses Reverify. If the transfer ID was lost, the
+admin first finds the transfer in Flutterwave by its unique reference and supplies that ID;
+the backend then verifies ID, reference, net amount, currency, and provider status before
+changing balances.
 
 This protects you if webhook delays or fails

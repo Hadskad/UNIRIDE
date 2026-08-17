@@ -100,15 +100,25 @@ test("admin withdrawal routes require Firebase admin auth and are not public", (
   const publicRouteBlock = extractCallOptionsBlock(source, "function isPublicRoutePath");
   assert.doesNotMatch(publicRouteBlock, /admin\/withdrawals/);
 
+  for (const marker of ['"/admin/withdrawals"', '"/admin/withdrawals/:id"']) {
+    const route = extractRouteRegistration(source, marker);
+    assert.match(route, /\brequireVerifiedToken\b/, `${marker} must verify token`);
+    assert.match(route, /\brequireAdmin\b/, `${marker} must require admin`);
+    assert.doesNotMatch(route, /\bpublicReadLimiter\b/, `${marker} must not be public read`);
+    assert.doesNotMatch(route, /\bpublicWriteLimiter\b/, `${marker} must not be public write`);
+  }
   for (const marker of [
-    '"/admin/withdrawals"',
-    '"/admin/withdrawals/:id"',
     '"/admin/withdrawals/:id/retry"',
     '"/admin/withdrawals/:id/mark-review"',
+    '"/admin/withdrawals/:id/reverify"',
     '"/admin/withdrawals/:id/return-funds"',
   ]) {
     const route = extractRouteRegistration(source, marker);
-    assert.match(route, /\brequireVerifiedToken\b/, `${marker} must verify token`);
+    assert.match(
+      route,
+      /\brequireRevocationCheckedToken\b/,
+      `${marker} must reject revoked tokens`
+    );
     assert.match(route, /\brequireAdmin\b/, `${marker} must require admin`);
     assert.doesNotMatch(route, /\bpublicReadLimiter\b/, `${marker} must not be public read`);
     assert.doesNotMatch(route, /\bpublicWriteLimiter\b/, `${marker} must not be public write`);
@@ -456,6 +466,7 @@ test("admin withdrawal route middleware returns 401, 403, and 200 correctly", as
     ["get", "/admin/withdrawals/:id"],
     ["post", "/admin/withdrawals/:id/retry"],
     ["post", "/admin/withdrawals/:id/mark-review"],
+    ["post", "/admin/withdrawals/:id/reverify"],
     ["post", "/admin/withdrawals/:id/return-funds"],
   ]) {
     app[method](route, verifyToken, requireAdmin, (req, res) => {
@@ -483,6 +494,7 @@ test("admin withdrawal route middleware returns 401, 403, and 200 correctly", as
       ["GET", "/admin/withdrawals/wd_1"],
       ["POST", "/admin/withdrawals/wd_1/retry"],
       ["POST", "/admin/withdrawals/wd_1/mark-review"],
+      ["POST", "/admin/withdrawals/wd_1/reverify"],
       ["POST", "/admin/withdrawals/wd_1/return-funds"],
     ]) {
       assert.equal(await request(method, route), 401);
@@ -493,5 +505,5 @@ test("admin withdrawal route middleware returns 401, 403, and 200 correctly", as
     await new Promise((resolve) => server.close(resolve));
   }
 
-  assert.equal(calls.length, 5);
+  assert.equal(calls.length, 6);
 });

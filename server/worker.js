@@ -48,7 +48,6 @@ const DEFAULT_WALLET_RECONCILE_PENDING_AGE_MS = 120_000;
 const DEFAULT_WALLET_RECONCILE_ABANDON_AFTER_MS = 86_400_000;
 const DEFAULT_WALLET_RECONCILE_BATCH_SIZE = 25;
 const DEFAULT_WALLET_RECONCILE_CONCURRENCY = 3;
-const DEFAULT_WALLET_WITHDRAWAL_REVIEW_AFTER_MS = 3_600_000;
 
 function createFlaggedFcmService(baseService, enabled) {
   if (enabled) return baseService;
@@ -233,12 +232,6 @@ function buildWorkerConfig(env = process.env) {
       1,
       "WALLET_RECONCILE_CONCURRENCY"
     ),
-    walletWithdrawalReviewAfterMs: readPositiveInteger(
-      env.WALLET_WITHDRAWAL_REVIEW_AFTER_MS,
-      DEFAULT_WALLET_WITHDRAWAL_REVIEW_AFTER_MS,
-      60_000,
-      "WALLET_WITHDRAWAL_REVIEW_AFTER_MS"
-    ),
   };
 }
 
@@ -381,7 +374,6 @@ async function main() {
     walletReconcileAbandonAfterMs: config.walletReconcileAbandonAfterMs,
     walletReconcileBatchSize: config.walletReconcileBatchSize,
     walletReconcileConcurrency: config.walletReconcileConcurrency,
-    walletWithdrawalReviewAfterMs: config.walletWithdrawalReviewAfterMs,
     workerFcmEnabled: hybridFlags.workerFcmEnabled,
     scheduledDispatchEnabled: hybridFlags.scheduledDispatchEnabled,
     workerRideRequestsEnabled: hybridFlags.workerRideRequestsEnabled,
@@ -471,7 +463,6 @@ async function main() {
     wallets: walletStore,
     flutterwave,
     pendingAgeMs: config.walletReconcilePendingAgeMs,
-    reviewAfterMs: config.walletWithdrawalReviewAfterMs,
     batchSize: config.walletReconcileBatchSize,
     concurrency: config.walletReconcileConcurrency,
   });

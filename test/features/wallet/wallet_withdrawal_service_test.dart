@@ -55,6 +55,56 @@ void main() {
   });
 
   test(
+    'accepted recovery response retains the request for status lookup',
+    () async {
+      SharedPreferences.setMockInitialValues({});
+      final storage = await LocalStorage.create();
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => server.close(force: true));
+      server.listen((request) async {
+        final body = jsonDecode(await utf8.decoder.bind(request).join()) as Map;
+        request.response.statusCode = HttpStatus.accepted;
+        request.response.headers.contentType = ContentType.json;
+        request.response.write(
+          jsonEncode({
+            'code': 'WITHDRAWAL_RECOVERY_PENDING',
+            'message': 'Withdrawal processing.',
+            'withdrawal': {
+              'withdrawalId': 'wd_recovery',
+              'clientRequestId': body['clientRequestId'],
+              'bankAccountId': 'ba_1',
+              'amount': 1000,
+              'feeAmount': 10,
+              'netAmount': 990,
+              'feePolicyVersion': 'withdrawal_fee_v1',
+              'status': 'processing',
+            },
+          }),
+        );
+        await request.response.close();
+      });
+      final service = WalletWithdrawalService(
+        apiBaseUri: Uri.parse('http://${server.address.host}:${server.port}'),
+        storage: storage,
+        currentUidProvider: () => 'driver_1',
+        idTokenProvider: () async => 'token',
+      );
+
+      final result = await service.requestWithdrawal(
+        amountNaira: 1000,
+        bankAccountId: 'ba_1',
+        pin: '1234',
+      );
+
+      expect(result.status, 'processing');
+      expect(result.isTerminal, isFalse);
+      final pending = await service.readPendingWithdrawalAttempt();
+      expect(pending, isNotNull);
+      expect(pending!.clientRequestId, result.clientRequestId);
+    },
+  );
+
+  test(
     'withdrawal attempt survives restart and clears after terminal lookup',
     () async {
       SharedPreferences.setMockInitialValues({});

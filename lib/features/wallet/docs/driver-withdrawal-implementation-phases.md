@@ -100,8 +100,14 @@ Official docs consulted:
 - Poll stale `processing` withdrawals with Flutterwave transfer status lookup.
 - Add admin endpoints:
   - `GET /admin/withdrawals`
-  - `POST /admin/withdrawals/:id/retry`
   - `POST /admin/withdrawals/:id/mark-review`
+  - `POST /admin/withdrawals/:id/reverify`
+  - `POST /admin/withdrawals/:id/return-funds`
+- Recover a lost create response at most twice using the immutable original payload,
+  reference, and Flutterwave idempotency key. Use a transactional lease to prevent parallel
+  recovery calls, and move mismatches or exhausted recovery to `review_required`.
+- Disable retries that create a new payout attempt. A verified terminal failure returns the
+  full reserved amount and requires the driver to create a new withdrawal.
 
 ## Phase 7 - Flutter Driver UI
 

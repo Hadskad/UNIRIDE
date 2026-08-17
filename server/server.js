@@ -458,7 +458,7 @@ async function main() {
   );
   app.post(
     "/admin/withdrawals/:id/retry",
-    requireVerifiedToken,
+    requireRevocationCheckedToken,
     authWriteLimiter,
     requireAdmin,
     walletController.retryAdminWithdrawal({
@@ -469,7 +469,7 @@ async function main() {
   );
   app.post(
     "/admin/withdrawals/:id/mark-review",
-    requireVerifiedToken,
+    requireRevocationCheckedToken,
     authWriteLimiter,
     requireAdmin,
     walletController.markAdminWithdrawalReview({
@@ -478,8 +478,19 @@ async function main() {
     })
   );
   app.post(
+    "/admin/withdrawals/:id/reverify",
+    requireRevocationCheckedToken,
+    authWriteLimiter,
+    requireAdmin,
+    walletController.reverifyAdminWithdrawal({
+      wallets: walletStore,
+      flutterwave,
+      logger,
+    })
+  );
+  app.post(
     "/admin/withdrawals/:id/return-funds",
-    requireVerifiedToken,
+    requireRevocationCheckedToken,
     authWriteLimiter,
     requireAdmin,
     walletController.returnAdminWithdrawalFunds({

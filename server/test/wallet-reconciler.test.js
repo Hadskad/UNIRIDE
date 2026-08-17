@@ -9,7 +9,12 @@ const {
 const {
   createWalletWithdrawalReconciler,
 } = require("../services/walletWithdrawalReconciler");
-const { encryptBankAccountNumber } = require("../bankAccountCrypto");
+const {
+  encryptBankAccountNumber,
+} = require("../bankAccountCrypto");
+const {
+  createWithdrawalDispatchFingerprint,
+} = require("../withdrawalDispatchIdentity");
 
 function createDeposit(overrides = {}) {
   return {
@@ -587,93 +592,116 @@ test("withdrawal reconciler auto-reverses verified failed transfers", async () =
   ]);
 });
 
-test("withdrawal reconciler recovers one ambiguous gateway dispatch with the original key", async () => {
+test("withdrawal reconciler recovers an ambiguous dispatch with the original idempotency key", async () => {
   const previousKey = process.env.WALLET_BANK_ACCOUNT_ENCRYPTION_KEY;
   process.env.WALLET_BANK_ACCOUNT_ENCRYPTION_KEY =
     "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
   const encryptedAccountNumber = encryptBankAccountNumber("0123456789");
   const calls = [];
+  const attempt = {
+    attemptId: "wd_recovery_attempt_1",
+    withdrawalId: "wd_recovery",
+    driverId: "driver_1",
+    providerTransferId: null,
+    providerReference: "UNIRIDEWDdriver120260815abc123",
+    providerIdempotencyKey: "UNIRIDEWDIDEMPOTENCY123",
+    providerTransport: "fly_gateway_v1",
+    providerCallbackUrl: "https://api.uniride.app/webhooks/flutterwave",
+    providerNarration: "UniRide Driver Withdrawal",
+    traceId: "wd_recovery",
+    status: "processing",
+    dispatchStatus: "dispatch_unknown",
+    dispatchRecoveryCount: 0,
+  };
+  attempt.dispatchPayloadFingerprint = createWithdrawalDispatchFingerprint({
+    withdrawalId: attempt.withdrawalId,
+    attemptId: attempt.attemptId,
+    driverId: attempt.driverId,
+    bankAccountId: "ba_1",
+    bankCode: "058",
+    encryptedAccountNumber,
+    amountNaira: 990,
+    currency: "NGN",
+    callbackUrl: attempt.providerCallbackUrl,
+    narration: attempt.providerNarration,
+    reference: attempt.providerReference,
+    idempotencyKey: attempt.providerIdempotencyKey,
+    traceId: attempt.traceId,
+  });
   const reconciler = createWalletWithdrawalReconciler({
     wallets: {
       async listProcessingWithdrawalAttemptsForReconciliation() {
-        return [
-          {
-            attemptId: "wd_recover_attempt_1",
-            withdrawalId: "wd_recover",
-            driverId: "driver_1",
-            providerTransferId: null,
-            providerReference: "UNIRIDEWDdriver120260815abc123",
-            providerIdempotencyKey: "UNIRIDEWD1234567890abcdef",
-            providerTransport: "fly_gateway_v1",
-            traceId: "UNIRIDEWDdriver120260815abc123",
-            status: "processing",
-            dispatchStatus: "dispatch_unknown",
-            dispatchRecoveryCount: 0,
-            createdAt: new Date(0),
-          },
-        ];
+        return [attempt];
       },
       async getWithdrawalForAdmin() {
         return {
-          withdrawalId: "wd_recover",
+          withdrawalId: "wd_recovery",
           driverId: "driver_1",
           bankAccountId: "ba_1",
           amount: 1000,
           feeAmount: 10,
           netAmount: 990,
           currency: "NGN",
+          status: "processing",
+          activeAttemptId: "wd_recovery_attempt_1",
         };
       },
       async claimWithdrawalDispatchRecovery(input) {
         calls.push(["claim", input.attemptId]);
-        return { claimed: true };
+        return {
+          claimed: true,
+          attempt: {
+            ...attempt,
+            dispatchStatus: "dispatch_recovery_started",
+            dispatchRecoveryCount: 1,
+            dispatchRecoveryClaimToken: input.claimToken,
+          },
+        };
       },
-      async getDriverBankAccount(input) {
-        calls.push(["bank", input.bankAccountId, input.includeSecret]);
-        return { bankCode: "058", encryptedAccountNumber };
+      async getDriverBankAccount() {
+        return {
+          bankAccountId: "ba_1",
+          bankCode: "058",
+          encryptedAccountNumber,
+        };
       },
       async setWithdrawalTransferDispatch(input) {
-        calls.push([
-          "dispatch",
-          input.attemptId,
-          input.flutterwaveTransferId,
-          input.allowClaimedRecovery,
-        ]);
+        calls.push(["persist", input.flutterwaveTransferId]);
+        assert.ok(input.recoveryClaimToken);
         return { updated: true, recoveryApplied: true };
       },
-      async recordWithdrawalAttemptProviderStatus(input) {
-        calls.push(["record", input.providerStatus, input.amount]);
+      async markWithdrawalDispatchRecoveryFailed() {
+        throw new Error("successful recovery must not be marked failed");
       },
-      async finalizeWithdrawal(input) {
-        calls.push(["finalize", input.providerTransferId, input.amount]);
+      async recordWithdrawalAttemptProviderStatus(input) {
+        calls.push(["record", input.providerStatus]);
+      },
+      async finalizeWithdrawal() {
+        calls.push(["finalize"]);
         return { withdrawal: { status: "successful" } };
       },
     },
     flutterwave: {
       async createDirectBankTransfer(input) {
-        calls.push([
-          "replay",
-          input.accountNumber,
-          input.amountNaira,
-          input.idempotencyKey,
-          input.traceId,
-        ]);
+        calls.push(["create", input.idempotencyKey, input.reference]);
+        assert.equal(input.accountNumber, "0123456789");
+        assert.equal(input.amountNaira, 990);
         return {
           id: "trf_recovered",
-          reference: input.reference,
+          reference: attempt.providerReference,
           status: "NEW",
           amount: { value: 990 },
-          destination_currency: "NGN",
+          currency: "NGN",
         };
       },
-      async retrieveTransfer(id, headers) {
-        calls.push(["retrieve", id, headers.idempotencyKey, headers.traceId]);
+      async retrieveTransfer(id) {
+        calls.push(["retrieve", id]);
         return {
           id,
-          reference: "UNIRIDEWDdriver120260815abc123",
+          reference: attempt.providerReference,
           status: "SUCCESSFUL",
           amount: { value: 990 },
-          destination_currency: "NGN",
+          currency: "NGN",
         };
       },
     },
@@ -681,32 +709,99 @@ test("withdrawal reconciler recovers one ambiguous gateway dispatch with the ori
 
   try {
     const summary = await reconciler({ logger: createLogger(), now: () => 180000 });
+    assert.equal(summary.recovered, 1);
     assert.equal(summary.successful, 1);
+    assert.deepEqual(calls, [
+      ["claim", "wd_recovery_attempt_1"],
+      ["create", "UNIRIDEWDIDEMPOTENCY123", "UNIRIDEWDdriver120260815abc123"],
+      ["persist", "trf_recovered"],
+      ["retrieve", "trf_recovered"],
+      ["record", "successful"],
+      ["finalize"],
+    ]);
   } finally {
     if (previousKey == null) delete process.env.WALLET_BANK_ACCOUNT_ENCRYPTION_KEY;
     else process.env.WALLET_BANK_ACCOUNT_ENCRYPTION_KEY = previousKey;
   }
+});
 
-  assert.deepEqual(calls, [
-    ["claim", "wd_recover_attempt_1"],
-    ["bank", "ba_1", true],
-    [
-      "replay",
-      "0123456789",
-      990,
-      "UNIRIDEWD1234567890abcdef",
-      "UNIRIDEWDdriver120260815abc123",
-    ],
-    ["dispatch", "wd_recover_attempt_1", "trf_recovered", true],
-    [
-      "retrieve",
-      "trf_recovered",
-      "UNIRIDEWD1234567890abcdef",
-      "UNIRIDEWDdriver120260815abc123",
-    ],
-    ["record", "successful", 990],
-    ["finalize", "trf_recovered", 990],
-  ]);
+test("withdrawal reconciler never sends a recovery payload with a mismatched fingerprint", async () => {
+  const reconciler = createWalletWithdrawalReconciler({
+    wallets: {
+      async listProcessingWithdrawalAttemptsForReconciliation() {
+        return [{
+          attemptId: "wd_mismatch_attempt_1",
+          withdrawalId: "wd_mismatch",
+          driverId: "driver_1",
+          providerTransferId: null,
+          providerReference: "UNIRIDEWDmismatch123",
+          providerIdempotencyKey: "UNIRIDEWDIDEMPOTENCY999",
+          providerTransport: "fly_gateway_v1",
+          providerCallbackUrl: "https://api.uniride.app/webhooks/flutterwave",
+          providerNarration: "UniRide Driver Withdrawal",
+          traceId: "wd_mismatch",
+          status: "processing",
+          dispatchStatus: "dispatch_unknown",
+          dispatchPayloadFingerprint: "sha256:tampered",
+        }];
+      },
+      async getWithdrawalForAdmin() {
+        return {
+          withdrawalId: "wd_mismatch",
+          driverId: "driver_1",
+          bankAccountId: "ba_1",
+          amount: 1000,
+          netAmount: 990,
+          currency: "NGN",
+          status: "processing",
+        };
+      },
+      async claimWithdrawalDispatchRecovery({ claimToken }) {
+        return {
+          claimed: true,
+          attempt: {
+            attemptId: "wd_mismatch_attempt_1",
+            withdrawalId: "wd_mismatch",
+            driverId: "driver_1",
+            providerReference: "UNIRIDEWDmismatch123",
+            providerIdempotencyKey: "UNIRIDEWDIDEMPOTENCY999",
+            providerTransport: "fly_gateway_v1",
+            providerCallbackUrl: "https://api.uniride.app/webhooks/flutterwave",
+            providerNarration: "UniRide Driver Withdrawal",
+            traceId: "wd_mismatch",
+            dispatchPayloadFingerprint: "sha256:tampered",
+            dispatchRecoveryClaimToken: claimToken,
+            dispatchRecoveryCount: 1,
+          },
+        };
+      },
+      async getDriverBankAccount() {
+        return {
+          bankCode: "058",
+          encryptedAccountNumber: "ciphertext_changed",
+        };
+      },
+      async setWithdrawalTransferDispatch() {
+        throw new Error("mismatched payload must not be persisted");
+      },
+      async markWithdrawalDispatchRecoveryFailed(input) {
+        assert.equal(input.retryable, false);
+        return { updated: true, reviewRequired: true };
+      },
+    },
+    flutterwave: {
+      async createDirectBankTransfer() {
+        throw new Error("mismatched payload must never reach Flutterwave");
+      },
+      async retrieveTransfer() {
+        throw new Error("no transfer id should exist");
+      },
+    },
+  });
+
+  const summary = await reconciler({ logger: createLogger(), now: () => 180000 });
+  assert.equal(summary.recovered, 0);
+  assert.equal(summary.reviewRequired, 1);
 });
 
 test("withdrawal reconciler logs stale review-required withdrawals", async () => {

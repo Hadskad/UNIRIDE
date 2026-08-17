@@ -4,7 +4,6 @@ const TRANSFER_METHODS = new Set([
   "getTransferAccessToken",
   "createDirectBankTransfer",
   "retrieveTransfer",
-  "retryTransfer",
 ]);
 
 function withoutDirectTransferMethods(client) {

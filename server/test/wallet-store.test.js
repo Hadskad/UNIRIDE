@@ -1772,6 +1772,8 @@ test("lockWithdrawalRequest creates an immutable provider attempt record", async
     feePolicyVersion: "withdrawal_fee_v1",
     providerTransport: "fly_gateway_v1",
     providerKeyVersion: "sha256_v1",
+    providerCallbackUrl: "https://api.uniride.app/webhooks/flutterwave",
+    providerNarration: "UniRide Driver Withdrawal",
   });
 
   const wallet = firestore.documents.get("wallets/driver_1");
@@ -1790,6 +1792,12 @@ test("lockWithdrawalRequest creates an immutable provider attempt record", async
   assert.equal(attempt.providerIdempotencyKey, "driver_1_withdraw_123");
   assert.equal(attempt.providerTransport, "fly_gateway_v1");
   assert.equal(attempt.providerKeyVersion, "sha256_v1");
+  assert.equal(
+    attempt.providerCallbackUrl,
+    "https://api.uniride.app/webhooks/flutterwave"
+  );
+  assert.equal(attempt.providerNarration, "UniRide Driver Withdrawal");
+  assert.match(attempt.dispatchPayloadFingerprint, /^sha256:[a-f0-9]{64}$/);
   assert.equal(attempt.dispatchRecoveryCount, 0);
   assert.equal(attempt.amount, 990);
   assert.equal(attempt.grossAmount, 1000);
@@ -1830,6 +1838,8 @@ test("lockWithdrawalRequest creates an immutable provider attempt record", async
     idempotencyKey: "driver_1_withdraw_123",
     dayKey: "2026-05-31",
     dailyLimitAmount: 50000,
+    providerCallbackUrl: "https://api.uniride.app/webhooks/flutterwave",
+    providerNarration: "UniRide Driver Withdrawal",
   });
   assert.equal(replay.idempotent, true);
   assert.equal(replay.withdrawal.withdrawalId, "wd_1");
@@ -1845,6 +1855,8 @@ test("lockWithdrawalRequest creates an immutable provider attempt record", async
       idempotencyKey: "driver_1_withdraw_456",
       dayKey: "2026-05-31",
       dailyLimitAmount: 50000,
+      providerCallbackUrl: "https://api.uniride.app/webhooks/flutterwave",
+      providerNarration: "UniRide Driver Withdrawal",
     }),
     (error) =>
       error.code === "wallet/active-withdrawal-exists" &&
@@ -1893,6 +1905,8 @@ test("lockWithdrawalRequest rejects an active manual payout before mutating bala
       idempotencyKey: "driver_1_withdraw_blocked",
       dayKey: "2026-07-30",
       dailyLimitAmount: 50000,
+      providerCallbackUrl: "https://api.uniride.app/webhooks/flutterwave",
+      providerNarration: "UniRide Driver Withdrawal",
     }),
     (error) => error.code === "wallet/manual-payout-active"
   );
@@ -1937,6 +1951,8 @@ test("lockWithdrawalRequest fails closed until the wallet concurrency migration 
       idempotencyKey: "driver_1_withdraw_unmigrated",
       dayKey: "2026-08-02",
       dailyLimitAmount: 50000,
+      providerCallbackUrl: "https://api.uniride.app/webhooks/flutterwave",
+      providerNarration: "UniRide Driver Withdrawal",
     }),
     (error) => error.code === "wallet/withdrawal-concurrency-not-ready"
   );
@@ -1975,80 +1991,204 @@ test("getWithdrawalStatusForDriver resolves only the authenticated driver's requ
   assert.equal(hidden.withdrawal, null);
 });
 
-test("claimWithdrawalDispatchRecovery permits exactly one gateway replay", async () => {
-  const firestore = createFakeFirestore();
-  const store = createWalletStore({ firestore });
-  firestore.documents.set("withdrawal_attempts/wd_recover_attempt_1", {
-    attemptId: "wd_recover_attempt_1",
-    withdrawalId: "wd_recover",
-    driverId: "driver_1",
-    status: "processing",
-    dispatchStatus: "dispatch_unknown",
-    providerTransferId: null,
-    providerTransport: "fly_gateway_v1",
-    dispatchRecoveryCount: 0,
-  });
+test("wallet store exposes bounded dispatch recovery but no payout retry operation", () => {
+  const store = createWalletStore({ firestore: createFakeFirestore() });
 
-  const first = await store.claimWithdrawalDispatchRecovery({
-    attemptId: "wd_recover_attempt_1",
-  });
-  const second = await store.claimWithdrawalDispatchRecovery({
-    attemptId: "wd_recover_attempt_1",
-  });
-
-  assert.equal(first.claimed, true);
-  assert.equal(second.claimed, false);
-  assert.equal(second.attempt.dispatchStatus, "dispatch_recovery_started");
-  assert.equal(second.attempt.dispatchRecoveryCount, 1);
-  assert.equal(
-    firestore.documents.get("withdrawal_attempts/wd_recover_attempt_1")
-      .dispatchRecoveryCount,
-    1
-  );
+  assert.equal(typeof store.claimWithdrawalDispatchRecovery, "function");
+  assert.equal(typeof store.markWithdrawalDispatchRecoveryFailed, "function");
+  assert.equal(store.createWithdrawalRetryAttempt, undefined);
 });
 
-test("setWithdrawalTransferDispatch persists only a claimed review recovery", async () => {
+test("setWithdrawalTransferDispatch persists only the active claimed attempt", async () => {
   const firestore = createFakeFirestore();
   const store = createWalletStore({ firestore });
-  firestore.documents.set("withdrawals/wd_recover", {
-    withdrawalId: "wd_recover",
-    driverId: "driver_1",
-    status: "review_required",
-    reviewReason: "Provider outcome was unknown.",
-    activeAttemptId: "wd_recover_attempt_1",
-    finalizedAttemptId: null,
-  });
-  firestore.documents.set("withdrawal_attempts/wd_recover_attempt_1", {
-    attemptId: "wd_recover_attempt_1",
-    withdrawalId: "wd_recover",
+  firestore.documents.set("withdrawals/wd_1", {
+    withdrawalId: "wd_1",
     driverId: "driver_1",
     status: "processing",
-    dispatchStatus: "dispatch_recovery_started",
-    dispatchRecoveryCount: 1,
+    activeAttemptId: "wd_1_attempt_1",
+    finalizedAttemptId: null,
+  });
+  firestore.documents.set("withdrawal_attempts/wd_1_attempt_1", {
+    attemptId: "wd_1_attempt_1",
+    withdrawalId: "wd_1",
+    driverId: "driver_1",
+    status: "processing",
+    dispatchStatus: "dispatch_started",
     providerTransferId: null,
   });
 
   const result = await store.setWithdrawalTransferDispatch({
-    withdrawalId: "wd_recover",
+    withdrawalId: "wd_1",
     driverId: "driver_1",
-    attemptId: "wd_recover_attempt_1",
-    flutterwaveTransferId: "trf_recovered",
+    attemptId: "wd_1_attempt_1",
+    flutterwaveTransferId: "trf_1",
     flutterwaveStatus: "NEW",
-    allowClaimedRecovery: true,
   });
 
   assert.equal(result.updated, true);
-  assert.equal(result.recoveryApplied, true);
-  assert.equal(firestore.documents.get("withdrawals/wd_recover").status, "processing");
-  assert.equal(firestore.documents.get("withdrawals/wd_recover").reviewReason, null);
+  assert.equal(result.recoveryApplied, false);
   assert.equal(
-    firestore.documents.get("withdrawal_attempts/wd_recover_attempt_1")
+    firestore.documents.get("withdrawal_attempts/wd_1_attempt_1").providerTransferId,
+    "trf_1"
+  );
+
+  firestore.documents.get("withdrawals/wd_1").status = "review_required";
+  firestore.documents.get("withdrawal_attempts/wd_1_attempt_1").dispatchStatus =
+    "dispatch_unknown";
+  const replay = await store.setWithdrawalTransferDispatch({
+    withdrawalId: "wd_1",
+    driverId: "driver_1",
+    attemptId: "wd_1_attempt_1",
+    flutterwaveTransferId: "trf_2",
+    flutterwaveStatus: "NEW",
+  });
+
+  assert.equal(replay.updated, false);
+  assert.equal(
+    firestore.documents.get("withdrawal_attempts/wd_1_attempt_1").providerTransferId,
+    "trf_1"
+  );
+});
+
+test("dispatch recovery lease permits one worker and fences transfer persistence", async () => {
+  const firestore = createFakeFirestore();
+  const store = createWalletStore({ firestore });
+  firestore.documents.set("withdrawals/wd_recovery", {
+    withdrawalId: "wd_recovery",
+    driverId: "driver_1",
+    status: "processing",
+    activeAttemptId: "wd_recovery_attempt_1",
+    finalizedAttemptId: null,
+  });
+  firestore.documents.set("withdrawal_attempts/wd_recovery_attempt_1", {
+    attemptId: "wd_recovery_attempt_1",
+    withdrawalId: "wd_recovery",
+    driverId: "driver_1",
+    status: "processing",
+    dispatchStatus: "dispatch_unknown",
+    providerTransferId: null,
+    providerReference: "UNIRIDEWDrecovery123",
+    providerIdempotencyKey: "UNIRIDEWDIDEMPOTENCY123",
+    providerTransport: "fly_gateway_v1",
+    providerCallbackUrl: "https://api.uniride.app/webhooks/flutterwave",
+    providerNarration: "UniRide Driver Withdrawal",
+    dispatchPayloadFingerprint: "sha256:locked",
+    traceId: "wd_recovery",
+    dispatchRecoveryCount: 0,
+  });
+
+  const first = await store.claimWithdrawalDispatchRecovery({
+    attemptId: "wd_recovery_attempt_1",
+    claimToken: "claim_token_1",
+    nowMs: 100000,
+  });
+  const concurrent = await store.claimWithdrawalDispatchRecovery({
+    attemptId: "wd_recovery_attempt_1",
+    claimToken: "claim_token_2",
+    nowMs: 100001,
+  });
+
+  assert.equal(first.claimed, true);
+  assert.equal(first.attempt.dispatchRecoveryCount, 1);
+  assert.equal(concurrent.claimed, false);
+  assert.equal(concurrent.reason, "lease_active");
+
+  const fenced = await store.setWithdrawalTransferDispatch({
+    withdrawalId: "wd_recovery",
+    driverId: "driver_1",
+    attemptId: "wd_recovery_attempt_1",
+    flutterwaveTransferId: "trf_wrong_worker",
+    flutterwaveStatus: "NEW",
+    recoveryClaimToken: "claim_token_2",
+  });
+  assert.equal(fenced.updated, false);
+
+  const persisted = await store.setWithdrawalTransferDispatch({
+    withdrawalId: "wd_recovery",
+    driverId: "driver_1",
+    attemptId: "wd_recovery_attempt_1",
+    flutterwaveTransferId: "trf_recovered",
+    flutterwaveStatus: "NEW",
+    recoveryClaimToken: "claim_token_1",
+  });
+  assert.equal(persisted.updated, true);
+  assert.equal(persisted.recoveryApplied, true);
+  assert.equal(
+    firestore.documents.get("withdrawal_attempts/wd_recovery_attempt_1")
       .providerTransferId,
     "trf_recovered"
   );
+});
+
+test("dispatch recovery stops after two unresolved same-operation calls", async () => {
+  const firestore = createFakeFirestore();
+  const store = createWalletStore({ firestore });
+  firestore.documents.set("withdrawals/wd_exhaust", {
+    withdrawalId: "wd_exhaust",
+    driverId: "driver_1",
+    status: "processing",
+    activeAttemptId: "wd_exhaust_attempt_1",
+    finalizedAttemptId: null,
+  });
+  firestore.documents.set("withdrawal_attempts/wd_exhaust_attempt_1", {
+    attemptId: "wd_exhaust_attempt_1",
+    withdrawalId: "wd_exhaust",
+    driverId: "driver_1",
+    status: "processing",
+    dispatchStatus: "dispatch_unknown",
+    providerTransferId: null,
+    providerReference: "UNIRIDEWDexhaust123",
+    providerIdempotencyKey: "UNIRIDEWDIDEMPOTENCY456",
+    providerTransport: "fly_gateway_v1",
+    providerCallbackUrl: "https://api.uniride.app/webhooks/flutterwave",
+    providerNarration: "UniRide Driver Withdrawal",
+    dispatchPayloadFingerprint: "sha256:locked",
+    traceId: "wd_exhaust",
+    dispatchRecoveryCount: 0,
+  });
+
+  await store.claimWithdrawalDispatchRecovery({
+    attemptId: "wd_exhaust_attempt_1",
+    claimToken: "claim_token_1",
+    nowMs: 100000,
+  });
+  const firstFailure = await store.markWithdrawalDispatchRecoveryFailed({
+    attemptId: "wd_exhaust_attempt_1",
+    claimToken: "claim_token_1",
+    reason: "Network response was lost.",
+    retryable: true,
+    nextRecoveryAt: new Date(200000),
+  });
+  assert.equal(firstFailure.reviewRequired, false);
+
+  const early = await store.claimWithdrawalDispatchRecovery({
+    attemptId: "wd_exhaust_attempt_1",
+    claimToken: "claim_token_early",
+    nowMs: 199999,
+  });
+  assert.equal(early.claimed, false);
+  assert.equal(early.reason, "not_due");
+
+  const second = await store.claimWithdrawalDispatchRecovery({
+    attemptId: "wd_exhaust_attempt_1",
+    claimToken: "claim_token_2",
+    nowMs: 200000,
+  });
+  assert.equal(second.claimed, true);
+  assert.equal(second.attempt.dispatchRecoveryCount, 2);
+
+  const exhausted = await store.markWithdrawalDispatchRecoveryFailed({
+    attemptId: "wd_exhaust_attempt_1",
+    claimToken: "claim_token_2",
+    reason: "Provider response remains unknown.",
+    retryable: true,
+  });
+  assert.equal(exhausted.reviewRequired, true);
+  assert.equal(firestore.documents.get("withdrawals/wd_exhaust").status, "review_required");
   assert.equal(
-    firestore.documents.get("withdrawal_attempts/wd_recover_attempt_1").dispatchStatus,
-    "sent"
+    firestore.documents.get("withdrawal_attempts/wd_exhaust_attempt_1").dispatchStatus,
+    "dispatch_recovery_exhausted"
   );
 });
 
@@ -2128,76 +2268,52 @@ test("bank account changes are blocked while a driver withdrawal is active", asy
   assert.equal(firestore.documents.get("driver_bank_accounts/ba_active").isDeleted, false);
   assert.equal(firestore.documents.get("driver_bank_accounts/ba_active").bankName, "Old Bank");
 });
-test("createWithdrawalRetryAttempt requires a verified failed active attempt", async () => {
+test("reverseWithdrawalPending rejects a stale failed attempt", async () => {
   const firestore = createFakeFirestore();
   const store = createWalletStore({ firestore });
-
+  firestore.documents.set("wallets/driver_1", {
+    ...buildWalletDocument({ userId: "driver_1", role: "rider" }),
+    availableBalance: 1000,
+    pendingWithdrawalBalance: 1000,
+    activeWithdrawalId: "wd_1",
+  });
   firestore.documents.set("withdrawals/wd_1", {
     withdrawalId: "wd_1",
     driverId: "driver_1",
-    bankAccountId: "ba_1",
     amount: 1000,
-    currency: "NGN",
     feeAmount: 10,
     netAmount: 990,
-    feePolicyVersion: "withdrawal_fee_v1",
-    status: "review_required",
-    activeAttemptId: "wd_1_attempt_1",
+    currency: "NGN",
+    status: "processing",
+    activeAttemptId: "wd_1_attempt_2",
     finalizedAttemptId: null,
-    retryCount: 0,
   });
   firestore.documents.set("withdrawal_attempts/wd_1_attempt_1", {
     attemptId: "wd_1_attempt_1",
     withdrawalId: "wd_1",
     driverId: "driver_1",
-    attemptNumber: 1,
-    provider: "flutterwave",
-    providerTransferId: "trf_1",
-    providerReference: "UNIRIDE_WD_drv_20260531_a",
-    providerIdempotencyKey: "idem_1",
-    traceId: "trace_1",
-    status: "processing",
+    status: "failed",
     dispatchStatus: "sent",
+    providerTransferId: "trf_failed",
+    verifiedAt: new Date(0),
+  });
+  firestore.documents.set("withdrawal_attempts/wd_1_attempt_2", {
+    attemptId: "wd_1_attempt_2",
+    withdrawalId: "wd_1",
+    driverId: "driver_1",
+    status: "processing",
+    dispatchStatus: "dispatch_started",
   });
 
   await assert.rejects(
-    () =>
-      store.createWithdrawalRetryAttempt({
-        withdrawalId: "wd_1",
-        providerReference: "UNIRIDE_WD_drv_20260531_b",
-        idempotencyKey: "idem_2",
-        adminId: "admin_1",
-      }),
-    /not safely retryable/
+    store.reverseWithdrawalPending({
+      withdrawalId: "wd_1",
+      attemptId: "wd_1_attempt_1",
+    }),
+    (error) => error.code === "wallet/withdrawal-attempt-not-active"
   );
-
-  await store.recordWithdrawalAttemptProviderStatus({
-    attemptId: "wd_1_attempt_1",
-    providerTransferId: "trf_1",
-    providerReference: "UNIRIDE_WD_drv_20260531_a",
-    providerStatus: "failed",
-    amount: 990,
-    currency: "NGN",
-  });
-
-  const retry = await store.createWithdrawalRetryAttempt({
-    withdrawalId: "wd_1",
-    providerReference: "UNIRIDE_WD_drv_20260531_b",
-    idempotencyKey: "idem_2",
-    adminId: "admin_1",
-  });
-
-  const original = firestore.documents.get("withdrawal_attempts/wd_1_attempt_1");
-  const next = firestore.documents.get("withdrawal_attempts/wd_1_attempt_2");
-  const withdrawal = firestore.documents.get("withdrawals/wd_1");
-
-  assert.equal(retry.attempt.attemptId, "wd_1_attempt_2");
-  assert.equal(original.providerTransferId, "trf_1");
-  assert.equal(original.providerReference, "UNIRIDE_WD_drv_20260531_a");
-  assert.equal(next.retryOfAttemptId, "wd_1_attempt_1");
-  assert.equal(next.providerReference, "UNIRIDE_WD_drv_20260531_b");
-  assert.equal(withdrawal.activeAttemptId, "wd_1_attempt_2");
-  assert.equal(withdrawal.retryCount, 1);
+  assert.equal(firestore.documents.get("wallets/driver_1").availableBalance, 1000);
+  assert.equal(firestore.documents.get("wallets/driver_1").pendingWithdrawalBalance, 1000);
 });
 
 test("reverseWithdrawalPending returns locked funds only for safe failed attempts", async () => {
@@ -2320,7 +2436,7 @@ test("markWithdrawalAttemptDispatchFailed persists safe provider diagnostics", a
     provider: "flutterwave",
     providerReference: "UNIRIDE_WD_drv_20260531_diag",
     status: "processing",
-    dispatchStatus: "pending",
+    dispatchStatus: "dispatch_started",
   });
 
   const diagnostics = {
@@ -2341,8 +2457,50 @@ test("markWithdrawalAttemptDispatchFailed persists safe provider diagnostics", a
   });
 
   const attempt = firestore.documents.get("withdrawal_attempts/wd_diag_attempt_1");
+  assert.equal(result.updated, true);
+  assert.equal(result.withdrawal.status, "processing");
+  assert.equal(result.attempt.status, "processing");
+  assert.equal(attempt.dispatchStatus, "dispatch_unknown");
   assert.deepEqual(attempt.rawSafeProviderResponse, diagnostics);
   assert.deepEqual(result.attempt.rawSafeProviderResponse, diagnostics);
+});
+
+test("late initial dispatch failure cannot overwrite a recovered transfer", async () => {
+  const firestore = createFakeFirestore();
+  const store = createWalletStore({ firestore });
+  firestore.documents.set("withdrawals/wd_late", {
+    withdrawalId: "wd_late",
+    driverId: "driver_1",
+    status: "processing",
+    activeAttemptId: "wd_late_attempt_1",
+    finalizedAttemptId: null,
+    flutterwaveTransferId: "trf_recovered",
+  });
+  firestore.documents.set("withdrawal_attempts/wd_late_attempt_1", {
+    attemptId: "wd_late_attempt_1",
+    withdrawalId: "wd_late",
+    driverId: "driver_1",
+    status: "processing",
+    dispatchStatus: "sent",
+    providerTransferId: "trf_recovered",
+  });
+
+  const result = await store.markWithdrawalAttemptDispatchFailed({
+    withdrawalId: "wd_late",
+    attemptId: "wd_late_attempt_1",
+    reason: "The original HTTP caller completed late.",
+    beforeProvider: true,
+  });
+
+  assert.equal(result.updated, false);
+  assert.equal(
+    firestore.documents.get("withdrawal_attempts/wd_late_attempt_1").dispatchStatus,
+    "sent"
+  );
+  assert.equal(
+    firestore.documents.get("withdrawal_attempts/wd_late_attempt_1").providerTransferId,
+    "trf_recovered"
+  );
 });
 
 test("finalizeWithdrawal auto-reverses verified failed provider transfers and restores daily limit", async () => {
@@ -2504,6 +2662,84 @@ test("finalizeWithdrawal clears its active pointer after verified success", asyn
   assert.equal(pendingEntry.debitMinor, 100000);
   assert.equal(clearingEntry.creditMinor, 99000);
   assert.equal(feeEntry.creditMinor, 1000);
+});
+
+test("finalizeWithdrawal returns gross funds after a verified late provider reversal", async () => {
+  const firestore = createFakeFirestore();
+  const store = createWalletStore({ firestore });
+  firestore.documents.set("wallets/driver_1", {
+    ...buildWalletDocument({ userId: "driver_1", role: "rider" }),
+    availableBalance: 1000,
+    pendingWithdrawalBalance: 1000,
+    activeWithdrawalId: "wd_1",
+  });
+  firestore.documents.set("withdrawals/wd_1", {
+    withdrawalId: "wd_1",
+    driverId: "driver_1",
+    amount: 1000,
+    feeAmount: 10,
+    netAmount: 990,
+    feePolicyVersion: "withdrawal_fee_v1",
+    currency: "NGN",
+    status: "processing",
+    activeAttemptId: "wd_1_attempt_1",
+    finalizedAttemptId: null,
+    flutterwaveReference: "UNIRIDE_WD_reversed",
+  });
+  firestore.documents.set("withdrawal_attempts/wd_1_attempt_1", {
+    attemptId: "wd_1_attempt_1",
+    withdrawalId: "wd_1",
+    driverId: "driver_1",
+    providerReference: "UNIRIDE_WD_reversed",
+    status: "processing",
+    dispatchStatus: "sent",
+  });
+
+  await store.finalizeWithdrawal({
+    withdrawalId: "wd_1",
+    attemptId: "wd_1_attempt_1",
+    flutterwaveReference: "UNIRIDE_WD_reversed",
+    providerStatus: "successful",
+    providerTransferId: "trf_reversed",
+    amount: 990,
+    currency: "NGN",
+  });
+  await store.recordWithdrawalAttemptProviderStatus({
+    attemptId: "wd_1_attempt_1",
+    providerTransferId: "trf_reversed",
+    providerReference: "UNIRIDE_WD_reversed",
+    providerStatus: "reversed",
+    amount: 990,
+    currency: "NGN",
+  });
+  const result = await store.finalizeWithdrawal({
+    withdrawalId: "wd_1",
+    attemptId: "wd_1_attempt_1",
+    flutterwaveReference: "UNIRIDE_WD_reversed",
+    providerStatus: "reversed",
+    providerTransferId: "trf_reversed",
+    amount: 990,
+    currency: "NGN",
+  });
+
+  const wallet = firestore.documents.get("wallets/driver_1");
+  const withdrawal = firestore.documents.get("withdrawals/wd_1");
+  const reversalJournal = firestore.documents.get(
+    "accounting_journals/wd_1_provider_reversal"
+  );
+  assert.equal(result.withdrawal.status, "reversed");
+  assert.equal(wallet.availableBalance, 2000);
+  assert.equal(wallet.pendingWithdrawalBalance, 0);
+  assert.equal(wallet.totalWithdrawn, 0);
+  assert.equal(withdrawal.status, "reversed");
+  assert.ok(withdrawal.fundsReturnedAt);
+  assert.equal(reversalJournal.totalDebitsMinor, 100000);
+  assert.equal(reversalJournal.totalCreditsMinor, 100000);
+  assert.ok(
+    firestore.documents.has(
+      "wallet_ledger/ledger_wd_1_provider_reversal"
+    )
+  );
 });
 
 test("reverseWithdrawalPending persists review status when pending balance is inconsistent", async () => {

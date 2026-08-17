@@ -243,77 +243,16 @@ test("createDirectBankTransfer defaults to Flutterwave live transfer host", asyn
   );
 });
 
-test("retryTransfer sends Flutterwave retry action with idempotency headers", async () => {
-  const requests = [];
+test("Flutterwave client exposes no payout retry operation", () => {
   const flutterwave = createFlutterwaveClient({
     clientId: "client_1",
     clientSecret: "secret_1",
     idpBaseUrl: "https://idp.example.test",
     transferApiBaseUrl: "https://transfers.example.test",
-    request: async (input) => {
-      requests.push(input);
-      if (input.url === "https://idp.example.test/token") {
-        return {
-          statusCode: 200,
-          body: {
-            access_token: "transfer_token",
-            expires_in: 600,
-          },
-        };
-      }
-      return {
-        statusCode: 201,
-        body: {
-          data: {
-            id: "trf_retry_123",
-            reference: "UNIRIDE_WD_drv_20260531_ab",
-            status: "NEW",
-          },
-        },
-      };
+    request: async () => {
+      throw new Error("Provider request must not be called.");
     },
   });
 
-  const result = await flutterwave.retryTransfer({
-    transferId: "trf_original",
-    reference: "UNIRIDE_WD_drv_20260531_ab",
-    callbackUrl: "https://api.uniride.app/webhooks/flutterwave",
-    idempotencyKey: "retry_idempotency_123",
-    traceId: "retry_trace_123",
-    meta: {
-      withdrawalId: "wd_1",
-      attemptId: "wd_1_attempt_2",
-    },
-  });
-
-  assert.equal(result.id, "trf_retry_123");
-  assert.deepEqual(requests, [
-    {
-      method: "POST",
-      url: "https://idp.example.test/token",
-      form: {
-        client_id: "client_1",
-        client_secret: "secret_1",
-        grant_type: "client_credentials",
-      },
-    },
-    {
-      method: "POST",
-      url: "https://transfers.example.test/transfers/trf_original/retries",
-      headers: {
-        Authorization: "Bearer transfer_token",
-        "X-Trace-Id": "retry_trace_123",
-        "X-Idempotency-Key": "retry_idempotency_123",
-      },
-      body: {
-        action: "retry",
-        reference: "UNIRIDE_WD_drv_20260531_ab",
-        callback_url: "https://api.uniride.app/webhooks/flutterwave",
-        meta: {
-          withdrawalId: "wd_1",
-          attemptId: "wd_1_attempt_2",
-        },
-      },
-    },
-  ]);
+  assert.equal(flutterwave.retryTransfer, undefined);
 });

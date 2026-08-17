@@ -3,7 +3,38 @@ const assert = require("node:assert/strict");
 
 const walletController = require("../walletController");
 const { encryptBankAccountNumber } = require("../bankAccountCrypto");
+const {
+  createWithdrawalDispatchFingerprint,
+} = require("../withdrawalDispatchIdentity");
 const { createTestLogger } = require("../test-support/helpers");
+
+function createTestWithdrawalDispatchFingerprint({
+  withdrawalId,
+  attemptId,
+  bankAccountId,
+  bankCode,
+  encryptedAccountNumber,
+  amountNaira,
+  reference,
+  idempotencyKey,
+  traceId,
+}) {
+  return createWithdrawalDispatchFingerprint({
+    withdrawalId,
+    attemptId,
+    driverId: "driver_1",
+    bankAccountId,
+    bankCode,
+    encryptedAccountNumber,
+    amountNaira,
+    currency: "NGN",
+    callbackUrl: "https://api.uniride.app/webhooks/flutterwave",
+    narration: "UniRide Driver Withdrawal",
+    reference,
+    idempotencyKey,
+    traceId,
+  });
+}
 
 function createJsonResponseCapture() {
   return {
@@ -2222,6 +2253,83 @@ test("handleFlutterwaveDepositWebhook auto-reverses verified failed transfer web
   ]);
 });
 
+test("withdrawal webhook persists a verified transfer ID before leaving it pending", async () => {
+  const calls = [];
+  const handler = walletController.handleFlutterwaveDepositWebhook({
+    wallets: {
+      async findWithdrawalAttemptByReference() {
+        return {
+          attemptId: "wd_unknown_attempt_1",
+          withdrawalId: "wd_unknown",
+          providerTransferId: null,
+          providerReference: "UNIRIDE_WD_drv_20260531_pending",
+          providerIdempotencyKey: "idem_pending",
+          traceId: "trace_pending",
+        };
+      },
+      async findWithdrawalAttemptByTransferId() {
+        throw new Error("reference lookup should resolve the attempt");
+      },
+      async getWithdrawalForAdmin() {
+        return {
+          withdrawalId: "wd_unknown",
+          driverId: "driver_1",
+          amount: 1000,
+          feeAmount: 10,
+          netAmount: 990,
+          currency: "NGN",
+        };
+      },
+      async recordWithdrawalAttemptProviderStatus(input) {
+        calls.push(input);
+      },
+      async finalizeWithdrawal() {
+        throw new Error("pending transfers must not be finalized");
+      },
+    },
+    flutterwave: {
+      async retrieveTransfer(id) {
+        assert.equal(id, "trf_pending");
+        return {
+          id: "trf_pending",
+          reference: "UNIRIDE_WD_drv_20260531_pending",
+          status: "NEW",
+          amount: { value: 990 },
+          currency: "NGN",
+        };
+      },
+    },
+    logger: createTestLogger(),
+    verifyWebhookSignature: () => true,
+  });
+  const res = createJsonResponseCapture();
+
+  await handler(
+    {
+      headers: {},
+      body: {
+        event: "transfer.completed",
+        data: {
+          id: "trf_pending",
+          reference: "UNIRIDE_WD_drv_20260531_pending",
+          status: "NEW",
+        },
+      },
+    },
+    res
+  );
+
+  assert.equal(res.statusCode, 200);
+  assert.deepEqual(res.body, { success: true, status: "processing" });
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].attemptId, "wd_unknown_attempt_1");
+  assert.equal(calls[0].providerTransferId, "trf_pending");
+  assert.equal(calls[0].providerReference, "UNIRIDE_WD_drv_20260531_pending");
+  assert.equal(calls[0].providerStatus, "processing");
+  assert.equal(calls[0].amount, 990);
+  assert.equal(calls[0].currency, "NGN");
+});
+
 test("handleFlutterwaveDepositWebhook ignores signed payloads without deposit identifiers", async () => {
   const handler = walletController.handleFlutterwaveDepositWebhook({
     wallets: {},
@@ -2256,115 +2364,42 @@ test("handleFlutterwaveDepositWebhook ignores signed payloads without deposit id
   });
 });
 
-test("retryAdminWithdrawal blocks retry while provider transfer is pending", async () => {
-  const calls = [];
+test("retryAdminWithdrawal is permanently non-money-moving", async () => {
   const handler = walletController.retryAdminWithdrawal({
     wallets: {
-      async getWithdrawalForAdmin(id) {
-        assert.equal(id, "wd_1");
-        return {
-          withdrawalId: "wd_1",
-          driverId: "driver_1",
-          amount: 1000,
-          currency: "NGN",
-          status: "review_required",
-          activeAttemptId: "wd_1_attempt_1",
-          finalizedAttemptId: null,
-        };
-      },
-      async getWithdrawalAttempt(id) {
-        assert.equal(id, "wd_1_attempt_1");
-        return {
-          attemptId: "wd_1_attempt_1",
-          withdrawalId: "wd_1",
-          providerTransferId: "trf_1",
-          providerReference: "UNIRIDE_WD_drv_20260531_a",
-          providerIdempotencyKey: "idem_1",
-          traceId: "trace_1",
-        };
-      },
-      async recordWithdrawalAttemptProviderStatus(input) {
-        calls.push(["record", input.providerStatus]);
-      },
-      async markWithdrawalDispatchStarted() {},
-      async markWithdrawalReview(input) {
-        calls.push(["review", input.reason]);
-      },
-      async markWithdrawalAttemptDispatchFailed() {
-        throw new Error("should not mark dispatch failed");
-      },
       async createWithdrawalRetryAttempt() {
-        throw new Error("should not create retry");
-      },
-      async reverseWithdrawalPending() {
-        throw new Error("should not reverse pending transfer");
+        throw new Error("must not be called");
       },
     },
     flutterwave: {
-      async retrieveTransfer(id) {
-        assert.equal(id, "trf_1");
-        return {
-          id: "trf_1",
-          reference: "UNIRIDE_WD_drv_20260531_a",
-          status: "NEW",
-          amount: { value: 1000 },
-          currency: "NGN",
-        };
+      async retryTransfer() {
+        throw new Error("must not be called");
       },
-      async createDirectBankTransfer() {},
     },
-    logger: createTestLogger(),
   });
   const res = createJsonResponseCapture();
 
-  await handler({ auth: { uid: "admin_1" }, params: { id: "wd_1" }, body: {} }, res);
+  await handler({ params: { id: "wd_1" }, body: {} }, res);
 
   assert.equal(res.statusCode, 409);
-  assert.equal(calls.some((call) => call[0] === "review"), true);
+  assert.equal(res.body.code, "WITHDRAWAL_RETRY_DISABLED");
 });
 
-test("retryAdminWithdrawal creates a new attempt only after verified failed transfer", async () => {
-  const previousCallback = process.env.FLW_TRANSFER_CALLBACK_URL;
-  process.env.FLW_TRANSFER_CALLBACK_URL = "https://api.uniride.app/webhooks/flutterwave";
+test("reverifyAdminWithdrawal keeps a verified pending transfer reserved", async () => {
   const calls = [];
-  const retryAttempt = {
-    withdrawal: {
-      withdrawalId: "wd_1",
-      driverId: "driver_1",
-      amount: 1000,
-      feeAmount: 10,
-      netAmount: 990,
-      currency: "NGN",
-      status: "processing",
-      activeAttemptId: "wd_1_attempt_2",
-    },
-    attempt: {
-      attemptId: "wd_1_attempt_2",
-      withdrawalId: "wd_1",
-      driverId: "driver_1",
-      providerReference: "UNIRIDE_WD_drv_20260531_b",
-      providerIdempotencyKey: "idem_2",
-      traceId: "trace_2",
-    },
-    retryOfAttempt: {
-      attemptId: "wd_1_attempt_1",
-      providerTransferId: "trf_1",
-    },
-  };
-  const handler = walletController.retryAdminWithdrawal({
+  const handler = walletController.reverifyAdminWithdrawal({
     wallets: {
       async getWithdrawalForAdmin() {
         return {
           withdrawalId: "wd_1",
           driverId: "driver_1",
+          status: "review_required",
+          activeAttemptId: "wd_1_attempt_1",
+          finalizedAttemptId: null,
           amount: 1000,
           feeAmount: 10,
           netAmount: 990,
           currency: "NGN",
-          status: "review_required",
-          activeAttemptId: "wd_1_attempt_1",
-          finalizedAttemptId: null,
-          retryCount: 0,
         };
       },
       async getWithdrawalAttempt() {
@@ -2372,95 +2407,124 @@ test("retryAdminWithdrawal creates a new attempt only after verified failed tran
           attemptId: "wd_1_attempt_1",
           withdrawalId: "wd_1",
           providerTransferId: "trf_1",
-          providerReference: "UNIRIDE_WD_drv_20260531_a",
-          providerIdempotencyKey: "idem_1",
-          traceId: "trace_1",
+          providerReference: "UNIRIDEWDdriver120260815abc123",
+          providerIdempotencyKey: "idem_123456789",
+          traceId: "trace_123456",
         };
       },
       async recordWithdrawalAttemptProviderStatus(input) {
-        calls.push(["record", input.providerStatus]);
+        calls.push(["record", input.providerStatus, input.providerTransferId]);
       },
-      async createWithdrawalRetryAttempt(input) {
-        calls.push(["create", input.providerReference, input.adminId]);
-        return retryAttempt;
-      },
-      async setWithdrawalTransferDispatch(input) {
-        calls.push(["dispatch", input.attemptId, input.flutterwaveTransferId]);
-      },
-      async markWithdrawalDispatchStarted(input) {
-        calls.push(["dispatch_started", input.attemptId]);
-      },
-      async markWithdrawalReview() {
-        throw new Error("should not mark review");
-      },
-      async markWithdrawalAttemptDispatchFailed(input) {
-        calls.push(["dispatch_failed", input.attemptId]);
-      },
-      async reverseWithdrawalPending() {
-        throw new Error("should not reverse successful retry dispatch");
+      async finalizeWithdrawal() {
+        throw new Error("pending transfers must not finalize");
       },
     },
     flutterwave: {
-      async retrieveTransfer() {
+      async retrieveTransfer(id) {
+        calls.push(["retrieve", id]);
         return {
-          id: "trf_1",
-          reference: "UNIRIDE_WD_drv_20260531_a",
-          status: "FAILED",
+          id,
+          reference: "UNIRIDEWDdriver120260815abc123",
+          status: "PENDING",
           amount: { value: 990 },
-          currency: "NGN",
+          destination_currency: "NGN",
         };
       },
-      async retryTransfer(input) {
-        calls.push(["provider_retry", input.transferId, input.reference]);
-        return {
-          id: "trf_2",
-          reference: input.reference,
-          status: "NEW",
-        };
-      },
-      async createDirectBankTransfer() {},
     },
-    logger: createTestLogger(),
-    now: () => Date.parse("2026-05-31T12:00:00Z"),
-    randomToken: () => "abcdef123456",
   });
   const res = createJsonResponseCapture();
 
-  try {
-    await handler(
-      { auth: { uid: "admin_1" }, params: { id: "wd_1" }, body: { reason: "bank failed" } },
-      res
-    );
-  } finally {
-    if (previousCallback == null) delete process.env.FLW_TRANSFER_CALLBACK_URL;
-    else process.env.FLW_TRANSFER_CALLBACK_URL = previousCallback;
-  }
+  await handler(
+    {
+      params: { id: "wd_1" },
+      body: {},
+      auth: { uid: "admin_1" },
+    },
+    res
+  );
 
   assert.equal(res.statusCode, 200);
-  assert.equal(calls.some((call) => call[0] === "record" && call[1] === "failed"), true);
-  assert.equal(calls.some((call) => call[0] === "create" && call[2] === "admin_1"), true);
-  assert.equal(
-    calls.some(
-      (call) =>
-        call[0] === "provider_retry" &&
-        call[1] === "trf_1" &&
-        call[2] === "UNIRIDE_WD_drv_20260531_b"
-    ),
-    true
-  );
-  assert.equal(calls.some((call) => call[0] === "dispatch" && call[1] === "wd_1_attempt_2"), true);
+  assert.equal(res.body.resolution, "pending");
+  assert.deepEqual(calls, [
+    ["retrieve", "trf_1"],
+    ["record", "processing", "trf_1"],
+  ]);
 });
 
-test("retryAdminWithdrawal finalizes instead of retrying successful provider transfer", async () => {
+test("reverifyAdminWithdrawal resolves the exact verified failed attempt", async () => {
   const calls = [];
-  const handler = walletController.retryAdminWithdrawal({
+  const withdrawal = {
+    withdrawalId: "wd_1",
+    driverId: "driver_1",
+    status: "review_required",
+    activeAttemptId: "wd_1_attempt_1",
+    finalizedAttemptId: null,
+    amount: 1000,
+    feeAmount: 10,
+    netAmount: 990,
+    currency: "NGN",
+  };
+  const handler = walletController.reverifyAdminWithdrawal({
+    wallets: {
+      async getWithdrawalForAdmin() {
+        return withdrawal;
+      },
+      async getWithdrawalAttempt() {
+        return {
+          attemptId: "wd_1_attempt_1",
+          withdrawalId: "wd_1",
+          providerTransferId: "trf_1",
+          providerReference: "UNIRIDEWDdriver120260815abc123",
+          providerIdempotencyKey: "idem_123456789",
+          traceId: "trace_123456",
+        };
+      },
+      async recordWithdrawalAttemptProviderStatus(input) {
+        calls.push(["record", input.providerStatus, input.amount]);
+      },
+      async finalizeWithdrawal(input) {
+        calls.push(["finalize", input.providerStatus, input.providerTransferId]);
+        return { withdrawal: { ...withdrawal, status: "failed" } };
+      },
+    },
+    flutterwave: {
+      async retrieveTransfer(id) {
+        return {
+          id,
+          reference: "UNIRIDEWDdriver120260815abc123",
+          status: "FAILED",
+          amount: { value: 990 },
+          destination_currency: "NGN",
+        };
+      },
+    },
+  });
+  const res = createJsonResponseCapture();
+
+  await handler(
+    {
+      params: { id: "wd_1" },
+      body: {},
+      auth: { uid: "admin_1" },
+    },
+    res
+  );
+
+  assert.equal(res.statusCode, 200);
+  assert.equal(res.body.resolution, "failed");
+  assert.deepEqual(calls, [
+    ["record", "failed", 990],
+    ["finalize", "failed", "trf_1"],
+  ]);
+});
+
+test("reverifyAdminWithdrawal requires a provider ID for an ambiguous dispatch", async () => {
+  const handler = walletController.reverifyAdminWithdrawal({
     wallets: {
       async getWithdrawalForAdmin() {
         return {
           withdrawalId: "wd_1",
           driverId: "driver_1",
-          amount: 1000,
-          currency: "NGN",
           status: "review_required",
           activeAttemptId: "wd_1_attempt_1",
           finalizedAttemptId: null,
@@ -2470,57 +2534,39 @@ test("retryAdminWithdrawal finalizes instead of retrying successful provider tra
         return {
           attemptId: "wd_1_attempt_1",
           withdrawalId: "wd_1",
-          providerTransferId: "trf_1",
-          providerReference: "UNIRIDE_WD_drv_20260531_a",
-          providerIdempotencyKey: "idem_1",
-          traceId: "trace_1",
+          providerTransferId: null,
+          providerReference: "UNIRIDEWDdriver120260815abc123",
         };
       },
-      async recordWithdrawalAttemptProviderStatus(input) {
-        calls.push(["record", input.providerStatus]);
-      },
-      async markWithdrawalDispatchStarted() {},
-      async finalizeWithdrawal(input) {
-        calls.push(["finalize", input.withdrawalId, input.attemptId]);
-        return { withdrawal: { status: "successful" } };
-      },
-      async createWithdrawalRetryAttempt() {
-        throw new Error("should not create retry");
-      },
-      async markWithdrawalAttemptDispatchFailed() {
-        throw new Error("should not mark dispatch failed");
-      },
-      async reverseWithdrawalPending() {
-        throw new Error("should not reverse successful transfer");
-      },
+      async recordWithdrawalAttemptProviderStatus() {},
+      async finalizeWithdrawal() {},
     },
     flutterwave: {
       async retrieveTransfer() {
-        return {
-          id: "trf_1",
-          reference: "UNIRIDE_WD_drv_20260531_a",
-          status: "SUCCESSFUL",
-          amount: { value: 1000 },
-          currency: "NGN",
-        };
+        throw new Error("must not be called");
       },
-      async createDirectBankTransfer() {},
     },
-    logger: createTestLogger(),
   });
   const res = createJsonResponseCapture();
 
-  await handler({ auth: { uid: "admin_1" }, params: { id: "wd_1" }, body: {} }, res);
+  await handler(
+    {
+      params: { id: "wd_1" },
+      body: {},
+      auth: { uid: "admin_1" },
+    },
+    res
+  );
 
   assert.equal(res.statusCode, 409);
-  assert.equal(calls.some((call) => call[0] === "record" && call[1] === "successful"), true);
+  assert.equal(res.body.code, "WITHDRAWAL_PROVIDER_ID_REQUIRED");
   assert.equal(
-    calls.some((call) => call[0] === "finalize" && call[2] === "wd_1_attempt_1"),
-    true
+    res.body.providerReference,
+    "UNIRIDEWDdriver120260815abc123"
   );
 });
 
-test("requestWithdrawal returns dispatch failure with reviewed withdrawal state", async () => {
+test("requestWithdrawal keeps an ambiguous dispatch processing for idempotent recovery", async () => {
   const previousCallback = process.env.FLW_TRANSFER_CALLBACK_URL;
   const previousKey = process.env.WALLET_BANK_ACCOUNT_ENCRYPTION_KEY;
   process.env.FLW_TRANSFER_CALLBACK_URL = "https://api.uniride.app/webhooks/flutterwave";
@@ -2565,6 +2611,17 @@ test("requestWithdrawal returns dispatch failure with reviewed withdrawal state"
             providerReference: "UNIRIDE_WD_drv_20260531_a",
             providerIdempotencyKey: "idem_1",
             traceId: "trace_1",
+            dispatchPayloadFingerprint: createTestWithdrawalDispatchFingerprint({
+              withdrawalId: "wd_1",
+              attemptId: "wd_1_attempt_1",
+              bankAccountId: "ba_1",
+              bankCode: "058",
+              encryptedAccountNumber,
+              amountNaira: 990,
+              reference: "UNIRIDE_WD_drv_20260531_a",
+              idempotencyKey: "idem_1",
+              traceId: "trace_1",
+            }),
           },
           bankAccount: {
             bankCode: "058",
@@ -2583,8 +2640,7 @@ test("requestWithdrawal returns dispatch failure with reviewed withdrawal state"
         return {
           withdrawal: {
             withdrawalId: input.withdrawalId,
-            status: "review_required",
-            reviewReason: input.reason,
+            status: "processing",
           },
         };
       },
@@ -2623,9 +2679,9 @@ test("requestWithdrawal returns dispatch failure with reviewed withdrawal state"
     else process.env.WALLET_BANK_ACCOUNT_ENCRYPTION_KEY = previousKey;
   }
 
-  assert.equal(res.statusCode, 502);
-  assert.equal(res.body.code, "WITHDRAWAL_DISPATCH_FAILED");
-  assert.equal(res.body.withdrawal.status, "review_required");
+  assert.equal(res.statusCode, 202);
+  assert.equal(res.body.code, "WITHDRAWAL_RECOVERY_PENDING");
+  assert.equal(res.body.withdrawal.status, "processing");
   assert.deepEqual(calls, [
     ["lock", 1000, 10, "withdrawal_fee_v1"],
     ["dispatch_started", "wd_1_attempt_1"],
@@ -2845,6 +2901,17 @@ test("requestWithdrawal returns funds immediately when dispatch fails before pro
             providerReference: "UNIRIDE_WD_drv_20260531_a",
             providerIdempotencyKey: "idem_1",
             traceId: "trace_1",
+            dispatchPayloadFingerprint: createTestWithdrawalDispatchFingerprint({
+              withdrawalId: "wd_1",
+              attemptId: "wd_1_attempt_1",
+              bankAccountId: "ba_1",
+              bankCode: "058",
+              encryptedAccountNumber,
+              amountNaira: 1000,
+              reference: "UNIRIDE_WD_drv_20260531_a",
+              idempotencyKey: "idem_1",
+              traceId: "trace_1",
+            }),
           },
           bankAccount: {
             bankCode: "058",
@@ -2952,6 +3019,17 @@ test("requestWithdrawal auto-reverses when Flutterwave rejects the request as in
             providerReference: "UNIRIDEWDdrv20260531a",
             providerIdempotencyKey: "idem_1",
             traceId: "trace_1",
+            dispatchPayloadFingerprint: createTestWithdrawalDispatchFingerprint({
+              withdrawalId: "wd_1",
+              attemptId: "wd_1_attempt_1",
+              bankAccountId: "ba_1",
+              bankCode: "058",
+              encryptedAccountNumber,
+              amountNaira: 1000,
+              reference: "UNIRIDEWDdrv20260531a",
+              idempotencyKey: "idem_1",
+              traceId: "trace_1",
+            }),
           },
           bankAccount: {
             bankCode: "058",
@@ -3232,8 +3310,12 @@ test("admin withdrawal list and detail include safe attempt context", async () =
   assert.equal(listRes.statusCode, 200);
   assert.equal(listRes.body.withdrawals[0].activeAttempt.attemptId, "wd_1_attempt_1");
   assert.deepEqual(listRes.body.withdrawals[0].retryEligibility, {
-    canRetry: true,
-    reason: "active_attempt_verified_failed",
+    canRetry: false,
+    reason: "retry_disabled",
+  });
+  assert.deepEqual(listRes.body.withdrawals[0].reverifyEligibility, {
+    canReverify: true,
+    reason: "provider_transfer_available",
   });
   assert.equal(
     Object.hasOwn(listRes.body.withdrawals[0].activeAttempt, "providerIdempotencyKey"),

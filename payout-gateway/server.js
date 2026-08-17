@@ -15,7 +15,6 @@ const ALLOWED_PATHS = new Set([
   "/internal/v1/readiness",
   "/internal/v1/transfers:create",
   "/internal/v1/transfers:retrieve",
-  "/internal/v1/transfers:retry",
 ]);
 
 function asNonEmptyString(value) {
@@ -211,6 +210,9 @@ function validateCreateBody(body) {
     "bankCode",
     "accountNumber",
     "amountNaira",
+    "currency",
+    "callbackUrl",
+    "narration",
     "reference",
     "providerIdempotencyKey",
     "providerTraceId",
@@ -222,6 +224,9 @@ function validateCreateBody(body) {
     bankCode: requireString(body.bankCode, "bankCode", /^[A-Za-z0-9-]{2,20}$/),
     accountNumber: requireString(body.accountNumber, "accountNumber", /^\d{10,20}$/),
     amountNaira: requirePositiveInteger(body.amountNaira, "amountNaira"),
+    currency: requireString(body.currency, "currency", /^NGN$/),
+    callbackUrl: requireString(body.callbackUrl, "callbackUrl", /^https:\/\/.{6,500}$/),
+    narration: requireString(body.narration, "narration", /^[A-Za-z0-9 .,'&()\/-]{1,180}$/),
     reference: requireString(body.reference, "reference", /^[A-Za-z0-9-]{6,42}$/),
     providerIdempotencyKey: requireString(
       body.providerIdempotencyKey,
@@ -245,32 +250,6 @@ function validateRetrieveBody(body) {
       /^[A-Za-z0-9_-]{8,255}$/
     ),
     providerTraceId: requireString(body.providerTraceId, "providerTraceId", /^[A-Za-z0-9_-]{8,255}$/),
-  };
-}
-
-function validateRetryBody(body) {
-  const fields = [
-    "transferId",
-    "reference",
-    "providerIdempotencyKey",
-    "providerTraceId",
-    "withdrawalId",
-    "attemptId",
-    "retryOfAttemptId",
-  ];
-  if (!exactObject(body, fields)) throw new GatewayRequestError("Retry transfer fields are invalid.");
-  return {
-    transferId: requireString(body.transferId, "transferId", /^[A-Za-z0-9_-]{3,128}$/),
-    reference: requireString(body.reference, "reference", /^[A-Za-z0-9-]{6,42}$/),
-    providerIdempotencyKey: requireString(
-      body.providerIdempotencyKey,
-      "providerIdempotencyKey",
-      /^[A-Za-z0-9]{12,255}$/
-    ),
-    providerTraceId: requireString(body.providerTraceId, "providerTraceId", /^[A-Za-z0-9]{12,255}$/),
-    withdrawalId: requireString(body.withdrawalId, "withdrawalId", /^[A-Za-z0-9_-]{8,128}$/),
-    attemptId: requireString(body.attemptId, "attemptId", /^[A-Za-z0-9_-]{8,160}$/),
-    retryOfAttemptId: requireString(body.retryOfAttemptId, "retryOfAttemptId", /^[A-Za-z0-9_-]{8,160}$/),
   };
 }
 
@@ -366,13 +345,16 @@ function createGatewayHandler({
         operation = "create";
         statusCode = 201;
         const input = validateCreateBody(body);
+        if (input.callbackUrl !== configuredCallbackUrl) {
+          throw new GatewayRequestError("Create transfer callback URL does not match gateway configuration.");
+        }
         transfer = await flutterwave.createDirectBankTransfer({
           accountBank: input.bankCode,
           accountNumber: input.accountNumber,
           amountNaira: input.amountNaira,
-          currency: "NGN",
-          callbackUrl: configuredCallbackUrl,
-          narration: "DigiCamp Driver Withdrawal",
+          currency: input.currency,
+          callbackUrl: input.callbackUrl,
+          narration: input.narration,
           reference: input.reference,
           idempotencyKey: input.providerIdempotencyKey,
           traceId: input.providerTraceId,
@@ -387,22 +369,6 @@ function createGatewayHandler({
             "RETRIEVEIDEMPOTENCY"
           ),
           traceId: providerSafeRequestId(input.providerTraceId, "RETRIEVETRACE"),
-        });
-      } else {
-        operation = "retry";
-        statusCode = 201;
-        const input = validateRetryBody(body);
-        transfer = await flutterwave.retryTransfer({
-          transferId: input.transferId,
-          reference: input.reference,
-          callbackUrl: configuredCallbackUrl,
-          idempotencyKey: input.providerIdempotencyKey,
-          traceId: input.providerTraceId,
-          meta: {
-            withdrawalId: input.withdrawalId,
-            attemptId: input.attemptId,
-            retryOfAttemptId: input.retryOfAttemptId,
-          },
         });
       }
       const normalized = normalizeTransfer(transfer);

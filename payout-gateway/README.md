@@ -139,6 +139,6 @@ PAYOUT_GATEWAY_BASE_URL=https://digicamp-payout-service.fly.dev
 PAYOUT_GATEWAY_HMAC_KEY_ID=v1
 PAYOUT_GATEWAY_HMAC_SECRET=<raw-base64-secret>
 On the API, initially keep:
-WITHDRAWALS_ENABLED=false
+WITHDRAWALS_ENABLED=true
 Deploy the Render worker first, then the API. After gateway verification, remove FLW_CLIENT_ID and FLW_CLIENT_SECRET from Render, while retaining existing collection and webhook credentials.
 Finally, enable withdrawals only for a controlled ₦500 test and verify the Flutterwave transfer, webhook/reconciliation, wallet debit, ₦10 fee, and admin withdrawal record before leaving the feature enabled.

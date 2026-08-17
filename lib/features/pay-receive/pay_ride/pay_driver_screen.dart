@@ -317,7 +317,6 @@ class _PayDriverScreenState extends State<PayDriverScreen> {
             'Payment: ${formatNaira(paymentAmount)}\n'
             'Service charge: ${formatNaira(paymentQuote.serviceChargeAmountNaira)}\n'
             'Total wallet debit: ${formatNaira(paymentQuote.walletDebitAmountNaira)}\n\n'
-            'Pay ${widget.driverProfile.displayName}?',
       );
       if (confirmedPin == null) return;
 
@@ -673,7 +672,8 @@ class _DriverPaymentHeader extends StatelessWidget {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                  profile.displayName,
+                  'Proceed with Payment',
+                 // profile.displayName,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: Theme.of(context).textTheme.titleLarge?.copyWith(
@@ -683,7 +683,7 @@ class _DriverPaymentHeader extends StatelessWidget {
                 ),
                 const SizedBox(height: 5),
                 Text(
-                  _profileSubtitle(profile),
+                "Show the Driver the payment success message after payment.",
                   maxLines: 2,
                   overflow: TextOverflow.ellipsis,
                   style: Theme.of(context).textTheme.bodyMedium?.copyWith(
