@@ -22,13 +22,19 @@ const {
 const {
   createWithdrawalDispatchFingerprint,
 } = require("./withdrawalDispatchIdentity");
+const {
+  DEFAULT_WITHDRAWAL_SERVICE_FEE_NGN,
+  quoteWithdrawal,
+  resolveWithdrawalFeePolicy,
+} = require("./withdrawalFeePolicy");
 
 const DEFAULT_MIN_DEPOSIT_NGN = 120;
+
 const DEFAULT_MAX_DEPOSIT_NGN = 20000;
 const DEFAULT_WALLET_DEPOSIT_DEEP_LINK = "uniride://deposit-result";
 const ACTIVE_RIDE_DRIVER_DEDUCTION_NGN = 20;
-const NO_ACTIVE_RIDE_DRIVER_DEDUCTION_NGN = 5;
-const NO_ACTIVE_RIDE_SERVICE_CHARGE_NGN = 5;
+const NO_ACTIVE_RIDE_DRIVER_DEDUCTION_NGN = 0;
+const NO_ACTIVE_RIDE_SERVICE_CHARGE_NGN = 10;
 const LEGACY_QR_PAYMENT_PRICING_POLICY_VERSION = "qr_payment_v2";
 const QR_PAYMENT_PRICING_POLICY_VERSION = "qr_payment_v3";
 const QR_PAYMENT_QUOTE_TTL_MS = 5 * 60 * 1000;
@@ -41,8 +47,6 @@ const MAX_QR_PAYMENT_NGN = 5000;
 const DEFAULT_MIN_WITHDRAWAL_NGN = 500;
 const DEFAULT_MAX_WITHDRAWAL_NGN = 20000;
 const DEFAULT_DAILY_WITHDRAWAL_LIMIT_NGN = 50000;
-const WITHDRAWAL_SERVICE_FEE_NGN = 10;
-const WITHDRAWAL_FEE_POLICY_VERSION = "withdrawal_fee_v1";
 const WITHDRAWAL_NARRATION = "UniRide Driver Withdrawal";
 const WITHDRAWAL_PROTOCOL_HEADER = "x-uniride-withdrawal-protocol";
 const LEGACY_WITHDRAWAL_PROTOCOL_VERSION = "2";
@@ -132,7 +136,7 @@ function getWithdrawalLimits() {
     minWithdrawalNgn,
     maxWithdrawalNgn: Math.max(maxWithdrawalNgn, minWithdrawalNgn),
     dailyWithdrawalLimitNgn: Math.max(dailyWithdrawalLimitNgn, minWithdrawalNgn),
-    serviceFeeNgn: WITHDRAWAL_SERVICE_FEE_NGN,
+    serviceFeeNgn: DEFAULT_WITHDRAWAL_SERVICE_FEE_NGN,
   };
 }
 
@@ -697,6 +701,29 @@ function parseWithdrawalRequestBody(body, limits = getWithdrawalLimits()) {
   };
 }
 
+function parseWithdrawalQuoteQuery(query, limits = getWithdrawalLimits()) {
+  const amount = Number(query?.amount);
+  if (!Number.isFinite(amount) || !Number.isInteger(amount)) {
+    return { ok: false, error: "Withdrawal amount must be a whole number." };
+  }
+  if (amount < limits.minWithdrawalNgn) {
+    return {
+      ok: false,
+      error: `Minimum withdrawal is ${limits.minWithdrawalNgn} NGN.`,
+    };
+  }
+  if (amount > limits.maxWithdrawalNgn) {
+    return {
+      ok: false,
+      error: `Maximum withdrawal is ${limits.maxWithdrawalNgn} NGN.`,
+    };
+  }
+  if (amount <= limits.serviceFeeNgn) {
+    return { ok: false, error: "Withdrawal amount must exceed the service charge." };
+  }
+  return { ok: true, amount };
+}
+
 function parseAdminWithdrawalReverifyBody(body) {
   const payload = body && typeof body === "object" && !Array.isArray(body) ? body : null;
   if (payload == null) {
@@ -714,6 +741,70 @@ function parseAdminWithdrawalReverifyBody(body) {
     return { ok: false, error: "providerTransferId is invalid." };
   }
   return { ok: true, providerTransferId };
+}
+
+function quoteWithdrawalRequest({
+  logger,
+  now = Date.now,
+  areWithdrawalsAvailable = areWithdrawalsEnabled,
+  withdrawalFeePolicyResolver = quoteWithdrawal,
+  withdrawalPolicyContextResolver = resolveWithdrawalFeePolicy,
+} = {}) {
+  return async (req, res) => {
+    const driverId = req.auth?.uid;
+    if (!driverId) {
+      return res.status(401).json({ error: "Authentication required." });
+    }
+    if (!areWithdrawalsAvailable()) {
+      return res.status(503).json({
+        error: "Withdrawals are temporarily unavailable.",
+        code: "WITHDRAWALS_DISABLED",
+      });
+    }
+
+    const baseLimits = getWithdrawalLimits();
+    const nowMs = now();
+    let policyContext;
+    try {
+      policyContext = withdrawalPolicyContextResolver({ nowMs });
+    } catch (error) {
+      logger?.error?.({
+        event: "wallet_withdrawal_quote_policy_invalid",
+        driverId,
+        err: String(error),
+      });
+      return res.status(503).json({
+        error: "Withdrawal pricing is temporarily unavailable.",
+        code: "WITHDRAWAL_QUOTE_UNAVAILABLE",
+      });
+    }
+
+    const parsed = parseWithdrawalQuoteQuery(req.query, {
+      ...baseLimits,
+      serviceFeeNgn: policyContext.isFreeWithdrawalWindow
+        ? 0
+        : policyContext.serviceFeeNgn,
+    });
+    if (!parsed.ok) {
+      return res.status(400).json({ error: parsed.error });
+    }
+
+    const response = withdrawalFeePolicyResolver({
+      amount: parsed.amount,
+      nowMs,
+    });
+    logger?.info?.({
+      event: "wallet_withdrawal_quote_created",
+      driverId,
+      amount: response.amount,
+      feeAmount: response.feeAmount,
+      netAmount: response.netAmount,
+      isFreeWithdrawalWindow: response.isFreeWithdrawalWindow,
+      feePolicyVersion: response.feePolicyVersion,
+    });
+    res.set?.("Cache-Control", "private, no-store, max-age=0");
+    return res.status(200).json(response);
+  };
 }
 
 function extractFlutterwaveWebhookDepositReference(payload) {
@@ -748,10 +839,6 @@ function asOptionalString(value) {
 
 function normalizeAccountName(value) {
   return value?.toString().trim().replace(/\s+/g, " ").toUpperCase() ?? "";
-}
-
-function withdrawalDayKey(nowMs = Date.now()) {
-  return new Date(nowMs).toISOString().slice(0, 10);
 }
 
 function redactSensitiveText(value) {
@@ -2056,6 +2143,12 @@ function deleteDriverBankAccount({ wallets, logger } = {}) {
 
 function withdrawalErrorResponse(error) {
   switch (error?.code) {
+    case "withdrawal/policy-config-invalid":
+      return [
+        503,
+        "WITHDRAWAL_POLICY_UNAVAILABLE",
+        "Withdrawal pricing is temporarily unavailable.",
+      ];
     case "wallet/bank-account-not-verified":
       return [409, "BANK_ACCOUNT_NOT_VERIFIED", "Choose a verified bank account."];
     case "wallet/driver-withdrawal-disabled":
@@ -2242,7 +2335,15 @@ function isPreProviderDispatchError(error) {
   );
 }
 
-function requestWithdrawal({ wallets, flutterwave, logger, now = Date.now, randomToken = createRandomToken } = {}) {
+function requestWithdrawal({
+  wallets,
+  flutterwave,
+  logger,
+  now = Date.now,
+  randomToken = createRandomToken,
+  withdrawalFeePolicyResolver = quoteWithdrawal,
+  withdrawalPolicyContextResolver = resolveWithdrawalFeePolicy,
+} = {}) {
   return async (req, res) => {
     const driverId = req.auth?.uid;
     if (!driverId) return res.status(401).json({ error: "Authentication required." });
@@ -2278,14 +2379,6 @@ function requestWithdrawal({ wallets, flutterwave, logger, now = Date.now, rando
       return res.status(503).json({ error: "Withdrawal provider is unavailable." });
     }
 
-    const feePolicyApplies = withdrawalProtocol === WITHDRAWAL_PROTOCOL_VERSION;
-    const limits = {
-      ...getWithdrawalLimits(),
-      serviceFeeNgn: feePolicyApplies ? WITHDRAWAL_SERVICE_FEE_NGN : 0,
-    };
-    const parsed = parseWithdrawalRequestBody(req.body, limits);
-    if (!parsed.ok) return res.status(400).json({ error: parsed.error });
-
     const providerCallbackUrl = getFlutterwaveTransferCallbackUrl();
     if (!providerCallbackUrl) {
       return res.status(503).json({
@@ -2295,22 +2388,43 @@ function requestWithdrawal({ wallets, flutterwave, logger, now = Date.now, rando
     }
 
     const nowMs = now();
-      try {
-        logger?.info?.({
-          event: "wallet_withdrawal_request_received",
-          driverId,
-          bankAccountId: parsed.bankAccountId,
-          amount: parsed.amount,
-          feeAmount: parsed.feeAmount,
-          netAmount: parsed.netAmount,
-          clientRequestId: parsed.clientRequestId,
-          minWithdrawalNgn: limits.minWithdrawalNgn,
-          maxWithdrawalNgn: limits.maxWithdrawalNgn,
-          dailyWithdrawalLimitNgn: limits.dailyWithdrawalLimitNgn,
-        });
-        const pinOk = await verifyWalletPinForRequest({
-          wallets,
-          userId: driverId,
+    try {
+      const policyContext = withdrawalPolicyContextResolver({ nowMs });
+      const feePolicyApplies = withdrawalProtocol === WITHDRAWAL_PROTOCOL_VERSION;
+      const limits = {
+        ...getWithdrawalLimits(),
+        serviceFeeNgn: 0,
+      };
+      if (feePolicyApplies) {
+        limits.serviceFeeNgn = policyContext.isFreeWithdrawalWindow
+          ? 0
+          : policyContext.serviceFeeNgn;
+      }
+      const parsed = parseWithdrawalRequestBody(req.body, limits);
+      if (!parsed.ok) return res.status(400).json({ error: parsed.error });
+
+      const feeQuote = withdrawalFeePolicyResolver({
+        amount: parsed.amount,
+        nowMs,
+      });
+      logger?.info?.({
+        event: "wallet_withdrawal_request_received",
+        driverId,
+        bankAccountId: parsed.bankAccountId,
+        amount: parsed.amount,
+        feeAmount: feePolicyApplies ? feeQuote.feeAmount : 0,
+        netAmount: feePolicyApplies ? feeQuote.netAmount : parsed.amount,
+        clientRequestId: parsed.clientRequestId,
+        minWithdrawalNgn: limits.minWithdrawalNgn,
+        maxWithdrawalNgn: limits.maxWithdrawalNgn,
+        dailyWithdrawalLimitNgn: limits.dailyWithdrawalLimitNgn,
+        withdrawalDayKey: policyContext.dayKey,
+        isFreeWithdrawalWindow: feeQuote.isFreeWithdrawalWindow,
+        feePolicyVersion: feePolicyApplies ? feeQuote.feePolicyVersion : null,
+      });
+      const pinOk = await verifyWalletPinForRequest({
+        wallets,
+        userId: driverId,
         pin: parsed.pin,
         nowMs,
         res,
@@ -2340,11 +2454,11 @@ function requestWithdrawal({ wallets, flutterwave, logger, now = Date.now, rando
         providerKeyVersion: flutterwave.providerKeyVersion ?? GATEWAY_KEY_VERSION,
         providerCallbackUrl,
         providerNarration: WITHDRAWAL_NARRATION,
-        dayKey: withdrawalDayKey(nowMs),
+        dayKey: policyContext.dayKey,
         dailyLimitAmount: limits.dailyWithdrawalLimitNgn,
-        feeAmount: parsed.feeAmount,
+        feeAmount: feePolicyApplies ? feeQuote.feeAmount : 0,
         feePolicyVersion: feePolicyApplies
-          ? WITHDRAWAL_FEE_POLICY_VERSION
+          ? feeQuote.feePolicyVersion
           : null,
       });
 
@@ -2355,8 +2469,8 @@ function requestWithdrawal({ wallets, flutterwave, logger, now = Date.now, rando
         attemptId: result.attempt?.attemptId ?? result.withdrawal.activeAttemptId ?? null,
         bankAccountId: parsed.bankAccountId,
         amount: parsed.amount,
-        feeAmount: parsed.feeAmount,
-        netAmount: parsed.netAmount,
+        feeAmount: feePolicyApplies ? feeQuote.feeAmount : 0,
+        netAmount: feePolicyApplies ? feeQuote.netAmount : parsed.amount,
         idempotent: result.idempotent === true,
         withdrawalStatus: result.withdrawal?.status ?? null,
         pendingWithdrawalBalance:
@@ -4516,6 +4630,7 @@ module.exports = {
   getAdminDeposit,
   getAdminPayment,
   getWallet,
+  quoteWithdrawalRequest,
   getAdminWalletFinancialSummary,
   getWalletPinStatus,
   handleFlutterwaveDepositWebhook,

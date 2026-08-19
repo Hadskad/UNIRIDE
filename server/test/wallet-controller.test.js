@@ -85,6 +85,8 @@ function withPaymentAttemptTracking(wallets) {
 }
 
 const TEST_PRICING_SECRET = "test-pricing-secret-12345678901234567890";
+const FIXED_WITHDRAWAL_REQUEST_NOW = () =>
+  Date.parse("2026-08-17T10:00:00.000Z");
 
 function createLegacyActivePricingQuote() {
   return walletController.createQrPaymentPricingQuote({
@@ -2655,6 +2657,7 @@ test("requestWithdrawal keeps an ambiguous dispatch processing for idempotent re
       },
     },
     logger: createTestLogger(),
+    now: FIXED_WITHDRAWAL_REQUEST_NOW,
   });
   const res = createJsonResponseCapture();
 
@@ -2743,6 +2746,7 @@ test("requestWithdrawal requires an explicit kill-switch enable in gateway mode"
     },
     flutterwave: { createDirectBankTransfer: unavailable },
     logger: createTestLogger(),
+    now: FIXED_WITHDRAWAL_REQUEST_NOW,
   });
   const res = createJsonResponseCapture();
 
@@ -2768,6 +2772,8 @@ test("requestWithdrawal requires an explicit kill-switch enable in gateway mode"
 });
 
 test("requestWithdrawal accepts protocol v2 without applying the new fee", async () => {
+  const previousCallback = process.env.FLW_TRANSFER_CALLBACK_URL;
+  process.env.FLW_TRANSFER_CALLBACK_URL = "https://api.uniride.app/webhooks/flutterwave";
   const unavailable = async () => {
     throw new Error("should not be called for an invalid body");
   };
@@ -2784,17 +2790,23 @@ test("requestWithdrawal accepts protocol v2 without applying the new fee", async
     },
     flutterwave: { createDirectBankTransfer: unavailable },
     logger: createTestLogger(),
+    now: FIXED_WITHDRAWAL_REQUEST_NOW,
   });
   const res = createJsonResponseCapture();
 
-  await handler(
-    {
-      auth: { uid: "driver_1", appRole: "rider" },
-      headers: { "x-uniride-withdrawal-protocol": "2" },
-      body: {},
-    },
-    res
-  );
+  try {
+    await handler(
+      {
+        auth: { uid: "driver_1", appRole: "rider" },
+        headers: { "x-uniride-withdrawal-protocol": "2" },
+        body: {},
+      },
+      res
+    );
+  } finally {
+    if (previousCallback == null) delete process.env.FLW_TRANSFER_CALLBACK_URL;
+    else process.env.FLW_TRANSFER_CALLBACK_URL = previousCallback;
+  }
 
   assert.equal(res.statusCode, 400);
   assert.deepEqual(
@@ -2861,6 +2873,159 @@ test("getWithdrawalStatus returns authenticated recovery state", async () => {
   assert.equal(res.headers["Cache-Control"], "private, no-store, max-age=0");
   assert.deepEqual(calls, [
     { driverId: "driver_1", clientRequestId: "wd_12345678" },
+  ]);
+});
+
+test("quoteWithdrawalRequest returns a free-window quote using Lagos time", async () => {
+  const handler = walletController.quoteWithdrawalRequest({
+    logger: createTestLogger(),
+    now: () => Date.parse("2026-08-17T12:15:00.000Z"),
+    areWithdrawalsAvailable: () => true,
+  });
+  const res = createJsonResponseCapture();
+
+  await handler(
+    {
+      auth: { uid: "driver_1", appRole: "rider" },
+      query: { amount: "1000" },
+    },
+    res
+  );
+
+  assert.equal(res.statusCode, 200);
+  assert.equal(res.body.amount, 1000);
+  assert.equal(res.body.feeAmount, 0);
+  assert.equal(res.body.netAmount, 1000);
+  assert.equal(res.body.isFreeWithdrawalWindow, true);
+  assert.equal(res.headers["Cache-Control"], "private, no-store, max-age=0");
+});
+
+test("requestWithdrawal uses the full amount during a Lagos free-withdrawal window", async () => {
+  const previousCallback = process.env.FLW_TRANSFER_CALLBACK_URL;
+  const previousKey = process.env.WALLET_BANK_ACCOUNT_ENCRYPTION_KEY;
+  process.env.FLW_TRANSFER_CALLBACK_URL = "https://api.uniride.app/webhooks/flutterwave";
+  process.env.WALLET_BANK_ACCOUNT_ENCRYPTION_KEY =
+    "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+  const storedSecurity = await walletController.createWalletPinHash("1234");
+  const encryptedAccountNumber = encryptBankAccountNumber("0123456789");
+  const calls = [];
+  const handler = walletController.requestWithdrawal({
+    wallets: {
+      async getWalletSecurity() {
+        return storedSecurity;
+      },
+      async recordWalletPinFailure() {
+        throw new Error("should not record failure");
+      },
+      async resetWalletPinFailures() {},
+      async lockWithdrawalRequest(input) {
+        calls.push([
+          "lock",
+          input.amount,
+          input.feeAmount,
+          input.feePolicyVersion,
+          input.dayKey,
+        ]);
+        return {
+          idempotent: false,
+          withdrawal: {
+            withdrawalId: "wd_free_1",
+            driverId: "driver_1",
+            bankAccountId: "ba_1",
+            amount: 1000,
+            feeAmount: 0,
+            netAmount: 1000,
+            feePolicyVersion: "withdrawal_fee_free_window_v1",
+            currency: "NGN",
+            status: "processing",
+            activeAttemptId: "wd_free_1_attempt_1",
+            flutterwaveReference: "UNIRIDEWDFREE20260817a",
+            idempotencyKey: "idem_free_1",
+          },
+          attempt: {
+            attemptId: "wd_free_1_attempt_1",
+            providerReference: "UNIRIDEWDFREE20260817a",
+            providerIdempotencyKey: "idem_free_1",
+            traceId: "trace_free_1",
+            dispatchPayloadFingerprint: createTestWithdrawalDispatchFingerprint({
+              withdrawalId: "wd_free_1",
+              attemptId: "wd_free_1_attempt_1",
+              bankAccountId: "ba_1",
+              bankCode: "058",
+              encryptedAccountNumber,
+              amountNaira: 1000,
+              reference: "UNIRIDEWDFREE20260817a",
+              idempotencyKey: "idem_free_1",
+              traceId: "trace_free_1",
+            }),
+          },
+          bankAccount: {
+            bankCode: "058",
+            encryptedAccountNumber,
+          },
+        };
+      },
+      async markWithdrawalDispatchStarted(input) {
+        calls.push(["dispatch_started", input.attemptId]);
+      },
+      async setWithdrawalTransferDispatch(input) {
+        calls.push(["dispatch_saved", input.flutterwaveTransferId]);
+        return { updated: true };
+      },
+      async markWithdrawalAttemptDispatchFailed() {
+        throw new Error("should not mark dispatch failure");
+      },
+      async reverseWithdrawalPending() {
+        throw new Error("should not reverse a successful dispatch");
+      },
+    },
+    flutterwave: {
+      async createDirectBankTransfer(input) {
+        calls.push(["provider", input.amountNaira, input.reference]);
+        return {
+          id: "trf_free_1",
+          reference: input.reference,
+          status: "NEW",
+          amount: { value: input.amountNaira },
+          currency: "NGN",
+        };
+      },
+    },
+    logger: createTestLogger(),
+    now: () => Date.parse("2026-08-17T12:15:00.000Z"),
+  });
+  const res = createJsonResponseCapture();
+
+  try {
+    await handler(
+      {
+        auth: { uid: "driver_1", appRole: "rider" },
+        headers: { "x-uniride-withdrawal-protocol": "3" },
+        body: {
+          amount: 1000,
+          bankAccountId: "ba_1",
+          clientRequestId: "withdraw_free_123",
+          pin: "1234",
+        },
+      },
+      res
+    );
+  } finally {
+    if (previousCallback == null) delete process.env.FLW_TRANSFER_CALLBACK_URL;
+    else process.env.FLW_TRANSFER_CALLBACK_URL = previousCallback;
+    if (previousKey == null) delete process.env.WALLET_BANK_ACCOUNT_ENCRYPTION_KEY;
+    else process.env.WALLET_BANK_ACCOUNT_ENCRYPTION_KEY = previousKey;
+  }
+
+  assert.equal(res.statusCode, 201);
+  assert.equal(res.body.withdrawal.feeAmount, 0);
+  assert.equal(res.body.withdrawal.netAmount, 1000);
+  assert.equal(res.body.withdrawal.feePolicyVersion, "withdrawal_fee_free_window_v1");
+  assert.deepEqual(calls, [
+    ["lock", 1000, 0, "withdrawal_fee_free_window_v1", "2026-08-17"],
+    ["dispatch_started", "wd_free_1_attempt_1"],
+    ["provider", 1000, "UNIRIDEWDFREE20260817a"],
+    ["dispatch_saved", "trf_free_1"],
   ]);
 });
 
@@ -2949,6 +3114,7 @@ test("requestWithdrawal returns funds immediately when dispatch fails before pro
       },
     },
     logger: createTestLogger(),
+    now: FIXED_WITHDRAWAL_REQUEST_NOW,
   });
   const res = createJsonResponseCapture();
 
@@ -3083,6 +3249,7 @@ test("requestWithdrawal auto-reverses when Flutterwave rejects the request as in
       },
     },
     logger: createTestLogger(),
+    now: FIXED_WITHDRAWAL_REQUEST_NOW,
   });
   const res = createJsonResponseCapture();
 

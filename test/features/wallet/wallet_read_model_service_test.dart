@@ -87,10 +87,40 @@ class _FakeWalletWithdrawalService extends WalletWithdrawalService {
   }
 
   @override
+  Future<WalletWithdrawalQuote> fetchWithdrawalQuote({
+    required int amountNaira,
+  }) async {
+    return WalletWithdrawalQuote(
+      amountNaira: amountNaira,
+      currency: 'NGN',
+      feeAmountNaira: 10,
+      netAmountNaira: amountNaira - 10,
+      feePolicyVersion: 'withdrawal_fee_v1',
+      isFreeWithdrawalWindow: false,
+      timeZone: 'Africa/Lagos',
+      localDate: '2026-08-17',
+      localTime: '11:00',
+      freeWithdrawalWindows: const [
+        WalletWithdrawalFreeWindow(
+          startTime: '13:00',
+          endTime: '13:30',
+          label: '1:00 PM - 1:30 PM WAT',
+        ),
+        WalletWithdrawalFreeWindow(
+          startTime: '19:00',
+          endTime: '19:30',
+          label: '7:00 PM - 7:30 PM WAT',
+        ),
+      ],
+    );
+  }
+
+  @override
   Future<WalletWithdrawalResult> requestWithdrawal({
     required int amountNaira,
     required String bankAccountId,
     required String pin,
+    WalletWithdrawalQuote? quote,
   }) {
     requestCount += 1;
     return requestCompleter.future;
@@ -324,7 +354,7 @@ void main() {
         createdAt: null,
       ),
     ]);
-    await tester.pump();
+    await tester.pumpAndSettle();
 
     expect(find.text('Wallet Transactions'), findsOneWidget);
     expect(find.text('Payment to Musa Driver'), findsOneWidget);
@@ -459,6 +489,7 @@ void main() {
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 350));
       await tester.enterText(find.byType(TextFormField).at(0), '1000');
+      await tester.pump(const Duration(milliseconds: 350));
       await tester.enterText(find.byType(TextFormField).at(1), '1234');
       expect(find.text('Wallet debit'), findsOneWidget);
       expect(find.text('Service charge'), findsOneWidget);

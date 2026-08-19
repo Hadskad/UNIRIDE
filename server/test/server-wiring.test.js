@@ -283,6 +283,7 @@ test("non-fund wallet routes keep normal token verification", () => {
     '"/drivers/bank-accounts/resolve"',
     '"/drivers/bank-accounts"',
     '"/wallet/withdrawals"',
+    '"/wallet/withdrawals/quote"',
     '"/wallet/withdrawals/:id"',
     '"/payments/driver-profile/code/:paymentCode"',
     '"/payments/driver-profile/:driverId"',
@@ -347,6 +348,21 @@ test("Firestore rules keep manual payout collections backend-owned", () => {
     );
     assert.match(rules, matchBlock, `${collection} must deny client access`);
   }
+});
+
+test("withdrawal quote route is registered before the dynamic withdrawal detail route", () => {
+  const source = fs.readFileSync(
+    path.join(__dirname, "..", "server.js"),
+    "utf8"
+  );
+  const quoteIndex = source.indexOf('"/wallet/withdrawals/quote"');
+  const detailIndex = source.indexOf('"/wallet/withdrawals/:id"');
+  assert.notEqual(quoteIndex, -1);
+  assert.notEqual(detailIndex, -1);
+  assert.ok(
+    quoteIndex < detailIndex,
+    "withdrawal quote route must be declared before the dynamic withdrawal detail route"
+  );
 });
 test("Firestore indexes cover wallet withdrawal production queries", () => {
   const indexes = JSON.parse(

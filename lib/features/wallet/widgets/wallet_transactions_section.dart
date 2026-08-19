@@ -566,14 +566,14 @@ String _subtitleForTransaction(
       if (timeLabel != null) timeLabel,
     ]),
     WalletTransactionKind.qrPaymentSent => _joinTransactionDetails([
-      'Paid from student wallet',
+      'Paid from wallet',
       if ((transaction.commissionAmountNaira ?? 0) > 0)
         'Fee \u20A6${_formatPlainAmount(transaction.commissionAmountNaira!)}',
       if (timeLabel != null) timeLabel,
     ]),
     WalletTransactionKind.qrPaymentReceived => _joinTransactionDetails([
       transaction.grossAmountNaira == null || transaction.grossAmountNaira! <= 0
-          ? 'From student wallet'
+          ? 'From wallet'
           : 'Paid \u20A6${_formatPlainAmount(transaction.grossAmountNaira!)}',
       if (timeLabel != null) timeLabel,
     ]),

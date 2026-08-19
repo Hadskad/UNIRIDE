@@ -643,6 +643,12 @@ async function main() {
     walletController.listWithdrawals({ wallets: walletStore, logger })
   );
   app.get(
+    "/wallet/withdrawals/quote",
+    authReadLimiter,
+    requireRider,
+    walletController.quoteWithdrawalRequest({ logger })
+  );
+  app.get(
     "/wallet/withdrawals/status/:clientRequestId",
     authReadLimiter,
     requireRider,

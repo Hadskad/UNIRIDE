@@ -9,8 +9,6 @@ import 'local_storage.dart';
 
 const String kWithdrawalProtocolVersion = '3';
 const String kWithdrawalProtocolHeader = 'X-Uniride-Withdrawal-Protocol';
-const int kWalletWithdrawalServiceFeeNaira = 10;
-const String kWalletWithdrawalFeePolicyVersion = 'withdrawal_fee_v1';
 
 class WalletWithdrawalException implements Exception {
   const WalletWithdrawalException(
@@ -107,6 +105,111 @@ class BankAccountResolution {
   final String accountName;
   final String accountNumberLast4;
   final String bankCode;
+}
+
+class WalletWithdrawalFreeWindow {
+  const WalletWithdrawalFreeWindow({
+    required this.startTime,
+    required this.endTime,
+    required this.label,
+  });
+
+  final String startTime;
+  final String endTime;
+  final String label;
+
+  static WalletWithdrawalFreeWindow? fromJson(Map<String, dynamic> json) {
+    final startTime = _readString(json['startTime']);
+    final endTime = _readString(json['endTime']);
+    final label = _readString(json['label']);
+    if (startTime == null || endTime == null || label == null) return null;
+    return WalletWithdrawalFreeWindow(
+      startTime: startTime,
+      endTime: endTime,
+      label: label,
+    );
+  }
+}
+
+class WalletWithdrawalQuote {
+  const WalletWithdrawalQuote({
+    required this.amountNaira,
+    required this.currency,
+    required this.feeAmountNaira,
+    required this.netAmountNaira,
+    required this.feePolicyVersion,
+    required this.isFreeWithdrawalWindow,
+    required this.timeZone,
+    required this.localDate,
+    required this.localTime,
+    this.activeWindow,
+    this.freeWithdrawalWindows = const <WalletWithdrawalFreeWindow>[],
+  });
+
+  final int amountNaira;
+  final String currency;
+  final int feeAmountNaira;
+  final int netAmountNaira;
+  final String feePolicyVersion;
+  final bool isFreeWithdrawalWindow;
+  final String timeZone;
+  final String localDate;
+  final String localTime;
+  final WalletWithdrawalFreeWindow? activeWindow;
+  final List<WalletWithdrawalFreeWindow> freeWithdrawalWindows;
+
+  static WalletWithdrawalQuote? fromJson(Object? decoded) {
+    if (decoded is! Map) return null;
+    final amountNaira = _readInt(decoded['amount']);
+    final feeAmountNaira = _readInt(decoded['feeAmount']);
+    final netAmountNaira = _readInt(decoded['netAmount']);
+    final feePolicyVersion = _readString(decoded['feePolicyVersion']);
+    final currency = _readString(decoded['currency']);
+    final timeZone = _readString(decoded['timeZone']);
+    final localDate = _readString(decoded['localDate']);
+    final localTime = _readString(decoded['localTime']);
+    final isFreeWithdrawalWindow = decoded['isFreeWithdrawalWindow'];
+    if (amountNaira == null ||
+        feeAmountNaira == null ||
+        netAmountNaira == null ||
+        feePolicyVersion == null ||
+        currency == null ||
+        timeZone == null ||
+        localDate == null ||
+        localTime == null ||
+        isFreeWithdrawalWindow is! bool) {
+      return null;
+    }
+    final activeWindow = decoded['activeWindow'];
+    final freeWindows = decoded['freeWithdrawalWindows'];
+    return WalletWithdrawalQuote(
+      amountNaira: amountNaira,
+      currency: currency,
+      feeAmountNaira: feeAmountNaira,
+      netAmountNaira: netAmountNaira,
+      feePolicyVersion: feePolicyVersion,
+      isFreeWithdrawalWindow: isFreeWithdrawalWindow,
+      timeZone: timeZone,
+      localDate: localDate,
+      localTime: localTime,
+      activeWindow: activeWindow is Map
+          ? WalletWithdrawalFreeWindow.fromJson(
+              Map<String, dynamic>.from(activeWindow),
+            )
+          : null,
+      freeWithdrawalWindows: freeWindows is! List
+          ? const <WalletWithdrawalFreeWindow>[]
+          : freeWindows
+                .whereType<Map>()
+                .map(
+                  (item) => WalletWithdrawalFreeWindow.fromJson(
+                    Map<String, dynamic>.from(item),
+                  ),
+                )
+                .whereType<WalletWithdrawalFreeWindow>()
+                .toList(growable: false),
+    );
+  }
 }
 
 class WalletWithdrawalResult {
@@ -490,15 +593,34 @@ class WalletWithdrawalService {
         .toList(growable: false);
   }
 
+  Future<WalletWithdrawalQuote> fetchWithdrawalQuote({
+    required int amountNaira,
+  }) async {
+    final decoded = await _request(
+      'GET',
+      '/wallet/withdrawals/quote?amount=${Uri.encodeQueryComponent(amountNaira.toString())}',
+      withdrawalProtocol: true,
+    );
+    final quote = WalletWithdrawalQuote.fromJson(decoded);
+    if (quote == null || quote.amountNaira != amountNaira) {
+      throw const WalletWithdrawalException(
+        'Withdrawal pricing response was invalid.',
+      );
+    }
+    return quote;
+  }
+
   Future<WalletWithdrawalResult> requestWithdrawal({
     required int amountNaira,
     required String bankAccountId,
     required String pin,
+    WalletWithdrawalQuote? quote,
   }) async {
     final normalizedBankAccountId = bankAccountId.trim();
     final attempt = await _createOrReusePendingAttempt(
       amountNaira: amountNaira,
       bankAccountId: normalizedBankAccountId,
+      quote: quote,
     );
     final sentAttempt = attempt.markSent(_nowMs);
     await _savePendingAttempt(sentAttempt);
@@ -643,6 +765,7 @@ class WalletWithdrawalService {
   Future<PendingWithdrawalAttempt> _createOrReusePendingAttempt({
     required int amountNaira,
     required String bankAccountId,
+    WalletWithdrawalQuote? quote,
   }) async {
     final storage = _storage;
     final uid = _currentUid;
@@ -656,7 +779,15 @@ class WalletWithdrawalService {
     if (existing != null) {
       if (existing.amountNaira == amountNaira &&
           existing.bankAccountId == bankAccountId) {
-        return existing;
+        if (quote == null) return existing;
+        final updated = existing.copyWith(
+          feeAmountNaira: quote.feeAmountNaira,
+          netAmountNaira: quote.netAmountNaira,
+          feePolicyVersion: quote.feePolicyVersion,
+          updatedAtMs: _nowMs,
+        );
+        await _savePendingAttempt(updated);
+        return updated;
       }
       throw const WalletWithdrawalException(
         'A previous withdrawal is still being checked.',
@@ -668,9 +799,9 @@ class WalletWithdrawalService {
       clientRequestId: createClientRequestId(),
       amountNaira: amountNaira,
       bankAccountId: bankAccountId,
-      feeAmountNaira: kWalletWithdrawalServiceFeeNaira,
-      netAmountNaira: amountNaira - kWalletWithdrawalServiceFeeNaira,
-      feePolicyVersion: kWalletWithdrawalFeePolicyVersion,
+      feeAmountNaira: quote?.feeAmountNaira,
+      netAmountNaira: quote?.netAmountNaira,
+      feePolicyVersion: quote?.feePolicyVersion,
       createdAtMs: nowMs,
       updatedAtMs: nowMs,
     );

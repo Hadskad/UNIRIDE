@@ -105,6 +105,68 @@ void main() {
   );
 
   test(
+    'fetchWithdrawalQuote parses free-window metadata from the server',
+    () async {
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => server.close(force: true));
+      server.listen((request) async {
+        expect(request.method, 'GET');
+        expect(request.uri.path, '/wallet/withdrawals/quote');
+        expect(request.uri.queryParameters['amount'], '1000');
+        expect(request.headers.value(kWithdrawalProtocolHeader), '3');
+        request.response.headers.contentType = ContentType.json;
+        request.response.write(
+          jsonEncode({
+            'amount': 1000,
+            'currency': 'NGN',
+            'feeAmount': 0,
+            'netAmount': 1000,
+            'feePolicyVersion': 'withdrawal_fee_free_window_v1',
+            'timeZone': 'Africa/Lagos',
+            'localDate': '2026-08-17',
+            'localTime': '13:15',
+            'isFreeWithdrawalWindow': true,
+            'activeWindow': {
+              'startTime': '13:00',
+              'endTime': '13:30',
+              'label': '1:00 PM - 1:30 PM WAT',
+            },
+            'freeWithdrawalWindows': [
+              {
+                'startTime': '13:00',
+                'endTime': '13:30',
+                'label': '1:00 PM - 1:30 PM WAT',
+              },
+              {
+                'startTime': '19:00',
+                'endTime': '19:30',
+                'label': '7:00 PM - 7:30 PM WAT',
+              },
+            ],
+          }),
+        );
+        await request.response.close();
+      });
+
+      final service = WalletWithdrawalService(
+        apiBaseUri: Uri.parse('http://${server.address.host}:${server.port}'),
+        currentUidProvider: () => 'driver_1',
+        idTokenProvider: () async => 'token',
+      );
+
+      final quote = await service.fetchWithdrawalQuote(amountNaira: 1000);
+
+      expect(quote.amountNaira, 1000);
+      expect(quote.feeAmountNaira, 0);
+      expect(quote.netAmountNaira, 1000);
+      expect(quote.isFreeWithdrawalWindow, isTrue);
+      expect(quote.feePolicyVersion, 'withdrawal_fee_free_window_v1');
+      expect(quote.activeWindow?.label, '1:00 PM - 1:30 PM WAT');
+      expect(quote.freeWithdrawalWindows, hasLength(2));
+    },
+  );
+
+  test(
     'withdrawal attempt survives restart and clears after terminal lookup',
     () async {
       SharedPreferences.setMockInitialValues({});

@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
@@ -74,6 +76,7 @@ Future<WalletWithdrawalFlowOutcome> startWalletWithdrawalFlow(
       amountNaira: request.amountNaira,
       bankAccountId: request.bankAccount.bankAccountId,
       pin: request.pin,
+      quote: request.quote,
     );
     if (!context.mounted) return WalletWithdrawalFlowOutcome.submitted;
     messenger.showSnackBar(SnackBar(content: Text(result.message)));
@@ -115,11 +118,13 @@ class _WithdrawalRequest {
     required this.amountNaira,
     required this.bankAccount,
     required this.pin,
+    required this.quote,
   });
 
   final int amountNaira;
   final DriverBankAccount bankAccount;
   final String pin;
+  final WalletWithdrawalQuote quote;
 }
 
 class _WithdrawalSheet extends StatefulWidget {
@@ -138,6 +143,12 @@ class _WithdrawalSheetState extends State<_WithdrawalSheet> {
   final _pinController = TextEditingController();
   DriverBankAccount? _selected;
   AutovalidateMode _autovalidateMode = AutovalidateMode.disabled;
+  Timer? _quoteDebounce;
+  WalletWithdrawalQuote? _quote;
+  String? _quoteError;
+  bool _quoteLoading = false;
+  bool _submitting = false;
+  int _quoteRequestVersion = 0;
 
   @override
   void initState() {
@@ -154,10 +165,12 @@ class _WithdrawalSheetState extends State<_WithdrawalSheet> {
     if (retryAttempt != null) {
       _amountController.text = retryAttempt.amountNaira.toString();
     }
+    _scheduleQuoteRefresh();
   }
 
   @override
   void dispose() {
+    _quoteDebounce?.cancel();
     _amountController.dispose();
     _pinController.dispose();
     super.dispose();
@@ -166,6 +179,7 @@ class _WithdrawalSheetState extends State<_WithdrawalSheet> {
   @override
   Widget build(BuildContext context) {
     final inset = MediaQuery.viewInsetsOf(context).bottom;
+    final quote = _breakdownQuote;
     return Padding(
       padding: EdgeInsets.fromLTRB(20, 18, 20, 20 + inset),
       child: Form(
@@ -198,7 +212,7 @@ class _WithdrawalSheetState extends State<_WithdrawalSheet> {
               controller: _amountController,
               readOnly: widget.retryAttempt != null,
               keyboardType: TextInputType.number,
-              onChanged: (_) => setState(() {}),
+              onChanged: (_) => _handleAmountChanged(),
               decoration: InputDecoration(
                 labelText: 'Amount',
                 prefixText: 'NGN ',
@@ -208,13 +222,24 @@ class _WithdrawalSheetState extends State<_WithdrawalSheet> {
               validator: _validateAmount,
             ),
             const SizedBox(height: 12),
-            if (_enteredAmount != null && _enteredAmount! > _effectiveFeeAmount)
-              _WithdrawalFeeBreakdown(
-                grossAmountNaira: _enteredAmount!,
-                feeAmountNaira: _effectiveFeeAmount,
-                netAmountNaira: _effectiveNetAmount,
+            if (_quoteLoading && quote == null) const _WithdrawalQuoteLoading(),
+            if (_quoteError != null && quote == null)
+              _WithdrawalQuoteMessage(
+                message: _quoteError!,
+                color: Theme.of(context).colorScheme.error,
               ),
-            if (_enteredAmount != null && _enteredAmount! > _effectiveFeeAmount)
+            if (quote != null) ...[
+              _WithdrawalFeeBreakdown(quote: quote),
+              const SizedBox(height: 8),
+              _WithdrawalQuoteMessage(
+                message: _quoteMessage(quote),
+                color: quote.isFreeWithdrawalWindow
+                    ? Colors.green.shade700
+                    : Theme.of(context).textTheme.bodySmall?.color ??
+                          Colors.black54,
+              ),
+            ],
+            if (_quoteLoading || _quoteError != null || quote != null)
               const SizedBox(height: 12),
             TextFormField(
               controller: _pinController,
@@ -229,7 +254,7 @@ class _WithdrawalSheetState extends State<_WithdrawalSheet> {
             ),
             const SizedBox(height: 18),
             FilledButton.icon(
-              onPressed: _submit,
+              onPressed: _submitting ? null : _submit,
               icon: const Icon(Icons.account_balance_rounded),
               label: Text(
                 widget.retryAttempt == null
@@ -245,14 +270,101 @@ class _WithdrawalSheetState extends State<_WithdrawalSheet> {
 
   int? get _enteredAmount => int.tryParse(_amountController.text.trim());
 
-  int get _effectiveFeeAmount =>
-      widget.retryAttempt?.feeAmountNaira ?? kWalletWithdrawalServiceFeeNaira;
+  WalletWithdrawalQuote? get _breakdownQuote {
+    final amount = _enteredAmount;
+    if (amount == null) return null;
+    final quote = _quote;
+    if (quote != null && quote.amountNaira == amount) return quote;
+    final retryAttempt = widget.retryAttempt;
+    final feeAmount = retryAttempt?.feeAmountNaira;
+    final netAmount = retryAttempt?.netAmountNaira;
+    final feePolicyVersion = retryAttempt?.feePolicyVersion;
+    if (feeAmount == null || netAmount == null || feePolicyVersion == null) {
+      return null;
+    }
+    return WalletWithdrawalQuote(
+      amountNaira: amount,
+      currency: 'NGN',
+      feeAmountNaira: feeAmount,
+      netAmountNaira: netAmount,
+      feePolicyVersion: feePolicyVersion,
+      isFreeWithdrawalWindow: feeAmount == 0,
+      timeZone: 'Africa/Lagos',
+      localDate: '',
+      localTime: '',
+    );
+  }
 
-  int get _effectiveNetAmount =>
-      widget.retryAttempt?.netAmountNaira ??
-      ((_enteredAmount ?? 0) - _effectiveFeeAmount);
+  void _handleAmountChanged() {
+    setState(() => _quoteError = null);
+    _scheduleQuoteRefresh();
+  }
 
-  void _submit() {
+  void _scheduleQuoteRefresh() {
+    _quoteDebounce?.cancel();
+    final amount = _enteredAmount;
+    if (amount == null ||
+        amount < kMinWalletWithdrawalNaira ||
+        amount > kMaxWalletWithdrawalNaira) {
+      if (!mounted) return;
+      setState(() {
+        _quote = null;
+        _quoteError = null;
+        _quoteLoading = false;
+      });
+      return;
+    }
+    _quoteDebounce = Timer(const Duration(milliseconds: 300), () {
+      _loadQuote(amount);
+    });
+  }
+
+  Future<void> _loadQuote(int amount) async {
+    final requestVersion = ++_quoteRequestVersion;
+    setState(() {
+      _quoteLoading = true;
+      _quoteError = null;
+    });
+    try {
+      final quote = await context
+          .read<WalletWithdrawalService>()
+          .fetchWithdrawalQuote(amountNaira: amount);
+      if (!mounted ||
+          requestVersion != _quoteRequestVersion ||
+          _enteredAmount != amount) {
+        return;
+      }
+      setState(() {
+        _quote = quote;
+        _quoteLoading = false;
+        _quoteError = null;
+      });
+    } on WalletWithdrawalException catch (error) {
+      if (!mounted ||
+          requestVersion != _quoteRequestVersion ||
+          _enteredAmount != amount) {
+        return;
+      }
+      setState(() {
+        _quote = null;
+        _quoteLoading = false;
+        _quoteError = error.message;
+      });
+    } catch (_) {
+      if (!mounted ||
+          requestVersion != _quoteRequestVersion ||
+          _enteredAmount != amount) {
+        return;
+      }
+      setState(() {
+        _quote = null;
+        _quoteLoading = false;
+        _quoteError = 'Unable to load withdrawal pricing.';
+      });
+    }
+  }
+
+  Future<void> _submit() async {
     final account = _selected;
     if (account == null) return;
     final formState = _formKey.currentState;
@@ -262,8 +374,44 @@ class _WithdrawalSheetState extends State<_WithdrawalSheet> {
     }
     final amount = int.parse(_amountController.text.trim());
     final pin = _pinController.text.trim();
+    var quote = _breakdownQuote;
+    if (quote == null || quote.amountNaira != amount) {
+      setState(() => _submitting = true);
+      try {
+        quote = await context
+            .read<WalletWithdrawalService>()
+            .fetchWithdrawalQuote(amountNaira: amount);
+      } on WalletWithdrawalException catch (error) {
+        if (!mounted) return;
+        setState(() => _submitting = false);
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text(error.message)));
+        return;
+      } catch (_) {
+        if (!mounted) return;
+        setState(() => _submitting = false);
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Unable to load withdrawal pricing.')),
+        );
+        return;
+      }
+      if (!mounted) return;
+      setState(() {
+        _quote = quote;
+        _quoteLoading = false;
+        _quoteError = null;
+        _submitting = false;
+      });
+    }
+    if (quote == null) return;
     Navigator.of(context).pop(
-      _WithdrawalRequest(amountNaira: amount, bankAccount: account, pin: pin),
+      _WithdrawalRequest(
+        amountNaira: amount,
+        bankAccount: account,
+        pin: pin,
+        quote: quote,
+      ),
     );
   }
 
@@ -295,15 +443,9 @@ class _WithdrawalSheetState extends State<_WithdrawalSheet> {
 }
 
 class _WithdrawalFeeBreakdown extends StatelessWidget {
-  const _WithdrawalFeeBreakdown({
-    required this.grossAmountNaira,
-    required this.feeAmountNaira,
-    required this.netAmountNaira,
-  });
+  const _WithdrawalFeeBreakdown({required this.quote});
 
-  final int grossAmountNaira;
-  final int feeAmountNaira;
-  final int netAmountNaira;
+  final WalletWithdrawalQuote quote;
 
   @override
   Widget build(BuildContext context) {
@@ -313,22 +455,62 @@ class _WithdrawalFeeBreakdown extends StatelessWidget {
       children: [
         _WithdrawalFeeRow(
           label: 'Wallet debit',
-          value: '₦$grossAmountNaira',
+          value: '₦${quote.amountNaira}',
           textStyle: textStyle,
         ),
         const SizedBox(height: 4),
         _WithdrawalFeeRow(
           label: 'Service charge',
-          value: '₦$feeAmountNaira',
+          value: '₦${quote.feeAmountNaira}',
           textStyle: textStyle,
         ),
         const SizedBox(height: 4),
         _WithdrawalFeeRow(
           label: 'Bank receives',
-          value: '₦$netAmountNaira',
+          value: '₦${quote.netAmountNaira}',
           textStyle: textStyle?.copyWith(fontWeight: FontWeight.w700),
         ),
       ],
+    );
+  }
+}
+
+class _WithdrawalQuoteLoading extends StatelessWidget {
+  const _WithdrawalQuoteLoading();
+
+  @override
+  Widget build(BuildContext context) {
+    return Row(
+      children: [
+        const SizedBox(
+          width: 16,
+          height: 16,
+          child: CircularProgressIndicator(strokeWidth: 2),
+        ),
+        const SizedBox(width: 10),
+        Text(
+          'Checking withdrawal pricing...',
+          style: Theme.of(context).textTheme.bodySmall,
+        ),
+      ],
+    );
+  }
+}
+
+class _WithdrawalQuoteMessage extends StatelessWidget {
+  const _WithdrawalQuoteMessage({required this.message, required this.color});
+
+  final String message;
+  final Color color;
+
+  @override
+  Widget build(BuildContext context) {
+    return Text(
+      message,
+      style: Theme.of(context).textTheme.bodySmall?.copyWith(
+        color: color,
+        fontWeight: FontWeight.w600,
+      ),
     );
   }
 }
@@ -506,4 +688,17 @@ class _BankSetupSheetState extends State<_BankSetupSheet> {
       ).showSnackBar(SnackBar(content: Text(error.message)));
     }
   }
+}
+
+String _quoteMessage(WalletWithdrawalQuote quote) {
+  if (quote.isFreeWithdrawalWindow) {
+    return 'Free withdrawal window active. Your bank will receive the full amount.';
+  }
+  final freeWindowSummary = quote.freeWithdrawalWindows
+      .map((window) => window.label)
+      .join(' and ');
+  if (freeWindowSummary.isEmpty) {
+    return 'Withdrawal pricing is set by the server.';
+  }
+  return 'Free withdrawals run $freeWindowSummary.';
 }
