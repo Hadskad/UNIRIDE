@@ -84,8 +84,20 @@ export function getAdminWalletFinancialSummary(user: User) {
   );
 }
 
-export function getDeepHealth(user: User, signal?: AbortSignal) {
-  return authorizedRequest<DeepHealthResponse>(user, '/health/deep', { signal });
+export async function getDeepHealth(user: User, signal?: AbortSignal): Promise<DeepHealthResponse> {
+  const token = await user.getIdToken();
+  const response = await fetch(`${apiBaseUrl()}/health/deep`, {
+    signal,
+    cache: 'no-store',
+    headers: { Accept: 'application/json', Authorization: `Bearer ${token}` },
+  });
+
+  const body = await response.json().catch(() => null);
+  if (!body) {
+    // Only throw when there's truly no JSON to work with (network error, non-JSON response).
+    throw new Error(`Request failed with status ${response.status}.`);
+  }
+  return body as DeepHealthResponse;
 }
 
 export function getAdminSharedScheduledMetrics(
