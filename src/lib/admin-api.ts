@@ -18,7 +18,9 @@ import {
   AdminDriverEfficiencyResponse,
 } from '@/types/drivers';
 import {
+  AdminPayoutDetailResponse,
   AdminPayoutListResponse,
+  AdminPayoutReturnFundsResponse,
   DriverBankAccountSaveResponse,
   ManualPayoutCandidatesResponse,
   PayoutBankListResponse,
@@ -180,6 +182,28 @@ export function listAdminPayouts(
     `/admin/withdrawals?${query.toString()}`
   );
 }
+
+export function getAdminPayout(user: User, withdrawalId: string) {
+  return authorizedRequest<AdminPayoutDetailResponse>(
+    user,
+    `/admin/withdrawals/${encodeURIComponent(withdrawalId)}`
+  );
+}
+
+export function returnAdminWithdrawalFunds(user: User, withdrawalId: string) {
+  return authorizedRequest<AdminPayoutReturnFundsResponse>(
+    user,
+    `/admin/withdrawals/${encodeURIComponent(withdrawalId)}/return-funds`,
+    {
+      method: 'POST',
+      body: JSON.stringify({
+        reason: 'Funds returned from admin console after review.',
+        failureReason: 'Withdrawal failed and funds were returned to wallet.',
+      }),
+    }
+  );
+}
+
 export function listManualPayoutCandidates(
   user: User,
   options: { limit?: number; cursor?: string | null } = {}

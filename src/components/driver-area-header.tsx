@@ -10,7 +10,7 @@ import {
   SelectValue,
 } from '@/components/ui/select';
 
-export type DriverAreaView = 'drivers' | 'payouts';
+export type DriverAreaView = 'drivers' | 'accountRequests' | 'payouts';
 
 const VIEW_CONTENT: Record<
   DriverAreaView,
@@ -25,6 +25,11 @@ const VIEW_CONTENT: Record<
     title: 'Payouts',
     description: 'Monitor driver withdrawals and provider payout outcomes.',
     href: '/payouts',
+  },
+  accountRequests: {
+    title: 'Account Creation Requests',
+    description: 'Review and approve new Keke Driver accounts.',
+    href: '/driver-account-requests',
   },
 };
 
@@ -61,6 +66,9 @@ export function DriverAreaHeader({
             </SelectTrigger>
             <SelectContent align="start" className="min-w-48">
               <SelectItem value="drivers">Drivers</SelectItem>
+              <SelectItem value="accountRequests">
+                Account Creation Requests
+              </SelectItem>
               <SelectItem value="payouts">Payouts</SelectItem>
             </SelectContent>
           </Select>

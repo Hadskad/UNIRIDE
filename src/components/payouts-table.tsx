@@ -7,6 +7,7 @@ interface PayoutsTableProps {
   loading: boolean;
   error: string | null;
   filtered: boolean;
+  onSelectPayout?: (payout: AdminPayout) => void;
 }
 
 const STATUS_STYLES: Record<string, string> = {
@@ -37,6 +38,7 @@ export function PayoutsTable({
   loading,
   error,
   filtered,
+  onSelectPayout,
 }: PayoutsTableProps) {
   return (
     <section className="overflow-hidden rounded-lg border border-slate-200 bg-white shadow-sm">
@@ -85,7 +87,26 @@ export function PayoutsTable({
                     return (
                       <tr
                         key={payout.withdrawalId}
-                        className="hover:bg-slate-50/70"
+                        role={onSelectPayout ? 'button' : undefined}
+                        tabIndex={onSelectPayout ? 0 : undefined}
+                        aria-label={
+                          onSelectPayout
+                            ? `Open payout ${payout.withdrawalId}`
+                            : undefined
+                        }
+                        className={
+                          onSelectPayout
+                            ? 'cursor-pointer hover:bg-slate-50/70 focus:bg-slate-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/40'
+                            : 'hover:bg-slate-50/70'
+                        }
+                        onClick={() => onSelectPayout?.(payout)}
+                        onKeyDown={(event) => {
+                          if (!onSelectPayout) return;
+                          if (event.key === 'Enter' || event.key === ' ') {
+                            event.preventDefault();
+                            onSelectPayout(payout);
+                          }
+                        }}
                       >
                         <td className="px-5 py-4">
                           <p className="max-w-48 truncate text-sm font-medium text-slate-900">

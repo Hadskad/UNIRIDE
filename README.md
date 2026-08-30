@@ -21,6 +21,8 @@ The Firebase user signing in must:
 A Firestore `users/{uid}.is_admin` field is not sufficient. After changing the
 custom claim, sign out and sign back in so Firebase issues a fresh ID token.
 The API independently verifies that token and claim on every admin request.
+The Account Creation Requests view uses Firebase callable Functions directly;
+the callable independently requires the same `is_admin: true` claim.
 
 ## Run locally
 
@@ -151,6 +153,18 @@ Deploy in this order:
 The backfill never changes ride state. Historical cancellations are included
 only when a retained `ride.requeued` event proves them. The Drivers screen
 displays the timestamp from which cancellation tracking is complete.
+
+## Driver account approvals
+
+The Drivers dropdown includes **Account Creation Requests**. Pending Keke
+Driver identities have a Firebase Auth credential but no rider profile or role
+claim. Approve confirms the stored applicant details, then invokes the same
+server-side profile and claim-writing operation used by account completion.
+
+Deploy the Firestore rules/index and Firebase Functions before this console.
+The callable Functions and console must use the same Firebase project. The full
+cutover and staging checklist lives in
+`uniride/project_docs/driver-account-approval-rollout.md`.
 
 
 

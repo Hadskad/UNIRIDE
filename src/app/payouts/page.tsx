@@ -5,6 +5,7 @@ import { LogOut, RefreshCw } from 'lucide-react';
 import { AuthGate } from '@/components/auth-gate';
 import { DriverAreaHeader } from '@/components/driver-area-header';
 import { PayoutsTable } from '@/components/payouts-table';
+import { PayoutDetailDrawer } from '@/components/payout-detail-drawer';
 import { ManualPayoutDialog } from '@/components/manual-payout-dialog';
 import { Sidebar } from '@/components/sidebar';
 import { Button } from '@/components/ui/button';
@@ -35,6 +36,7 @@ function PayoutsDashboard() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [isSidebarExpanded, setIsSidebarExpanded] = useState(false);
+  const [selectedWithdrawalId, setSelectedWithdrawalId] = useState<string | null>(null);
   const requestId = useRef(0);
 
   useEffect(() => {
@@ -141,6 +143,16 @@ function PayoutsDashboard() {
             loading={loading}
             error={error}
             filtered={status !== 'all'}
+            onSelectPayout={(payout) => setSelectedWithdrawalId(payout.withdrawalId)}
+          />
+          <PayoutDetailDrawer
+            user={user}
+            withdrawalId={selectedWithdrawalId}
+            open={selectedWithdrawalId != null}
+            onOpenChange={(open) => {
+              if (!open) setSelectedWithdrawalId(null);
+            }}
+            onReturned={() => void loadPayouts()}
           />
         </main>
       </div>
