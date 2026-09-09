@@ -28,7 +28,7 @@ const {
   resolveWithdrawalFeePolicy,
 } = require("./withdrawalFeePolicy");
 
-const DEFAULT_MIN_DEPOSIT_NGN = 120;
+const DEFAULT_MIN_DEPOSIT_NGN = 110;
 
 const DEFAULT_MAX_DEPOSIT_NGN = 20000;
 const DEFAULT_WALLET_DEPOSIT_DEEP_LINK = "uniride://deposit-result";

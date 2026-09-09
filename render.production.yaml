@@ -64,7 +64,7 @@ services:
       - key: WALLET_PAYMENT_PRICING_SECRET
         sync: false
       - key: WITHDRAWAL_SERVICE_FEE_NGN
-        value: "10"
+        value: "0"
       - key: WITHDRAWAL_FREE_WINDOWS_LAGOS
         value: "13:00-13:30,19:00-19:30"
       - key: UNIRIDE_PUBLIC_API_BASE_URL

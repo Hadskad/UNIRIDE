@@ -1,6 +1,6 @@
 const WALLET_CURRENCY = "NGN";
 const LAGOS_TIME_ZONE = "Africa/Lagos";
-const DEFAULT_WITHDRAWAL_SERVICE_FEE_NGN = 10;
+const DEFAULT_WITHDRAWAL_SERVICE_FEE_NGN = 0;
 const DEFAULT_WITHDRAWAL_FREE_WINDOWS = "13:00-13:30,19:00-19:30";
 const WITHDRAWAL_FEE_POLICY_VERSION = "withdrawal_fee_v1";
 const FREE_WITHDRAWAL_FEE_POLICY_VERSION = "withdrawal_fee_free_window_v1";
@@ -29,6 +29,17 @@ function readPositiveIntegerEnv(key, fallback, env = process.env) {
   const parsed = Number(raw);
   if (!Number.isInteger(parsed) || parsed <= 0) {
     throw configError(`${key} must be a positive integer.`);
+  }
+  return parsed;
+}
+
+function readNonNegativeIntegerEnv(key, fallback, env = process.env) {
+  const raw = env?.[key];
+  if (raw == null || raw === "") return fallback;
+
+  const parsed = Number(raw);
+  if (!Number.isInteger(parsed) || parsed < 0) {
+    throw configError(`${key} must be a non-negative integer.`);
   }
   return parsed;
 }
@@ -125,7 +136,7 @@ function getLagosClock(nowMs = Date.now()) {
 }
 
 function resolveWithdrawalFeePolicy({ nowMs = Date.now(), env = process.env } = {}) {
-  const serviceFeeNgn = readPositiveIntegerEnv(
+  const serviceFeeNgn = readNonNegativeIntegerEnv(
     "WITHDRAWAL_SERVICE_FEE_NGN",
     DEFAULT_WITHDRAWAL_SERVICE_FEE_NGN,
     env

@@ -52,8 +52,17 @@ test("quoteWithdrawal treats free windows as half-open intervals", () => {
 
   assert.equal(inclusiveStart.feeAmount, 0);
   assert.equal(inclusiveEndMinusTick.feeAmount, 0);
-  assert.equal(exclusiveEnd.feeAmount, 10);
-  assert.equal(exclusiveEnd.netAmount, 990);
+  assert.equal(exclusiveEnd.feeAmount, 0);
+  assert.equal(exclusiveEnd.netAmount, 1000);
+});
+
+test("resolveWithdrawalFeePolicy accepts a zero service fee override", () => {
+  const result = resolveWithdrawalFeePolicy({
+    nowMs: Date.parse("2026-08-17T10:00:00.000Z"),
+    env: { WITHDRAWAL_SERVICE_FEE_NGN: "0" },
+  });
+
+  assert.equal(result.serviceFeeNgn, 0);
 });
 
 test("parseFreeWithdrawalWindows rejects invalid configuration", () => {

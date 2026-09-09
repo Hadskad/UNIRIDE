@@ -586,17 +586,22 @@ class _BankSetupSheetState extends State<_BankSetupSheet> {
           if (_loading)
             const Center(child: CircularProgressIndicator())
           else ...[
-            DropdownButtonFormField<WithdrawalBank>(
-              initialValue: _selectedBank,
-              items: [
-                for (final bank in _banks)
-                  DropdownMenuItem(value: bank, child: Text(bank.name)),
-              ],
-              onChanged: (value) => setState(() {
-                _selectedBank = value;
-                _resolution = null;
-              }),
-              decoration: const InputDecoration(labelText: 'Bank'),
+            Semantics(
+              button: true,
+              label: _selectedBank == null
+                  ? 'Select bank'
+                  : 'Selected bank: ${_selectedBank!.name}',
+              child: InkWell(
+                onTap: _selectBank,
+                borderRadius: BorderRadius.circular(4),
+                child: InputDecorator(
+                  decoration: const InputDecoration(
+                    labelText: 'Bank',
+                    suffixIcon: Icon(Icons.search_rounded),
+                  ),
+                  child: Text(_selectedBank?.name ?? 'Select a bank'),
+                ),
+              ),
             ),
             const SizedBox(height: 12),
             TextField(
@@ -648,6 +653,21 @@ class _BankSetupSheetState extends State<_BankSetupSheet> {
     }
   }
 
+  Future<void> _selectBank() async {
+    final bank = await showModalBottomSheet<WithdrawalBank>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      builder: (_) =>
+          _BankPickerSheet(banks: _banks, selectedBank: _selectedBank),
+    );
+    if (!mounted || bank == null || bank.code == _selectedBank?.code) return;
+    setState(() {
+      _selectedBank = bank;
+      _resolution = null;
+    });
+  }
+
   Future<void> _resolveOrSave() async {
     final bank = _selectedBank;
     final accountNumber = _accountController.text.trim();
@@ -687,6 +707,109 @@ class _BankSetupSheetState extends State<_BankSetupSheet> {
         context,
       ).showSnackBar(SnackBar(content: Text(error.message)));
     }
+  }
+}
+
+class _BankPickerSheet extends StatefulWidget {
+  const _BankPickerSheet({required this.banks, required this.selectedBank});
+
+  final List<WithdrawalBank> banks;
+  final WithdrawalBank? selectedBank;
+
+  @override
+  State<_BankPickerSheet> createState() => _BankPickerSheetState();
+}
+
+class _BankPickerSheetState extends State<_BankPickerSheet> {
+  final _searchController = TextEditingController();
+
+  List<WithdrawalBank> get _filteredBanks {
+    final query = _searchController.text.trim().toLowerCase();
+    if (query.isEmpty) return widget.banks;
+    return widget.banks
+        .where(
+          (bank) =>
+              bank.name.toLowerCase().contains(query) ||
+              bank.code.toLowerCase().contains(query),
+        )
+        .toList(growable: false);
+  }
+
+  @override
+  void dispose() {
+    _searchController.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final banks = _filteredBanks;
+    final keyboardInset = MediaQuery.viewInsetsOf(context).bottom;
+    return Padding(
+      padding: EdgeInsets.fromLTRB(20, 18, 20, 20 + keyboardInset),
+      child: FractionallySizedBox(
+        heightFactor: 0.8,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Text(
+              'Select bank',
+              style: Theme.of(
+                context,
+              ).textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w800),
+            ),
+            const SizedBox(height: 16),
+            TextField(
+              controller: _searchController,
+              autofocus: true,
+              textInputAction: TextInputAction.search,
+              decoration: InputDecoration(
+                labelText: 'Search banks',
+                hintText: 'Enter a bank name',
+                prefixIcon: const Icon(Icons.search_rounded),
+                suffixIcon: _searchController.text.isEmpty
+                    ? null
+                    : IconButton(
+                        tooltip: 'Clear search',
+                        icon: const Icon(Icons.clear_rounded),
+                        onPressed: () {
+                          _searchController.clear();
+                          setState(() {});
+                        },
+                      ),
+              ),
+              onChanged: (_) => setState(() {}),
+            ),
+            const SizedBox(height: 12),
+            Expanded(
+              child: banks.isEmpty
+                  ? const Center(child: Text('No banks match your search.'))
+                  : ListView.separated(
+                      itemCount: banks.length,
+                      keyboardDismissBehavior:
+                          ScrollViewKeyboardDismissBehavior.onDrag,
+                      separatorBuilder: (_, _) => const Divider(height: 1),
+                      itemBuilder: (context, index) {
+                        final bank = banks[index];
+                        final isSelected =
+                            bank.code == widget.selectedBank?.code;
+                        return ListTile(
+                          key: ValueKey(bank.code),
+                          title: Text(bank.name),
+                          subtitle: Text('Bank code: ${bank.code}'),
+                          selected: isSelected,
+                          trailing: isSelected
+                              ? const Icon(Icons.check_rounded)
+                              : null,
+                          onTap: () => Navigator.of(context).pop(bank),
+                        );
+                      },
+                    ),
+            ),
+          ],
+        ),
+      ),
+    );
   }
 }
 

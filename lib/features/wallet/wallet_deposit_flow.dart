@@ -5,7 +5,7 @@ import 'package:url_launcher/url_launcher.dart';
 import '../../services/wallet_deposit_service.dart';
 import 'widgets/wallet_deposit_amount_dialog.dart';
 
-const int kMinWalletDepositNaira = 120;
+const int kMinWalletDepositNaira = 110;
 const int kMaxWalletDepositNaira = 20000;
 
 enum WalletDepositUiState {

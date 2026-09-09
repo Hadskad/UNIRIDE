@@ -2600,8 +2600,8 @@ test("requestWithdrawal keeps an ambiguous dispatch processing for idempotent re
             driverId: "driver_1",
             bankAccountId: "ba_1",
             amount: 1000,
-            feeAmount: 10,
-            netAmount: 990,
+            feeAmount: 0,
+            netAmount: 1000,
             currency: "NGN",
             status: "processing",
             activeAttemptId: "wd_1_attempt_1",
@@ -2619,7 +2619,7 @@ test("requestWithdrawal keeps an ambiguous dispatch processing for idempotent re
               bankAccountId: "ba_1",
               bankCode: "058",
               encryptedAccountNumber,
-              amountNaira: 990,
+              amountNaira: 1000,
               reference: "UNIRIDE_WD_drv_20260531_a",
               idempotencyKey: "idem_1",
               traceId: "trace_1",
@@ -2686,9 +2686,9 @@ test("requestWithdrawal keeps an ambiguous dispatch processing for idempotent re
   assert.equal(res.body.code, "WITHDRAWAL_RECOVERY_PENDING");
   assert.equal(res.body.withdrawal.status, "processing");
   assert.deepEqual(calls, [
-    ["lock", 1000, 10, "withdrawal_fee_v1"],
+    ["lock", 1000, 0, "withdrawal_fee_v1"],
     ["dispatch_started", "wd_1_attempt_1"],
-    ["provider", 990],
+    ["provider", 1000],
     ["dispatch_failed", false],
   ]);
 });

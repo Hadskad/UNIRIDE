@@ -1,9 +1,7 @@
 import 'dart:async';
-
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import 'package:url_launcher/url_launcher.dart';
-
 import '../features/pay-receive/pay_ride/pay_ride_screen.dart';
 import '../features/wallet/student_wallet_screen.dart';
 import '../models/realtime/recovery_reason.dart';
@@ -746,7 +744,7 @@ class ScheduledRideViewState {
           statusLabel: 'Seat reserved',
           headline: 'Building your shared ride',
           message:
-              "We'll match you with students going to the same venue at the same scheduled time. Your seat is reserved.",
+              "Ensure to be at your pickup point 10 minutes before the scheduled time. Once there, open this screen again to view the details of the driver, for easy identification.",
           notes: [
             'You can go prepare for class now.',
             "You'll receive a notification once a driver is assigned to your ride. This usually happens 1 hour to your scheduled time.",
@@ -777,7 +775,7 @@ class ScheduledRideViewState {
           statusLabel: 'Driver assignment pending',
           headline: 'Driver assignment pending',
           message:
-              "Your seat is confirmed. Driver assignment will start 1 hour before pickup. We'll notify you once a driver is assigned.",
+              "Ensure to be at your pickup point 10 minutes before the scheduled time. Once there, open this screen again(Click the Driver Assigned notification or click on My Active Ride button at the top left of the ride scheduling screen) to view the details of the driver, for easy identification.",
           icon: Icons.hourglass_top_rounded,
           color: Color(0xFF2563EB),
         ),
