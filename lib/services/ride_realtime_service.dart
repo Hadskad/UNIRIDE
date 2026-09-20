@@ -70,6 +70,7 @@ extension RideRealtimeRecoveryTriggerX on RideRealtimeRecoveryTrigger {
 
 class RideRealtimeService extends ChangeNotifier {
   RideRealtimeService({
+    bool autoStart = true,
     required SupabaseClientService supabase,
     required SupabaseAuthBridge? authBridge,
     required RideSessionService rideSessionService,
@@ -82,6 +83,26 @@ class RideRealtimeService extends ChangeNotifier {
        _syncService = syncService,
        _rideService = rideService,
        _connectivity = connectivity {
+    if (autoStart) start();
+  }
+
+  bool _started = false;
+
+  void stop() {
+    if (!_started) return;
+    _started = false;
+    _authBridge?.removeListener(_handleDependenciesChanged);
+    _rideSessionService.removeListener(_handleDependenciesChanged);
+    _connectivity.removeListener(_handleConnectivityChanged);
+    _cancelPendingRetry();
+    _cancelStudentFallbackTimer();
+    _cancelRiderActiveRecoveryTimer();
+    unawaited(_teardownChannel());
+  }
+
+  void start() {
+    if (_started || _disposed) return;
+    _started = true;
     _lastObservedAuthRefreshGeneration =
         _authBridge?.successfulRefreshGeneration ?? 0;
     _authBridge?.addListener(_handleDependenciesChanged);
@@ -165,6 +186,7 @@ class RideRealtimeService extends ChangeNotifier {
   String? get lastRiderExitStatus => _lastRiderExitStatus;
 
   Future<void> handleAppResumed() async {
+    if (!_started) return;
     if (!_shouldRecoverOnAppResume) return;
     await recoverNow(reason: RecoveryReason.appResume);
   }
@@ -377,6 +399,7 @@ class RideRealtimeService extends ChangeNotifier {
   }
 
   void _handleDependenciesChanged() {
+    if (!_started) return;
     if (_recoverAfterSuccessfulAuthRefreshIfNeeded()) {
       _reconcileStudentFallbackSupervisor();
       _reconcileRiderActiveRecoveryTimer();
@@ -402,6 +425,7 @@ class RideRealtimeService extends ChangeNotifier {
   }
 
   void _handleConnectivityChanged() {
+    if (!_started) return;
     if (_connectivity.isOnline) {
       unawaited(recoverNow(reason: RecoveryReason.reconnect));
     } else {
@@ -412,6 +436,7 @@ class RideRealtimeService extends ChangeNotifier {
   }
 
   bool get _shouldSubscribe =>
+      _started &&
       _supabase.isConfigured &&
       (_authBridge?.isReady ?? false) &&
       _connectivity.isOnline &&
@@ -453,6 +478,7 @@ class RideRealtimeService extends ChangeNotifier {
   }
 
   bool get _shouldRunStudentFallbackSupervisor =>
+      _started &&
       !_disposed &&
       _snapshotFallbackEnabled &&
       _connectivity.isOnline &&
@@ -517,6 +543,8 @@ class RideRealtimeService extends ChangeNotifier {
 
     _cancelPendingRetry();
     await _teardownChannel();
+    if (_disposed || !_shouldSubscribe || _desiredTopic != desiredTopic) return;
+    if (_channel != null && _currentTopic == desiredTopic) return;
     final client = _supabase.client;
     if (client == null) {
       _setSubscriptionState(
@@ -1082,6 +1110,7 @@ class RideRealtimeService extends ChangeNotifier {
   }
 
   void _reconcileRiderActiveRecoveryTimer() {
+    if (!_started) return;
     if (_disposed || !_connectivity.isOnline || !_hasRiderActiveSession) {
       _cancelRiderActiveRecoveryTimer();
       return;

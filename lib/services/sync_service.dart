@@ -76,6 +76,7 @@ class SyncService extends ChangeNotifier {
   final Map<String, _RideStatusObservation> _rideStatusObservedAt = {};
 
   bool _initialized = false;
+  VoidCallback? onBackgroundWorkRequested;
   Future<void>? _initFuture;
   Future<void>? _activeSync;
   Timer? _pendingCreateRetryTimer;
@@ -1328,7 +1329,7 @@ class SyncService extends ChangeNotifier {
 
   void _onConnectivityChanged() {
     if (_connectivity.isOnline) {
-      unawaited(syncPending());
+      onBackgroundWorkRequested?.call();
     } else {
       _cancelPendingCreateRetry();
       if (_pendingNewRequests > 0 || _pendingStatusUpdates > 0) {

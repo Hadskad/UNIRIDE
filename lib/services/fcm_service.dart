@@ -113,15 +113,22 @@ class FcmDiagnostics {
 }
 
 class FcmService {
-  FcmService()
-    : _diagnostics = ValueNotifier(
+  FcmService({FirebaseMessaging? messaging})
+    : _messaging = messaging ?? FirebaseMessaging.instance,
+      _diagnostics = ValueNotifier(
         FcmDiagnostics.initial(platform: _detectPlatformLabel()),
       );
 
-  final FirebaseMessaging _messaging = FirebaseMessaging.instance;
+  final FirebaseMessaging _messaging;
   final ValueNotifier<FcmDiagnostics> _diagnostics;
 
   bool _initialized = false;
+  bool _disposed = false;
+  Future<void>? _initializing;
+  Future<void>? _listening;
+  Future<void>? _tokenRequest;
+  StreamSubscription<RemoteMessage>? _foregroundSub;
+  StreamSubscription<RemoteMessage>? _openedSub;
   RemoteMessage? _initialMessage;
   String? _currentToken;
   StreamSubscription<String>? _tokenRefreshSub;
@@ -145,15 +152,26 @@ class FcmService {
     debugPrint('[FCM] $message');
   }
 
-  Future<void> init() async {
-    if (_initialized) {
-      await refreshState();
-      return;
-    }
-    _initialized = true;
+  Future<void> init() =>
+      _initializing ??= _init().whenComplete(() => _initializing = null);
 
+  Future<void> _init() async {
+    await startListening();
+    if (!_disposed) await refreshState();
+  }
+
+  Future<void> startListening() {
+    if (_disposed) return Future<void>.value();
+    if (_initialized) return Future<void>.value();
+    return _listening ??= _startListening().whenComplete(
+      () => _listening = null,
+    );
+  }
+
+  Future<void> _startListening() async {
     _tokenRefreshSub = _messaging.onTokenRefresh.listen(
       (token) {
+        if (_disposed) return;
         final trimmed = token.trim();
         if (trimmed.isEmpty) return;
         _currentToken = trimmed;
@@ -168,21 +186,8 @@ class FcmService {
       },
     );
 
-    await refreshState();
-
-    try {
-      // iOS foreground presentation (no-op on Android).
-      await _messaging.setForegroundNotificationPresentationOptions(
-        alert: true,
-        badge: true,
-        sound: true,
-      );
-    } catch (_) {}
-
-    await _updateApnsState();
-    await refreshToken();
-
-    FirebaseMessaging.onMessage.listen((message) {
+    _foregroundSub = FirebaseMessaging.onMessage.listen((message) {
+      if (_disposed) return;
       final summary = _describeMessage(message);
       _log('message: foreground ($summary)');
       _updateDiagnostics(
@@ -191,7 +196,8 @@ class FcmService {
       _foregroundController.add(message);
     });
 
-    FirebaseMessaging.onMessageOpenedApp.listen((message) {
+    _openedSub = FirebaseMessaging.onMessageOpenedApp.listen((message) {
+      if (_disposed) return;
       final summary = _describeMessage(message);
       _log('message: opened ($summary)');
       _updateDiagnostics(
@@ -199,6 +205,15 @@ class FcmService {
       );
       _openedController.add(message);
     });
+
+    try {
+      await _messaging.setForegroundNotificationPresentationOptions(
+        alert: true,
+        badge: true,
+        sound: true,
+      );
+    } catch (_) {}
+    if (_disposed) return;
 
     try {
       _initialMessage = await _messaging.getInitialMessage();
@@ -215,9 +230,17 @@ class FcmService {
       _initialMessage = null;
       _log('message: initial failed');
     }
+    if (!_disposed) _initialized = true;
   }
 
   Future<void> refreshState() async {
+    await refreshPermissionState();
+    if (_disposed) return;
+    await _updateApnsState();
+    if ((_currentToken ?? '').trim().isEmpty) await refreshToken();
+  }
+
+  Future<void> refreshPermissionState() async {
     try {
       final settings = await _messaging.getNotificationSettings();
       _updateDiagnostics(
@@ -226,12 +249,6 @@ class FcmService {
         ),
       );
     } catch (_) {}
-
-    await _updateApnsState();
-
-    if ((_currentToken ?? '').trim().isEmpty) {
-      await refreshToken();
-    }
   }
 
   Future<NotificationSettings?> requestNotificationPermission() async {
@@ -344,9 +361,8 @@ class FcmService {
     );
   }
 
-  Future<void> refreshToken() async {
-    await _resolveCurrentToken();
-  }
+  Future<void> refreshToken() => _tokenRequest ??= _resolveCurrentToken()
+      .whenComplete(() => _tokenRequest = null);
 
   static String _detectPlatformLabel() {
     if (kIsWeb) return 'web';
@@ -372,6 +388,7 @@ class FcmService {
 
     try {
       final token = await _messaging.getToken();
+      if (_disposed) return;
       if (token != null && token.trim().isNotEmpty) {
         final trimmed = token.trim();
         _currentToken = trimmed;
@@ -425,6 +442,7 @@ class FcmService {
 
     final deadline = DateTime.now().add(timeout);
     while (true) {
+      if (_disposed) return null;
       try {
         final token = await _messaging.getAPNSToken();
         final trimmed = token?.trim();
@@ -457,6 +475,7 @@ class FcmService {
   void _updateDiagnostics(
     FcmDiagnostics Function(FcmDiagnostics current) update,
   ) {
+    if (_disposed) return;
     _diagnostics.value = update(_diagnostics.value);
   }
 
@@ -481,7 +500,11 @@ class FcmService {
 
   @mustCallSuper
   Future<void> dispose() async {
+    if (_disposed) return;
+    _disposed = true;
     await _tokenRefreshSub?.cancel();
+    await _foregroundSub?.cancel();
+    await _openedSub?.cancel();
     await _tokenController.close();
     await _foregroundController.close();
     await _openedController.close();

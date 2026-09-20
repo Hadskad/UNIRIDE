@@ -15,6 +15,8 @@ import '../screens/waiting_for_driver_screen.dart';
 import '../state/app_controller.dart';
 import 'ride_service.dart';
 import 'ride_session_service.dart';
+import 'ride_scheduling_runtime.dart';
+import '../app/app_startup_coordinator.dart';
 import 'student_ride_flow.dart';
 import 'sync_service.dart';
 
@@ -153,6 +155,8 @@ class RideRecoveryService {
 
     _recovering = true;
     try {
+      await context.read<RideSchedulingRuntime?>()?.ensureLocalReady();
+      if (!context.mounted || auth?.currentUser?.uid != userId) return false;
       switch (controller.userType!) {
         case UserType.student:
           final recovered = await _resolveStudentRide(
@@ -160,8 +164,14 @@ class RideRecoveryService {
             preferredRideId: preferredRideId,
           );
           if (recovered == null) return false;
+          if (!context.mounted || auth?.currentUser?.uid != userId) {
+            return false;
+          }
           if (!navigate) return true;
-          if (!context.mounted) return false;
+          if (!context.mounted ||
+              context.read<AppStartupCoordinator?>()?.paymentActive == true) {
+            return false;
+          }
           await _pushRecoveredStudentRide(
             navigator,
             recovered,
@@ -174,6 +184,9 @@ class RideRecoveryService {
             preferredRideId: preferredRideId,
           );
           if (recovered == null) return false;
+          if (!context.mounted || auth?.currentUser?.uid != userId) {
+            return false;
+          }
           if (!navigate) return true;
           if (!context.mounted) return false;
           await navigator.push(

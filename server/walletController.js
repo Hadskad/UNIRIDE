@@ -14,7 +14,6 @@ const {
   decryptBankAccountNumber,
   encryptBankAccountNumber,
 } = require("./bankAccountCrypto");
-const { ACTIVE_RIDE_STATUSES } = require("./services/activeRidePolicy");
 const {
   GATEWAY_KEY_VERSION,
   createProviderIdempotencyKey,
@@ -32,11 +31,10 @@ const DEFAULT_MIN_DEPOSIT_NGN = 110;
 
 const DEFAULT_MAX_DEPOSIT_NGN = 20000;
 const DEFAULT_WALLET_DEPOSIT_DEEP_LINK = "uniride://deposit-result";
-const ACTIVE_RIDE_DRIVER_DEDUCTION_NGN = 20;
-const NO_ACTIVE_RIDE_DRIVER_DEDUCTION_NGN = 0;
-const NO_ACTIVE_RIDE_SERVICE_CHARGE_NGN = 10;
+const QR_PAYMENT_SERVICE_CHARGE_NGN = 10;
 const LEGACY_QR_PAYMENT_PRICING_POLICY_VERSION = "qr_payment_v2";
-const QR_PAYMENT_PRICING_POLICY_VERSION = "qr_payment_v3";
+const PREVIOUS_QR_PAYMENT_PRICING_POLICY_VERSION = "qr_payment_v3";
+const QR_PAYMENT_PRICING_POLICY_VERSION = "qr_payment_v4";
 const QR_PAYMENT_QUOTE_TTL_MS = 5 * 60 * 1000;
 const WALLET_PIN_ALGORITHM = "scrypt_v1";
 const WALLET_PIN_KEY_LENGTH = 32;
@@ -381,13 +379,9 @@ function parsePayDriverQuoteBody(body) {
   return { ok: true, driverId, amount };
 }
 
-function buildQrPaymentPricing({ amount, hasActiveRide, activeRideId = null, activeRideStatus = null }) {
-  const serviceChargeAmount = hasActiveRide
-    ? 0
-    : NO_ACTIVE_RIDE_SERVICE_CHARGE_NGN;
-  const commissionAmount = hasActiveRide
-    ? ACTIVE_RIDE_DRIVER_DEDUCTION_NGN
-    : NO_ACTIVE_RIDE_DRIVER_DEDUCTION_NGN;
+function buildQrPaymentPricing({ amount }) {
+  const serviceChargeAmount = QR_PAYMENT_SERVICE_CHARGE_NGN;
+  const commissionAmount = 0;
   const driverAmount = amount - commissionAmount;
   const walletDebitAmount = amount + serviceChargeAmount;
   return {
@@ -397,32 +391,15 @@ function buildQrPaymentPricing({ amount, hasActiveRide, activeRideId = null, act
     driverAmount,
     commissionAmount,
     totalPlatformFeeAmount: serviceChargeAmount + commissionAmount,
-    hasActiveRide: hasActiveRide === true,
-    activeRideId: activeRideId ?? null,
-    activeRideStatus: activeRideStatus ?? null,
+    hasActiveRide: false,
+    activeRideId: null,
+    activeRideStatus: null,
     pricingPolicyVersion: QR_PAYMENT_PRICING_POLICY_VERSION,
   };
 }
 
-async function resolveQrPaymentPricing({ rides, studentId, driverId, amount }) {
-  if (!rides?.getActiveRidePaymentContextByStudentAndDriver) {
-    const error = new Error("Active ride pricing service is unavailable.");
-    error.code = "wallet/pricing-unavailable";
-    throw error;
-  }
-
-  const context = await rides.getActiveRidePaymentContextByStudentAndDriver(
-    studentId,
-    driverId,
-    ACTIVE_RIDE_STATUSES
-  );
-
-  return buildQrPaymentPricing({
-    amount,
-    hasActiveRide: context?.hasActiveRide === true,
-    activeRideId: context?.rideId ?? null,
-    activeRideStatus: context?.rideStatus ?? null,
-  });
+async function resolveQrPaymentPricing({ amount }) {
+  return buildQrPaymentPricing({ amount });
 }
 
 function requirePricingSecret(pricingSecret) {
@@ -492,6 +469,7 @@ function verifyQrPaymentPricingQuote({ token, studentId, driverId, amount, prici
     payload.amount !== amount ||
     ![
       LEGACY_QR_PAYMENT_PRICING_POLICY_VERSION,
+      PREVIOUS_QR_PAYMENT_PRICING_POLICY_VERSION,
       QR_PAYMENT_PRICING_POLICY_VERSION,
     ].includes(payload.pricingPolicyVersion)
   ) {
@@ -505,40 +483,34 @@ function verifyQrPaymentPricingQuote({ token, studentId, driverId, amount, prici
     throw error;
   }
 
-  const expectedPricing = buildQrPaymentPricing({
-    amount,
-    hasActiveRide: payload.hasActiveRide === true,
-    activeRideId: payload.activeRideId ?? null,
-    activeRideStatus: payload.activeRideStatus ?? null,
-  });
-  for (const key of [
-    "serviceChargeAmount",
-    "walletDebitAmount",
-    "driverAmount",
-    "commissionAmount",
-    "totalPlatformFeeAmount",
-  ]) {
-    if (payload[key] !== expectedPricing[key]) {
-      const error = new Error("Pricing quote is invalid.");
-      error.code = "wallet/pricing-quote-invalid";
-      throw error;
+  if (payload.pricingPolicyVersion === QR_PAYMENT_PRICING_POLICY_VERSION) {
+    const expectedPricing = buildQrPaymentPricing({ amount });
+    for (const key of [
+      "serviceChargeAmount",
+      "walletDebitAmount",
+      "driverAmount",
+      "commissionAmount",
+      "totalPlatformFeeAmount",
+    ]) {
+      if (payload[key] !== expectedPricing[key]) {
+        const error = new Error("Pricing quote is invalid.");
+        error.code = "wallet/pricing-quote-invalid";
+        throw error;
+      }
     }
   }
   return {
-    ...expectedPricing,
+    amount,
+    serviceChargeAmount: Number(payload.serviceChargeAmount),
+    walletDebitAmount: Number(payload.walletDebitAmount),
+    driverAmount: Number(payload.driverAmount),
+    commissionAmount: Number(payload.commissionAmount),
+    totalPlatformFeeAmount: Number(payload.totalPlatformFeeAmount),
+    hasActiveRide: payload.hasActiveRide === true,
+    activeRideId: payload.activeRideId ?? null,
+    activeRideStatus: payload.activeRideStatus ?? null,
     pricingPolicyVersion: payload.pricingPolicyVersion,
   };
-}
-
-function qrPaymentPricingMatches(left, right) {
-  return (
-    left?.hasActiveRide === right?.hasActiveRide &&
-    left?.serviceChargeAmount === right?.serviceChargeAmount &&
-    left?.walletDebitAmount === right?.walletDebitAmount &&
-    left?.driverAmount === right?.driverAmount &&
-    left?.commissionAmount === right?.commissionAmount &&
-    left?.totalPlatformFeeAmount === right?.totalPlatformFeeAmount
-  );
 }
 
 function parsePayDriverStatusRequest(req) {
@@ -1521,7 +1493,6 @@ function qrPaymentErrorResponse(error) {
 
 function quotePayDriver({
   wallets,
-  rides,
   logger,
   now = Date.now,
   pricingSecret = process.env.WALLET_PAYMENT_PRICING_SECRET,
@@ -1531,7 +1502,7 @@ function quotePayDriver({
     if (!userId) {
       return res.status(401).json({ error: "Authentication required." });
     }
-    if (!wallets?.getDriverPaymentProfile || !rides) {
+    if (!wallets?.getDriverPaymentProfile) {
       return res.status(503).json({
         error: "Payment pricing is temporarily unavailable.",
         code: "PRICING_UNAVAILABLE",
@@ -1548,9 +1519,6 @@ function quotePayDriver({
       const [profile, pricing] = await Promise.all([
         wallets.getDriverPaymentProfile(parsed.driverId),
         resolveQrPaymentPricing({
-          rides,
-          studentId: userId,
-          driverId: parsed.driverId,
           amount: parsed.amount,
         }),
       ]);
@@ -1601,7 +1569,6 @@ function quotePayDriver({
 
 function payDriver({
   wallets,
-  rides,
   logger,
   now = Date.now,
   randomToken = createRandomToken,
@@ -1667,34 +1634,13 @@ function payDriver({
           pricingSecret,
           nowMs,
         });
-        if (
-          quotedPricing.pricingPolicyVersion ===
-          LEGACY_QR_PAYMENT_PRICING_POLICY_VERSION
-        ) {
-          const currentPricing = await resolveQrPaymentPricing({
-            rides,
-            studentId: userId,
-            driverId: parsed.driverId,
-            amount: parsed.amount,
-          });
-          if (!qrPaymentPricingMatches(quotedPricing, currentPricing)) {
-            const error = new Error(
-              "Payment pricing no longer matches the current ride context."
-            );
-            error.code = "wallet/pricing-quote-conflict";
-            throw error;
-          }
-          pricing = currentPricing;
+        if (quotedPricing.pricingPolicyVersion !== QR_PAYMENT_PRICING_POLICY_VERSION) {
+          pricing = await resolveQrPaymentPricing({ amount: parsed.amount });
         } else {
           pricing = quotedPricing;
         }
       } else {
-        pricing = await resolveQrPaymentPricing({
-          rides,
-          studentId: userId,
-          driverId: parsed.driverId,
-          amount: parsed.amount,
-        });
+        pricing = await resolveQrPaymentPricing({ amount: parsed.amount });
       }
       const attempt = await wallets.startWalletPaymentAttempt({
         studentId: userId,

@@ -51,6 +51,7 @@ class PickupService extends ChangeNotifier {
   Future<void>? _initFuture;
   bool _uploading = false;
   bool _syncingManagedHubs = false;
+  VoidCallback? onBackgroundWorkRequested;
 
   List<PickupHub> get _effectiveHubs =>
       _effectiveHubsCache ??= _mergeHubs(_bundledHubs, _managedHubs);
@@ -111,13 +112,6 @@ class PickupService extends ChangeNotifier {
     _loadRemotePickups();
     _initialized = true;
     notifyListeners();
-
-    if (_connectivity.isOnline) {
-      // Fire-and-forget; errors keep items queued.
-      unawaited(uploadPending());
-      unawaited(syncRemotePickups());
-      unawaited(syncManagedHubs());
-    }
   }
 
   Future<MapLocation> addCustomPickup({
@@ -350,17 +344,8 @@ class PickupService extends ChangeNotifier {
 
   void _onConnectivityChanged() {
     if (_connectivity.isOnline) {
-      unawaited(_runOnlineTasks());
+      onBackgroundWorkRequested?.call();
     }
-  }
-
-  Future<void> _runOnlineTasks() async {
-    await init();
-    await Future.wait([
-      uploadPending(),
-      syncRemotePickups(),
-      syncManagedHubs(),
-    ]);
   }
 
   List<PickupHub> _sortedHubs(List<PickupHub> hubs) {

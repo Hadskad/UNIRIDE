@@ -50,6 +50,7 @@ import 'splash/uniride_splash_screen.dart';
 import '../features/wallet/wallet_deposit_deep_link_host.dart';
 import 'app_update_prompt_host.dart';
 import 'startup_trace.dart';
+import 'app_startup_coordinator.dart';
 
 class UnirideBootstrap extends StatefulWidget {
   const UnirideBootstrap({super.key});
@@ -78,6 +79,7 @@ class _UnirideBootstrapState extends State<UnirideBootstrap> {
     final firebaseFuture = _initFirebase();
 
     final storage = await storageFuture;
+    final startup = AppStartupCoordinator(onMilestone: StartupTrace.event);
     StartupTrace.mark('local storage ready');
     final localNotificationService = LocalNotificationService();
     _setProgress(0.18);
@@ -212,6 +214,7 @@ class _UnirideBootstrapState extends State<UnirideBootstrap> {
       connectivity: connectivity,
     );
     final rideRealtimeService = RideRealtimeService(
+      autoStart: false,
       supabase: supabase,
       authBridge: supabaseAuthBridge,
       rideSessionService: rideSessionService,
@@ -228,13 +231,48 @@ class _UnirideBootstrapState extends State<UnirideBootstrap> {
       initializeRideSession: rideSessionService.init,
       initializeSupabase: supabase.ensureInitialized,
       startSupabaseAuthBridge: () async {
+        final generation = startup.generation;
         await supabaseAuthBridge?.start();
+        if (!startup.isCurrent(generation)) return;
+        if (supabaseAuthBridge?.isConfigured == true &&
+            (supabaseAuthBridge?.isReady != true ||
+                supabaseAuthBridge?.currentUid !=
+                    firebase?.auth.currentUser?.uid)) {
+          final ready = await supabaseAuthBridge!.refreshNow(
+            forceRefresh: false,
+          );
+          if (!ready) throw StateError('Ride authentication unavailable');
+        }
+        if (!startup.isCurrent(generation)) return;
+        rideRealtimeService.start();
+      },
+      refreshOptionalData: () async {
+        final generation = startup.generation;
+        for (final task in <StartupTask>[
+          rideConfigService.refresh,
+          pickupService.syncManagedHubs,
+          pickupService.syncRemotePickups,
+          pickupService.uploadPending,
+          syncService.syncPending,
+        ]) {
+          await startup.waitForIdle();
+          if (!startup.isCurrent(generation)) return;
+          await task();
+        }
       },
       onMilestone: (label) => StartupTrace.mark(label),
     );
+    void requestRideRefresh() => startup.enqueueOptional(
+      'ride data refresh',
+      rideSchedulingRuntime.refreshOptionalData,
+    );
+    pickupService.onBackgroundWorkRequested = requestRideRefresh;
+    rideConfigService.onBackgroundWorkRequested = requestRideRefresh;
+    syncService.onBackgroundWorkRequested = requestRideRefresh;
     _setProgress(0.92);
 
     final boot = _Bootstrapped(
+      startup: startup,
       storage: storage,
       connectivity: connectivity,
       firebase: firebase,
@@ -325,6 +363,9 @@ class _UnirideBootstrapState extends State<UnirideBootstrap> {
 
         return MultiProvider(
           providers: [
+            ChangeNotifierProvider<AppStartupCoordinator>.value(
+              value: boot.startup,
+            ),
             Provider.value(value: boot.storage),
             ChangeNotifierProvider<ConnectivityService>.value(
               value: boot.connectivity,
@@ -408,6 +449,12 @@ class _UnirideBootstrapState extends State<UnirideBootstrap> {
             debugShowCheckedModeBanner: false,
             theme: UnirideTheme.light(),
             navigatorKey: _navigatorKey,
+            builder: (context, child) => Listener(
+              onPointerDown: (_) => boot.startup.pointerDown(),
+              onPointerUp: (_) => boot.startup.pointerUp(),
+              onPointerCancel: (_) => boot.startup.pointerUp(),
+              child: child!,
+            ),
             home: AppUpdatePromptHost(
               child: boot.onboardingService.hasCompleted
                   ? WalletDepositDeepLinkHost(
@@ -446,6 +493,7 @@ class _UnirideBootstrapState extends State<UnirideBootstrap> {
 
 class _Bootstrapped {
   _Bootstrapped({
+    required this.startup,
     required this.storage,
     required this.connectivity,
     required this.firebase,
@@ -483,6 +531,7 @@ class _Bootstrapped {
   });
 
   final LocalStorage storage;
+  final AppStartupCoordinator startup;
   final ConnectivityService connectivity;
   final FirebaseServices? firebase;
   final AuthService? authService;
@@ -524,6 +573,7 @@ class _Bootstrapped {
   void dispose() {
     if (_disposed) return;
     _disposed = true;
+    startup.dispose();
     driverOffersRealtimeService.dispose();
     rideRealtimeService.dispose();
     rideSchedulingRuntime.dispose();

@@ -2,6 +2,9 @@ import 'package:flutter/material.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../../app/uniride_theme.dart';
+import '../../app/app_startup_coordinator.dart';
+import '../../widgets/notification_permission_prompt_gate.dart';
+import 'package:provider/provider.dart';
 import '../../screens/request_ride_screen.dart';
 import '../pay-receive/pay_ride/pay_ride_screen.dart';
 import '../settings/settings_screen.dart';
@@ -25,6 +28,17 @@ class StudentHome extends StatefulWidget {
 }
 
 class _StudentHomeState extends State<StudentHome> {
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _reportHomeVisibility();
+    });
+  }
+
+  void _reportHomeVisibility() => context
+      .read<AppStartupCoordinator?>()
+      ?.setHomeVisible(_currentDestination == StudentNavDestination.home);
   late StudentNavDestination _currentDestination = widget.initialDestination;
   late final Set<StudentNavDestination> _mountedDestinations = {
     widget.initialDestination,
@@ -41,6 +55,7 @@ class _StudentHomeState extends State<StudentHome> {
         setState(() {
           _currentDestination = StudentNavDestination.home;
         });
+        _reportHomeVisibility();
       },
       child: Scaffold(
         extendBody: true,
@@ -99,11 +114,16 @@ class _StudentHomeState extends State<StudentHome> {
         showBottomNavigationBar: false,
       ),
       StudentNavDestination.payRide => PayRideScreen(
+        isActive: _currentDestination == StudentNavDestination.payRide,
         showBottomNavigationBar: false,
         walletBuilder: (_) =>
             const StudentWalletScreen(showBottomNavigationBar: false),
       ),
-      StudentNavDestination.ride => _RideTab(bottomSafeInset: bottomSafeInset),
+      StudentNavDestination.ride => NotificationPermissionPromptGate(
+        enabled: _currentDestination == StudentNavDestination.ride,
+        prepareRide: true,
+        child: _RideTab(bottomSafeInset: bottomSafeInset),
+      ),
       StudentNavDestination.settings => const ColoredBox(
         color: Colors.white,
         child: Padding(
@@ -123,6 +143,7 @@ class _StudentHomeState extends State<StudentHome> {
       _mountedDestinations.add(destination);
       _currentDestination = destination;
     });
+    _reportHomeVisibility();
   }
 
   Future<void> _openSupportChat(BuildContext context) async {

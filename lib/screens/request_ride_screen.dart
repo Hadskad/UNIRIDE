@@ -289,10 +289,7 @@ class _RequestRideScreenState extends State<RequestRideScreen> {
                     sharedRide: _sharedRide,
                     seatCount: effectiveSeatCount,
                     sharedSeatCapacity: sharedSeatCapacity,
-                    onChangePickup: () => _openPickupSearch(
-                      context,
-                      pickupService.hubPickupLocations,
-                    ),
+                    onChangePickup: () => _openPickupSearch(context),
                     onSharedRideChanged: (value) => setState(() {
                       _sharedRide = value;
                       if (!value) {
@@ -809,22 +806,28 @@ class _RequestRideScreenState extends State<RequestRideScreen> {
   ) async {
     try {
       await runtime.prepare();
+      if (!mounted) return;
+      unawaited(runtime.ensureRealtimeReady().catchError((Object _) {}));
     } catch (_) {
       // Submission retries through the same runtime and reports any failure.
     }
   }
 
-  Future<void> _openPickupSearch(
-    BuildContext context,
-    List<MapLocation> locations,
-  ) async {
+  Future<void> _openPickupSearch(BuildContext context) async {
     final selected = await showModalBottomSheet<MapLocation>(
       context: context,
       showDragHandle: true,
       isScrollControlled: true,
-      builder: (context) => _PickupSearchSheet(
-        locations: locations,
-        selectedId: _selectedPickup?.id,
+      builder: (context) => Consumer2<PickupService, RideSchedulingRuntime?>(
+        builder: (context, pickups, runtime, _) => _PickupSearchSheet(
+          locations: pickups.hubPickupLocations,
+          selectedId: _selectedPickup?.id,
+          loading:
+              runtime != null && !runtime.isReady && runtime.lastError == null,
+          onRetry: runtime?.lastError == null
+              ? null
+              : () => unawaited(_prepareRideSchedulingQuietly(runtime!)),
+        ),
       ),
     );
     if (!context.mounted || selected == null) return;
@@ -982,8 +985,18 @@ class _RequestRideScreenState extends State<RequestRideScreen> {
 
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
-      unawaited(context.read<RideRecoveryService>().recoverStartup(context));
+      unawaited(_recoverAfterLocalPreparation());
     });
+  }
+
+  Future<void> _recoverAfterLocalPreparation() async {
+    try {
+      await _rideSchedulingRuntime?.ensureLocalReady();
+      if (!mounted) return;
+      await context.read<RideRecoveryService>().recoverStartup(context);
+    } catch (_) {
+      // Explicit submission and recovery retain their own retry controls.
+    }
   }
 }
 
@@ -1174,10 +1187,17 @@ class _HomeLayoutMetrics {
 }
 
 class _PickupSearchSheet extends StatefulWidget {
-  const _PickupSearchSheet({required this.locations, required this.selectedId});
+  const _PickupSearchSheet({
+    required this.locations,
+    required this.selectedId,
+    this.loading = false,
+    this.onRetry,
+  });
 
   final List<MapLocation> locations;
   final String? selectedId;
+  final bool loading;
+  final VoidCallback? onRetry;
 
   @override
   State<_PickupSearchSheet> createState() => _PickupSearchSheetState();
@@ -1215,6 +1235,14 @@ class _PickupSearchSheetState extends State<_PickupSearchSheet> {
               onChanged: (_) => setState(() {}),
             ),
             const SizedBox(height: 12),
+            if (widget.locations.isEmpty && widget.loading)
+              const LinearProgressIndicator(),
+            if (widget.locations.isEmpty && widget.onRetry != null)
+              TextButton.icon(
+                onPressed: widget.onRetry,
+                icon: const Icon(Icons.refresh),
+                label: const Text('Retry loading pickups'),
+              ),
             Flexible(
               child: ListView.separated(
                 shrinkWrap: true,

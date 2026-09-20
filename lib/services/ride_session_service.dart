@@ -123,7 +123,6 @@ class RideSessionService extends ChangeNotifier {
   }
 
   Future<void> clear() async {
-    if (_current == null) return;
     _current = null;
     await _storage.remove(_keyRideSession);
     notifyListeners();

@@ -318,16 +318,16 @@ void main() {
       expect(body, {'driverId': 'driver_1', 'amount': 300});
       return {
         'amount': 300,
-        'driverAmount': 295,
-        'commissionAmount': 5,
-        'serviceChargeAmount': 5,
-        'walletDebitAmount': 305,
+        'driverAmount': 300,
+        'commissionAmount': 0,
+        'serviceChargeAmount': 10,
+        'walletDebitAmount': 310,
         'totalPlatformFeeAmount': 10,
         'hasActiveRide': false,
         'quoteToken': 'signed_quote',
         'expiresAtMs': 1800000000000,
         'currency': 'NGN',
-        'pricingPolicyVersion': 'qr_payment_v2',
+        'pricingPolicyVersion': 'qr_payment_v4',
       };
     });
     addTearDown(() => server.close(force: true));
@@ -343,9 +343,9 @@ void main() {
       amountNaira: 300,
     );
 
-    expect(quote.serviceChargeAmountNaira, 5);
-    expect(quote.walletDebitAmountNaira, 305);
-    expect(quote.driverAmountNaira, 295);
+    expect(quote.serviceChargeAmountNaira, 10);
+    expect(quote.walletDebitAmountNaira, 310);
+    expect(quote.driverAmountNaira, 300);
     expect(quote.hasActiveRide, isFalse);
   });
 
@@ -399,19 +399,6 @@ void main() {
           driverId: 'driver_1',
           amountNaira: 300,
           pin: '1234',
-          quote: const QrPaymentQuote(
-            amountNaira: 300,
-            driverAmountNaira: 295,
-            commissionAmountNaira: 5,
-            serviceChargeAmountNaira: 5,
-            walletDebitAmountNaira: 305,
-            totalPlatformFeeAmountNaira: 10,
-            hasActiveRide: false,
-            quoteToken: 'signed_quote',
-            expiresAtMs: 1800000000000,
-            currency: 'NGN',
-            pricingPolicyVersion: 'qr_payment_v2',
-          ),
         ),
         throwsA(isA<QrPaymentStatusUnknownException>()),
       );
@@ -430,8 +417,8 @@ void main() {
       expect(result.txId, 'wtx_qr_123');
       expect(bodies, hasLength(2));
       expect(bodies[1]['clientRequestId'], bodies[0]['clientRequestId']);
-      expect(bodies[0]['pricingQuoteToken'], 'signed_quote');
-      expect(bodies[1]['pricingQuoteToken'], 'signed_quote');
+      expect(bodies[0].containsKey('pricingQuoteToken'), isFalse);
+      expect(bodies[1].containsKey('pricingQuoteToken'), isFalse);
       expect(await retryService.readPendingQrPaymentAttempt(), isNull);
     },
   );

@@ -1,19 +1,41 @@
+import 'dart:async';
 import 'dart:io';
 
+import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:uniride/services/fcm_service.dart';
 
 void main() {
-  test('fcm init no longer requests permission unconditionally', () {
-    final source = File('lib/services/fcm_service.dart').readAsStringSync();
+  test(
+    'notification listeners capture launch without requesting a token',
+    () async {
+      final messaging = _Messaging();
+      final fcm = FcmService(messaging: messaging);
+      addTearDown(messaging.tokens.close);
+      addTearDown(fcm.dispose);
+      await Future.wait([fcm.startListening(), fcm.startListening()]);
+      expect(messaging.initialReads, 1);
+      expect(messaging.tokenReads, 0);
+      expect(messaging.permissionReads, 0);
+      expect(fcm.takeInitialMessage()?.messageId, 'launch');
+      expect(fcm.takeInitialMessage(), isNull);
+      await fcm.refreshPermissionState();
+      expect(messaging.tokenReads, 0);
+      await Future.wait([fcm.init(), fcm.init()]);
+      expect(messaging.tokenReads, 1);
+      expect(messaging.initialReads, 1);
+    },
+  );
 
-    expect(
-      source,
-      contains(
-        'Future<NotificationSettings?> requestNotificationPermission() async',
-      ),
-    );
-    expect(source, contains('Future<void> init() async {'));
-    expect(source, contains('await refreshState();'));
+  test('disposing during token acquisition ignores its late result', () async {
+    final messaging = _Messaging()..pendingToken = Completer<String?>();
+    final fcm = FcmService(messaging: messaging);
+    addTearDown(messaging.tokens.close);
+    final pending = fcm.refreshToken();
+    await fcm.dispose();
+    messaging.pendingToken!.complete('late-token');
+    await pending;
+    expect(fcm.currentToken, isNull);
   });
 
   test(
@@ -51,4 +73,40 @@ void main() {
     expect(source, contains('openAppNotificationSettings'));
     expect(source, contains('UIApplication.openSettingsURLString'));
   });
+}
+
+class _Messaging extends Fake implements FirebaseMessaging {
+  final tokens = StreamController<String>.broadcast();
+  int tokenReads = 0;
+  int initialReads = 0;
+  int permissionReads = 0;
+  Completer<String?>? pendingToken;
+
+  @override
+  Stream<String> get onTokenRefresh => tokens.stream;
+
+  @override
+  Future<RemoteMessage?> getInitialMessage() async {
+    initialReads++;
+    return const RemoteMessage(messageId: 'launch');
+  }
+
+  @override
+  Future<void> setForegroundNotificationPresentationOptions({
+    bool alert = false,
+    bool badge = false,
+    bool sound = false,
+  }) async {}
+
+  @override
+  Future<String?> getToken({String? vapidKey}) async {
+    tokenReads++;
+    return pendingToken == null ? 'token' : pendingToken!.future;
+  }
+
+  @override
+  Future<NotificationSettings> getNotificationSettings() async {
+    permissionReads++;
+    throw StateError('Permission status unavailable');
+  }
 }

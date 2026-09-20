@@ -5,6 +5,8 @@ import 'package:flutter/foundation.dart';
 import 'package:provider/provider.dart';
 
 import '../../../app/uniride_theme.dart';
+import '../../../app/app_startup_coordinator.dart';
+import '../../../app/startup_trace.dart';
 import '../../../services/student_qr_payment_service.dart';
 import '../../../services/google_code_scanner_service.dart';
 import 'pay_driver_screen.dart';
@@ -23,6 +25,7 @@ class PayRideScreen extends StatefulWidget {
     this.showBottomNavigationBar = true,
     this.launchQrScannerOnOpen = false,
     this.googleCodeScannerGateway,
+    this.isActive = true,
   });
 
   final WidgetBuilder walletBuilder;
@@ -32,12 +35,44 @@ class PayRideScreen extends StatefulWidget {
   final bool showBottomNavigationBar;
   final bool launchQrScannerOnOpen;
   final GoogleCodeScannerGateway? googleCodeScannerGateway;
+  final bool isActive;
 
   @override
   State<PayRideScreen> createState() => _PayRideScreenState();
 }
 
 class _PayRideScreenState extends State<PayRideScreen> {
+  VoidCallback? _releasePaymentActivity;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _updatePaymentActivity();
+  }
+
+  @override
+  void didUpdateWidget(covariant PayRideScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    _updatePaymentActivity();
+  }
+
+  void _updatePaymentActivity() {
+    if (widget.isActive) {
+      _releasePaymentActivity ??= context
+          .read<AppStartupCoordinator?>()
+          ?.acquirePaymentActivity();
+    } else {
+      _releasePaymentActivity?.call();
+      _releasePaymentActivity = null;
+    }
+  }
+
+  @override
+  void dispose() {
+    _releasePaymentActivity?.call();
+    super.dispose();
+  }
+
   bool _resolvingDriverPayment = false;
   bool _attemptedInitialDriverStart = false;
   bool _scanLaunchInProgress = false;
@@ -142,6 +177,7 @@ class _PayRideScreenState extends State<PayRideScreen> {
 
   Future<void> _openQrScanner() async {
     if (_scanLaunchInProgress || _resolvingDriverPayment) return;
+    StartupTrace.event('Pay scanner requested');
     setState(() => _scanLaunchInProgress = true);
 
     try {
@@ -167,6 +203,7 @@ class _PayRideScreenState extends State<PayRideScreen> {
     try {
       _setScannerPreparationMessage('Preparing Google scanner...');
       await _googleCodeScannerGateway.prepareScanner();
+      StartupTrace.event('Google scanner module ready');
       if (!mounted) return;
       _setScannerPreparationMessage(null);
       final entry = await _googleCodeScannerGateway.scanQrCode();

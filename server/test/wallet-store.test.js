@@ -1465,7 +1465,7 @@ test("payDriverWithWallet moves QR payment money atomically and records audit ro
   assert.equal(attempt.driverAmount, 280);
 });
 
-test("no-active-ride pricing debits the surcharge and remains immutable", async () => {
+test("fixed QR payment pricing debits the service charge and remains immutable", async () => {
   const firestore = createFakeFirestore();
   const store = createWalletStore({ firestore });
   firestore.documents.set("wallets/student_1", {
@@ -1488,12 +1488,12 @@ test("no-active-ride pricing debits the surcharge and remains immutable", async 
     driverId: "driver_1",
     amount: 300,
     clientRequestId: "qrpay_no_ride_123",
-    commissionAmount: 5,
-    serviceChargeAmount: 5,
-    walletDebitAmount: 305,
+    commissionAmount: 0,
+    serviceChargeAmount: 10,
+    walletDebitAmount: 310,
     totalPlatformFeeAmount: 10,
     hasActiveRide: false,
-    pricingPolicyVersion: "qr_payment_v2",
+    pricingPolicyVersion: "qr_payment_v4",
   });
   const result = await store.payDriverWithWallet({
     txId: "wtx_qr_no_ride",
@@ -1509,20 +1509,20 @@ test("no-active-ride pricing debits the surcharge and remains immutable", async 
     pricingPolicyVersion: "qr_payment_v2",
   });
 
-  assert.equal(result.walletDebitAmount, 305);
-  assert.equal(result.driverAmount, 295);
-  assert.equal(result.serviceChargeAmount, 5);
+  assert.equal(result.walletDebitAmount, 310);
+  assert.equal(result.driverAmount, 300);
+  assert.equal(result.serviceChargeAmount, 10);
   assert.equal(result.totalPlatformFeeAmount, 10);
-  assert.equal(firestore.documents.get("wallets/student_1").availableBalance, 1195);
-  assert.equal(firestore.documents.get("wallets/student_1").totalSpent, 305);
-  assert.equal(firestore.documents.get("wallets/driver_1").availableBalance, 795);
+  assert.equal(firestore.documents.get("wallets/student_1").availableBalance, 1190);
+  assert.equal(firestore.documents.get("wallets/student_1").totalSpent, 310);
+  assert.equal(firestore.documents.get("wallets/driver_1").availableBalance, 800);
   assert.equal(
     firestore.documents.get("wallet_transactions/wtx_qr_no_ride").walletDebitAmount,
-    305
+    310
   );
   assert.equal(
     firestore.documents.get("wallet_ledger/ledger_wtx_qr_no_ride_student").amount,
-    305
+    310
   );
 });
 

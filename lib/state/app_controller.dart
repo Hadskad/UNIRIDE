@@ -44,7 +44,6 @@ class AppController extends ChangeNotifier {
     _driverAvailable = storedAvailability != 'false';
     if (!_driverAvailable) {
       _driverAvailable = true;
-      await _storage.setString(_keyDriverAvailability, 'true');
     }
 
     notifyListeners();
@@ -62,6 +61,9 @@ class AppController extends ChangeNotifier {
     await _storage.setString(_keyDriverAvailability, 'true');
     notifyListeners();
   }
+
+  Future<void> prepareDriverAvailability() =>
+      _storage.setString(_keyDriverAvailability, 'true');
 
   Future<void> saveProfile({
     required String name,

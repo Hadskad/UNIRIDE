@@ -15,6 +15,27 @@ void main() {
     SharedPreferences.setMockInitialValues({});
   });
 
+  test('local initialization never starts a network refresh', () async {
+    var calls = 0;
+    final connectivity = ConnectivityService();
+    final service = RideConfigService(
+      storage: await LocalStorage.create(),
+      connectivity: connectivity,
+      apiBaseUri: Uri.parse('https://api.example.test'),
+      fetcher: (_) async {
+        calls++;
+        return <String, dynamic>{};
+      },
+    );
+    addTearDown(connectivity.dispose);
+    addTearDown(service.dispose);
+    await service.init();
+    await Future<void>.delayed(Duration.zero);
+    expect(calls, 0);
+    await service.refresh();
+    expect(calls, 1);
+  });
+
   test('loads cached shared ride capacity before remote refresh', () async {
     SharedPreferences.setMockInitialValues({
       'ride_config_v1': jsonEncode({

@@ -3,6 +3,8 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:provider/provider.dart';
+import 'package:uniride/app/app_startup_coordinator.dart';
+import 'package:uniride/features/pay-receive/pay_ride/pay_driver_screen.dart';
 import 'package:uniride/features/pay-receive/pay_ride/pay_ride_screen.dart';
 import 'package:uniride/services/google_code_scanner_service.dart';
 import 'package:uniride/services/student_qr_payment_service.dart';
@@ -96,6 +98,35 @@ class _FakeGoogleCodeScannerGateway implements GoogleCodeScannerGateway {
 }
 
 void main() {
+  testWidgets('only the visible Pay tab holds payment priority', (
+    tester,
+  ) async {
+    final startup = AppStartupCoordinator(now: tester.binding.clock.now);
+    addTearDown(startup.dispose);
+    startup.setSession('student');
+    Widget app(bool active) =>
+        ChangeNotifierProvider<AppStartupCoordinator>.value(
+          value: startup,
+          child: MaterialApp(
+            home: PayRideScreen(
+              isActive: active,
+              walletBuilder: (_) => const SizedBox.shrink(),
+            ),
+          ),
+        );
+    await tester.pumpWidget(app(false));
+    expect(startup.paymentActive, isFalse);
+    await tester.pumpWidget(app(true));
+    expect(startup.paymentActive, isTrue);
+    startup.setForeground(false);
+    expect(startup.paymentActive, isTrue);
+    await tester.pumpWidget(app(false));
+    expect(startup.paymentActive, isFalse);
+    await tester.pumpWidget(app(true));
+    await tester.pumpWidget(const SizedBox.shrink());
+    expect(startup.paymentActive, isFalse);
+  });
+
   testWidgets(
     'PayRideScreen auto-starts assigned driver payment and preloads amount',
     (tester) async {
@@ -140,7 +171,13 @@ void main() {
       expect(paymentService.fetchCount, 1);
       expect(paymentService.lastFetchedDriverId, 'driver_1');
       expect(find.text('Pay Driver'), findsOneWidget);
-      expect(find.text('Ada Driver'), findsOneWidget);
+      expect(
+        tester
+            .widget<PayDriverScreen>(find.byType(PayDriverScreen))
+            .driverProfile
+            .displayName,
+        'Ada Driver',
+      );
 
       final editableText = tester.widget<EditableText>(
         find.byType(EditableText).first,
@@ -239,7 +276,13 @@ void main() {
       expect(paymentService.resolveCount, 1);
       expect(paymentService.lastResolvedEntry, 'a1b2c');
       expect(find.text('Pay Driver'), findsOneWidget);
-      expect(find.text('Ada Driver'), findsOneWidget);
+      expect(
+        tester
+            .widget<PayDriverScreen>(find.byType(PayDriverScreen))
+            .driverProfile
+            .displayName,
+        'Ada Driver',
+      );
     },
   );
 

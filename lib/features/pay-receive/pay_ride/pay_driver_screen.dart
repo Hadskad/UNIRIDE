@@ -5,14 +5,14 @@ import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 
 import '../../../app/uniride_theme.dart';
+import '../../../app/app_startup_coordinator.dart';
 import '../../wallet/widgets/wallet_pin_dialog.dart';
 import '../../../services/student_qr_payment_service.dart';
 import '../../../services/wallet_read_model_service.dart';
 
 const int kMinQrPaymentNaira = 50;
 const int kMaxQrPaymentNaira = 5000;
-const Duration _minimumQuoteValidity = Duration(minutes: 1);
-const Duration _quotePrefetchDebounce = Duration(milliseconds: 450);
+const int kQrPaymentServiceChargeNaira = 10;
 
 class PayDriverScreen extends StatefulWidget {
   const PayDriverScreen({
@@ -31,23 +31,17 @@ class PayDriverScreen extends StatefulWidget {
 }
 
 class _PayDriverScreenState extends State<PayDriverScreen> {
+  VoidCallback? _releasePaymentActivity;
   final TextEditingController _amountController = TextEditingController();
 
   StudentQrPaymentService? _paymentService;
   WalletReadModelService? _walletService;
   Stream<WalletBalanceReadModel>? _walletStream;
-  Future<void>? _pinStatusRefresh;
   bool? _pinSet;
-  bool _pinStatusVerified = false;
   bool _paying = false;
   bool _preparingPayment = false;
   bool _recoveringPayment = false;
   bool _pendingPaymentBlocksNewPayment = false;
-  Timer? _quotePrefetchTimer;
-  Future<QrPaymentQuote>? _quoteRequest;
-  int? _quoteRequestAmount;
-  String? _quoteRequestDriverId;
-  QrPaymentQuote? _quote;
   String? _errorMessage;
 
   @override
@@ -63,14 +57,14 @@ class _PayDriverScreenState extends State<PayDriverScreen> {
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
+    _releasePaymentActivity ??= context
+        .read<AppStartupCoordinator?>()
+        ?.acquirePaymentActivity();
     final nextPaymentService = context.read<StudentQrPaymentService>();
     if (!identical(_paymentService, nextPaymentService)) {
       _paymentService = nextPaymentService;
       _pinSet = nextPaymentService.readCachedWalletPinSet();
-      _pinStatusVerified = false;
-      _pinStatusRefresh = _loadPinStatus(nextPaymentService);
       unawaited(_recoverPendingPayment());
-      _scheduleQuotePrefetch();
     }
 
     final nextWalletService = context.read<WalletReadModelService>();
@@ -84,111 +78,25 @@ class _PayDriverScreenState extends State<PayDriverScreen> {
   void didUpdateWidget(covariant PayDriverScreen oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.driverProfile.driverId != widget.driverProfile.driverId) {
-      _quotePrefetchTimer?.cancel();
-      _quote = null;
       _errorMessage = null;
       unawaited(_recoverPendingPayment());
-      _scheduleQuotePrefetch();
     }
   }
 
   @override
   void dispose() {
-    _quotePrefetchTimer?.cancel();
+    _releasePaymentActivity?.call();
     _amountController
       ..removeListener(_handleAmountChanged)
       ..dispose();
     super.dispose();
   }
 
-  Future<void> _loadPinStatus(StudentQrPaymentService service) async {
-    try {
-      final pinSet = await service.isWalletPinSet();
-      if (!mounted || !identical(_paymentService, service)) return;
-      setState(() {
-        _pinSet = pinSet;
-        _pinStatusVerified = true;
-      });
-    } catch (_) {
-      if (identical(_paymentService, service)) {
-        _pinStatusRefresh = null;
-      }
-    }
-  }
-
   void _handleAmountChanged() {
     if (!mounted) return;
-    final amount = _readAmount();
     setState(() {
-      if (_quote?.amountNaira != amount) _quote = null;
       _errorMessage = null;
     });
-    _scheduleQuotePrefetch();
-  }
-
-  void _scheduleQuotePrefetch() {
-    _quotePrefetchTimer?.cancel();
-    final amount = _readAmount();
-    if (_paymentService == null || !_isAmountWithinLimits(amount)) return;
-    _quotePrefetchTimer = Timer(_quotePrefetchDebounce, () {
-      if (!mounted || _readAmount() != amount) return;
-      unawaited(_quoteForPaymentIntent(amount!, surfaceErrors: false));
-    });
-  }
-
-  Future<QrPaymentQuote?> _quoteForPaymentIntent(
-    int amount, {
-    required bool surfaceErrors,
-  }) async {
-    final cachedQuote = _usableQuoteFor(amount);
-    if (cachedQuote != null) return cachedQuote;
-    final service = _paymentService;
-    if (service == null || !_isAmountWithinLimits(amount)) return null;
-    final driverId = widget.driverProfile.driverId;
-    final existingRequest = _quoteRequest;
-    final Future<QrPaymentQuote> request;
-    if (existingRequest != null &&
-        _quoteRequestAmount == amount &&
-        _quoteRequestDriverId == driverId) {
-      request = existingRequest;
-    } else {
-      request = service.fetchPayDriverQuote(
-        driverId: driverId,
-        amountNaira: amount,
-      );
-      _quoteRequest = request;
-      _quoteRequestAmount = amount;
-      _quoteRequestDriverId = driverId;
-    }
-
-    try {
-      final quote = await request;
-      if (!mounted) return null;
-      if (_readAmount() != amount ||
-          widget.driverProfile.driverId != driverId) {
-        return null;
-      }
-      setState(() => _quote = quote);
-      return quote;
-    } on StudentQrPaymentException catch (error) {
-      if (surfaceErrors && mounted && _readAmount() == amount) {
-        setState(() => _errorMessage = error.message);
-      }
-      return null;
-    } catch (_) {
-      if (surfaceErrors && mounted && _readAmount() == amount) {
-        setState(() {
-          _errorMessage = 'Unable to load payment pricing.';
-        });
-      }
-      return null;
-    } finally {
-      if (identical(_quoteRequest, request)) {
-        _quoteRequest = null;
-        _quoteRequestAmount = null;
-        _quoteRequestDriverId = null;
-      }
-    }
   }
 
   Future<void> _recoverPendingPayment() async {
@@ -253,61 +161,22 @@ class _PayDriverScreenState extends State<PayDriverScreen> {
     if (service == null || _paying || _preparingPayment) return;
 
     final amount = _readAmount();
-    final validationError = _amountValidationError(amount, wallet, null);
+    final validationError = _amountValidationError(amount, wallet);
     if (validationError != null || amount == null) {
       setState(() => _errorMessage = validationError);
       return;
     }
     final paymentAmount = amount;
-    _quotePrefetchTimer?.cancel();
     setState(() {
       _preparingPayment = true;
       _errorMessage = null;
     });
 
     try {
-      if (_pinSet != true && !_pinStatusVerified) {
-        _pinStatusRefresh ??= _loadPinStatus(service);
-        await _pinStatusRefresh;
-        if (!mounted) return;
-      }
-      if (_pinSet == null) {
-        setState(() {
-          _errorMessage =
-              'Unable to verify wallet PIN status. Check your connection and try again.';
-        });
-        return;
-      }
-      if (_pinSet == false) {
-        setState(() => _preparingPayment = false);
-        final setupPin = await _promptForPin(
-          title: 'Set Wallet PIN',
-          actionLabel: 'Set PIN',
-        );
-        if (setupPin == null) return;
-        setState(() => _preparingPayment = true);
-        await service.setupWalletPin(setupPin);
-        if (!mounted) return;
-        setState(() {
-          _pinSet = true;
-          _pinStatusVerified = true;
-        });
-      }
+      final setupCompleted = await _setupWalletPinIfNeeded(service);
+      if (!mounted || !setupCompleted) return;
 
-      final paymentQuote = await _quoteForPaymentIntent(
-        paymentAmount,
-        surfaceErrors: true,
-      );
-      if (!mounted || paymentQuote == null) return;
-      final quotedValidationError = _amountValidationError(
-        paymentAmount,
-        wallet,
-        paymentQuote,
-      );
-      if (quotedValidationError != null) {
-        setState(() => _errorMessage = quotedValidationError);
-        return;
-      }
+      final totalWalletDebit = paymentAmount + kQrPaymentServiceChargeNaira;
 
       setState(() => _preparingPayment = false);
       final confirmedPin = await _promptForPin(
@@ -315,8 +184,8 @@ class _PayDriverScreenState extends State<PayDriverScreen> {
         actionLabel: 'Pay Now',
         message:
             'Payment: ${formatNaira(paymentAmount)}\n'
-            'Service charge: ${formatNaira(paymentQuote.serviceChargeAmountNaira)}\n'
-            'Total wallet debit: ${formatNaira(paymentQuote.walletDebitAmountNaira)}\n\n'
+            'Service charge: ${formatNaira(kQrPaymentServiceChargeNaira)}\n'
+            'Total wallet debit: ${formatNaira(totalWalletDebit)}\n\n',
       );
       if (confirmedPin == null) return;
 
@@ -330,7 +199,6 @@ class _PayDriverScreenState extends State<PayDriverScreen> {
         driverId: widget.driverProfile.driverId,
         amountNaira: paymentAmount,
         pin: confirmedPin,
-        quote: paymentQuote,
       );
       if (!mounted) return;
       await _showSuccess(result);
@@ -344,17 +212,14 @@ class _PayDriverScreenState extends State<PayDriverScreen> {
       });
     } on StudentQrPaymentException catch (error) {
       if (!mounted) return;
+      if (error.code == 'WALLET_PIN_NOT_SET') {
+        await _handleMissingWalletPin(service);
+        return;
+      }
       setState(() {
         _preparingPayment = false;
         _paying = false;
         _errorMessage = error.message;
-        if (const {
-          'INVALID_PRICING_QUOTE',
-          'PRICING_QUOTE_CONFLICT',
-          'PRICING_QUOTE_EXPIRED',
-        }.contains(error.code)) {
-          _quote = null;
-        }
       });
     } catch (_) {
       if (!mounted) return;
@@ -367,6 +232,53 @@ class _PayDriverScreenState extends State<PayDriverScreen> {
       if (mounted && _preparingPayment) {
         setState(() => _preparingPayment = false);
       }
+    }
+  }
+
+  Future<bool> _setupWalletPinIfNeeded(StudentQrPaymentService service) async {
+    if (_pinSet != false) return true;
+
+    setState(() => _preparingPayment = false);
+    final setupPin = await _promptForPin(
+      title: 'Set Wallet PIN',
+      actionLabel: 'Set PIN',
+    );
+    if (setupPin == null) return false;
+    setState(() => _preparingPayment = true);
+    await service.setupWalletPin(setupPin);
+    if (!mounted) return false;
+    setState(() => _pinSet = true);
+    return true;
+  }
+
+  Future<void> _handleMissingWalletPin(StudentQrPaymentService service) async {
+    setState(() {
+      _pinSet = false;
+      _preparingPayment = false;
+      _paying = false;
+      _errorMessage = null;
+    });
+
+    try {
+      final setupCompleted = await _setupWalletPinIfNeeded(service);
+      if (!mounted || !setupCompleted) return;
+      setState(() {
+        _errorMessage = 'Wallet PIN set. Tap Pay Now to confirm payment.';
+      });
+    } on StudentQrPaymentException catch (setupError) {
+      if (!mounted) return;
+      setState(() {
+        _preparingPayment = false;
+        _paying = false;
+        _errorMessage = setupError.message;
+      });
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _preparingPayment = false;
+        _paying = false;
+        _errorMessage = 'Unable to set wallet PIN.';
+      });
     }
   }
 
@@ -489,7 +401,7 @@ class _PayDriverScreenState extends State<PayDriverScreen> {
         builder: (context, snapshot) {
           final wallet = snapshot.data;
           final amount = _readAmount();
-          final amountError = _amountValidationError(amount, wallet, null);
+          final amountError = _amountValidationError(amount, wallet);
           final canPay =
               !_paying &&
               !_preparingPayment &&
@@ -591,28 +503,7 @@ class _PayDriverScreenState extends State<PayDriverScreen> {
     return int.tryParse(raw);
   }
 
-  bool _isAmountWithinLimits(int? amount) {
-    return amount != null &&
-        amount >= kMinQrPaymentNaira &&
-        amount <= kMaxQrPaymentNaira;
-  }
-
-  QrPaymentQuote? _usableQuoteFor(int? amount) {
-    final quote = _quote;
-    if (amount == null || quote == null || quote.amountNaira != amount) {
-      return null;
-    }
-    final minimumExpiry =
-        DateTime.now().millisecondsSinceEpoch +
-        _minimumQuoteValidity.inMilliseconds;
-    return quote.expiresAtMs > minimumExpiry ? quote : null;
-  }
-
-  String? _amountValidationError(
-    int? amount,
-    WalletBalanceReadModel? wallet,
-    QrPaymentQuote? quote,
-  ) {
+  String? _amountValidationError(int? amount, WalletBalanceReadModel? wallet) {
     if (amount == null) return null;
     if (amount < kMinQrPaymentNaira) {
       return 'Minimum payment is ${formatNaira(kMinQrPaymentNaira)}.';
@@ -621,14 +512,11 @@ class _PayDriverScreenState extends State<PayDriverScreen> {
       return 'Maximum payment is ${formatNaira(kMaxQrPaymentNaira)}.';
     }
     final balance = wallet?.availableBalanceNaira ?? 0;
-    final requiredBalance = quote?.walletDebitAmountNaira ?? amount;
+    final requiredBalance = amount + kQrPaymentServiceChargeNaira;
     if (requiredBalance > balance) {
-      if (quote != null) {
-        return 'Insufficient wallet balance. The total debit is '
-            '${formatNaira(quote.walletDebitAmountNaira)}, including a '
-            '${formatNaira(quote.serviceChargeAmountNaira)} service charge.';
-      }
-      return 'Insufficient wallet balance.';
+      return 'Insufficient wallet balance. The total debit is '
+          '${formatNaira(requiredBalance)}, including a '
+          '${formatNaira(kQrPaymentServiceChargeNaira)} service charge.';
     }
     return null;
   }
@@ -673,7 +561,7 @@ class _DriverPaymentHeader extends StatelessWidget {
               children: [
                 Text(
                   'Proceed with Payment',
-                 // profile.displayName,
+                  // profile.displayName,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: Theme.of(context).textTheme.titleLarge?.copyWith(
@@ -683,7 +571,7 @@ class _DriverPaymentHeader extends StatelessWidget {
                 ),
                 const SizedBox(height: 5),
                 Text(
-                "Show the Driver the payment success message after payment.",
+                  "Show the Driver the payment success message after payment.",
                   maxLines: 2,
                   overflow: TextOverflow.ellipsis,
                   style: Theme.of(context).textTheme.bodyMedium?.copyWith(
@@ -697,15 +585,6 @@ class _DriverPaymentHeader extends StatelessWidget {
         ],
       ),
     );
-  }
-
-  String _profileSubtitle(DriverPaymentProfile profile) {
-    final parts = <String>[
-      if (profile.vehicleLabel != null) profile.vehicleLabel!,
-      if (profile.plateNumberLast4 != null)
-        'Plate ****${profile.plateNumberLast4}',
-    ];
-    return parts.isEmpty ? 'Driver payment profile' : parts.join(' | ');
   }
 }
 

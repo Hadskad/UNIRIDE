@@ -6,11 +6,20 @@ import 'package:provider/provider.dart';
 
 import '../services/fcm_service.dart';
 import '../services/notification_permission_coordinator.dart';
+import '../services/ride_scheduling_runtime.dart';
+import '../app/app_startup_coordinator.dart';
 
 class NotificationPermissionPromptGate extends StatefulWidget {
-  const NotificationPermissionPromptGate({super.key, required this.child});
+  const NotificationPermissionPromptGate({
+    super.key,
+    required this.child,
+    this.enabled = true,
+    this.prepareRide = false,
+  });
 
   final Widget child;
+  final bool enabled;
+  final bool prepareRide;
 
   @override
   State<NotificationPermissionPromptGate> createState() =>
@@ -36,17 +45,42 @@ class _NotificationPermissionPromptGateState
     return widget.child;
   }
 
+  @override
+  void didUpdateWidget(covariant NotificationPermissionPromptGate oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.enabled && !oldWidget.enabled) {
+      WidgetsBinding.instance.addPostFrameCallback(
+        (_) => unawaited(_showPromptIfNeeded()),
+      );
+    }
+  }
+
   Future<void> _showPromptIfNeeded() async {
-    if (_shownThisSession || _promptInFlight || !mounted) return;
+    if (_shownThisSession || _promptInFlight || !mounted || !widget.enabled) {
+      return;
+    }
 
     final fcm = context.read<FcmService?>();
     if (fcm == null) return;
 
     final coordinator = context.read<NotificationPermissionCoordinator>();
+    final startup = context.read<AppStartupCoordinator?>();
+    final runtime = widget.prepareRide
+        ? context.read<RideSchedulingRuntime?>()
+        : null;
     _promptInFlight = true;
     try {
-      await fcm.refreshState();
-      if (!mounted) return;
+      await runtime?.ensureLocalReady();
+      await startup?.waitForIdle();
+      if (!mounted || !widget.enabled) return;
+      await fcm.refreshPermissionState();
+      if (!mounted ||
+          !widget.enabled ||
+          startup?.paymentActive == true ||
+          ModalRoute.of(context)?.isCurrent == false ||
+          MediaQuery.viewInsetsOf(context).bottom > 0) {
+        return;
+      }
 
       final permissionStatus = fcm.diagnostics.permissionStatus;
       if (!coordinator.shouldExplainPermission(
@@ -72,6 +106,8 @@ class _NotificationPermissionPromptGateState
         await fcm.refreshState();
         await fcm.refreshToken();
       }
+    } catch (_) {
+      // Permission education is optional; the ride form remains usable.
     } finally {
       _promptInFlight = false;
     }

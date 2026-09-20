@@ -6,13 +6,13 @@ import 'package:provider/provider.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 
 import 'startup_trace.dart';
+import 'app_startup_coordinator.dart';
 import 'uniride_theme.dart';
 import '../features/auth/auth_service.dart';
 import '../features/auth/driver_account_request_status_screen.dart';
 import '../features/auth/login_screen.dart';
 import '../features/auth/role_selection_screen.dart';
 import '../models/user_profile.dart';
-import '../services/ride_scheduling_runtime.dart';
 import '../ui/manual_retry_throttle.dart';
 import '../features/rider/rider_home.dart';
 import '../features/student/student_home.dart';
@@ -896,27 +896,16 @@ class _AuthedShell extends StatelessWidget {
       'first signed-in home frame (${resolvedType.name})',
       key: 'first-home-frame',
     );
-    final rideSchedulingRuntime = context.read<RideSchedulingRuntime?>();
-    if (rideSchedulingRuntime != null) {
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        unawaited(_prepareRideSchedulingQuietly(rideSchedulingRuntime));
-      });
-    }
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (context.mounted) {
+        context.read<AppStartupCoordinator?>()?.markHomeInteractive();
+      }
+    });
     switch (resolvedType) {
       case UserType.student:
-        return const NotificationPermissionPromptGate(child: StudentHome());
+        return const StudentHome();
       case UserType.rider:
         return const NotificationPermissionPromptGate(child: RiderHome());
     }
-  }
-}
-
-Future<void> _prepareRideSchedulingQuietly(
-  RideSchedulingRuntime runtime,
-) async {
-  try {
-    await runtime.prepare();
-  } catch (_) {
-    // The Ride screen exposes retry through the same idempotent runtime.
   }
 }

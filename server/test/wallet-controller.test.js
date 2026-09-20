@@ -429,8 +429,10 @@ test("wallet PIN setup stores a hash and payDriver verifies PIN before charging"
           idempotent: false,
           txId: input.txId,
           amount: input.amount,
-          driverAmount: input.amount - input.commissionAmount,
+          driverAmount: input.driverAmount,
           commissionAmount: input.commissionAmount,
+          serviceChargeAmount: input.serviceChargeAmount,
+          walletDebitAmount: input.walletDebitAmount,
           walletBalance: 1200,
         };
       },
@@ -439,17 +441,8 @@ test("wallet PIN setup stores a hash and payDriver verifies PIN before charging"
       },
     }),
     rides: {
-      async getActiveRidePaymentContextByStudentAndDriver(
-        studentId,
-        driverId
-      ) {
-        assert.equal(studentId, "student_1");
-        assert.equal(driverId, "driver_1");
-        return {
-          hasActiveRide: true,
-          rideId: "ride_1",
-          rideStatus: "accepted",
-        };
+      async getActiveRidePaymentContextByStudentAndDriver() {
+        throw new Error("fixed QR payment pricing must not read ride context");
       },
     },
     logger: createTestLogger(),
@@ -477,7 +470,9 @@ test("wallet PIN setup stores a hash and payDriver verifies PIN before charging"
   assert.equal(paymentInput.driverId, "driver_1");
   assert.equal(paymentInput.amount, 300);
   assert.equal(paymentInput.clientRequestId, "qrpay_student_123");
-  assert.equal(paymentInput.commissionAmount, 20);
+  assert.equal(paymentInput.commissionAmount, 0);
+  assert.equal(paymentInput.serviceChargeAmount, 10);
+  assert.equal(paymentInput.walletDebitAmount, 310);
 });
 
 test("quotePayDriver returns signed no-active-ride pricing", async () => {
@@ -486,19 +481,6 @@ test("quotePayDriver returns signed no-active-ride pricing", async () => {
       async getDriverPaymentProfile(driverId) {
         assert.equal(driverId, "driver_1");
         return { isActive: true, canReceivePayment: true };
-      },
-    },
-    rides: {
-      async getActiveRidePaymentContextByStudentAndDriver(
-        studentId,
-        driverId,
-        statuses
-      ) {
-        assert.equal(studentId, "student_1");
-        assert.equal(driverId, "driver_1");
-        assert.ok(statuses.includes("waiting_for_match"));
-        assert.ok(statuses.includes("in_progress"));
-        return { hasActiveRide: false, rideId: null, rideStatus: null };
       },
     },
     logger: createTestLogger(),
@@ -517,13 +499,13 @@ test("quotePayDriver returns signed no-active-ride pricing", async () => {
 
   assert.equal(res.statusCode, 200);
   assert.equal(res.body.amount, 300);
-  assert.equal(res.body.serviceChargeAmount, 5);
-  assert.equal(res.body.walletDebitAmount, 305);
-  assert.equal(res.body.driverAmount, 295);
-  assert.equal(res.body.commissionAmount, 5);
+  assert.equal(res.body.serviceChargeAmount, 10);
+  assert.equal(res.body.walletDebitAmount, 310);
+  assert.equal(res.body.driverAmount, 300);
+  assert.equal(res.body.commissionAmount, 0);
   assert.equal(res.body.totalPlatformFeeAmount, 10);
   assert.equal(res.body.hasActiveRide, false);
-  assert.equal(res.body.pricingPolicyVersion, "qr_payment_v3");
+  assert.equal(res.body.pricingPolicyVersion, "qr_payment_v4");
   assert.equal(typeof res.body.quoteToken, "string");
 
   const verified = walletController.verifyQrPaymentPricingQuote({
@@ -534,8 +516,8 @@ test("quotePayDriver returns signed no-active-ride pricing", async () => {
     pricingSecret: TEST_PRICING_SECRET,
     nowMs: 1_800_000_000_001,
   });
-  assert.equal(verified.walletDebitAmount, 305);
-  assert.equal(verified.driverAmount, 295);
+  assert.equal(verified.walletDebitAmount, 310);
+  assert.equal(verified.driverAmount, 300);
 });
 
 test("pricing quotes reject tampering and payment mismatches", () => {
@@ -595,7 +577,7 @@ test("pricing quotes reject tampering and payment mismatches", () => {
   assert.equal(verifiedLegacy.pricingPolicyVersion, "qr_payment_v2");
 });
 
-test("legacy active quotes are accepted only after driver-matched revalidation", async () => {
+test("legacy active quotes are accepted but repriced to fixed service charge", async () => {
   const security = await walletController.createWalletPinHash("1234");
   let attemptInput = null;
   const handler = walletController.payDriver({
@@ -621,17 +603,8 @@ test("legacy active quotes are accepted only after driver-matched revalidation",
       },
     }),
     rides: {
-      async getActiveRidePaymentContextByStudentAndDriver(
-        studentId,
-        driverId
-      ) {
-        assert.equal(studentId, "student_1");
-        assert.equal(driverId, "driver_1");
-        return {
-          hasActiveRide: true,
-          rideId: "ride_1",
-          rideStatus: "picked_up",
-        };
+      async getActiveRidePaymentContextByStudentAndDriver() {
+        throw new Error("fixed QR payment pricing must not read ride context");
       },
     },
     logger: createTestLogger(),
@@ -656,12 +629,17 @@ test("legacy active quotes are accepted only after driver-matched revalidation",
   );
 
   assert.equal(res.statusCode, 200);
-  assert.equal(attemptInput.hasActiveRide, true);
-  assert.equal(attemptInput.pricingPolicyVersion, "qr_payment_v3");
-  assert.equal(attemptInput.activeRideStatus, "picked_up");
+  assert.equal(attemptInput.hasActiveRide, false);
+  assert.equal(attemptInput.activeRideId, null);
+  assert.equal(attemptInput.activeRideStatus, null);
+  assert.equal(attemptInput.serviceChargeAmount, 10);
+  assert.equal(attemptInput.walletDebitAmount, 310);
+  assert.equal(attemptInput.driverAmount, 300);
+  assert.equal(attemptInput.commissionAmount, 0);
+  assert.equal(attemptInput.pricingPolicyVersion, "qr_payment_v4");
 });
 
-test("legacy active quotes fail before payment when recipient driver does not match", async () => {
+test("legacy active quotes still fail when signed for a different amount", async () => {
   let attemptStarted = false;
   const handler = walletController.payDriver({
     wallets: withPaymentAttemptTracking({
@@ -679,7 +657,7 @@ test("legacy active quotes fail before payment when recipient driver does not ma
     }),
     rides: {
       async getActiveRidePaymentContextByStudentAndDriver() {
-        return { hasActiveRide: false, rideId: null, rideStatus: null };
+        throw new Error("fixed QR payment pricing must not read ride context");
       },
     },
     logger: createTestLogger(),
@@ -693,7 +671,7 @@ test("legacy active quotes fail before payment when recipient driver does not ma
       auth: { uid: "student_1", appRole: "student" },
       body: {
         driverId: "driver_1",
-        amount: 300,
+        amount: 301,
         clientRequestId: "qrpay_student_legacy_mismatch",
         pin: "1234",
         pricingQuoteToken: createLegacyActivePricingQuote().quoteToken,
@@ -742,13 +720,8 @@ test("tokenless payments immediately use authoritative no-active-ride pricing", 
       },
     }),
     rides: {
-      async getActiveRidePaymentContextByStudentAndDriver(
-        studentId,
-        driverId
-      ) {
-        assert.equal(studentId, "student_1");
-        assert.equal(driverId, "driver_1");
-        return { hasActiveRide: false, rideId: null, rideStatus: null };
+      async getActiveRidePaymentContextByStudentAndDriver() {
+        throw new Error("fixed QR payment pricing must not read ride context");
       },
     },
     logger: createTestLogger(),
@@ -771,11 +744,12 @@ test("tokenless payments immediately use authoritative no-active-ride pricing", 
   );
 
   assert.equal(res.statusCode, 200);
-  assert.equal(attemptInput.walletDebitAmount, 305);
-  assert.equal(transferInput.walletDebitAmount, 305);
-  assert.equal(res.body.serviceChargeAmount, 5);
-  assert.equal(res.body.walletDebitAmount, 305);
-  assert.equal(res.body.driverAmount, 295);
+  assert.equal(attemptInput.walletDebitAmount, 310);
+  assert.equal(transferInput.walletDebitAmount, 310);
+  assert.equal(res.body.serviceChargeAmount, 10);
+  assert.equal(res.body.walletDebitAmount, 310);
+  assert.equal(res.body.driverAmount, 300);
+  assert.equal(res.body.commissionAmount, 0);
 });
 
 test("payDriver rejects wrong wallet PIN before moving money", async () => {
@@ -800,7 +774,7 @@ test("payDriver rejects wrong wallet PIN before moving money", async () => {
     }),
     rides: {
       async getActiveRidePaymentContextByStudentAndDriver() {
-        return { hasActiveRide: false, rideId: null, rideStatus: null };
+        throw new Error("fixed QR payment pricing must not read ride context");
       },
     },
     logger: createTestLogger(),
@@ -991,7 +965,7 @@ test("payDriver locks wallet PIN after repeated failed attempts", async () => {
     }),
     rides: {
       async getActiveRidePaymentContextByStudentAndDriver() {
-        return { hasActiveRide: false, rideId: null, rideStatus: null };
+        throw new Error("fixed QR payment pricing must not read ride context");
       },
     },
     logger: createTestLogger(),

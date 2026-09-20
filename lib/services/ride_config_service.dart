@@ -235,7 +235,6 @@ class RideConfigService extends ChangeNotifier {
        _apiBaseUri = apiBaseUri,
        _fetcher = fetcher {
     _connectivity.addListener(_onConnectivityChanged);
-    _loadCached();
   }
 
   static const _cacheKey = 'ride_config_v1';
@@ -246,6 +245,7 @@ class RideConfigService extends ChangeNotifier {
   final RideConfigFetcher? _fetcher;
 
   bool _initialized = false;
+  VoidCallback? onBackgroundWorkRequested;
   Future<void>? _refreshInFlight;
   int _sharedRideSeatCapacity = kDefaultSharedRideSeatCapacity;
   SharedScheduledRidePolicy _sharedScheduledPolicy =
@@ -260,10 +260,8 @@ class RideConfigService extends ChangeNotifier {
 
   Future<void> init() async {
     if (_initialized) return;
+    _loadCached();
     _initialized = true;
-    if (_connectivity.isOnline) {
-      unawaited(refresh());
-    }
   }
 
   Future<void> refresh() {
@@ -385,7 +383,7 @@ class RideConfigService extends ChangeNotifier {
 
   void _onConnectivityChanged() {
     if (_connectivity.isOnline) {
-      unawaited(refresh());
+      onBackgroundWorkRequested?.call();
     }
   }
 
