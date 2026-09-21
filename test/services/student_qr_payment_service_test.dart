@@ -356,8 +356,25 @@ void main() {
       final storage = await LocalStorage.create();
       final bodies = <Map<String, dynamic>>[];
       var payCallCount = 0;
+      var statusCallCount = 0;
       final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
       server.listen((request) async {
+        if (request.method == 'GET') {
+          expect(
+            request.uri.path,
+            startsWith('/wallet/pay-driver/status/qrpay_student_1_1000_'),
+          );
+          statusCallCount += 1;
+          request.response.headers.contentType = ContentType.json;
+          request.response.write(
+            jsonEncode({
+              'status': 'not_found',
+              'clientRequestId': request.uri.pathSegments.last,
+            }),
+          );
+          await request.response.close();
+          return;
+        }
         expect(request.method, 'POST');
         expect(request.uri.path, '/wallet/pay-driver');
         final body = jsonDecode(await utf8.decoder.bind(request).join());
@@ -415,11 +432,68 @@ void main() {
       );
 
       expect(result.txId, 'wtx_qr_123');
+      expect(statusCallCount, 1);
       expect(bodies, hasLength(2));
       expect(bodies[1]['clientRequestId'], bodies[0]['clientRequestId']);
       expect(bodies[0].containsKey('pricingQuoteToken'), isFalse);
       expect(bodies[1].containsKey('pricingQuoteToken'), isFalse);
       expect(await retryService.readPendingQrPaymentAttempt(), isNull);
+    },
+  );
+
+  test(
+    'payDriverWithRecovery returns a completed recovery without posting or validating the PIN',
+    () async {
+      SharedPreferences.setMockInitialValues({});
+      final storage = await LocalStorage.create();
+      await storage.setJsonMap('student_qr_payment_pending_v1.student_1', {
+        'clientRequestId': 'qrpay_student_123',
+        'driverId': 'driver_1',
+        'amountNaira': 300,
+        'createdAtMs': 1000,
+        'updatedAtMs': 1000,
+        'requestSentAtMs': 1000,
+      });
+      final requests = <http.Request>[];
+      final service = StudentQrPaymentService(
+        apiBaseUri: Uri.parse('https://example.test'),
+        storage: storage,
+        currentUidProvider: () => 'student_1',
+        idTokenProvider: () async => 'token_1',
+        httpClient: MockClient((request) async {
+          requests.add(request);
+          expect(request.method, 'GET');
+          expect(
+            request.url.path,
+            '/wallet/pay-driver/status/qrpay_student_123',
+          );
+          return http.Response(
+            jsonEncode({
+              'status': 'successful',
+              'clientRequestId': 'qrpay_student_123',
+              'txId': 'wtx_qr_123',
+              'amount': 300,
+              'driverAmount': 280,
+              'commissionAmount': 20,
+              'currency': 'NGN',
+              'walletBalance': 1200,
+            }),
+            200,
+            headers: {HttpHeaders.contentTypeHeader: ContentType.json.mimeType},
+          );
+        }),
+      );
+      addTearDown(service.dispose);
+
+      final result = await service.payDriverWithRecovery(
+        driverId: 'driver_1',
+        amountNaira: 300,
+        pin: 'not-a-pin',
+      );
+
+      expect(result.txId, 'wtx_qr_123');
+      expect(requests, hasLength(1));
+      expect(await service.readPendingQrPaymentAttempt(), isNull);
     },
   );
 
@@ -594,6 +668,48 @@ void main() {
     expect(recovery?.status, 'pending');
     expect(await service.readPendingQrPaymentAttempt(), isNotNull);
   });
+
+  test(
+    'payDriverWithRecovery does not post when recovery status is unavailable',
+    () async {
+      SharedPreferences.setMockInitialValues({
+        'student_qr_payment_pending_v1.student_1': jsonEncode({
+          'clientRequestId': 'qrpay_student_123',
+          'driverId': 'driver_1',
+          'amountNaira': 300,
+          'createdAtMs': 1000,
+          'updatedAtMs': 1000,
+          'requestSentAtMs': 1000,
+        }),
+      });
+      final storage = await LocalStorage.create();
+      var requestCount = 0;
+      final service = StudentQrPaymentService(
+        apiBaseUri: Uri.parse('https://example.test'),
+        storage: storage,
+        currentUidProvider: () => 'student_1',
+        idTokenProvider: () async => 'token_1',
+        httpClient: MockClient((request) async {
+          requestCount += 1;
+          expect(request.method, 'GET');
+          throw http.ClientException('connection reset');
+        }),
+      );
+      addTearDown(service.dispose);
+
+      await expectLater(
+        service.payDriverWithRecovery(
+          driverId: 'driver_1',
+          amountNaira: 300,
+          pin: '1234',
+        ),
+        throwsA(isA<QrPaymentStatusUnknownException>()),
+      );
+
+      expect(requestCount, 1);
+      expect(await service.readPendingQrPaymentAttempt(), isNotNull);
+    },
+  );
 
   test('dispose is idempotent and rejects later network requests', () async {
     final client = _TrackingClient();

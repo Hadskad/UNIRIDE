@@ -77,8 +77,12 @@ function createCapturingLogger() {
 
 function withPaymentAttemptTracking(wallets) {
   return {
-    async startWalletPaymentAttempt() {},
-    async markWalletPaymentAttemptAuthorized() {},
+    async startWalletPaymentAttempt() {
+      throw new Error("payDriver must not persist a received attempt");
+    },
+    async markWalletPaymentAttemptAuthorized() {
+      throw new Error("payDriver must not persist an authorized attempt");
+    },
     async markWalletPaymentAttemptFailed() {},
     ...wallets,
   };
@@ -579,13 +583,9 @@ test("pricing quotes reject tampering and payment mismatches", () => {
 
 test("legacy active quotes are accepted but repriced to fixed service charge", async () => {
   const security = await walletController.createWalletPinHash("1234");
-  let attemptInput = null;
+  let transferInput = null;
   const handler = walletController.payDriver({
     wallets: withPaymentAttemptTracking({
-      async startWalletPaymentAttempt(input) {
-        attemptInput = input;
-        return input;
-      },
       async getWalletSecurity() {
         return security;
       },
@@ -594,6 +594,7 @@ test("legacy active quotes are accepted but repriced to fixed service charge", a
       },
       async resetWalletPinFailures() {},
       async payDriverWithWallet(input) {
+        transferInput = input;
         return {
           idempotent: false,
           txId: input.txId,
@@ -629,14 +630,14 @@ test("legacy active quotes are accepted but repriced to fixed service charge", a
   );
 
   assert.equal(res.statusCode, 200);
-  assert.equal(attemptInput.hasActiveRide, false);
-  assert.equal(attemptInput.activeRideId, null);
-  assert.equal(attemptInput.activeRideStatus, null);
-  assert.equal(attemptInput.serviceChargeAmount, 10);
-  assert.equal(attemptInput.walletDebitAmount, 310);
-  assert.equal(attemptInput.driverAmount, 300);
-  assert.equal(attemptInput.commissionAmount, 0);
-  assert.equal(attemptInput.pricingPolicyVersion, "qr_payment_v4");
+  assert.equal(transferInput.hasActiveRide, false);
+  assert.equal(transferInput.activeRideId, null);
+  assert.equal(transferInput.activeRideStatus, null);
+  assert.equal(transferInput.serviceChargeAmount, 10);
+  assert.equal(transferInput.walletDebitAmount, 310);
+  assert.equal(transferInput.driverAmount, 300);
+  assert.equal(transferInput.commissionAmount, 0);
+  assert.equal(transferInput.pricingPolicyVersion, "qr_payment_v4");
 });
 
 test("legacy active quotes still fail when signed for a different amount", async () => {
@@ -687,21 +688,18 @@ test("legacy active quotes still fail when signed for a different amount", async
 
 test("tokenless payments immediately use authoritative no-active-ride pricing", async () => {
   const security = await walletController.createWalletPinHash("1234");
-  let attemptInput = null;
   let transferInput = null;
   const handler = walletController.payDriver({
     wallets: withPaymentAttemptTracking({
-      async startWalletPaymentAttempt(input) {
-        attemptInput = input;
-        return input;
-      },
       async getWalletSecurity() {
         return security;
       },
       async recordWalletPinFailure() {
         throw new Error("correct PIN should not record a failure");
       },
-      async resetWalletPinFailures() {},
+      async resetWalletPinFailures() {
+        throw new Error("clean PIN state must not be rewritten");
+      },
       async payDriverWithWallet(input) {
         transferInput = input;
         return {
@@ -744,7 +742,6 @@ test("tokenless payments immediately use authoritative no-active-ride pricing", 
   );
 
   assert.equal(res.statusCode, 200);
-  assert.equal(attemptInput.walletDebitAmount, 310);
   assert.equal(transferInput.walletDebitAmount, 310);
   assert.equal(res.body.serviceChargeAmount, 10);
   assert.equal(res.body.walletDebitAmount, 310);
@@ -767,6 +764,9 @@ test("payDriver rejects wrong wallet PIN before moving money", async () => {
       },
       async resetWalletPinFailures() {
         throw new Error("should not reset failures with wrong PIN");
+      },
+      async markWalletPaymentAttemptFailed() {
+        throw new Error("wrong PIN must stay in wallet-security tracking");
       },
       async payDriverWithWallet() {
         throw new Error("should not move money with wrong PIN");

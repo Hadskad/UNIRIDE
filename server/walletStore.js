@@ -34,6 +34,7 @@ const WALLET_PROVIDER_FLUTTERWAVE = "flutterwave";
 const DEPOSIT_COMMISSION_RATE_BPS = 0;
 const BASIS_POINTS = 10000;
 const ACCOUNTING_SCHEMA_VERSION = 1;
+const WALLET_PAYMENT_OPERATION_SCHEMA_VERSION = 2;
 const WITHDRAWAL_CONCURRENCY_VERSION = 2;
 const WITHDRAWAL_DISPATCH_MAX_RECOVERIES = 2;
 const WITHDRAWAL_DISPATCH_RECOVERY_LEASE_MS = 2 * 60 * 1000;
@@ -176,6 +177,35 @@ function normalizeQrPaymentPricing({
     activeRideStatus: asNonEmptyString(activeRideStatus),
     pricingPolicyVersion:
       asNonEmptyString(pricingPolicyVersion) ?? "qr_payment_v1",
+  };
+}
+
+function buildIdempotentWalletPaymentResult(record, { schemaVersion = 1 } = {}) {
+  const data = record ?? {};
+  return {
+    idempotent: true,
+    txId: data.transactionId,
+    amount: Number(data.amount),
+    driverAmount: Number(data.driverAmount ?? data.amount),
+    commissionAmount: Number(data.commissionAmount ?? 0),
+    serviceChargeAmount: Number(data.serviceChargeAmount ?? 0),
+    walletDebitAmount: Number(data.walletDebitAmount ?? data.amount),
+    totalPlatformFeeAmount: Number(
+      data.totalPlatformFeeAmount ??
+        Number(data.commissionAmount ?? 0) +
+          Number(data.serviceChargeAmount ?? 0)
+    ),
+    hasActiveRide:
+      data.hasActiveRide === true
+        ? true
+        : data.hasActiveRide === false
+          ? false
+          : null,
+    activeRideId: data.activeRideId ?? null,
+    activeRideStatus: data.activeRideStatus ?? null,
+    pricingPolicyVersion: data.pricingPolicyVersion ?? "qr_payment_v1",
+    walletBalance: Number(data.walletBalanceAfter),
+    paymentOperationSchemaVersion: schemaVersion,
   };
 }
 
@@ -681,6 +711,8 @@ function serializeWalletPaymentAttempt(snapshot) {
   if (!snapshot?.exists) return null;
   const data = snapshot.data() ?? {};
   return {
+    recordType: data.recordType ?? "wallet_payment_attempt",
+    schemaVersion: Number(data.schemaVersion ?? 1),
     attemptId: data.attemptId ?? snapshot.id,
     clientRequestId: data.clientRequestId ?? null,
     studentId: data.studentId ?? null,
@@ -706,6 +738,13 @@ function serializeWalletPaymentAttempt(snapshot) {
     failureCode: data.failureCode ?? null,
     failureMessage: data.failureMessage ?? null,
     transactionId: data.transactionId ?? null,
+    walletBalanceAfter:
+      data.walletBalanceAfter == null
+        ? null
+        : Number(data.walletBalanceAfter),
+    authorizationMethod: data.authorizationMethod ?? null,
+    authorizationCredentialUpdatedAt:
+      data.authorizationCredentialUpdatedAt ?? null,
     requestCount: Number(data.requestCount ?? 1),
     idempotentRetryCount: Number(data.idempotentRetryCount ?? 0),
     createdAt: data.createdAt ?? null,
@@ -4501,6 +4540,8 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
     return getWalletSecurity(normalizedUserId);
   }
 
+  // Legacy compatibility only. The live payment controller writes terminal
+  // schema-v2 operations and must not call this received-state helper.
   async function startWalletPaymentAttempt({
     studentId,
     driverId,
@@ -4612,6 +4653,8 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
     });
   }
 
+  // Legacy compatibility only. Authorization evidence for schema-v2 payments
+  // is committed atomically with the terminal payment operation.
   async function markWalletPaymentAttemptAuthorized({
     studentId,
     clientRequestId,
@@ -4643,25 +4686,104 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
 
   async function markWalletPaymentAttemptFailed({
     studentId,
+    driverId = null,
+    amount = null,
     clientRequestId,
+    commissionAmount = 0,
+    serviceChargeAmount = 0,
+    walletDebitAmount = null,
+    totalPlatformFeeAmount = null,
+    hasActiveRide = null,
+    activeRideId = null,
+    activeRideStatus = null,
+    pricingPolicyVersion = "qr_payment_v1",
+    authorizationCredentialUpdatedAt = null,
     failureCode,
     failureMessage = null,
     reviewRequired = false,
   } = {}) {
+    const normalizedStudentId = requireNonEmptyString(studentId, "studentId");
     const normalizedFailureCode = requireNonEmptyString(
       failureCode,
       "failureCode"
     );
-    const ref = walletPaymentAttemptRef({ studentId, clientRequestId });
+    const normalizedDriverId = asNonEmptyString(driverId);
+    const proposedPricing =
+      amount == null
+        ? null
+        : normalizeQrPaymentPricing({
+            amount,
+            commissionAmount,
+            serviceChargeAmount,
+            walletDebitAmount,
+            totalPlatformFeeAmount,
+            hasActiveRide,
+            activeRideId,
+            activeRideStatus,
+            pricingPolicyVersion,
+          });
+    const ref = walletPaymentAttemptRef({
+      studentId: normalizedStudentId,
+      clientRequestId,
+    });
     await firestore.runTransaction(async (transaction) => {
       const snapshot = await transaction.get(ref);
-      if (!snapshot.exists) return;
       const attempt = serializeWalletPaymentAttempt(snapshot);
       if (attempt?.status === "successful") return;
+      if (
+        attempt &&
+        ((normalizedDriverId != null && attempt.driverId !== normalizedDriverId) ||
+          (proposedPricing != null && attempt.amount !== proposedPricing.amount))
+      ) {
+        const error = new Error(
+          "Payment request conflicts with a previous request."
+        );
+        error.code = "wallet/idempotency-conflict";
+        throw error;
+      }
+      if (["failed", "review_required"].includes(attempt?.status)) return;
+
+      // Legacy reconciliation can still close an existing received/authorized
+      // record without supplying payment details. New terminal failures always
+      // include the complete immutable payment identity and pricing snapshot.
+      if (
+        !snapshot.exists &&
+        (normalizedDriverId == null || proposedPricing == null)
+      ) {
+        return;
+      }
       const now = FieldValue.serverTimestamp();
       transaction.set(
         ref,
         {
+          recordType: "wallet_payment",
+          schemaVersion: WALLET_PAYMENT_OPERATION_SCHEMA_VERSION,
+          attemptId: ref.path.split("/").pop(),
+          clientRequestId: normalizeClientRequestId(clientRequestId),
+          studentId: normalizedStudentId,
+          ...(normalizedDriverId == null
+            ? {}
+            : { driverId: normalizedDriverId }),
+          ...(proposedPricing == null
+            ? {}
+            : {
+                amount: proposedPricing.amount,
+                driverAmount: proposedPricing.driverAmount,
+                commissionAmount: proposedPricing.commissionAmount,
+                serviceChargeAmount: proposedPricing.serviceChargeAmount,
+                walletDebitAmount: proposedPricing.walletDebitAmount,
+                totalPlatformFeeAmount:
+                  proposedPricing.totalPlatformFeeAmount,
+                hasActiveRide: proposedPricing.hasActiveRide,
+                activeRideId: proposedPricing.activeRideId,
+                activeRideStatus: proposedPricing.activeRideStatus,
+                pricingPolicyVersion: proposedPricing.pricingPolicyVersion,
+                currency: WALLET_CURRENCY,
+                authorizationMethod: "wallet_pin",
+                authorizationCredentialUpdatedAt:
+                  authorizationCredentialUpdatedAt ?? null,
+                authorizedAt: now,
+              }),
           status: reviewRequired ? "review_required" : "failed",
           adminResolutionBucket: reviewRequired
             ? ADMIN_PAYMENT_BUCKETS.AUDIT_MISMATCH
@@ -4670,6 +4792,7 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
           failureMessage: asNonEmptyString(failureMessage),
           failedAt: now,
           updatedAt: now,
+          ...(snapshot.exists ? {} : { createdAt: now }),
         },
         { merge: true }
       );
@@ -4690,6 +4813,7 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
     activeRideId = null,
     activeRideStatus = null,
     pricingPolicyVersion = "qr_payment_v1",
+    authorizationCredentialUpdatedAt = null,
   } = {}) {
     const normalizedTxId = requireNonEmptyString(txId, "txId");
     const normalizedStudentId = requireNonEmptyString(studentId, "studentId");
@@ -4720,7 +4844,7 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
     const transactionDocumentRef = transactionRef(normalizedTxId);
     const studentLedgerRef = ledgerRef(`ledger_${normalizedTxId}_student`);
     const driverLedgerRef = ledgerRef(`ledger_${normalizedTxId}_driver`);
-    const idempotencyRef = paymentIdempotencyRef({
+    const legacyIdempotencyRef = paymentIdempotencyRef({
       userId: normalizedStudentId,
       clientRequestId: normalizedClientRequestId,
     });
@@ -4730,128 +4854,108 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
     });
 
     return firestore.runTransaction(async (transaction) => {
-      const idempotencySnapshot = await transaction.get(idempotencyRef);
-      if (idempotencySnapshot.exists) {
-        const idempotency = idempotencySnapshot.data() ?? {};
+      const paymentOperationSnapshot = await transaction.get(paymentAttemptRef);
+      const paymentOperation = serializeWalletPaymentAttempt(
+        paymentOperationSnapshot
+      );
+      if (
+        paymentOperation &&
+        (paymentOperation.studentId !== normalizedStudentId ||
+          paymentOperation.driverId !== normalizedDriverId ||
+          paymentOperation.amount !== normalizedAmount)
+      ) {
+        const error = new Error(
+          "Payment request conflicts with a previous request."
+        );
+        error.code = "wallet/idempotency-conflict";
+        throw error;
+      }
+
+      if (paymentOperation?.status === "successful") {
+        // Operations written before schema v2 stored the response balance only
+        // in payment_idempotency. Read that immutable legacy row on old retries;
+        // new retries resolve from this single operation document.
+        let responseRecord = paymentOperationSnapshot.data() ?? {};
+        if (paymentOperation.walletBalanceAfter == null) {
+          const legacySnapshot = await transaction.get(legacyIdempotencyRef);
+          if (!legacySnapshot.exists) {
+            const error = new Error(
+              "Successful payment operation is missing its recovery snapshot."
+            );
+            error.code = "wallet/data-integrity";
+            throw error;
+          }
+          responseRecord = legacySnapshot.data() ?? {};
+        }
         if (
-          idempotency.userId !== normalizedStudentId ||
-          idempotency.driverId !== normalizedDriverId ||
-          Number(idempotency.amount) !== normalizedAmount
+          (responseRecord.userId != null &&
+            responseRecord.userId !== normalizedStudentId) ||
+          responseRecord.driverId !== normalizedDriverId ||
+          Number(responseRecord.amount) !== normalizedAmount
         ) {
-          const error = new Error("Payment request conflicts with a previous request.");
+          const error = new Error(
+            "Payment request conflicts with a previous request."
+          );
           error.code = "wallet/idempotency-conflict";
           throw error;
         }
 
-        const now = FieldValue.serverTimestamp();
-        transaction.set(
-          paymentAttemptRef,
-          {
-            attemptId: paymentAttemptRef.path.split("/").pop(),
-            clientRequestId: normalizedClientRequestId,
-            studentId: normalizedStudentId,
-            driverId: normalizedDriverId,
-            amount: normalizedAmount,
-            driverAmount: Number(
-              idempotency.driverAmount ?? idempotency.amount
-            ),
-            commissionAmount: Number(idempotency.commissionAmount ?? 0),
-            serviceChargeAmount: Number(idempotency.serviceChargeAmount ?? 0),
-            walletDebitAmount: Number(
-              idempotency.walletDebitAmount ?? idempotency.amount
-            ),
-            totalPlatformFeeAmount: Number(
-              idempotency.totalPlatformFeeAmount ??
-                Number(idempotency.commissionAmount ?? 0) +
-                  Number(idempotency.serviceChargeAmount ?? 0)
-            ),
-            hasActiveRide:
-              idempotency.hasActiveRide === true
-                ? true
-                : idempotency.hasActiveRide === false
-                  ? false
-                  : null,
-            activeRideId: idempotency.activeRideId ?? null,
-            activeRideStatus: idempotency.activeRideStatus ?? null,
-            pricingPolicyVersion:
-              idempotency.pricingPolicyVersion ?? "qr_payment_v1",
-            currency: WALLET_CURRENCY,
-            status: "successful",
-            adminResolutionBucket: ADMIN_PAYMENT_BUCKETS.HEALTHY,
-            transactionId: idempotency.transactionId,
-            completedAt: now,
-            failureCode: null,
-            failureMessage: null,
-            failedAt: null,
-            updatedAt: now,
-          },
-          { merge: true }
-        );
+        return buildIdempotentWalletPaymentResult(responseRecord, {
+          schemaVersion: paymentOperation.schemaVersion,
+        });
+      }
 
-        return {
-          idempotent: true,
-          txId: idempotency.transactionId,
-          amount: Number(idempotency.amount),
-          driverAmount: Number(idempotency.driverAmount ?? idempotency.amount),
-          commissionAmount: Number(idempotency.commissionAmount ?? 0),
-          serviceChargeAmount: Number(idempotency.serviceChargeAmount ?? 0),
-          walletDebitAmount: Number(
-            idempotency.walletDebitAmount ?? idempotency.amount
-          ),
-          totalPlatformFeeAmount: Number(
-            idempotency.totalPlatformFeeAmount ??
-              Number(idempotency.commissionAmount ?? 0) +
-                Number(idempotency.serviceChargeAmount ?? 0)
-          ),
-          hasActiveRide:
-            idempotency.hasActiveRide === true
-              ? true
-              : idempotency.hasActiveRide === false
-                ? false
-                : null,
-          activeRideId: idempotency.activeRideId ?? null,
-          activeRideStatus: idempotency.activeRideStatus ?? null,
-          pricingPolicyVersion:
-            idempotency.pricingPolicyVersion ?? "qr_payment_v1",
-          walletBalance: Number(idempotency.walletBalanceAfter ?? 0),
-        };
+      if (["failed", "review_required"].includes(paymentOperation?.status)) {
+        const error = new Error(
+          "Payment request was already finalized without a transfer."
+        );
+        error.code = "wallet/idempotency-conflict";
+        throw error;
+      }
+
+      if (paymentOperation == null) {
+        const legacySnapshot = await transaction.get(legacyIdempotencyRef);
+        if (legacySnapshot.exists) {
+          const legacyRecord = legacySnapshot.data() ?? {};
+          if (
+            legacyRecord.userId !== normalizedStudentId ||
+            legacyRecord.driverId !== normalizedDriverId ||
+            Number(legacyRecord.amount) !== normalizedAmount
+          ) {
+            const error = new Error(
+              "Payment request conflicts with a previous request."
+            );
+            error.code = "wallet/idempotency-conflict";
+            throw error;
+          }
+          return buildIdempotentWalletPaymentResult(legacyRecord);
+        }
       }
 
       const [
         studentWalletSnapshot,
         driverWalletSnapshot,
         driverProfileSnapshot,
-        paymentAttemptSnapshot,
       ] = await Promise.all([
         transaction.get(studentWalletRef),
         transaction.get(driverWalletRef),
         transaction.get(driverProfileRef),
-        transaction.get(paymentAttemptRef),
       ]);
 
-      const attempt = serializeWalletPaymentAttempt(paymentAttemptSnapshot);
-      if (
-        attempt &&
-        (attempt.studentId !== normalizedStudentId ||
-          attempt.driverId !== normalizedDriverId ||
-          attempt.amount !== normalizedAmount)
-      ) {
-        const error = new Error("Payment request conflicts with a previous request.");
-        error.code = "wallet/idempotency-conflict";
-        throw error;
-      }
-      const pricing = attempt
+      const pricing = paymentOperation
         ? normalizeQrPaymentPricing({
-            amount: attempt.amount,
+            amount: paymentOperation.amount,
             commissionAmount:
-              attempt.commissionAmount ?? proposedPricing.commissionAmount,
-            serviceChargeAmount: attempt.serviceChargeAmount ?? 0,
-            walletDebitAmount: attempt.walletDebitAmount ?? attempt.amount,
-            totalPlatformFeeAmount: attempt.totalPlatformFeeAmount,
-            hasActiveRide: attempt.hasActiveRide,
-            activeRideId: attempt.activeRideId,
-            activeRideStatus: attempt.activeRideStatus,
-            pricingPolicyVersion: attempt.pricingPolicyVersion,
+              paymentOperation.commissionAmount ??
+              proposedPricing.commissionAmount,
+            serviceChargeAmount: paymentOperation.serviceChargeAmount ?? 0,
+            walletDebitAmount:
+              paymentOperation.walletDebitAmount ?? paymentOperation.amount,
+            totalPlatformFeeAmount: paymentOperation.totalPlatformFeeAmount,
+            hasActiveRide: paymentOperation.hasActiveRide,
+            activeRideId: paymentOperation.activeRideId,
+            activeRideStatus: paymentOperation.activeRideStatus,
+            pricingPolicyVersion: paymentOperation.pricingPolicyVersion,
           })
         : proposedPricing;
       const {
@@ -5027,28 +5131,11 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
         createdAt: now,
       });
 
-      transaction.create(idempotencyRef, {
-        userId: normalizedStudentId,
-        clientRequestId: normalizedClientRequestId,
-        transactionId: normalizedTxId,
-        driverId: normalizedDriverId,
-        amount: normalizedAmount,
-        walletDebitAmount: normalizedWalletDebitAmount,
-        serviceChargeAmount: normalizedServiceChargeAmount,
-        driverAmount,
-        commissionAmount: normalizedCommissionAmount,
-        totalPlatformFeeAmount: normalizedTotalPlatformFeeAmount,
-        hasActiveRide: pricing.hasActiveRide,
-        activeRideId: pricing.activeRideId,
-        activeRideStatus: pricing.activeRideStatus,
-        pricingPolicyVersion: pricing.pricingPolicyVersion,
-        walletBalanceAfter: studentBalanceAfter,
-        createdAt: now,
-      });
-
       transaction.set(
         paymentAttemptRef,
         {
+          recordType: "wallet_payment",
+          schemaVersion: WALLET_PAYMENT_OPERATION_SCHEMA_VERSION,
           attemptId: paymentAttemptRef.path.split("/").pop(),
           clientRequestId: normalizedClientRequestId,
           studentId: normalizedStudentId,
@@ -5067,11 +5154,29 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
           status: "successful",
           adminResolutionBucket: ADMIN_PAYMENT_BUCKETS.HEALTHY,
           transactionId: normalizedTxId,
+          walletBalanceAfter: studentBalanceAfter,
+          authorizationMethod: "wallet_pin",
+          authorizationCredentialUpdatedAt:
+            authorizationCredentialUpdatedAt ?? null,
+          authorizedAt: now,
+          journal: {
+            studentDebitAmount: normalizedWalletDebitAmount,
+            driverCreditAmount: driverAmount,
+            platformFeeCreditAmount: normalizedTotalPlatformFeeAmount,
+            balanced:
+              normalizedWalletDebitAmount ===
+              driverAmount + normalizedTotalPlatformFeeAmount,
+          },
+          requestCount: Number(paymentOperation?.requestCount ?? 0) + 1,
+          idempotentRetryCount: Number(
+            paymentOperation?.idempotentRetryCount ?? 0
+          ),
           completedAt: now,
           failureCode: null,
           failureMessage: null,
           failedAt: null,
           updatedAt: now,
+          ...(paymentOperationSnapshot.exists ? {} : { createdAt: now }),
         },
         { merge: true }
       );
@@ -5090,6 +5195,8 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
         activeRideStatus: pricing.activeRideStatus,
         pricingPolicyVersion: pricing.pricingPolicyVersion,
         walletBalance: studentBalanceAfter,
+        paymentOperationSchemaVersion:
+          WALLET_PAYMENT_OPERATION_SCHEMA_VERSION,
       };
     });
   }
@@ -5365,9 +5472,31 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
     studentId,
     clientRequestId,
   } = {}) {
+    const normalizedStudentId = requireNonEmptyString(studentId, "studentId");
+    const normalizedClientRequestId = normalizeClientRequestId(clientRequestId);
+    const operationSnapshot = await walletPaymentAttemptRef({
+      studentId: normalizedStudentId,
+      clientRequestId: normalizedClientRequestId,
+    }).get();
+    const operation = serializeWalletPaymentAttempt(operationSnapshot);
+    if (operation?.status === "successful") {
+      return {
+        idempotencyId: operation.attemptId,
+        userId: operation.studentId,
+        clientRequestId: operation.clientRequestId,
+        transactionId: operation.transactionId,
+        driverId: operation.driverId,
+        amount: operation.amount,
+        driverAmount: operation.driverAmount,
+        commissionAmount: operation.commissionAmount,
+        walletBalanceAfter: operation.walletBalanceAfter,
+        createdAt: operation.createdAt,
+      };
+    }
+
     const ref = paymentIdempotencyRef({
-      userId: studentId,
-      clientRequestId,
+      userId: normalizedStudentId,
+      clientRequestId: normalizedClientRequestId,
     });
     const snapshot = await ref.get();
     if (!snapshot.exists) return null;
@@ -5447,21 +5576,59 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
     const normalizedClientRequestId = normalizeClientRequestId(clientRequestId);
     const expectedDriverId = asNonEmptyString(driverId);
     const expectedAmount = amount == null ? null : normalizeMoneyAmount(amount);
-    const snapshot = await paymentIdempotencyRef({
-      userId: normalizedStudentId,
+    const operationSnapshot = await walletPaymentAttemptRef({
+      studentId: normalizedStudentId,
       clientRequestId: normalizedClientRequestId,
     }).get();
+    const operation = serializeWalletPaymentAttempt(operationSnapshot);
+    if (
+      operation &&
+      (operation.studentId !== normalizedStudentId ||
+        (expectedDriverId != null && operation.driverId !== expectedDriverId) ||
+        (expectedAmount != null && operation.amount !== expectedAmount))
+    ) {
+      const error = new Error(
+        "Payment status request conflicts with a previous payment."
+      );
+      error.code = "wallet/idempotency-conflict";
+      throw error;
+    }
+    if (["failed", "review_required"].includes(operation?.status)) {
+      return {
+        // The mobile recovery contract distinguishes committed money from no
+        // committed money. Failure detail remains available to the admin API.
+        status: "not_found",
+        clientRequestId: normalizedClientRequestId,
+      };
+    }
 
-    if (!snapshot.exists) {
+    let recoveryRecord =
+      operation?.status === "successful"
+        ? operationSnapshot.data() ?? {}
+        : null;
+    if (recoveryRecord == null || operation?.walletBalanceAfter == null) {
+      const legacySnapshot = await paymentIdempotencyRef({
+        userId: normalizedStudentId,
+        clientRequestId: normalizedClientRequestId,
+      }).get();
+      if (legacySnapshot.exists) {
+        recoveryRecord = legacySnapshot.data() ?? {};
+      }
+    }
+
+    if (recoveryRecord == null) {
       return {
         status: "not_found",
         clientRequestId: normalizedClientRequestId,
       };
     }
 
-    const idempotency = snapshot.data() ?? {};
+    const idempotency = recoveryRecord;
     if (
-      idempotency.userId !== normalizedStudentId ||
+      (idempotency.userId != null &&
+        idempotency.userId !== normalizedStudentId) ||
+      (idempotency.studentId != null &&
+        idempotency.studentId !== normalizedStudentId) ||
       (expectedDriverId != null && idempotency.driverId !== expectedDriverId) ||
       (expectedAmount != null && Number(idempotency.amount) !== expectedAmount)
     ) {
@@ -5648,6 +5815,7 @@ module.exports = {
   WALLET_PROVIDER_FLUTTERWAVE,
   DEPOSIT_COMMISSION_RATE_BPS,
   ACCOUNTING_SCHEMA_VERSION,
+  WALLET_PAYMENT_OPERATION_SCHEMA_VERSION,
   WITHDRAWAL_CONCURRENCY_VERSION,
   WITHDRAWAL_DISPATCH_MAX_RECOVERIES,
   ADMIN_DEPOSIT_BUCKETS,

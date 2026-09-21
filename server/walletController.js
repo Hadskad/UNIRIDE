@@ -1583,8 +1583,6 @@ function payDriver({
       !wallets?.getWalletSecurity ||
       !wallets?.recordWalletPinFailure ||
       !wallets?.resetWalletPinFailures ||
-      !wallets?.startWalletPaymentAttempt ||
-      !wallets?.markWalletPaymentAttemptAuthorized ||
       !wallets?.markWalletPaymentAttemptFailed ||
       !wallets?.payDriverWithWallet
     ) {
@@ -1600,13 +1598,23 @@ function payDriver({
       return res.status(400).json({ error: parsed.error });
     }
 
-    let attemptStarted = false;
+    let pricing = null;
+    let paymentSecurity = null;
+    let pinAuthorized = false;
     const markAttemptFailed = async ({ code, message, reviewRequired = false }) => {
-      if (!attemptStarted) return;
+      // PIN failures belong to wallet-security auditing. A payment operation is
+      // only created after authorization, and is written once with its terminal
+      // outcome instead of progressing through received/authorized states.
+      if (!pinAuthorized || pricing == null) return;
       try {
         await wallets.markWalletPaymentAttemptFailed({
           studentId: userId,
+          driverId: parsed.driverId,
+          amount: parsed.amount,
           clientRequestId: parsed.clientRequestId,
+          ...pricing,
+          authorizationCredentialUpdatedAt:
+            paymentSecurity?.walletPinUpdatedAt ?? null,
           failureCode: code,
           failureMessage: message,
           reviewRequired,
@@ -1624,7 +1632,6 @@ function payDriver({
 
     try {
       const nowMs = now();
-      let pricing;
       if (parsed.pricingQuoteToken) {
         const quotedPricing = verifyQrPaymentPricingQuote({
           token: parsed.pricingQuoteToken,
@@ -1642,16 +1649,8 @@ function payDriver({
       } else {
         pricing = await resolveQrPaymentPricing({ amount: parsed.amount });
       }
-      const attempt = await wallets.startWalletPaymentAttempt({
-        studentId: userId,
-        driverId: parsed.driverId,
-        amount: parsed.amount,
-        clientRequestId: parsed.clientRequestId,
-        ...pricing,
-      });
-      attemptStarted = true;
-
       const security = await wallets.getWalletSecurity(userId);
+      paymentSecurity = security;
       if (!security) {
         await markAttemptFailed({
           code: "WALLET_PIN_NOT_SET",
@@ -1693,11 +1692,14 @@ function payDriver({
           code: "INVALID_WALLET_PIN",
         });
       }
-      await wallets.resetWalletPinFailures(userId);
-      await wallets.markWalletPaymentAttemptAuthorized({
-        studentId: userId,
-        clientRequestId: parsed.clientRequestId,
-      });
+      pinAuthorized = true;
+      if (
+        security.pinFailedAttempts > 0 ||
+        security.pinLockedUntil != null ||
+        security.pinLastFailedAt != null
+      ) {
+        await wallets.resetWalletPinFailures(userId);
+      }
 
       const txId = createWalletPaymentReference({
         userId,
@@ -1711,6 +1713,8 @@ function payDriver({
         amount: parsed.amount,
         clientRequestId: parsed.clientRequestId,
         ...pricing,
+        authorizationCredentialUpdatedAt:
+          security.walletPinUpdatedAt ?? null,
       });
       if (!result.idempotent && wallets.markRecentWalletPaymentDuplicates) {
         try {
@@ -1743,7 +1747,8 @@ function payDriver({
         hasActiveRide: result.hasActiveRide ?? pricing.hasActiveRide,
         pricingPolicyVersion:
           result.pricingPolicyVersion ?? pricing.pricingPolicyVersion,
-        attemptPricingPolicyVersion: attempt?.pricingPolicyVersion ?? null,
+        paymentOperationSchemaVersion:
+          result.paymentOperationSchemaVersion ?? null,
       });
 
       return res.status(200).json({

@@ -356,5 +356,11 @@
       ]
     }
   ],
-  "fieldOverrides": []
+  "fieldOverrides": [
+    {
+      "collectionGroup": "wallet_payment_attempts",
+      "fieldPath": "journal",
+      "indexes": []
+    }
+  ]
 }

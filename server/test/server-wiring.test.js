@@ -365,9 +365,10 @@ test("withdrawal quote route is registered before the dynamic withdrawal detail 
   );
 });
 test("Firestore indexes cover wallet withdrawal production queries", () => {
-  const indexes = JSON.parse(
+  const indexConfig = JSON.parse(
     fs.readFileSync(path.join(__dirname, "..", "..", "firestore.indexes.json"), "utf8")
-  ).indexes;
+  );
+  const indexes = indexConfig.indexes;
 
   function hasIndex(collectionGroup, fields) {
     return indexes.some(
@@ -398,6 +399,18 @@ test("Firestore indexes cover wallet withdrawal production queries", () => {
       { fieldPath: "createdAt", order: "DESCENDING" },
     ]),
     true
+  );
+  assert.deepEqual(
+    indexConfig.fieldOverrides.find(
+      (override) =>
+        override.collectionGroup === "wallet_payment_attempts" &&
+        override.fieldPath === "journal"
+    ),
+    {
+      collectionGroup: "wallet_payment_attempts",
+      fieldPath: "journal",
+      indexes: [],
+    }
   );
   assert.equal(
     hasIndex("wallet_transactions", [

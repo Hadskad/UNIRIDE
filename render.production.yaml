@@ -76,7 +76,7 @@ services:
       - key: WITHDRAWAL_PROVIDER_TRANSPORT
         value: "fly_gateway_v1"
       - key: WITHDRAWALS_ENABLED
-        value: "false"
+        value: "true"
       - key: PAYOUT_GATEWAY_BASE_URL
         value: "https://digicamp-payout-service.fly.dev"
       - key: PAYOUT_GATEWAY_HMAC_KEY_ID

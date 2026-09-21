@@ -1,10 +1,6 @@
 Critical Risks
 
 
-Anyone can self-provision as a payout-capable driver. The user selects appRole: rider, may submit an unverified phone number, and receives a signed rider claim ([profileInput.js (line 20)](C:/Users/HP/flutter_projects/uniride-parent-folder/uniride/functions/src/profileInput.js:20), [userProfileClaims.js (line 74)](C:/Users/HP/flutter_projects/uniride-parent-folder/uniride/functions/src/userProfileClaims.js:74)). Generating a payment profile automatically sets isActive and canReceivePayment to true ([walletStore.js (line 2183)](C:/Users/HP/flutter_projects/uniride-parent-folder/uniride/server/walletStore.js:2183)). There is no KYC, vehicle approval, risk approval, or verified identity gate.
-
-
-
 A privileged fake balance is immediately cashable. Client Firestore writes are correctly denied ([firestore.rules (line 130)](C:/Users/HP/flutter_projects/uniride-parent-folder/uniride/firestore.rules:130)), so a modified Flutter UI alone cannot create spendable money. However, withdrawal trusts the mutable wallet.availableBalance field without replaying the ledger or validating funding provenance ([walletStore.js (line 2717)](C:/Users/HP/flutter_projects/uniride-parent-folder/uniride/server/walletStore.js:2717)). A leaked Firebase service account, backend RCE, malicious insider, or server bug can insert a fake balance and then use the normal withdrawal API to drain real Flutterwave funds.
 
 Flutterwave transfer credentials are a direct dashboard-drain credential. The OAuth client ID/secret can initiate transfers independently of UniRide’s wallet controls ([flutterwaveClient.js (line 331)](C:/Users/HP/flutter_projects/uniride-parent-folder/uniride/server/flutterwaveClient.js:331)). They are provisioned to both the API and worker, increasing exposure ([render.production.yaml (line 62)](C:/Users/HP/flutter_projects/uniride-parent-folder/uniride/render.production.yaml:62)). If stolen, app PINs, wallet balances, daily limits, and Firebase authorization become irrelevant. Flutterwave requires transfer-origin IP whitelisting; whether it is enabled cannot be confirmed: transfer requirements.
