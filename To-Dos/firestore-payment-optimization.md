@@ -28,17 +28,11 @@ A correct PIN should not rewrite wallet_security when:
 - There is no active lock
 - No security state changed
 If failed counters must be cleared, fold that conditional update into the principal payment transaction. Password hashing must remain outside retryable transaction callbacks so that Firestore retries do not repeat expensive cryptographic work.
-For stronger authorization, issue a short-lived, signed payment authorization bound to:
-- Student
-- Driver
-- Amount and fee
-- Payment-intent ID
-- Security/PIN version
-- Expiration and nonce
+
 The money transaction can validate the signature locally and atomically consume the intent.
 4. Remove profile documents from the money transaction
 The student profile is read only to copy a display name. That is not a financial invariant and should not hold wallet locks open.
-Driver presentation information should come from the payment intent or be added to a receipt projection asynchronously. The financial transaction should operate on stable account IDs, not names.
+Driver presentation information should come from the payment intent. The financial transaction should operate on stable account IDs, not names.
 Driver eligibility can be validated when issuing a short-lived payment intent. If immediate suspension is required, maintain a minimal eligibility/version record rather than reading the complete driver profile.
 5. Avoid reading the driver wallet for ordinary credits
 The driver side only needs an atomic credit. Firestore can update monetary counters using an atomic increment without first reading the driver balance.

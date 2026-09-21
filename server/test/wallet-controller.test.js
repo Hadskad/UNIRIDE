@@ -440,9 +440,6 @@ test("wallet PIN setup stores a hash and payDriver verifies PIN before charging"
           walletBalance: 1200,
         };
       },
-      async resetWalletPinFailures(userId) {
-        assert.equal(userId, "student_1");
-      },
     }),
     rides: {
       async getActiveRidePaymentContextByStudentAndDriver() {
@@ -477,6 +474,61 @@ test("wallet PIN setup stores a hash and payDriver verifies PIN before charging"
   assert.equal(paymentInput.commissionAmount, 0);
   assert.equal(paymentInput.serviceChargeAmount, 10);
   assert.equal(paymentInput.walletDebitAmount, 310);
+  assert.equal(paymentInput.pinFailureStateToClear, null);
+});
+
+test("payDriver delegates dirty PIN-state cleanup to the payment transaction", async () => {
+  const pinLastFailedAt = new Date("2026-09-21T10:00:00.000Z");
+  const security = {
+    ...(await walletController.createWalletPinHash("1234")),
+    pinFailedAttempts: 2,
+    pinLockedUntil: null,
+    pinLastFailedAt,
+  };
+  let paymentInput = null;
+  const handler = walletController.payDriver({
+    wallets: withPaymentAttemptTracking({
+      async getWalletSecurity() {
+        return security;
+      },
+      async recordWalletPinFailure() {
+        throw new Error("correct PIN should not record a failure");
+      },
+      async payDriverWithWallet(input) {
+        paymentInput = input;
+        return {
+          idempotent: false,
+          txId: input.txId,
+          ...input,
+          walletBalance: 1200,
+        };
+      },
+    }),
+    logger: createTestLogger(),
+    now: () => 123456789,
+    randomToken: () => "abcdef12",
+  });
+  const res = createJsonResponseCapture();
+
+  await handler(
+    {
+      auth: { uid: "student_1", appRole: "student" },
+      body: {
+        driverId: "driver_1",
+        amount: 300,
+        clientRequestId: "qrpay_student_dirty_pin_state",
+        pin: "1234",
+      },
+    },
+    res
+  );
+
+  assert.equal(res.statusCode, 200);
+  assert.deepEqual(paymentInput.pinFailureStateToClear, {
+    pinFailedAttempts: 2,
+    pinLockedUntil: null,
+    pinLastFailedAt,
+  });
 });
 
 test("quotePayDriver returns signed no-active-ride pricing", async () => {

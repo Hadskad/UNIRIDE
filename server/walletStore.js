@@ -448,6 +448,44 @@ function timestampToMillis(value) {
   return Number.isNaN(parsed) ? null : parsed;
 }
 
+function normalizePinFailureStateSnapshot(value) {
+  if (value == null) return null;
+  const pinFailedAttempts = Number(value.pinFailedAttempts ?? 0);
+  if (!Number.isInteger(pinFailedAttempts) || pinFailedAttempts < 0) {
+    throw new Error("pinFailedAttempts must be a non-negative integer.");
+  }
+  const pinLockedUntilMs =
+    value.pinLockedUntil == null
+      ? null
+      : timestampToMillis(value.pinLockedUntil);
+  const pinLastFailedAtMs =
+    value.pinLastFailedAt == null
+      ? null
+      : timestampToMillis(value.pinLastFailedAt);
+  if (value.pinLockedUntil != null && pinLockedUntilMs == null) {
+    throw new Error("pinLockedUntil must be a valid timestamp.");
+  }
+  if (value.pinLastFailedAt != null && pinLastFailedAtMs == null) {
+    throw new Error("pinLastFailedAt must be a valid timestamp.");
+  }
+  if (
+    pinFailedAttempts === 0 &&
+    pinLockedUntilMs == null &&
+    pinLastFailedAtMs == null
+  ) {
+    return null;
+  }
+  return { pinFailedAttempts, pinLockedUntilMs, pinLastFailedAtMs };
+}
+
+function pinFailureStateMatches(data, expected) {
+  return (
+    Number(data?.pinFailedAttempts ?? 0) === expected.pinFailedAttempts &&
+    timestampToMillis(data?.pinLockedUntil) === expected.pinLockedUntilMs &&
+    timestampToMillis(data?.pinLastFailedAt) === expected.pinLastFailedAtMs
+  );
+}
+
 function encodeAdminListCursor(snapshot) {
   const createdAt = timestampToMillis(snapshot?.data?.()?.createdAt);
   if (!snapshot?.id || createdAt == null) return null;
@@ -4814,6 +4852,7 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
     activeRideStatus = null,
     pricingPolicyVersion = "qr_payment_v1",
     authorizationCredentialUpdatedAt = null,
+    pinFailureStateToClear = null,
   } = {}) {
     const normalizedTxId = requireNonEmptyString(txId, "txId");
     const normalizedStudentId = requireNonEmptyString(studentId, "studentId");
@@ -4831,6 +4870,9 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
       pricingPolicyVersion,
     });
     const normalizedAmount = proposedPricing.amount;
+    const expectedPinFailureState = normalizePinFailureStateSnapshot(
+      pinFailureStateToClear
+    );
 
     if (normalizedStudentId === normalizedDriverId) {
       const error = new Error("Student cannot pay self.");
@@ -4852,6 +4894,7 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
       studentId: normalizedStudentId,
       clientRequestId: normalizedClientRequestId,
     });
+    const studentSecurityRef = walletSecurityRef(normalizedStudentId);
 
     return firestore.runTransaction(async (transaction) => {
       const paymentOperationSnapshot = await transaction.get(paymentAttemptRef);
@@ -4936,10 +4979,15 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
         studentWalletSnapshot,
         driverWalletSnapshot,
         driverProfileSnapshot,
+        studentSecuritySnapshot,
       ] = await Promise.all([
         transaction.get(studentWalletRef),
         transaction.get(driverWalletRef),
         transaction.get(driverProfileRef),
+        // Keep clean payments off the wallet-security document entirely.
+        expectedPinFailureState == null
+          ? Promise.resolve(null)
+          : transaction.get(studentSecurityRef),
       ]);
 
       const pricing = paymentOperation
@@ -5029,6 +5077,14 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
         studentBalanceBefore - normalizedWalletDebitAmount;
       const driverBalanceAfter = driverBalanceBefore + driverAmount;
       const now = FieldValue.serverTimestamp();
+      const shouldClearPinFailures =
+        expectedPinFailureState != null &&
+        studentSecuritySnapshot?.exists === true &&
+        // Do not erase a failed attempt recorded after PIN verification.
+        pinFailureStateMatches(
+          studentSecuritySnapshot.data() ?? {},
+          expectedPinFailureState
+        );
 
       transaction.create(transactionDocumentRef, {
         txId: normalizedTxId,
@@ -5180,6 +5236,19 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
         },
         { merge: true }
       );
+
+      if (shouldClearPinFailures) {
+        transaction.set(
+          studentSecurityRef,
+          {
+            pinFailedAttempts: 0,
+            pinLockedUntil: null,
+            pinLastFailedAt: null,
+            updatedAt: now,
+          },
+          { merge: true }
+        );
+      }
 
       return {
         idempotent: false,

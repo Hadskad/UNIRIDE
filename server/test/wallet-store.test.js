@@ -1326,7 +1326,6 @@ test("findDriverPaymentProfileByPaymentCode resolves the mapped driver profile",
     isActive: true,
     canReceivePayment: true,
   });
-
   await store.startWalletPaymentAttempt({
     studentId: "student_1",
     driverId: "driver_1",
@@ -1424,6 +1423,17 @@ test("payDriverWithWallet moves QR payment money atomically and records audit ro
     isActive: true,
     canReceivePayment: true,
   });
+  const cleanSecurity = {
+    userId: "student_1",
+    walletPinHash: "hash_1",
+    walletPinSalt: "salt_1",
+    walletPinAlgorithm: "scrypt_v1",
+    pinFailedAttempts: 0,
+    pinLockedUntil: null,
+    pinLastFailedAt: null,
+    updatedAt: "unchanged",
+  };
+  firestore.documents.set("wallet_security/student_1", cleanSecurity);
 
   const result = await store.payDriverWithWallet({
     txId: "wtx_qr_123",
@@ -1432,6 +1442,10 @@ test("payDriverWithWallet moves QR payment money atomically and records audit ro
     amount: 300,
     clientRequestId: "qrpay_student_123",
     commissionAmount: 20,
+  });
+  assert.deepEqual(firestore.operationCounts, {
+    documentReads: 6,
+    documentWrites: 6,
   });
 
   const studentWallet = firestore.documents.get("wallets/student_1");
@@ -1474,6 +1488,10 @@ test("payDriverWithWallet moves QR payment money atomically and records audit ro
   assert.equal(operation.driverAmount, 280);
   assert.equal(operation.walletBalanceAfter, 1200);
   assert.equal(operation.authorizationMethod, "wallet_pin");
+  assert.deepEqual(
+    firestore.documents.get("wallet_security/student_1"),
+    cleanSecurity
+  );
   assert.deepEqual(operation.journal, {
     studentDebitAmount: 300,
     driverCreditAmount: 280,
@@ -1498,6 +1516,83 @@ test("payDriverWithWallet moves QR payment money atomically and records audit ro
       createdAt: operation.createdAt,
     }
   );
+});
+
+test("payDriverWithWallet clears only the PIN failure state it authenticated", async () => {
+  const firestore = createFakeFirestore();
+  const store = createWalletStore({ firestore });
+  firestore.documents.set("wallets/student_1", {
+    ...buildWalletDocument({ userId: "student_1", role: "student" }),
+    availableBalance: 1500,
+  });
+  firestore.documents.set("wallets/driver_1", {
+    ...buildWalletDocument({ userId: "driver_1", role: "rider" }),
+    availableBalance: 500,
+  });
+  firestore.documents.set("driver_payment_profiles/driver_1", {
+    driverId: "driver_1",
+    displayName: "Ada Driver",
+    isActive: true,
+    canReceivePayment: true,
+  });
+  const firstFailureAt = new Date("2026-09-21T10:00:00.000Z");
+  firestore.documents.set("wallet_security/student_1", {
+    userId: "student_1",
+    pinFailedAttempts: 1,
+    pinLockedUntil: null,
+    pinLastFailedAt: firstFailureAt,
+  });
+
+  await store.payDriverWithWallet({
+    txId: "wtx_qr_pin_reset_1",
+    studentId: "student_1",
+    driverId: "driver_1",
+    amount: 300,
+    clientRequestId: "qrpay_pin_reset_1",
+    commissionAmount: 20,
+    pinFailureStateToClear: {
+      pinFailedAttempts: 1,
+      pinLockedUntil: null,
+      pinLastFailedAt: firstFailureAt,
+    },
+  });
+  assert.deepEqual(firestore.operationCounts, {
+    documentReads: 7,
+    documentWrites: 7,
+  });
+
+  const clearedSecurity = firestore.documents.get("wallet_security/student_1");
+  assert.equal(clearedSecurity.pinFailedAttempts, 0);
+  assert.equal(clearedSecurity.pinLockedUntil, null);
+  assert.equal(clearedSecurity.pinLastFailedAt, null);
+
+  const newerFailureAt = new Date("2026-09-21T10:01:00.000Z");
+  firestore.documents.set("wallet_security/student_1", {
+    ...clearedSecurity,
+    pinFailedAttempts: 2,
+    pinLastFailedAt: newerFailureAt,
+  });
+  await store.payDriverWithWallet({
+    txId: "wtx_qr_pin_reset_2",
+    studentId: "student_1",
+    driverId: "driver_1",
+    amount: 300,
+    clientRequestId: "qrpay_pin_reset_2",
+    commissionAmount: 20,
+    pinFailureStateToClear: {
+      pinFailedAttempts: 1,
+      pinLockedUntil: null,
+      pinLastFailedAt: firstFailureAt,
+    },
+  });
+  assert.deepEqual(firestore.operationCounts, {
+    documentReads: 14,
+    documentWrites: 13,
+  });
+
+  const preservedSecurity = firestore.documents.get("wallet_security/student_1");
+  assert.equal(preservedSecurity.pinFailedAttempts, 2);
+  assert.equal(preservedSecurity.pinLastFailedAt, newerFailureAt);
 });
 
 test("payDriverWithWallet resolves schema-v2 retries from one operation without writes", async () => {

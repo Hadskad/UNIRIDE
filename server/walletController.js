@@ -1332,6 +1332,23 @@ function isWalletPinLocked(security, nowMs = Date.now()) {
   return lockedUntilMs != null && lockedUntilMs > Number(nowMs);
 }
 
+function walletPinFailureStateToClear(security) {
+  const pinFailedAttempts = Math.max(
+    0,
+    Number(security?.pinFailedAttempts ?? 0)
+  );
+  const pinLockedUntil = security?.pinLockedUntil ?? null;
+  const pinLastFailedAt = security?.pinLastFailedAt ?? null;
+  if (
+    pinFailedAttempts === 0 &&
+    pinLockedUntil == null &&
+    pinLastFailedAt == null
+  ) {
+    return null;
+  }
+  return { pinFailedAttempts, pinLockedUntil, pinLastFailedAt };
+}
+
 function walletPinLockedResponse(res) {
   return res.status(423).json({
     error: "Wallet PIN is temporarily locked. Try again later.",
@@ -1582,7 +1599,6 @@ function payDriver({
     if (
       !wallets?.getWalletSecurity ||
       !wallets?.recordWalletPinFailure ||
-      !wallets?.resetWalletPinFailures ||
       !wallets?.markWalletPaymentAttemptFailed ||
       !wallets?.payDriverWithWallet
     ) {
@@ -1693,13 +1709,6 @@ function payDriver({
         });
       }
       pinAuthorized = true;
-      if (
-        security.pinFailedAttempts > 0 ||
-        security.pinLockedUntil != null ||
-        security.pinLastFailedAt != null
-      ) {
-        await wallets.resetWalletPinFailures(userId);
-      }
 
       const txId = createWalletPaymentReference({
         userId,
@@ -1715,6 +1724,7 @@ function payDriver({
         ...pricing,
         authorizationCredentialUpdatedAt:
           security.walletPinUpdatedAt ?? null,
+        pinFailureStateToClear: walletPinFailureStateToClear(security),
       });
       if (!result.idempotent && wallets.markRecentWalletPaymentDuplicates) {
         try {
