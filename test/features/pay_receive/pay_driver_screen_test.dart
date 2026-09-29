@@ -13,20 +13,11 @@ class _FakeStudentQrPaymentService extends StudentQrPaymentService {
 
   final bool? cachedPinSet;
   final StudentQrPaymentException? payDriverError;
-  int quoteRequestCount = 0;
   int pinStatusRequestCount = 0;
   int payDriverRequestCount = 0;
   final setupPins = <String>[];
 
-  final payments =
-      <
-        ({
-          String driverId,
-          int amountNaira,
-          String pin,
-          String? pricingQuoteToken,
-        })
-      >[];
+  final payments = <({String driverId, int amountNaira, String pin})>[];
 
   @override
   bool? readCachedWalletPinSet() => cachedPinSet;
@@ -48,23 +39,11 @@ class _FakeStudentQrPaymentService extends StudentQrPaymentService {
   String createClientRequestId() => 'qrpay_student_123';
 
   @override
-  Future<QrPaymentQuote> fetchPayDriverQuote({
-    required String driverId,
-    required int amountNaira,
-  }) async {
-    quoteRequestCount++;
-    throw const StudentQrPaymentException(
-      'Unexpected payment pricing request.',
-    );
-  }
-
-  @override
   Future<QrPaymentResult> payDriver({
     required String driverId,
     required int amountNaira,
     required String clientRequestId,
     required String pin,
-    String? pricingQuoteToken,
   }) async {
     final error = payDriverError;
     if (error != null && payDriverRequestCount == 0) {
@@ -72,12 +51,7 @@ class _FakeStudentQrPaymentService extends StudentQrPaymentService {
       throw error;
     }
     payDriverRequestCount++;
-    payments.add((
-      driverId: driverId,
-      amountNaira: amountNaira,
-      pin: pin,
-      pricingQuoteToken: pricingQuoteToken,
-    ));
+    payments.add((driverId: driverId, amountNaira: amountNaira, pin: pin));
     return QrPaymentResult(
       txId: 'wtx_qr_123',
       amountNaira: amountNaira,
@@ -98,14 +72,12 @@ class _FakeStudentQrPaymentService extends StudentQrPaymentService {
     required String driverId,
     required int amountNaira,
     required String pin,
-    QrPaymentQuote? quote,
   }) async {
     return payDriver(
       driverId: driverId,
       amountNaira: amountNaira,
       clientRequestId: createClientRequestId(),
       pin: pin,
-      pricingQuoteToken: quote?.quoteToken,
     );
   }
 }
@@ -160,14 +132,12 @@ void main() {
 
       await tester.enterText(find.byType(TextField).first, '300');
       await tester.pump(const Duration(seconds: 1));
-      expect(paymentService.quoteRequestCount, 0);
       expect(paymentService.pinStatusRequestCount, 0);
       expect(find.textContaining('Service charge:'), findsNothing);
 
       await tester.tap(find.text('Pay Now'));
       await tester.pumpAndSettle();
 
-      expect(paymentService.quoteRequestCount, 0);
       expect(paymentService.pinStatusRequestCount, 0);
       expect(find.text('Confirm Payment'), findsOneWidget);
       expect(
@@ -186,12 +156,7 @@ void main() {
 
       expect(find.text('Payment Successful'), findsOneWidget);
       expect(paymentService.payments, [
-        (
-          driverId: 'driver_1',
-          amountNaira: 300,
-          pin: '1234',
-          pricingQuoteToken: null,
-        ),
+        (driverId: 'driver_1', amountNaira: 300, pin: '1234'),
       ]);
     },
   );
@@ -233,7 +198,6 @@ void main() {
     await tester.tap(find.text('Pay Now'));
     await tester.pumpAndSettle();
 
-    expect(paymentService.quoteRequestCount, 0);
     expect(paymentService.pinStatusRequestCount, 0);
     expect(find.text('Confirm Payment'), findsNothing);
     expect(
@@ -283,7 +247,6 @@ void main() {
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 100));
 
-    expect(paymentService.quoteRequestCount, 0);
     expect(paymentService.pinStatusRequestCount, 0);
     expect(find.text('Confirm Payment'), findsOneWidget);
   });

@@ -107,7 +107,6 @@ async function backfillPaymentAttempts({ firestore, apply }) {
     .orderBy("createdAt", "asc");
   const changedPaths = new Set();
   let skipped = 0;
-  const recentByPaymentKey = new Map();
   const scanned = await processQueryPages(query, async (docs) => {
     const results = await Promise.all(
       docs.map(async (doc) => {
@@ -132,8 +131,13 @@ async function backfillPaymentAttempts({ firestore, apply }) {
           idempotency: idempotency.data() ?? null,
         });
         const current = attempt.data() ?? null;
+        const targetBucket =
+          current?.adminResolutionBucket ===
+          ADMIN_PAYMENT_BUCKETS.POSSIBLE_DUPLICATE
+            ? ADMIN_PAYMENT_BUCKETS.POSSIBLE_DUPLICATE
+            : audit.bucket;
         const update = {
-          adminResolutionBucket: audit.bucket,
+          adminResolutionBucket: targetBucket,
           adminOperationsBackfilledAt: FieldValue.serverTimestamp(),
         };
         if (!attempt.exists) {
@@ -158,7 +162,7 @@ async function backfillPaymentAttempts({ firestore, apply }) {
           });
         }
         const needsWrite =
-          !attempt.exists || current.adminResolutionBucket !== audit.bucket;
+          !attempt.exists || current.adminResolutionBucket !== targetBucket;
         return {
           skipped: false,
           needsWrite,
@@ -181,35 +185,6 @@ async function backfillPaymentAttempts({ firestore, apply }) {
       if (result.skipped) {
         skipped += 1;
         continue;
-      }
-      if (!result.skipped) {
-        const payment = result.payment;
-        const key = [
-          payment.fromUserId ?? payment.userId,
-          payment.toUserId,
-          Number(payment.amount ?? 0),
-        ].join("|");
-        const createdAt = payment.createdAt?.toMillis?.() ?? 0;
-        const previous = recentByPaymentKey.get(key);
-        if (
-          previous &&
-          payment.clientRequestId !== previous.clientRequestId &&
-          createdAt - previous.createdAt <= 2 * 60 * 1000
-        ) {
-          result.update.adminResolutionBucket =
-            ADMIN_PAYMENT_BUCKETS.POSSIBLE_DUPLICATE;
-          result.needsWrite = true;
-          queueUpdate(previous.ref, {
-            adminResolutionBucket:
-              ADMIN_PAYMENT_BUCKETS.POSSIBLE_DUPLICATE,
-            adminOperationsBackfilledAt: FieldValue.serverTimestamp(),
-          });
-        }
-        recentByPaymentKey.set(key, {
-          ref: result.ref,
-          clientRequestId: payment.clientRequestId,
-          createdAt,
-        });
       }
       if (result.needsWrite) {
         queueUpdate(result.ref, result.update);

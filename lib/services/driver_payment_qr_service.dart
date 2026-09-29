@@ -169,6 +169,27 @@ class DriverPaymentQrService {
     return DriverPaymentQrLookupResult.available(remote);
   }
 
+  Future<DriverPaymentQrLookupResult> refreshForCurrentDriver() async {
+    final uid = _currentUid;
+    if (uid == null) return const DriverPaymentQrLookupResult.missing();
+
+    final remote = await _fetchExistingForCurrentDriver();
+    if (remote == null) {
+      await _storage.remove(_cacheKey(uid));
+      return const DriverPaymentQrLookupResult.missing();
+    }
+    if (!remote.canDisplayQr) {
+      await _storage.remove(_cacheKey(uid));
+      return DriverPaymentQrLookupResult.disabled(
+        profile: remote,
+        message: 'Receiving payments is currently unavailable.',
+      );
+    }
+
+    await _cache(remote);
+    return DriverPaymentQrLookupResult.available(remote);
+  }
+
   Future<DriverPaymentQr?> readCachedForCurrentDriver() async {
     final uid = _currentUid;
     if (uid == null) return null;

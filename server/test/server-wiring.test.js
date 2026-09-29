@@ -249,6 +249,22 @@ test("fund movement routes require revocation-checked Firebase auth", () => {
   }
 });
 
+test("driver profile resolution is student-only and the pricing quote route is removed", () => {
+  const source = fs.readFileSync(
+    path.join(__dirname, "..", "server.js"),
+    "utf8"
+  );
+
+  for (const marker of [
+    '"/payments/driver-profile/code/:paymentCode"',
+    '"/payments/driver-profile/:driverId"',
+  ]) {
+    const route = extractRouteRegistration(source, marker);
+    assert.match(route, /\brequireStudent\b/);
+  }
+  assert.doesNotMatch(source, /\/wallet\/pay-driver\/quote/);
+});
+
 test("production Render services route withdrawals through Fly without transfer OAuth secrets", () => {
   const source = fs.readFileSync(
     path.join(__dirname, "..", "..", "render.production.yaml"),

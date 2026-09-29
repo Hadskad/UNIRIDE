@@ -26,22 +26,20 @@ const {
   quoteWithdrawal,
   resolveWithdrawalFeePolicy,
 } = require("./withdrawalFeePolicy");
+const {
+  MIN_QR_PAYMENT_NGN,
+  MAX_QR_PAYMENT_NGN,
+  buildQrPaymentPricing,
+} = require("./qrPaymentPricing");
 
 const DEFAULT_MIN_DEPOSIT_NGN = 110;
 
 const DEFAULT_MAX_DEPOSIT_NGN = 20000;
 const DEFAULT_WALLET_DEPOSIT_DEEP_LINK = "uniride://deposit-result";
-const QR_PAYMENT_SERVICE_CHARGE_NGN = 10;
-const LEGACY_QR_PAYMENT_PRICING_POLICY_VERSION = "qr_payment_v2";
-const PREVIOUS_QR_PAYMENT_PRICING_POLICY_VERSION = "qr_payment_v3";
-const QR_PAYMENT_PRICING_POLICY_VERSION = "qr_payment_v4";
-const QR_PAYMENT_QUOTE_TTL_MS = 5 * 60 * 1000;
 const WALLET_PIN_ALGORITHM = "scrypt_v1";
 const WALLET_PIN_KEY_LENGTH = 32;
 const WALLET_PIN_MAX_FAILED_ATTEMPTS = 5;
 const WALLET_PIN_LOCK_DURATION_MS = 15 * 60 * 1000;
-const MIN_QR_PAYMENT_NGN = 50;
-const MAX_QR_PAYMENT_NGN = 5000;
 const DEFAULT_MIN_WITHDRAWAL_NGN = 500;
 const DEFAULT_MAX_WITHDRAWAL_NGN = 20000;
 const DEFAULT_DAILY_WITHDRAWAL_LIMIT_NGN = 50000;
@@ -221,8 +219,8 @@ function parseDepositAmount(body) {
     return { ok: false, error: "Only amount is accepted." };
   }
 
-  const amount = Number(payload.amount);
-  if (!Number.isFinite(amount) || !Number.isInteger(amount)) {
+  const amount = payload.amount;
+  if (typeof amount !== "number" || !Number.isSafeInteger(amount)) {
     return { ok: false, error: "Deposit amount must be a whole number." };
   }
 
@@ -296,17 +294,15 @@ function parsePayDriverBody(body) {
     return { ok: false, error: "Request body must be a JSON object." };
   }
 
-  const required = ["driverId", "amount", "clientRequestId", "pin"];
-  const allowed = [...required, "pricingQuoteToken"];
+  const allowed = ["driverId", "amount", "clientRequestId", "pin"];
   const keys = Object.keys(payload);
   if (
-    required.some((key) => !keys.includes(key)) ||
+    allowed.some((key) => !keys.includes(key)) ||
     keys.some((key) => !allowed.includes(key))
   ) {
     return {
       ok: false,
-      error:
-        "Only driverId, amount, clientRequestId, pin, and pricingQuoteToken are accepted.",
+      error: "Only driverId, amount, clientRequestId, and pin are accepted.",
     };
   }
 
@@ -314,7 +310,6 @@ function parsePayDriverBody(body) {
   const clientRequestId = payload.clientRequestId?.toString().trim();
   const pin = payload.pin?.toString().trim();
   const amount = Number(payload.amount);
-  const pricingQuoteToken = payload.pricingQuoteToken?.toString().trim() || null;
 
   if (!driverId) {
     return { ok: false, error: "driverId is required." };
@@ -339,177 +334,12 @@ function parsePayDriverBody(body) {
     return { ok: false, error: `Maximum QR payment is ${MAX_QR_PAYMENT_NGN} NGN.` };
   }
 
-  if (pricingQuoteToken != null && pricingQuoteToken.length > 4096) {
-    return { ok: false, error: "Pricing quote token is invalid." };
-  }
-
   return {
     ok: true,
     driverId,
     clientRequestId,
     pin,
     amount,
-    pricingQuoteToken,
-  };
-}
-
-function parsePayDriverQuoteBody(body) {
-  const payload = body && typeof body === "object" && !Array.isArray(body) ? body : null;
-  if (payload == null) {
-    return { ok: false, error: "Request body must be a JSON object." };
-  }
-  const allowed = ["driverId", "amount"];
-  const keys = Object.keys(payload);
-  if (keys.length !== allowed.length || keys.some((key) => !allowed.includes(key))) {
-    return { ok: false, error: "Only driverId and amount are accepted." };
-  }
-
-  const driverId = payload.driverId?.toString().trim();
-  const amount = Number(payload.amount);
-  if (!driverId) return { ok: false, error: "driverId is required." };
-  if (!Number.isInteger(amount)) {
-    return { ok: false, error: "Payment amount must be a whole number." };
-  }
-  if (amount < MIN_QR_PAYMENT_NGN) {
-    return { ok: false, error: `Minimum QR payment is ${MIN_QR_PAYMENT_NGN} NGN.` };
-  }
-  if (amount > MAX_QR_PAYMENT_NGN) {
-    return { ok: false, error: `Maximum QR payment is ${MAX_QR_PAYMENT_NGN} NGN.` };
-  }
-  return { ok: true, driverId, amount };
-}
-
-function buildQrPaymentPricing({ amount }) {
-  const serviceChargeAmount = QR_PAYMENT_SERVICE_CHARGE_NGN;
-  const commissionAmount = 0;
-  const driverAmount = amount - commissionAmount;
-  const walletDebitAmount = amount + serviceChargeAmount;
-  return {
-    amount,
-    serviceChargeAmount,
-    walletDebitAmount,
-    driverAmount,
-    commissionAmount,
-    totalPlatformFeeAmount: serviceChargeAmount + commissionAmount,
-    hasActiveRide: false,
-    activeRideId: null,
-    activeRideStatus: null,
-    pricingPolicyVersion: QR_PAYMENT_PRICING_POLICY_VERSION,
-  };
-}
-
-async function resolveQrPaymentPricing({ amount }) {
-  return buildQrPaymentPricing({ amount });
-}
-
-function requirePricingSecret(pricingSecret) {
-  const normalized = pricingSecret?.toString().trim();
-  if (!normalized || Buffer.byteLength(normalized, "utf8") < 32) {
-    const error = new Error("Wallet payment pricing is not configured.");
-    error.code = "wallet/pricing-unavailable";
-    throw error;
-  }
-  return normalized;
-}
-
-function createQrPaymentPricingQuote({ pricing, studentId, driverId, pricingSecret, nowMs }) {
-  const secret = requirePricingSecret(pricingSecret);
-  const payload = {
-    ...pricing,
-    studentId,
-    driverId,
-    issuedAtMs: nowMs,
-    expiresAtMs: nowMs + QR_PAYMENT_QUOTE_TTL_MS,
-  };
-  const encodedPayload = Buffer.from(JSON.stringify(payload), "utf8").toString("base64url");
-  const signature = crypto
-    .createHmac("sha256", secret)
-    .update(encodedPayload)
-    .digest("base64url");
-  return {
-    ...pricing,
-    quoteToken: `${encodedPayload}.${signature}`,
-    expiresAtMs: payload.expiresAtMs,
-    currency: "NGN",
-  };
-}
-
-function verifyQrPaymentPricingQuote({ token, studentId, driverId, amount, pricingSecret, nowMs }) {
-  const secret = requirePricingSecret(pricingSecret);
-  const parts = token?.split(".") ?? [];
-  if (parts.length !== 2) {
-    const error = new Error("Pricing quote is invalid.");
-    error.code = "wallet/pricing-quote-invalid";
-    throw error;
-  }
-  const [encodedPayload, providedSignature] = parts;
-  const expectedSignature = crypto
-    .createHmac("sha256", secret)
-    .update(encodedPayload)
-    .digest("base64url");
-  const provided = Buffer.from(providedSignature, "utf8");
-  const expected = Buffer.from(expectedSignature, "utf8");
-  if (provided.length !== expected.length || !crypto.timingSafeEqual(provided, expected)) {
-    const error = new Error("Pricing quote is invalid.");
-    error.code = "wallet/pricing-quote-invalid";
-    throw error;
-  }
-
-  let payload;
-  try {
-    payload = JSON.parse(Buffer.from(encodedPayload, "base64url").toString("utf8"));
-  } catch (_) {
-    const error = new Error("Pricing quote is invalid.");
-    error.code = "wallet/pricing-quote-invalid";
-    throw error;
-  }
-  if (
-    payload.studentId !== studentId ||
-    payload.driverId !== driverId ||
-    payload.amount !== amount ||
-    ![
-      LEGACY_QR_PAYMENT_PRICING_POLICY_VERSION,
-      PREVIOUS_QR_PAYMENT_PRICING_POLICY_VERSION,
-      QR_PAYMENT_PRICING_POLICY_VERSION,
-    ].includes(payload.pricingPolicyVersion)
-  ) {
-    const error = new Error("Pricing quote does not match this payment.");
-    error.code = "wallet/pricing-quote-conflict";
-    throw error;
-  }
-  if (!Number.isFinite(payload.expiresAtMs) || payload.expiresAtMs < nowMs) {
-    const error = new Error("Pricing quote has expired.");
-    error.code = "wallet/pricing-quote-expired";
-    throw error;
-  }
-
-  if (payload.pricingPolicyVersion === QR_PAYMENT_PRICING_POLICY_VERSION) {
-    const expectedPricing = buildQrPaymentPricing({ amount });
-    for (const key of [
-      "serviceChargeAmount",
-      "walletDebitAmount",
-      "driverAmount",
-      "commissionAmount",
-      "totalPlatformFeeAmount",
-    ]) {
-      if (payload[key] !== expectedPricing[key]) {
-        const error = new Error("Pricing quote is invalid.");
-        error.code = "wallet/pricing-quote-invalid";
-        throw error;
-      }
-    }
-  }
-  return {
-    amount,
-    serviceChargeAmount: Number(payload.serviceChargeAmount),
-    walletDebitAmount: Number(payload.walletDebitAmount),
-    driverAmount: Number(payload.driverAmount),
-    commissionAmount: Number(payload.commissionAmount),
-    totalPlatformFeeAmount: Number(payload.totalPlatformFeeAmount),
-    hasActiveRide: payload.hasActiveRide === true,
-    activeRideId: payload.activeRideId ?? null,
-    activeRideStatus: payload.activeRideStatus ?? null,
-    pricingPolicyVersion: payload.pricingPolicyVersion,
   };
 }
 
@@ -1495,93 +1325,9 @@ function qrPaymentErrorResponse(error) {
       return [409, "INSUFFICIENT_BALANCE", "Insufficient wallet balance."];
     case "wallet/idempotency-conflict":
       return [409, "IDEMPOTENCY_CONFLICT", "Payment request conflicts with a previous request."];
-    case "wallet/pricing-quote-expired":
-      return [409, "PRICING_QUOTE_EXPIRED", "Payment pricing has expired. Review the updated total and try again."];
-    case "wallet/pricing-quote-conflict":
-      return [409, "PRICING_QUOTE_CONFLICT", "Payment pricing does not match this payment."];
-    case "wallet/pricing-quote-invalid":
-      return [400, "INVALID_PRICING_QUOTE", "Payment pricing is invalid."];
-    case "wallet/pricing-unavailable":
-      return [503, "PRICING_UNAVAILABLE", "Payment pricing is temporarily unavailable."];
     default:
       return [500, "PAY_DRIVER_FAILED", "Unable to pay driver."];
   }
-}
-
-function quotePayDriver({
-  wallets,
-  logger,
-  now = Date.now,
-  pricingSecret = process.env.WALLET_PAYMENT_PRICING_SECRET,
-} = {}) {
-  return async (req, res) => {
-    const userId = req.auth?.uid;
-    if (!userId) {
-      return res.status(401).json({ error: "Authentication required." });
-    }
-    if (!wallets?.getDriverPaymentProfile) {
-      return res.status(503).json({
-        error: "Payment pricing is temporarily unavailable.",
-        code: "PRICING_UNAVAILABLE",
-      });
-    }
-
-    const parsed = parsePayDriverQuoteBody(req.body);
-    if (!parsed.ok) {
-      return res.status(400).json({ error: parsed.error });
-    }
-
-    const startedAt = now();
-    try {
-      const [profile, pricing] = await Promise.all([
-        wallets.getDriverPaymentProfile(parsed.driverId),
-        resolveQrPaymentPricing({
-          amount: parsed.amount,
-        }),
-      ]);
-      if (!profile) {
-        return res.status(404).json({
-          error: "Driver payment profile not found.",
-          code: "DRIVER_PROFILE_NOT_FOUND",
-        });
-      }
-      if (profile.isActive !== true || profile.canReceivePayment !== true) {
-        return res.status(403).json({
-          error: "Driver payment receiving is disabled.",
-          code: "DRIVER_PAYMENT_DISABLED",
-        });
-      }
-
-      const quote = createQrPaymentPricingQuote({
-        pricing,
-        studentId: userId,
-        driverId: parsed.driverId,
-        pricingSecret,
-        nowMs: startedAt,
-      });
-      logger?.info?.({
-        event: "wallet_pay_driver_quote_created",
-        userId,
-        driverId: parsed.driverId,
-        amount: parsed.amount,
-        hasActiveRide: pricing.hasActiveRide,
-        pricingPolicyVersion: pricing.pricingPolicyVersion,
-        durationMs: Math.max(0, now() - startedAt),
-      });
-      return res.status(200).json(quote);
-    } catch (error) {
-      const [statusCode, code, message] = qrPaymentErrorResponse(error);
-      logger?.error?.({
-        event: "wallet_pay_driver_quote_failed",
-        userId,
-        driverId: parsed.driverId,
-        code,
-        durationMs: Math.max(0, now() - startedAt),
-        err: String(error),
-      });
-      return res.status(statusCode).json({ error: message, code });
-    }
-  };
 }
 
 function payDriver({
@@ -1589,7 +1335,6 @@ function payDriver({
   logger,
   now = Date.now,
   randomToken = createRandomToken,
-  pricingSecret = process.env.WALLET_PAYMENT_PRICING_SECRET,
 } = {}) {
   return async (req, res) => {
     const userId = req.auth?.uid;
@@ -1598,6 +1343,7 @@ function payDriver({
     }
     if (
       !wallets?.getWalletSecurity ||
+      !wallets?.getUserProfile ||
       !wallets?.recordWalletPinFailure ||
       !wallets?.markWalletPaymentAttemptFailed ||
       !wallets?.payDriverWithWallet
@@ -1615,6 +1361,7 @@ function payDriver({
     }
 
     let pricing = null;
+    let studentDisplayName = null;
     let paymentSecurity = null;
     let pinAuthorized = false;
     const markAttemptFailed = async ({ code, message, reviewRequired = false }) => {
@@ -1648,24 +1395,12 @@ function payDriver({
 
     try {
       const nowMs = now();
-      if (parsed.pricingQuoteToken) {
-        const quotedPricing = verifyQrPaymentPricingQuote({
-          token: parsed.pricingQuoteToken,
-          studentId: userId,
-          driverId: parsed.driverId,
-          amount: parsed.amount,
-          pricingSecret,
-          nowMs,
-        });
-        if (quotedPricing.pricingPolicyVersion !== QR_PAYMENT_PRICING_POLICY_VERSION) {
-          pricing = await resolveQrPaymentPricing({ amount: parsed.amount });
-        } else {
-          pricing = quotedPricing;
-        }
-      } else {
-        pricing = await resolveQrPaymentPricing({ amount: parsed.amount });
-      }
-      const security = await wallets.getWalletSecurity(userId);
+      pricing = buildQrPaymentPricing({ amount: parsed.amount });
+      const [security, studentProfile] = await Promise.all([
+        wallets.getWalletSecurity(userId),
+        wallets.getUserProfile(userId),
+      ]);
+      studentDisplayName = studentProfile?.name ?? null;
       paymentSecurity = security;
       if (!security) {
         await markAttemptFailed({
@@ -1721,29 +1456,11 @@ function payDriver({
         driverId: parsed.driverId,
         amount: parsed.amount,
         clientRequestId: parsed.clientRequestId,
-        ...pricing,
+        studentDisplayName,
         authorizationCredentialUpdatedAt:
           security.walletPinUpdatedAt ?? null,
         pinFailureStateToClear: walletPinFailureStateToClear(security),
       });
-      if (!result.idempotent && wallets.markRecentWalletPaymentDuplicates) {
-        try {
-          await wallets.markRecentWalletPaymentDuplicates({
-            attemptId: `${userId}_${parsed.clientRequestId}`,
-            studentId: userId,
-            driverId: parsed.driverId,
-            amount: parsed.amount,
-          });
-        } catch (duplicateError) {
-          logger?.error?.({
-            event: "wallet_payment_duplicate_check_failed",
-            userId,
-            driverId: parsed.driverId,
-            txId: result.txId,
-            err: String(duplicateError),
-          });
-        }
-      }
 
       logger?.info?.({
         event: result.idempotent ? "wallet_pay_driver_idempotent" : "wallet_pay_driver_success",
@@ -3617,7 +3334,7 @@ function paymentCheckState({ attempt, payment, studentLedger, driverLedger, idem
   };
 }
 
-function classifyAdminPayment({ attempt, payment, checks, possibleDuplicate = false }) {
+function classifyAdminPayment({ attempt, payment, checks }) {
   if (payment == null) {
     if (attempt.status === "failed") {
       return {
@@ -3654,7 +3371,10 @@ function classifyAdminPayment({ attempt, payment, checks, possibleDuplicate = fa
         "One or more transaction, amount, ledger, or idempotency checks failed. Escalate for integrity review.",
     };
   }
-  if (possibleDuplicate) {
+  if (
+    attempt.adminResolutionBucket ===
+    PAYMENT_RESOLUTION_BUCKETS.POSSIBLE_DUPLICATE
+  ) {
     return {
       resolutionBucket: PAYMENT_RESOLUTION_BUCKETS.POSSIBLE_DUPLICATE,
       recommendedAction:
@@ -3667,32 +3387,10 @@ function classifyAdminPayment({ attempt, payment, checks, possibleDuplicate = fa
   };
 }
 
-function isPossibleDuplicatePayment(payment, candidates) {
-  if (!payment || payment.status !== "successful") return false;
-  const paymentTime = timestampMillis(payment.createdAt);
-  if (paymentTime == null) return false;
-  return candidates.some((candidate) => {
-    if (candidate.txId === payment.txId) return false;
-    if (candidate.clientRequestId === payment.clientRequestId) return false;
-    if (
-      candidate.studentId !== payment.studentId ||
-      candidate.driverId !== payment.driverId ||
-      candidate.amount !== payment.amount
-    ) {
-      return false;
-    }
-    const candidateTime = timestampMillis(candidate.createdAt);
-    return (
-      candidateTime != null &&
-      Math.abs(candidateTime - paymentTime) <= 2 * 60 * 1000
-    );
-  });
-}
-
 async function enrichAdminPayment(
   wallets,
   attempt,
-  { payment = null, duplicateCandidates = [], includeProfiles = false } = {}
+  { payment = null, includeProfiles = false } = {}
 ) {
   let idempotency = null;
   if (attempt.studentId && attempt.clientRequestId) {
@@ -3733,10 +3431,6 @@ async function enrichAdminPayment(
     attempt,
     payment: resolvedPayment,
     checks,
-    possibleDuplicate:
-      attempt.adminResolutionBucket ===
-        PAYMENT_RESOLUTION_BUCKETS.POSSIBLE_DUPLICATE ||
-      isPossibleDuplicatePayment(resolvedPayment, duplicateCandidates),
   });
   return {
     ...attempt,
@@ -3909,7 +3603,6 @@ async function loadAdminPayments(
     combined.map((attempt) =>
       enrichAdminPayment(wallets, attempt, {
         payment: paymentById.get(attempt.transactionId) ?? null,
-        duplicateCandidates: qrPayments,
       })
     )
   );
@@ -3989,10 +3682,8 @@ async function loadAdminPaymentDetail(wallets, id) {
     if (!payment) return null;
     resolvedAttempt = syntheticAttemptFromPayment(payment);
   }
-  const duplicateCandidates = await wallets.listAdminQrPayments?.({ limit: 100 });
   return enrichAdminPayment(wallets, resolvedAttempt, {
     payment,
-    duplicateCandidates: duplicateCandidates ?? [],
     includeProfiles: true,
   });
 }
@@ -4571,7 +4262,6 @@ function retryAdminWithdrawal() {
 module.exports = {
   buildDepositResultDeepLink,
   createWalletPaymentReference,
-  createQrPaymentPricingQuote,
   createWalletPinHash,
   createDepositReference,
   createWithdrawalReference,
@@ -4608,7 +4298,6 @@ module.exports = {
   markAdminWithdrawalReview,
   normalizeFlutterwaveTransferStatus,
   parsePayDriverBody,
-  parsePayDriverQuoteBody,
   parseDepositAmount,
   parseDepositVerificationBody,
   parseResolveBankAccountBody,
@@ -4618,9 +4307,6 @@ module.exports = {
   parseWithdrawalRequestBody,
   parseWalletPinBody,
   payDriver,
-  quotePayDriver,
-  resolveQrPaymentPricing,
-  verifyQrPaymentPricingQuote,
   requestWithdrawal,
   resolveDriverBankAccount,
   saveAdminDriverBankAccount,

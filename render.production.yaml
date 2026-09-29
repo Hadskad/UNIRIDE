@@ -61,8 +61,6 @@ services:
         sync: false
       - key: WALLET_BANK_ACCOUNT_ENCRYPTION_KEY
         sync: false
-      - key: WALLET_PAYMENT_PRICING_SECRET
-        sync: false
       - key: WITHDRAWAL_SERVICE_FEE_NGN
         value: "0"
       - key: WITHDRAWAL_FREE_WINDOWS_LAGOS

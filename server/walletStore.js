@@ -9,6 +9,7 @@ const firebase = require("./firebase");
 const {
   createWithdrawalDispatchFingerprint,
 } = require("./withdrawalDispatchIdentity");
+const { buildQrPaymentPricing } = require("./qrPaymentPricing");
 
 const WALLET_COLLECTION = "wallets";
 const WALLET_TRANSACTIONS_COLLECTION = "wallet_transactions";
@@ -4843,14 +4844,7 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
     driverId,
     amount,
     clientRequestId,
-    commissionAmount = 0,
-    serviceChargeAmount = 0,
-    walletDebitAmount = null,
-    totalPlatformFeeAmount = null,
-    hasActiveRide = null,
-    activeRideId = null,
-    activeRideStatus = null,
-    pricingPolicyVersion = "qr_payment_v1",
+    studentDisplayName = null,
     authorizationCredentialUpdatedAt = null,
     pinFailureStateToClear = null,
   } = {}) {
@@ -4858,17 +4852,8 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
     const normalizedStudentId = requireNonEmptyString(studentId, "studentId");
     const normalizedDriverId = requireNonEmptyString(driverId, "driverId");
     const normalizedClientRequestId = normalizeClientRequestId(clientRequestId);
-    const proposedPricing = normalizeQrPaymentPricing({
-      amount,
-      commissionAmount,
-      serviceChargeAmount,
-      walletDebitAmount,
-      totalPlatformFeeAmount,
-      hasActiveRide,
-      activeRideId,
-      activeRideStatus,
-      pricingPolicyVersion,
-    });
+    const normalizedStudentDisplayName = asNonEmptyString(studentDisplayName);
+    const proposedPricing = buildQrPaymentPricing({ amount });
     const normalizedAmount = proposedPricing.amount;
     const expectedPinFailureState = normalizePinFailureStateSnapshot(
       pinFailureStateToClear
@@ -4879,7 +4864,6 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
       error.code = "wallet/self-payment";
       throw error;
     }
-
     const studentWalletRef = walletRef(normalizedStudentId);
     const driverWalletRef = walletRef(normalizedDriverId);
     const driverProfileRef = driverPaymentProfileRef(normalizedDriverId);
@@ -4990,22 +4974,10 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
           : transaction.get(studentSecurityRef),
       ]);
 
-      const pricing = paymentOperation
-        ? normalizeQrPaymentPricing({
-            amount: paymentOperation.amount,
-            commissionAmount:
-              paymentOperation.commissionAmount ??
-              proposedPricing.commissionAmount,
-            serviceChargeAmount: paymentOperation.serviceChargeAmount ?? 0,
-            walletDebitAmount:
-              paymentOperation.walletDebitAmount ?? paymentOperation.amount,
-            totalPlatformFeeAmount: paymentOperation.totalPlatformFeeAmount,
-            hasActiveRide: paymentOperation.hasActiveRide,
-            activeRideId: paymentOperation.activeRideId,
-            activeRideStatus: paymentOperation.activeRideStatus,
-            pricingPolicyVersion: paymentOperation.pricingPolicyVersion,
-          })
-        : proposedPricing;
+      // The backend pricing policy is authoritative. A legacy non-terminal
+      // attempt may preserve audit history, but it cannot influence the money
+      // moved by this transaction.
+      const pricing = proposedPricing;
       const {
         driverAmount,
         commissionAmount: normalizedCommissionAmount,
@@ -5025,7 +4997,6 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
         error.code = "wallet/driver-not-found";
         throw error;
       }
-
       const driverProfile = serializeDriverPaymentProfile(driverProfileSnapshot);
       if (
         !driverProfile ||
@@ -5036,6 +5007,9 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
         error.code = "wallet/driver-payment-disabled";
         throw error;
       }
+      const normalizedDriverDisplayName = asNonEmptyString(
+        driverProfile.displayName
+      );
 
       const studentWallet = studentWalletSnapshot.data() ?? {};
       const studentBalanceBefore = Number(studentWallet.availableBalance ?? 0);
@@ -5066,13 +5040,6 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
         error.code = "wallet/data-integrity";
         throw error;
       }
-      const studentProfileSnapshot = await transaction.get(
-        firestore.collection("users").doc(normalizedStudentId)
-      );
-      const studentProfile = studentProfileSnapshot.exists
-        ? studentProfileSnapshot.data() ?? {}
-        : {};
-      const fromUserName = asNonEmptyString(studentProfile.name);
       const studentBalanceAfter =
         studentBalanceBefore - normalizedWalletDebitAmount;
       const driverBalanceAfter = driverBalanceBefore + driverAmount;
@@ -5092,9 +5059,9 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
         type: "permanent_qr_payment",
         direction: "debit",
         fromUserId: normalizedStudentId,
-        fromUserName,
+        fromUserName: normalizedStudentDisplayName,
         toUserId: normalizedDriverId,
-        toUserName: asNonEmptyString(driverProfile.displayName),
+        toUserName: normalizedDriverDisplayName,
         amount: normalizedAmount,
         walletDebitAmount: normalizedWalletDebitAmount,
         serviceChargeAmount: normalizedServiceChargeAmount,
@@ -5163,6 +5130,7 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
         balanceBefore: studentBalanceBefore,
         balanceAfter: studentBalanceAfter,
         counterpartyUserId: normalizedDriverId,
+        counterpartyName: normalizedDriverDisplayName,
         source: "driver_permanent_qr",
         createdAt: now,
       });
@@ -5183,6 +5151,7 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
         balanceBefore: driverBalanceBefore,
         balanceAfter: driverBalanceAfter,
         counterpartyUserId: normalizedStudentId,
+        counterpartyName: normalizedStudentDisplayName,
         source: "driver_permanent_qr",
         createdAt: now,
       });
@@ -5196,6 +5165,8 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
           clientRequestId: normalizedClientRequestId,
           studentId: normalizedStudentId,
           driverId: normalizedDriverId,
+          studentDisplayName: normalizedStudentDisplayName,
+          driverDisplayName: normalizedDriverDisplayName,
           amount: normalizedAmount,
           walletDebitAmount: normalizedWalletDebitAmount,
           serviceChargeAmount: normalizedServiceChargeAmount,
@@ -5376,53 +5347,6 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
         0,
         total - counts.reduce((sum, count) => sum + count, 0)
       ),
-    };
-  }
-
-  async function markRecentWalletPaymentDuplicates({
-    attemptId,
-    studentId,
-    driverId,
-    amount,
-    windowMs = 2 * 60 * 1000,
-  } = {}) {
-    const normalizedAttemptId = requireNonEmptyString(attemptId, "attemptId");
-    const normalizedStudentId = requireNonEmptyString(studentId, "studentId");
-    const normalizedDriverId = requireNonEmptyString(driverId, "driverId");
-    const normalizedAmount = normalizeMoneyAmount(amount);
-    const snapshot = await walletPaymentAttempts
-      .where("studentId", "==", normalizedStudentId)
-      .where("driverId", "==", normalizedDriverId)
-      .where("amount", "==", normalizedAmount)
-      .where("createdAt", ">=", new Date(Date.now() - windowMs))
-      .orderBy("createdAt", "desc")
-      .limit(10)
-      .get();
-    const successful = snapshot.docs
-      .map((doc) => serializeWalletPaymentAttempt(doc))
-      .filter(
-        (attempt) =>
-          attempt?.status === "successful" &&
-          attempt.attemptId !== normalizedAttemptId
-      );
-    if (successful.length === 0) return { duplicate: false };
-    const refs = [
-      walletPaymentAttempts.doc(normalizedAttemptId),
-      ...successful.map((attempt) =>
-        walletPaymentAttempts.doc(attempt.attemptId)
-      ),
-    ];
-    await Promise.all(
-      refs.map((ref) =>
-        ref.update({
-          adminResolutionBucket: ADMIN_PAYMENT_BUCKETS.POSSIBLE_DUPLICATE,
-          updatedAt: FieldValue.serverTimestamp(),
-        })
-      )
-    );
-    return {
-      duplicate: true,
-      relatedAttemptIds: successful.map((attempt) => attempt.attemptId),
     };
   }
 
@@ -5839,7 +5763,6 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
     listAdminWalletPaymentAttempts,
     listAdminWalletPaymentAttemptsPage,
     getAdminPaymentSummary,
-    markRecentWalletPaymentDuplicates,
     findAdminWalletPaymentAttempts,
     listStaleWalletPaymentAttempts,
     listAdminQrPayments,

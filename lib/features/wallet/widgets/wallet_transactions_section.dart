@@ -11,6 +11,7 @@ class WalletTransactionsSection extends StatelessWidget {
     this.emptyMessage = 'No wallet transactions yet.',
     this.cardBorderRadius = 25,
     this.horizontalPadding,
+    this.isLoading = false,
   });
 
   final List<WalletTransactionReadModel> transactions;
@@ -18,6 +19,7 @@ class WalletTransactionsSection extends StatelessWidget {
   final String emptyMessage;
   final double cardBorderRadius;
   final double? horizontalPadding;
+  final bool isLoading;
 
   @override
   Widget build(BuildContext context) {
@@ -43,7 +45,9 @@ class WalletTransactionsSection extends StatelessWidget {
             children: [
               _TransactionsHeader(compact: compact, onViewMore: onViewMore),
               const SizedBox(height: 22),
-              if (transactions.isEmpty)
+              if (isLoading)
+                const _WalletTransactionsPlaceholder()
+              else if (transactions.isEmpty)
                 Padding(
                   padding: const EdgeInsets.symmetric(vertical: 18),
                   child: Text(
@@ -74,6 +78,72 @@ class WalletTransactionsSection extends StatelessWidget {
           ),
         );
       },
+    );
+  }
+}
+
+class _WalletTransactionsPlaceholder extends StatelessWidget {
+  const _WalletTransactionsPlaceholder();
+
+  @override
+  Widget build(BuildContext context) {
+    return const Column(
+      key: ValueKey('wallet-transactions-placeholder'),
+      children: [
+        _WalletTransactionPlaceholderRow(),
+        Divider(height: 1, color: Color(0xFFDADADA)),
+        _WalletTransactionPlaceholderRow(),
+        Divider(height: 1, color: Color(0xFFDADADA)),
+        _WalletTransactionPlaceholderRow(),
+      ],
+    );
+  }
+}
+
+class _WalletTransactionPlaceholderRow extends StatelessWidget {
+  const _WalletTransactionPlaceholderRow();
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 16),
+      child: Row(
+        children: [
+          Container(
+            width: 42,
+            height: 42,
+            decoration: const BoxDecoration(
+              color: Color(0xFFE9EDF2),
+              shape: BoxShape.circle,
+            ),
+          ),
+          const SizedBox(width: 14),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Container(
+                  width: 150,
+                  height: 13,
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFE9EDF2),
+                    borderRadius: BorderRadius.circular(4),
+                  ),
+                ),
+                const SizedBox(height: 9),
+                Container(
+                  width: 94,
+                  height: 11,
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFF0F2F5),
+                    borderRadius: BorderRadius.circular(4),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
     );
   }
 }

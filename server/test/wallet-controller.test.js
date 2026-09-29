@@ -77,6 +77,16 @@ function createCapturingLogger() {
 
 function withPaymentAttemptTracking(wallets) {
   return {
+    async getUserProfile() {
+      return { name: "Ada Student", role: "student" };
+    },
+    async getDriverPaymentProfile() {
+      return {
+        displayName: "Ada Driver",
+        isActive: true,
+        canReceivePayment: true,
+      };
+    },
     async startWalletPaymentAttempt() {
       throw new Error("payDriver must not persist a received attempt");
     },
@@ -88,30 +98,8 @@ function withPaymentAttemptTracking(wallets) {
   };
 }
 
-const TEST_PRICING_SECRET = "test-pricing-secret-12345678901234567890";
 const FIXED_WITHDRAWAL_REQUEST_NOW = () =>
   Date.parse("2026-08-17T10:00:00.000Z");
-
-function createLegacyActivePricingQuote() {
-  return walletController.createQrPaymentPricingQuote({
-    pricing: {
-      amount: 300,
-      serviceChargeAmount: 0,
-      walletDebitAmount: 300,
-      driverAmount: 280,
-      commissionAmount: 20,
-      totalPlatformFeeAmount: 20,
-      hasActiveRide: true,
-      activeRideId: "ride_1",
-      activeRideStatus: "accepted",
-      pricingPolicyVersion: "qr_payment_v2",
-    },
-    studentId: "student_1",
-    driverId: "driver_1",
-    pricingSecret: TEST_PRICING_SECRET,
-    nowMs: 1_800_000_000_000,
-  });
-}
 
 test("getWallet requires an authenticated Firebase user", async () => {
   const handler = walletController.getWallet({
@@ -433,10 +421,10 @@ test("wallet PIN setup stores a hash and payDriver verifies PIN before charging"
           idempotent: false,
           txId: input.txId,
           amount: input.amount,
-          driverAmount: input.driverAmount,
-          commissionAmount: input.commissionAmount,
-          serviceChargeAmount: input.serviceChargeAmount,
-          walletDebitAmount: input.walletDebitAmount,
+          driverAmount: input.amount,
+          commissionAmount: 0,
+          serviceChargeAmount: 10,
+          walletDebitAmount: input.amount + 10,
           walletBalance: 1200,
         };
       },
@@ -471,9 +459,10 @@ test("wallet PIN setup stores a hash and payDriver verifies PIN before charging"
   assert.equal(paymentInput.driverId, "driver_1");
   assert.equal(paymentInput.amount, 300);
   assert.equal(paymentInput.clientRequestId, "qrpay_student_123");
-  assert.equal(paymentInput.commissionAmount, 0);
-  assert.equal(paymentInput.serviceChargeAmount, 10);
-  assert.equal(paymentInput.walletDebitAmount, 310);
+  assert.equal(paymentInput.studentDisplayName, "Ada Student");
+  assert.equal("commissionAmount" in paymentInput, false);
+  assert.equal("serviceChargeAmount" in paymentInput, false);
+  assert.equal("walletDebitAmount" in paymentInput, false);
   assert.equal(paymentInput.pinFailureStateToClear, null);
 });
 
@@ -531,214 +520,7 @@ test("payDriver delegates dirty PIN-state cleanup to the payment transaction", a
   });
 });
 
-test("quotePayDriver returns signed no-active-ride pricing", async () => {
-  const handler = walletController.quotePayDriver({
-    wallets: {
-      async getDriverPaymentProfile(driverId) {
-        assert.equal(driverId, "driver_1");
-        return { isActive: true, canReceivePayment: true };
-      },
-    },
-    logger: createTestLogger(),
-    now: () => 1_800_000_000_000,
-    pricingSecret: TEST_PRICING_SECRET,
-  });
-  const res = createJsonResponseCapture();
-
-  await handler(
-    {
-      auth: { uid: "student_1", appRole: "student" },
-      body: { driverId: "driver_1", amount: 300 },
-    },
-    res
-  );
-
-  assert.equal(res.statusCode, 200);
-  assert.equal(res.body.amount, 300);
-  assert.equal(res.body.serviceChargeAmount, 10);
-  assert.equal(res.body.walletDebitAmount, 310);
-  assert.equal(res.body.driverAmount, 300);
-  assert.equal(res.body.commissionAmount, 0);
-  assert.equal(res.body.totalPlatformFeeAmount, 10);
-  assert.equal(res.body.hasActiveRide, false);
-  assert.equal(res.body.pricingPolicyVersion, "qr_payment_v4");
-  assert.equal(typeof res.body.quoteToken, "string");
-
-  const verified = walletController.verifyQrPaymentPricingQuote({
-    token: res.body.quoteToken,
-    studentId: "student_1",
-    driverId: "driver_1",
-    amount: 300,
-    pricingSecret: TEST_PRICING_SECRET,
-    nowMs: 1_800_000_000_001,
-  });
-  assert.equal(verified.walletDebitAmount, 310);
-  assert.equal(verified.driverAmount, 300);
-});
-
-test("pricing quotes reject tampering and payment mismatches", () => {
-  const pricing = walletController.createQrPaymentPricingQuote({
-    pricing: {
-      amount: 300,
-      serviceChargeAmount: 0,
-      walletDebitAmount: 300,
-      driverAmount: 280,
-      commissionAmount: 20,
-      totalPlatformFeeAmount: 20,
-      hasActiveRide: true,
-      activeRideId: "ride_1",
-      activeRideStatus: "accepted",
-      pricingPolicyVersion: "qr_payment_v3",
-    },
-    studentId: "student_1",
-    driverId: "driver_1",
-    pricingSecret: TEST_PRICING_SECRET,
-    nowMs: 1_800_000_000_000,
-  });
-
-  assert.throws(
-    () =>
-      walletController.verifyQrPaymentPricingQuote({
-        token: `${pricing.quoteToken}x`,
-        studentId: "student_1",
-        driverId: "driver_1",
-        amount: 300,
-        pricingSecret: TEST_PRICING_SECRET,
-        nowMs: 1_800_000_000_001,
-      }),
-    (error) => error.code === "wallet/pricing-quote-invalid"
-  );
-  assert.throws(
-    () =>
-      walletController.verifyQrPaymentPricingQuote({
-        token: pricing.quoteToken,
-        studentId: "student_1",
-        driverId: "driver_1",
-        amount: 301,
-        pricingSecret: TEST_PRICING_SECRET,
-        nowMs: 1_800_000_000_001,
-      }),
-    (error) => error.code === "wallet/pricing-quote-conflict"
-  );
-
-  const legacyPricing = createLegacyActivePricingQuote();
-  const verifiedLegacy = walletController.verifyQrPaymentPricingQuote({
-    token: legacyPricing.quoteToken,
-    studentId: "student_1",
-    driverId: "driver_1",
-    amount: 300,
-    pricingSecret: TEST_PRICING_SECRET,
-    nowMs: 1_800_000_000_001,
-  });
-  assert.equal(verifiedLegacy.pricingPolicyVersion, "qr_payment_v2");
-});
-
-test("legacy active quotes are accepted but repriced to fixed service charge", async () => {
-  const security = await walletController.createWalletPinHash("1234");
-  let transferInput = null;
-  const handler = walletController.payDriver({
-    wallets: withPaymentAttemptTracking({
-      async getWalletSecurity() {
-        return security;
-      },
-      async recordWalletPinFailure() {
-        throw new Error("correct PIN should not record a failure");
-      },
-      async resetWalletPinFailures() {},
-      async payDriverWithWallet(input) {
-        transferInput = input;
-        return {
-          idempotent: false,
-          txId: input.txId,
-          ...input,
-          walletBalance: 1200,
-        };
-      },
-    }),
-    rides: {
-      async getActiveRidePaymentContextByStudentAndDriver() {
-        throw new Error("fixed QR payment pricing must not read ride context");
-      },
-    },
-    logger: createTestLogger(),
-    pricingSecret: TEST_PRICING_SECRET,
-    now: () => 1_800_000_000_001,
-    randomToken: () => "abcdef12",
-  });
-  const res = createJsonResponseCapture();
-
-  await handler(
-    {
-      auth: { uid: "student_1", appRole: "student" },
-      body: {
-        driverId: "driver_1",
-        amount: 300,
-        clientRequestId: "qrpay_student_legacy_match",
-        pin: "1234",
-        pricingQuoteToken: createLegacyActivePricingQuote().quoteToken,
-      },
-    },
-    res
-  );
-
-  assert.equal(res.statusCode, 200);
-  assert.equal(transferInput.hasActiveRide, false);
-  assert.equal(transferInput.activeRideId, null);
-  assert.equal(transferInput.activeRideStatus, null);
-  assert.equal(transferInput.serviceChargeAmount, 10);
-  assert.equal(transferInput.walletDebitAmount, 310);
-  assert.equal(transferInput.driverAmount, 300);
-  assert.equal(transferInput.commissionAmount, 0);
-  assert.equal(transferInput.pricingPolicyVersion, "qr_payment_v4");
-});
-
-test("legacy active quotes still fail when signed for a different amount", async () => {
-  let attemptStarted = false;
-  const handler = walletController.payDriver({
-    wallets: withPaymentAttemptTracking({
-      async startWalletPaymentAttempt() {
-        attemptStarted = true;
-      },
-      async getWalletSecurity() {
-        throw new Error("pricing conflict must fail before PIN lookup");
-      },
-      async recordWalletPinFailure() {},
-      async resetWalletPinFailures() {},
-      async payDriverWithWallet() {
-        throw new Error("pricing conflict must fail before moving money");
-      },
-    }),
-    rides: {
-      async getActiveRidePaymentContextByStudentAndDriver() {
-        throw new Error("fixed QR payment pricing must not read ride context");
-      },
-    },
-    logger: createTestLogger(),
-    pricingSecret: TEST_PRICING_SECRET,
-    now: () => 1_800_000_000_001,
-  });
-  const res = createJsonResponseCapture();
-
-  await handler(
-    {
-      auth: { uid: "student_1", appRole: "student" },
-      body: {
-        driverId: "driver_1",
-        amount: 301,
-        clientRequestId: "qrpay_student_legacy_mismatch",
-        pin: "1234",
-        pricingQuoteToken: createLegacyActivePricingQuote().quoteToken,
-      },
-    },
-    res
-  );
-
-  assert.equal(res.statusCode, 409);
-  assert.equal(res.body.code, "PRICING_QUOTE_CONFLICT");
-  assert.equal(attemptStarted, false);
-});
-
-test("tokenless payments immediately use authoritative no-active-ride pricing", async () => {
+test("tokenless payments use server-authoritative fixed pricing", async () => {
   const security = await walletController.createWalletPinHash("1234");
   let transferInput = null;
   const handler = walletController.payDriver({
@@ -758,13 +540,13 @@ test("tokenless payments immediately use authoritative no-active-ride pricing", 
           idempotent: false,
           txId: input.txId,
           amount: input.amount,
-          driverAmount: input.driverAmount,
-          commissionAmount: input.commissionAmount,
-          serviceChargeAmount: input.serviceChargeAmount,
-          walletDebitAmount: input.walletDebitAmount,
-          totalPlatformFeeAmount: input.totalPlatformFeeAmount,
-          hasActiveRide: input.hasActiveRide,
-          pricingPolicyVersion: input.pricingPolicyVersion,
+          driverAmount: input.amount,
+          commissionAmount: 0,
+          serviceChargeAmount: 10,
+          walletDebitAmount: input.amount + 10,
+          totalPlatformFeeAmount: 10,
+          hasActiveRide: false,
+          pricingPolicyVersion: "qr_payment_v4",
           walletBalance: 1195,
         };
       },
@@ -794,11 +576,45 @@ test("tokenless payments immediately use authoritative no-active-ride pricing", 
   );
 
   assert.equal(res.statusCode, 200);
-  assert.equal(transferInput.walletDebitAmount, 310);
+  assert.equal(transferInput.studentDisplayName, "Ada Student");
+  assert.equal("walletDebitAmount" in transferInput, false);
   assert.equal(res.body.serviceChargeAmount, 10);
   assert.equal(res.body.walletDebitAmount, 310);
   assert.equal(res.body.driverAmount, 300);
   assert.equal(res.body.commissionAmount, 0);
+});
+
+test("payDriver rejects removed pricing-token fields before any wallet work", async () => {
+  let storeCalled = false;
+  const handler = walletController.payDriver({
+    wallets: withPaymentAttemptTracking({
+      async getWalletSecurity() {
+        storeCalled = true;
+        return null;
+      },
+      async recordWalletPinFailure() {},
+      async payDriverWithWallet() {},
+    }),
+    logger: createTestLogger(),
+  });
+  const res = createJsonResponseCapture();
+
+  await handler(
+    {
+      auth: { uid: "student_1", appRole: "student" },
+      body: {
+        driverId: "driver_1",
+        amount: 300,
+        clientRequestId: "qrpay_student_removed_quote",
+        pin: "1234",
+        pricingQuoteToken: "removed",
+      },
+    },
+    res
+  );
+
+  assert.equal(res.statusCode, 400);
+  assert.equal(storeCalled, false);
 });
 
 test("payDriver rejects wrong wallet PIN before moving money", async () => {
@@ -1926,6 +1742,12 @@ test("listAdminPayments classifies failed, unresolved, and healthy wallet paymen
     clientRequestId: "qrpay_student_healthy",
     createdAt: new Date("2026-07-20T10:00:00.000Z"),
   };
+  const historicallyFlaggedPayment = {
+    ...healthyPayment,
+    txId: "wtx_qr_historically_flagged",
+    clientRequestId: "qrpay_student_historically_flagged",
+    createdAt: new Date("2026-07-20T10:00:30.000Z"),
+  };
   const attempts = [
     {
       attemptId: "student_1_qrpay_failed",
@@ -1965,6 +1787,20 @@ test("listAdminPayments classifies failed, unresolved, and healthy wallet paymen
       transactionId: "wtx_qr_healthy",
       createdAt: healthyPayment.createdAt,
     },
+    {
+      attemptId: "student_1_qrpay_historically_flagged",
+      clientRequestId: "qrpay_student_historically_flagged",
+      studentId: "student_1",
+      driverId: "driver_1",
+      amount: 300,
+      driverAmount: 280,
+      commissionAmount: 20,
+      currency: "NGN",
+      status: "successful",
+      adminResolutionBucket: "possible_duplicate",
+      transactionId: "wtx_qr_historically_flagged",
+      createdAt: historicallyFlaggedPayment.createdAt,
+    },
   ];
   const handler = walletController.listAdminPayments({
     wallets: {
@@ -1972,15 +1808,18 @@ test("listAdminPayments classifies failed, unresolved, and healthy wallet paymen
         return attempts;
       },
       async listAdminQrPayments() {
-        return [healthyPayment];
+        return [healthyPayment, historicallyFlaggedPayment];
       },
       async getPaymentIdempotencyForAdmin({ clientRequestId }) {
-        if (clientRequestId !== "qrpay_student_healthy") return null;
+        const payment = [healthyPayment, historicallyFlaggedPayment].find(
+          (candidate) => candidate.clientRequestId === clientRequestId
+        );
+        if (!payment) return null;
         return {
-          idempotencyId: "idem_healthy",
+          idempotencyId: `idem_${payment.txId}`,
           userId: "student_1",
           clientRequestId,
-          transactionId: "wtx_qr_healthy",
+          transactionId: payment.txId,
           driverId: "driver_1",
           amount: 300,
           driverAmount: 280,
@@ -1988,10 +1827,9 @@ test("listAdminPayments classifies failed, unresolved, and healthy wallet paymen
         };
       },
       async getPaymentLedgerForAdmin(txId, side) {
-        assert.equal(txId, "wtx_qr_healthy");
         return side === "student"
           ? {
-              ledgerId: "ledger_student",
+              ledgerId: `ledger_${txId}_student`,
               userId: "student_1",
               transactionId: txId,
               direction: "debit",
@@ -2003,7 +1841,7 @@ test("listAdminPayments classifies failed, unresolved, and healthy wallet paymen
               counterpartyUserId: "driver_1",
             }
           : {
-              ledgerId: "ledger_driver",
+              ledgerId: `ledger_${txId}_driver`,
               userId: "driver_1",
               transactionId: txId,
               direction: "credit",
@@ -2025,14 +1863,21 @@ test("listAdminPayments classifies failed, unresolved, and healthy wallet paymen
   await handler({ query: { limit: "50" } }, res);
 
   assert.equal(res.statusCode, 200);
-  assert.equal(res.body.payments.length, 3);
+  assert.equal(res.body.payments.length, 4);
   assert.equal(res.body.summary.checks.payment_not_completed, 1);
   assert.equal(res.body.summary.checks.payment_outcome_unknown, 1);
   assert.equal(res.body.summary.checks.healthy, 1);
+  assert.equal(res.body.summary.checks.possible_duplicate, 1);
   assert.equal(
     res.body.payments.find((payment) => payment.attemptId.endsWith("healthy"))
       .resolutionBucket,
     "healthy"
+  );
+  assert.equal(
+    res.body.payments.find((payment) =>
+      payment.attemptId.endsWith("historically_flagged")
+    ).resolutionBucket,
+    "possible_duplicate"
   );
 });
 

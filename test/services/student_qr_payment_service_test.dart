@@ -310,45 +310,6 @@ void main() {
     await service.changeWalletPin(currentPin: '1234', newPin: '5678');
   });
 
-  test('fetchPayDriverQuote parses authoritative pricing', () async {
-    final server = await _startJsonServer((request) async {
-      expect(request.method, 'POST');
-      expect(request.uri.path, '/wallet/pay-driver/quote');
-      final body = jsonDecode(await utf8.decoder.bind(request).join());
-      expect(body, {'driverId': 'driver_1', 'amount': 300});
-      return {
-        'amount': 300,
-        'driverAmount': 300,
-        'commissionAmount': 0,
-        'serviceChargeAmount': 10,
-        'walletDebitAmount': 310,
-        'totalPlatformFeeAmount': 10,
-        'hasActiveRide': false,
-        'quoteToken': 'signed_quote',
-        'expiresAtMs': 1800000000000,
-        'currency': 'NGN',
-        'pricingPolicyVersion': 'qr_payment_v4',
-      };
-    });
-    addTearDown(() => server.close(force: true));
-    final service = StudentQrPaymentService(
-      apiBaseUri: Uri.parse('http://127.0.0.1:${server.port}'),
-      currentUidProvider: () => 'student_1',
-      idTokenProvider: () async => 'token_1',
-    );
-    addTearDown(service.dispose);
-
-    final quote = await service.fetchPayDriverQuote(
-      driverId: 'driver_1',
-      amountNaira: 300,
-    );
-
-    expect(quote.serviceChargeAmountNaira, 10);
-    expect(quote.walletDebitAmountNaira, 310);
-    expect(quote.driverAmountNaira, 300);
-    expect(quote.hasActiveRide, isFalse);
-  });
-
   test(
     'payDriverWithRecovery reuses a persisted clientRequestId after bad response',
     () async {
@@ -376,8 +337,8 @@ void main() {
           return;
         }
         expect(request.method, 'POST');
-        expect(request.uri.path, '/wallet/pay-driver');
         final body = jsonDecode(await utf8.decoder.bind(request).join());
+        expect(request.uri.path, '/wallet/pay-driver');
         bodies.add(Map<String, dynamic>.from(body as Map));
         payCallCount += 1;
         request.response.headers.contentType = ContentType.json;
@@ -435,8 +396,8 @@ void main() {
       expect(statusCallCount, 1);
       expect(bodies, hasLength(2));
       expect(bodies[1]['clientRequestId'], bodies[0]['clientRequestId']);
-      expect(bodies[0].containsKey('pricingQuoteToken'), isFalse);
-      expect(bodies[1].containsKey('pricingQuoteToken'), isFalse);
+      expect(bodies[0].keys, {'driverId', 'amount', 'clientRequestId', 'pin'});
+      expect(bodies[1].keys, bodies[0].keys);
       expect(await retryService.readPendingQrPaymentAttempt(), isNull);
     },
   );
@@ -622,7 +583,8 @@ void main() {
       currentUidProvider: () => 'student_1',
       idTokenProvider: () async => 'token_1',
       nowMsProvider: () => 1000,
-      httpClient: MockClient((_) async {
+      httpClient: MockClient((request) async {
+        expect(request.url.path, '/wallet/pay-driver');
         throw http.ClientException('connection reset');
       }),
     );

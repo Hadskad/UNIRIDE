@@ -12,7 +12,6 @@ import '../../../services/wallet_read_model_service.dart';
 
 const int kMinQrPaymentNaira = 50;
 const int kMaxQrPaymentNaira = 5000;
-const int kQrPaymentServiceChargeNaira = 10;
 
 class PayDriverScreen extends StatefulWidget {
   const PayDriverScreen({

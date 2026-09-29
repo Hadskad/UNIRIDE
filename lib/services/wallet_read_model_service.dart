@@ -22,6 +22,31 @@ enum WalletTransactionKind {
 
 enum WalletTransactionDirection { credit, debit }
 
+enum DriverWalletSurfaceFreshness { cached, serverConfirmed }
+
+class DriverWalletSurfaceSnapshot {
+  const DriverWalletSurfaceSnapshot({
+    required this.userId,
+    required this.balance,
+    required this.transactions,
+    required this.withdrawals,
+    required this.receivedPayments,
+    required this.freshness,
+    required this.hasPendingWrites,
+  });
+
+  final String? userId;
+  final WalletBalanceReadModel balance;
+  final List<WalletTransactionReadModel> transactions;
+  final List<WalletWithdrawalReadModel> withdrawals;
+  final List<QrPaymentReadModel> receivedPayments;
+  final DriverWalletSurfaceFreshness freshness;
+  final bool hasPendingWrites;
+
+  bool get isServerConfirmed =>
+      freshness == DriverWalletSurfaceFreshness.serverConfirmed;
+}
+
 class WalletTransactionPage {
   const WalletTransactionPage({
     required this.items,
@@ -359,6 +384,261 @@ class WalletReadModelService {
 
   final FirebaseAuth? _auth;
   final FirebaseFirestore? _firestore;
+
+  Stream<DriverWalletSurfaceSnapshot> watchCurrentDriverSurface({
+    int transactionLimit = 6,
+    int withdrawalLimit = 5,
+    int receiptLimit = 5,
+  }) {
+    final auth = _auth;
+    final firestore = _firestore;
+    if (auth == null || firestore == null) {
+      return Stream<DriverWalletSurfaceSnapshot>.value(
+        DriverWalletSurfaceSnapshot(
+          userId: null,
+          balance: WalletBalanceReadModel.unavailable(),
+          transactions: const [],
+          withdrawals: const [],
+          receivedPayments: const [],
+          freshness: DriverWalletSurfaceFreshness.serverConfirmed,
+          hasPendingWrites: false,
+        ),
+      );
+    }
+
+    final user = auth.currentUser;
+    if (user == null) {
+      return Stream<DriverWalletSurfaceSnapshot>.value(
+        DriverWalletSurfaceSnapshot(
+          userId: null,
+          balance: WalletBalanceReadModel.signedOut(),
+          transactions: const [],
+          withdrawals: const [],
+          receivedPayments: const [],
+          freshness: DriverWalletSurfaceFreshness.serverConfirmed,
+          hasPendingWrites: false,
+        ),
+      );
+    }
+
+    final receivedLimit = transactionLimit > receiptLimit
+        ? transactionLimit
+        : receiptLimit;
+    final withdrawalsQueryLimit = transactionLimit > withdrawalLimit
+        ? transactionLimit
+        : withdrawalLimit;
+
+    final balanceStream = firestore
+        .collection('wallets')
+        .doc(user.uid)
+        .snapshots(includeMetadataChanges: true)
+        .map(
+          (snapshot) => _DriverWalletSource<WalletBalanceReadModel>(
+            value: WalletBalanceReadModel.fromMap(
+              userId: user.uid,
+              exists: snapshot.exists,
+              data: snapshot.data(),
+            ),
+            isFromCache: snapshot.metadata.isFromCache,
+            hasPendingWrites: snapshot.metadata.hasPendingWrites,
+          ),
+        );
+    final depositsStream = firestore
+        .collection('wallet_transactions')
+        .where('userId', isEqualTo: user.uid)
+        .where('type', isEqualTo: 'deposit')
+        .orderBy('createdAt', descending: true)
+        .limit(transactionLimit)
+        .snapshots(includeMetadataChanges: true)
+        .map((snapshot) {
+          final transactions = snapshot.docs
+              .map(
+                (doc) => WalletTransactionReadModel.depositFromMap(
+                  transactionId: doc.id,
+                  data: doc.data(),
+                ),
+              )
+              .where((transaction) => transaction.isValid)
+              .toList(growable: false);
+          return _DriverWalletSource<List<WalletTransactionReadModel>>(
+            value: transactions,
+            isFromCache: snapshot.metadata.isFromCache,
+            hasPendingWrites: snapshot.metadata.hasPendingWrites,
+          );
+        });
+    final receivedStream = firestore
+        .collection('wallet_transactions')
+        .where('toUserId', isEqualTo: user.uid)
+        .where('source', isEqualTo: 'driver_permanent_qr')
+        .orderBy('createdAt', descending: true)
+        .limit(receivedLimit)
+        .snapshots(includeMetadataChanges: true)
+        .map((snapshot) {
+          final transactions = <WalletTransactionReadModel>[];
+          final receipts = <QrPaymentReadModel>[];
+          for (final doc in snapshot.docs) {
+            final transaction =
+                WalletTransactionReadModel.qrPaymentReceivedFromMap(
+                  transactionId: doc.id,
+                  data: doc.data(),
+                );
+            if (transaction.isValid) transactions.add(transaction);
+            final receipt = QrPaymentReadModel.fromMap(
+              txId: doc.id,
+              data: doc.data(),
+            );
+            if (receipt != null) receipts.add(receipt);
+          }
+          return _DriverWalletSource<_DriverReceivedPayments>(
+            value: _DriverReceivedPayments(
+              transactions: List.unmodifiable(transactions),
+              receipts: List.unmodifiable(receipts.take(receiptLimit)),
+            ),
+            isFromCache: snapshot.metadata.isFromCache,
+            hasPendingWrites: snapshot.metadata.hasPendingWrites,
+          );
+        });
+    final withdrawalsStream = firestore
+        .collection('withdrawals')
+        .where('driverId', isEqualTo: user.uid)
+        .orderBy('createdAt', descending: true)
+        .limit(withdrawalsQueryLimit)
+        .snapshots(includeMetadataChanges: true)
+        .map((snapshot) {
+          final withdrawals = <WalletWithdrawalReadModel>[];
+          final transactions = <WalletTransactionReadModel>[];
+          for (final doc in snapshot.docs) {
+            withdrawals.add(
+              WalletWithdrawalReadModel.fromMap(
+                withdrawalId: doc.id,
+                data: doc.data(),
+              ),
+            );
+            final transaction = WalletTransactionReadModel.withdrawalFromMap(
+              withdrawalId: doc.id,
+              data: doc.data(),
+            );
+            if (transaction.isValid) transactions.add(transaction);
+          }
+          return _DriverWalletSource<_DriverWithdrawals>(
+            value: _DriverWithdrawals(
+              transactions: List.unmodifiable(transactions),
+              withdrawals: List.unmodifiable(withdrawals.take(withdrawalLimit)),
+            ),
+            isFromCache: snapshot.metadata.isFromCache,
+            hasPendingWrites: snapshot.metadata.hasPendingWrites,
+          );
+        });
+
+    return Stream<DriverWalletSurfaceSnapshot>.multi((controller) {
+      _DriverWalletSource<WalletBalanceReadModel>? balance;
+      _DriverWalletSource<List<WalletTransactionReadModel>>? deposits;
+      _DriverWalletSource<_DriverReceivedPayments>? received;
+      _DriverWalletSource<_DriverWithdrawals>? withdrawals;
+      var balanceFailed = false;
+      var depositsFailed = false;
+      var receivedFailed = false;
+      var withdrawalsFailed = false;
+
+      void emitIfComplete() {
+        final currentBalance = balance;
+        final currentDeposits = deposits;
+        final currentReceived = received;
+        final currentWithdrawals = withdrawals;
+        if (currentBalance == null ||
+            currentDeposits == null ||
+            currentReceived == null ||
+            currentWithdrawals == null) {
+          return;
+        }
+
+        final combined = <WalletTransactionReadModel>[
+          ...currentDeposits.value,
+          ...currentReceived.value.transactions,
+          ...currentWithdrawals.value.transactions,
+        ]..sort(_compareWalletTransactions);
+        final sources = <_DriverWalletSource<Object?>>[
+          currentBalance,
+          currentDeposits,
+          currentReceived,
+          currentWithdrawals,
+        ];
+        final hasSourceError =
+            balanceFailed ||
+            depositsFailed ||
+            receivedFailed ||
+            withdrawalsFailed;
+        final isServerConfirmed =
+            !hasSourceError && sources.every((source) => !source.isFromCache);
+        controller.add(
+          DriverWalletSurfaceSnapshot(
+            userId: user.uid,
+            balance: currentBalance.value,
+            transactions: List.unmodifiable(combined.take(transactionLimit)),
+            withdrawals: currentWithdrawals.value.withdrawals,
+            receivedPayments: currentReceived.value.receipts,
+            freshness: isServerConfirmed
+                ? DriverWalletSurfaceFreshness.serverConfirmed
+                : DriverWalletSurfaceFreshness.cached,
+            hasPendingWrites: sources.any((source) => source.hasPendingWrites),
+          ),
+        );
+      }
+
+      final subscriptions = <StreamSubscription<Object?>>[
+        balanceStream.listen(
+          (value) {
+            balanceFailed = false;
+            balance = value;
+            emitIfComplete();
+          },
+          onError: (Object error, StackTrace stackTrace) {
+            balanceFailed = true;
+            controller.addError(error, stackTrace);
+          },
+        ),
+        depositsStream.listen(
+          (value) {
+            depositsFailed = false;
+            deposits = value;
+            emitIfComplete();
+          },
+          onError: (Object error, StackTrace stackTrace) {
+            depositsFailed = true;
+            controller.addError(error, stackTrace);
+          },
+        ),
+        receivedStream.listen(
+          (value) {
+            receivedFailed = false;
+            received = value;
+            emitIfComplete();
+          },
+          onError: (Object error, StackTrace stackTrace) {
+            receivedFailed = true;
+            controller.addError(error, stackTrace);
+          },
+        ),
+        withdrawalsStream.listen(
+          (value) {
+            withdrawalsFailed = false;
+            withdrawals = value;
+            emitIfComplete();
+          },
+          onError: (Object error, StackTrace stackTrace) {
+            withdrawalsFailed = true;
+            controller.addError(error, stackTrace);
+          },
+        ),
+      ];
+
+      controller.onCancel = () async {
+        for (final subscription in subscriptions) {
+          await subscription.cancel();
+        }
+      };
+    });
+  }
 
   Stream<WalletBalanceReadModel> watchCurrentUserWallet() {
     final auth = _auth;
@@ -923,6 +1203,38 @@ class WalletReadModelService {
           .toList(growable: false);
     });
   }
+}
+
+class _DriverWalletSource<T> {
+  const _DriverWalletSource({
+    required this.value,
+    required this.isFromCache,
+    required this.hasPendingWrites,
+  });
+
+  final T value;
+  final bool isFromCache;
+  final bool hasPendingWrites;
+}
+
+class _DriverReceivedPayments {
+  const _DriverReceivedPayments({
+    required this.transactions,
+    required this.receipts,
+  });
+
+  final List<WalletTransactionReadModel> transactions;
+  final List<QrPaymentReadModel> receipts;
+}
+
+class _DriverWithdrawals {
+  const _DriverWithdrawals({
+    required this.transactions,
+    required this.withdrawals,
+  });
+
+  final List<WalletTransactionReadModel> transactions;
+  final List<WalletWithdrawalReadModel> withdrawals;
 }
 
 class QrPaymentReadModel {

@@ -12,6 +12,7 @@ import '../services/account_service.dart';
 import '../features/auth/auth_service.dart';
 import '../services/driver_location_service.dart';
 import '../services/driver_payment_qr_service.dart';
+import '../services/driver_wallet_startup_coordinator.dart';
 import '../services/driver_offers_polling_service.dart';
 import '../services/driver_request_service.dart';
 import '../services/fcm_registration_service.dart';
@@ -197,6 +198,18 @@ class _UnirideBootstrapState extends State<UnirideBootstrap> {
       connectivity: connectivity,
     );
     await controller.init();
+    final driverWalletStartupCoordinator = DriverWalletStartupCoordinator(
+      walletReadModel: walletReadModelService,
+      qrService: driverPaymentQrService,
+      storage: storage,
+      onMilestone: (label) => StartupTrace.mark(label),
+    );
+    final cachedDriverUid = firebase?.auth.currentUser?.uid;
+    if (controller.userType == UserType.rider &&
+        cachedDriverUid != null &&
+        controller.profile?.id == cachedDriverUid) {
+      driverWalletStartupCoordinator.startForDriver(cachedDriverUid);
+    }
     StartupTrace.mark('app controller cache ready');
     _setProgress(0.76);
     final driverOffersPollingService = DriverOffersPollingService(
@@ -295,6 +308,7 @@ class _UnirideBootstrapState extends State<UnirideBootstrap> {
       walletReadModelService: walletReadModelService,
       walletWithdrawalService: walletWithdrawalService,
       driverPaymentQrService: driverPaymentQrService,
+      driverWalletStartupCoordinator: driverWalletStartupCoordinator,
       studentQrPaymentService: studentQrPaymentService,
       walletDepositDeepLinkService: walletDepositDeepLinkService,
       rideSessionService: rideSessionService,
@@ -411,6 +425,9 @@ class _UnirideBootstrapState extends State<UnirideBootstrap> {
             Provider<DriverPaymentQrService>.value(
               value: boot.driverPaymentQrService,
             ),
+            ChangeNotifierProvider<DriverWalletStartupCoordinator>.value(
+              value: boot.driverWalletStartupCoordinator,
+            ),
             Provider<StudentQrPaymentService>.value(
               value: boot.studentQrPaymentService,
             ),
@@ -516,6 +533,7 @@ class _Bootstrapped {
     required this.walletReadModelService,
     required this.walletWithdrawalService,
     required this.driverPaymentQrService,
+    required this.driverWalletStartupCoordinator,
     required this.studentQrPaymentService,
     required this.walletDepositDeepLinkService,
     required this.rideSessionService,
@@ -553,6 +571,7 @@ class _Bootstrapped {
   final WalletReadModelService walletReadModelService;
   final WalletWithdrawalService walletWithdrawalService;
   final DriverPaymentQrService driverPaymentQrService;
+  final DriverWalletStartupCoordinator driverWalletStartupCoordinator;
   final StudentQrPaymentService studentQrPaymentService;
   final WalletDepositDeepLinkService walletDepositDeepLinkService;
   final RideSessionService rideSessionService;
@@ -578,6 +597,7 @@ class _Bootstrapped {
     rideRealtimeService.dispose();
     rideSchedulingRuntime.dispose();
     rideConfigService.dispose();
+    driverWalletStartupCoordinator.dispose();
     studentQrPaymentService.dispose();
     supabaseAuthBridge?.dispose();
     unawaited(supabase.dispose());

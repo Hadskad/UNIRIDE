@@ -1,7 +1,7 @@
 Recommended low-amplification Firestore design
 A safe near-term target is approximately 4–5 reads and 4–6 writes for a new successful payment, with one transaction and no synchronous post-processing.
 1. Replace three attempt-state writes with one immutable payment
-The current received → authorized → successful progression is unnecessary for an entirely internal wallet transfer.
+The current received → //b6g/1authorized → successful progression is unnecessary for an entirely internal wallet transfer.
 Use one payments/{paymentIntentId} document as all of:
 - Payment identity
 - Idempotency record

@@ -10,6 +10,7 @@ import '../services/connectivity_service.dart';
 import '../services/fcm_registration_service.dart';
 import '../services/fcm_service.dart';
 import '../services/driver_offers_realtime_service.dart';
+import '../services/driver_wallet_startup_coordinator.dart';
 import '../services/local_notification_service.dart';
 import '../services/ride_scheduling_runtime.dart';
 import '../services/ride_session_service.dart';
@@ -45,6 +46,7 @@ class _UnirideRootState extends State<UnirideRoot> with WidgetsBindingObserver {
   StreamSubscription? _authSub;
   ConnectivityService? _connectivity;
   DriverOffersRealtimeService? _driverOffersRealtime;
+  DriverWalletStartupCoordinator? _driverWalletStartup;
   StudentQrPaymentService? _studentQrPaymentService;
   AppLifecycleState _lifecycleState = AppLifecycleState.resumed;
 
@@ -82,6 +84,7 @@ class _UnirideRootState extends State<UnirideRoot> with WidgetsBindingObserver {
       _driverOffersRealtime?.addListener(_handleDriverOfferAlertsChanged);
     }
     _studentQrPaymentService = context.read<StudentQrPaymentService>();
+    _driverWalletStartup = context.read<DriverWalletStartupCoordinator>();
     if (_authBound) return;
     _authBound = true;
     _startup = context.read<AppStartupCoordinator?>();
@@ -95,6 +98,11 @@ class _UnirideRootState extends State<UnirideRoot> with WidgetsBindingObserver {
       final changed = _startup?.generation;
       final previousUid = _startup?.sessionUid;
       _startup?.setSession(user?.uid);
+      if (user == null ||
+          (_driverWalletStartup?.state.userId != null &&
+              _driverWalletStartup?.state.userId != user.uid)) {
+        _driverWalletStartup?.resetSession();
+      }
       if (changed != _startup?.generation) {
         if (previousUid != null) _pendingNotification = null;
         context.read<RideSchedulingRuntime>().resetSession();
@@ -106,7 +114,6 @@ class _UnirideRootState extends State<UnirideRoot> with WidgetsBindingObserver {
         return;
       }
       _queueTokenRegistration();
-      unawaited(_recoverPendingQrPaymentQuietly());
     });
     _connectivity = context.read<ConnectivityService>();
     _connectivity?.addListener(_handleConnectivityChange);
@@ -128,8 +135,24 @@ class _UnirideRootState extends State<UnirideRoot> with WidgetsBindingObserver {
     final runtime = context.read<RideSchedulingRuntime>();
     final controller = context.read<AppController>();
     final generation = startup.generation;
-    unawaited(_runQuietly('connectivity', () => _connectivity!.start()));
-    unawaited(_recoverPendingQrPaymentQuietly());
+    if (controller.userType == UserType.rider) {
+      final walletStartup = _driverWalletStartup;
+      if (walletStartup != null && !walletStartup.state.gateReleased) {
+        await walletStartup.waitUntilPriorityReleased();
+        if (!mounted || !startup.isCurrent(generation)) return;
+      }
+    }
+    StartupTrace.mark('post-wallet startup released');
+    unawaited(
+      _runQuietly('connectivity', () async {
+        await _connectivity!.start();
+        if (!mounted || !startup.isCurrent(generation)) return;
+        if (_connectivity!.isOnline) _refreshDriverQrIfNeeded();
+      }),
+    );
+    if (controller.userType == UserType.student) {
+      unawaited(_recoverPendingQrPaymentQuietly());
+    }
     _queueTokenRegistration();
     if (controller.userType == UserType.rider) {
       unawaited(
@@ -244,14 +267,22 @@ class _UnirideRootState extends State<UnirideRoot> with WidgetsBindingObserver {
     _startup?.setForeground(state == AppLifecycleState.resumed);
     if (state == AppLifecycleState.resumed) {
       _queueTokenRegistration();
+      final controller = context.read<AppController>();
+      if (controller.userType == UserType.rider) {
+        _refreshDriverQrIfNeeded();
+        if (_driverWalletStartup?.state.gateReleased != true) return;
+      }
       _handleRideSessionChanged();
       unawaited(context.read<DriverOffersRealtimeService>().handleAppResumed());
       unawaited(context.read<RideRealtimeService>().handleAppResumed());
-      unawaited(_recoverPendingQrPaymentQuietly());
+      if (controller.userType == UserType.student) {
+        unawaited(_recoverPendingQrPaymentQuietly());
+      }
     }
   }
 
   Future<void> _recoverPendingQrPaymentQuietly() async {
+    if (context.read<AppController>().userType != UserType.student) return;
     final service = _studentQrPaymentService;
     if (service == null || _recoveringQrPayment) return;
     _recoveringQrPayment = true;
@@ -506,6 +537,7 @@ class _UnirideRootState extends State<UnirideRoot> with WidgetsBindingObserver {
   }
 
   void _onOpenedFromNotification(RemoteMessage message) {
+    _driverWalletStartup?.releaseForUserIntent();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       final payload = NotificationRoutePayload(
         rideId: (message.data['rideId'] ?? '').toString().trim(),
@@ -525,6 +557,7 @@ class _UnirideRootState extends State<UnirideRoot> with WidgetsBindingObserver {
   }
 
   void _onLocalNotificationTapped(NotificationRoutePayload payload) {
+    _driverWalletStartup?.releaseForUserIntent();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _pendingNotification = payload;
       _drainNotification();
@@ -601,9 +634,27 @@ class _UnirideRootState extends State<UnirideRoot> with WidgetsBindingObserver {
     final connectivity = _connectivity;
     if (!mounted || connectivity == null || !connectivity.isOnline) return;
     _queueTokenRegistration();
-    unawaited(_recoverPendingQrPaymentQuietly());
+    final userType = context.read<AppController>().userType;
+    if (userType == UserType.rider) {
+      _refreshDriverQrIfNeeded();
+    } else if (userType == UserType.student) {
+      unawaited(_recoverPendingQrPaymentQuietly());
+    }
     _handleRideSessionChanged();
     _drainNotification();
+  }
+
+  void _refreshDriverQrIfNeeded() {
+    final walletStartup = _driverWalletStartup;
+    if (!mounted ||
+        context.read<AppController>().userType != UserType.rider ||
+        walletStartup == null ||
+        walletStartup.state.userId == null ||
+        walletStartup.state.qrServerConfirmed ||
+        walletStartup.state.qrRefreshing) {
+      return;
+    }
+    walletStartup.refreshQr();
   }
 
   void _drainNotification() {

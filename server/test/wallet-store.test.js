@@ -1199,45 +1199,6 @@ test("admin payment attempt pages filter by bucket without losing global counts"
   assert.equal(summary.checks.debit_credit_mismatch, 1);
 });
 
-test("nearby successful payments with different request ids are marked as duplicates", async () => {
-  const firestore = createFakeFirestore();
-  const store = createWalletStore({ firestore });
-  const now = new Date();
-  for (const attemptId of ["attempt_1", "attempt_2"]) {
-    firestore.documents.set(`wallet_payment_attempts/${attemptId}`, {
-      attemptId,
-      studentId: "student_1",
-      driverId: "driver_1",
-      clientRequestId: `request_${attemptId}`,
-      amount: 1000,
-      currency: "NGN",
-      status: "successful",
-      adminResolutionBucket: "healthy",
-      createdAt: now,
-      updatedAt: now,
-    });
-  }
-
-  const result = await store.markRecentWalletPaymentDuplicates({
-    attemptId: "attempt_2",
-    studentId: "student_1",
-    driverId: "driver_1",
-    amount: 1000,
-  });
-
-  assert.equal(result.duplicate, true);
-  assert.equal(
-    firestore.documents.get("wallet_payment_attempts/attempt_1")
-      .adminResolutionBucket,
-    "possible_duplicate"
-  );
-  assert.equal(
-    firestore.documents.get("wallet_payment_attempts/attempt_2")
-      .adminResolutionBucket,
-    "possible_duplicate"
-  );
-});
-
 test("recordDepositProviderVerification stores the safe provider snapshot", async () => {
   const firestore = createFakeFirestore();
   const store = createWalletStore({ firestore });
@@ -1441,10 +1402,10 @@ test("payDriverWithWallet moves QR payment money atomically and records audit ro
     driverId: "driver_1",
     amount: 300,
     clientRequestId: "qrpay_student_123",
-    commissionAmount: 20,
+    studentDisplayName: "Ada Student",
   });
   assert.deepEqual(firestore.operationCounts, {
-    documentReads: 6,
+    documentReads: 5,
     documentWrites: 6,
   });
 
@@ -1457,12 +1418,12 @@ test("payDriverWithWallet moves QR payment money atomically and records audit ro
     "wallet_payment_attempts/student_1_qrpay_student_123"
   );
 
-  assert.equal(result.walletBalance, 1200);
-  assert.equal(result.driverAmount, 280);
-  assert.equal(studentWallet.availableBalance, 1200);
-  assert.equal(studentWallet.totalSpent, 300);
-  assert.equal(driverWallet.availableBalance, 780);
-  assert.equal(driverWallet.totalReceived, 280);
+  assert.equal(result.walletBalance, 1190);
+  assert.equal(result.driverAmount, 300);
+  assert.equal(studentWallet.availableBalance, 1190);
+  assert.equal(studentWallet.totalSpent, 310);
+  assert.equal(driverWallet.availableBalance, 800);
+  assert.equal(driverWallet.totalReceived, 300);
   assert.equal(payment.type, "permanent_qr_payment");
   assert.equal(payment.source, "driver_permanent_qr");
   assert.equal(payment.fromUserId, "student_1");
@@ -1470,12 +1431,16 @@ test("payDriverWithWallet moves QR payment money atomically and records audit ro
   assert.equal(payment.toUserId, "driver_1");
   assert.equal(payment.toUserName, "Ada Driver");
   assert.equal(payment.amount, 300);
-  assert.equal(payment.driverAmount, 280);
-  assert.equal(payment.commissionAmount, 20);
+  assert.equal(payment.driverAmount, 300);
+  assert.equal(payment.commissionAmount, 0);
+  assert.equal(payment.serviceChargeAmount, 10);
+  assert.equal(payment.walletDebitAmount, 310);
   assert.equal(studentLedger.direction, "debit");
   assert.equal(studentLedger.type, "qr_payment_sent");
+  assert.equal(studentLedger.counterpartyName, "Ada Driver");
   assert.equal(driverLedger.direction, "credit");
   assert.equal(driverLedger.type, "qr_payment_received");
+  assert.equal(driverLedger.counterpartyName, "Ada Student");
   assert.equal(
     firestore.documents.has("payment_idempotency/student_1_qrpay_student_123"),
     false
@@ -1485,17 +1450,19 @@ test("payDriverWithWallet moves QR payment money atomically and records audit ro
   assert.equal(operation.status, "successful");
   assert.equal(operation.transactionId, "wtx_qr_123");
   assert.equal(operation.amount, 300);
-  assert.equal(operation.driverAmount, 280);
-  assert.equal(operation.walletBalanceAfter, 1200);
+  assert.equal(operation.driverAmount, 300);
+  assert.equal(operation.walletBalanceAfter, 1190);
+  assert.equal(operation.studentDisplayName, "Ada Student");
+  assert.equal(operation.driverDisplayName, "Ada Driver");
   assert.equal(operation.authorizationMethod, "wallet_pin");
   assert.deepEqual(
     firestore.documents.get("wallet_security/student_1"),
     cleanSecurity
   );
   assert.deepEqual(operation.journal, {
-    studentDebitAmount: 300,
-    driverCreditAmount: 280,
-    platformFeeCreditAmount: 20,
+    studentDebitAmount: 310,
+    driverCreditAmount: 300,
+    platformFeeCreditAmount: 10,
     balanced: true,
   });
   assert.deepEqual(
@@ -1510,9 +1477,9 @@ test("payDriverWithWallet moves QR payment money atomically and records audit ro
       transactionId: "wtx_qr_123",
       driverId: "driver_1",
       amount: 300,
-      driverAmount: 280,
-      commissionAmount: 20,
-      walletBalanceAfter: 1200,
+      driverAmount: 300,
+      commissionAmount: 0,
+      walletBalanceAfter: 1190,
       createdAt: operation.createdAt,
     }
   );
@@ -1549,7 +1516,7 @@ test("payDriverWithWallet clears only the PIN failure state it authenticated", a
     driverId: "driver_1",
     amount: 300,
     clientRequestId: "qrpay_pin_reset_1",
-    commissionAmount: 20,
+    studentDisplayName: "Ada Student",
     pinFailureStateToClear: {
       pinFailedAttempts: 1,
       pinLockedUntil: null,
@@ -1557,7 +1524,7 @@ test("payDriverWithWallet clears only the PIN failure state it authenticated", a
     },
   });
   assert.deepEqual(firestore.operationCounts, {
-    documentReads: 7,
+    documentReads: 6,
     documentWrites: 7,
   });
 
@@ -1578,7 +1545,7 @@ test("payDriverWithWallet clears only the PIN failure state it authenticated", a
     driverId: "driver_1",
     amount: 300,
     clientRequestId: "qrpay_pin_reset_2",
-    commissionAmount: 20,
+    studentDisplayName: "Ada Student",
     pinFailureStateToClear: {
       pinFailedAttempts: 1,
       pinLockedUntil: null,
@@ -1586,7 +1553,7 @@ test("payDriverWithWallet clears only the PIN failure state it authenticated", a
     },
   });
   assert.deepEqual(firestore.operationCounts, {
-    documentReads: 14,
+    documentReads: 12,
     documentWrites: 13,
   });
 
@@ -1624,6 +1591,7 @@ test("payDriverWithWallet resolves schema-v2 retries from one operation without 
     driverId: "driver_1",
     amount: 300,
     clientRequestId: "qrpay_student_123",
+    driverEligibilityAuthorized: true,
     commissionAmount: 20,
   });
 
@@ -1727,6 +1695,9 @@ test("fixed QR payment pricing debits the service charge and remains immutable",
     driverId: "driver_1",
     amount: 300,
     clientRequestId: "qrpay_no_ride_123",
+    studentDisplayName: "Ada Student",
+    driverDisplayName: "Ada Driver",
+    driverEligibilityAuthorized: true,
     commissionAmount: 20,
     serviceChargeAmount: 0,
     walletDebitAmount: 300,
@@ -1837,6 +1808,7 @@ test("payDriverWithWallet returns prior QR payment for idempotent retry", async 
     driverId: "driver_1",
     amount: 300,
     clientRequestId: "qrpay_student_123",
+    driverEligibilityAuthorized: true,
     commissionAmount: 20,
   });
 
@@ -1992,6 +1964,9 @@ test("payDriverWithWallet rejects disabled drivers and insufficient balance", as
         driverId: "driver_1",
         amount: 300,
         clientRequestId: "qrpay_insufficient",
+        studentDisplayName: "Ada Student",
+        driverDisplayName: "Ada Driver",
+        driverEligibilityAuthorized: true,
       }),
     /Insufficient wallet balance/
   );

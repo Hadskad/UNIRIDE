@@ -16,8 +16,8 @@ import '../models/user_profile.dart';
 import '../ui/manual_retry_throttle.dart';
 import '../features/rider/rider_home.dart';
 import '../features/student/student_home.dart';
+import '../services/driver_wallet_startup_coordinator.dart';
 import '../state/app_controller.dart';
-import '../widgets/notification_permission_prompt_gate.dart';
 
 class UnirideShell extends StatelessWidget {
   const UnirideShell({super.key});
@@ -750,7 +750,7 @@ class _HydratedAuthedShellState extends State<_HydratedAuthedShell> {
       );
     }
 
-    return _AuthedShell(resolvedType: resolvedType);
+    return _AuthedShell(resolvedType: resolvedType, userId: widget.user.uid);
   }
 
   void _scheduleHydrationIfNeeded() {
@@ -886,26 +886,121 @@ class _HydratedAuthedShellState extends State<_HydratedAuthedShell> {
 }
 
 class _AuthedShell extends StatelessWidget {
-  const _AuthedShell({required this.resolvedType});
+  const _AuthedShell({required this.resolvedType, required this.userId});
 
   final UserType resolvedType;
+  final String userId;
 
   @override
   Widget build(BuildContext context) {
+    switch (resolvedType) {
+      case UserType.student:
+        return const _StudentHomeHost();
+      case UserType.rider:
+        return _DriverWalletLaunchGate(userId: userId);
+    }
+  }
+}
+
+class _StudentHomeHost extends StatefulWidget {
+  const _StudentHomeHost();
+
+  @override
+  State<_StudentHomeHost> createState() => _StudentHomeHostState();
+}
+
+class _StudentHomeHostState extends State<_StudentHomeHost> {
+  bool _markedInteractive = false;
+  bool _walletReset = false;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (!_walletReset) {
+      _walletReset = true;
+      context.read<DriverWalletStartupCoordinator?>()?.resetSession();
+    }
+    _markInteractive();
+  }
+
+  void _markInteractive() {
+    if (_markedInteractive) return;
+    _markedInteractive = true;
     StartupTrace.markAfterNextFrame(
-      'first signed-in home frame (${resolvedType.name})',
+      'first signed-in home frame (student)',
       key: 'first-home-frame',
     );
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (context.mounted) {
+      if (mounted) {
         context.read<AppStartupCoordinator?>()?.markHomeInteractive();
       }
     });
-    switch (resolvedType) {
-      case UserType.student:
-        return const StudentHome();
-      case UserType.rider:
-        return const NotificationPermissionPromptGate(child: RiderHome());
+  }
+
+  @override
+  Widget build(BuildContext context) => const StudentHome();
+}
+
+class _DriverWalletLaunchGate extends StatefulWidget {
+  const _DriverWalletLaunchGate({required this.userId});
+
+  final String userId;
+
+  @override
+  State<_DriverWalletLaunchGate> createState() =>
+      _DriverWalletLaunchGateState();
+}
+
+class _DriverWalletLaunchGateState extends State<_DriverWalletLaunchGate> {
+  DriverWalletStartupCoordinator? _coordinator;
+  bool _markedFirstFrame = false;
+  bool _markedInteractive = false;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final coordinator = context.read<DriverWalletStartupCoordinator>();
+    if (!identical(_coordinator, coordinator)) _coordinator = coordinator;
+    coordinator.startForDriver(widget.userId);
+  }
+
+  @override
+  void didUpdateWidget(covariant _DriverWalletLaunchGate oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.userId != widget.userId) {
+      _markedFirstFrame = false;
+      _markedInteractive = false;
+      _coordinator?.startForDriver(widget.userId, force: true);
     }
+  }
+
+  void _markFirstFrame() {
+    if (_markedFirstFrame) return;
+    _markedFirstFrame = true;
+    StartupTrace.markAfterNextFrame(
+      'first signed-in home frame (rider)',
+      key: 'first-home-frame',
+    );
+  }
+
+  void _markInteractive() {
+    if (_markedInteractive) return;
+    _markedInteractive = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) {
+        context.read<AppStartupCoordinator?>()?.markHomeInteractive();
+      }
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final state = context.watch<DriverWalletStartupCoordinator>().state;
+    if (!state.cacheLookupComplete) {
+      return const _AuthLoading(message: 'Loading wallet');
+    }
+    _markFirstFrame();
+    if (state.gateReleased) _markInteractive();
+    return const RiderHome();
   }
 }

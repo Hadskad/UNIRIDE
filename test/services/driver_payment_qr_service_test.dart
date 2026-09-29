@@ -82,6 +82,42 @@ void main() {
       expect(cached, isNull);
     },
   );
+
+  test(
+    'refresh bypasses a valid cache and stores the backend profile',
+    () async {
+      SharedPreferences.setMockInitialValues({});
+      final storage = await LocalStorage.create();
+      await storage.setJsonMap('driver_payment_qr_profile_v1.driver_1', {
+        ..._profileJson(isActive: true, canReceivePayment: true),
+        'displayName': 'Cached Driver',
+      });
+      var backendHits = 0;
+      final server = await _startJsonServer((request) async {
+        backendHits++;
+        return {
+          'profile': {
+            ..._profileJson(isActive: true, canReceivePayment: true),
+            'displayName': 'Fresh Driver',
+          },
+        };
+      });
+      addTearDown(() => server.close(force: true));
+      final service = DriverPaymentQrService(
+        apiBaseUri: Uri.parse('http://127.0.0.1:${server.port}'),
+        storage: storage,
+        currentUidProvider: () => 'driver_1',
+        idTokenProvider: () async => 'token_1',
+      );
+
+      final result = await service.refreshForCurrentDriver();
+      final cached = await service.readCachedForCurrentDriver();
+
+      expect(backendHits, 1);
+      expect(result.profile?.displayName, 'Fresh Driver');
+      expect(cached?.displayName, 'Fresh Driver');
+    },
+  );
 }
 
 Map<String, Object?> _profileJson({

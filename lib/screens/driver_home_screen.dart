@@ -1,4 +1,4 @@
-﻿import 'dart:async';
+import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
@@ -6,7 +6,6 @@ import 'package:provider/provider.dart';
 
 import '../app/uniride_theme.dart';
 import '../services/driver_offers_realtime_service.dart';
-import '../state/app_controller.dart';
 import 'driver_accepted_rides_screen.dart';
 import 'driver_requests_list.dart';
 
@@ -172,9 +171,7 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
 
     try {
       await Navigator.of(context).push(
-        MaterialPageRoute(
-          builder: (_) => const DriverAcceptedRidesScreen(),
-        ),
+        MaterialPageRoute(builder: (_) => const DriverAcceptedRidesScreen()),
       );
     } finally {
       if (mounted) {
@@ -183,7 +180,8 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
         _openingAcceptedRides = false;
       }
     }
-  }}
+  }
+}
 
 class _DriverHomeActionCard extends StatelessWidget {
   const _DriverHomeActionCard({
@@ -368,5 +366,3 @@ class _DriverHomeActionCard extends StatelessWidget {
     );
   }
 }
-
-

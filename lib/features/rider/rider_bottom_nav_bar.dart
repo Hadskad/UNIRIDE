@@ -2,7 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../../app/uniride_theme.dart';
 
-enum RiderNavDestination { home, receive, wallet, settings }
+enum RiderNavDestination { home, receive, rides, settings }
 
 class RiderBottomNavBar extends StatelessWidget {
   const RiderBottomNavBar({
@@ -57,11 +57,11 @@ class RiderBottomNavBar extends StatelessWidget {
                   onSelected: onDestinationSelected,
                 ),
                 _RiderNavItem(
-                  destination: RiderNavDestination.wallet,
+                  destination: RiderNavDestination.rides,
                   current: current,
-                  icon: Icons.account_balance_wallet_outlined,
-                  selectedIcon: Icons.account_balance_wallet,
-                  label: 'Wallet',
+                  icon: Icons.directions_car_filled_outlined,
+                  selectedIcon: Icons.directions_car_filled_rounded,
+                  label: 'Rides',
                   onSelected: onDestinationSelected,
                 ),
                 _RiderNavItem(

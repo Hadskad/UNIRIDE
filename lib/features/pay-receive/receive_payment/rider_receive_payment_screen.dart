@@ -4,6 +4,7 @@ import 'package:qr_flutter/qr_flutter.dart';
 
 import '../../../app/uniride_theme.dart';
 import '../../../services/driver_payment_qr_service.dart';
+import '../../../services/driver_wallet_startup_coordinator.dart';
 import '../../../services/wallet_read_model_service.dart';
 
 class RiderReceivePaymentScreen extends StatelessWidget {
@@ -32,6 +33,7 @@ class _RiderReceivePaymentContentState
     extends State<RiderReceivePaymentContent> {
   DriverPaymentQrService? _service;
   WalletReadModelService? _walletReadModel;
+  DriverWalletStartupCoordinator? _startup;
   Stream<List<QrPaymentReadModel>>? _receivedPaymentsStream;
   DriverPaymentQr? _qr;
   _DriverQrViewState _state = _DriverQrViewState.loading;
@@ -41,14 +43,15 @@ class _RiderReceivePaymentContentState
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
+    _startup = context.read<DriverWalletStartupCoordinator?>();
     final nextService = context.read<DriverPaymentQrService>();
     if (!identical(_service, nextService)) {
       _service = nextService;
-      _loadQr();
+      if (_startup == null) _loadQr();
     }
 
     final nextWalletReadModel = context.read<WalletReadModelService>();
-    if (!identical(_walletReadModel, nextWalletReadModel)) {
+    if (_startup == null && !identical(_walletReadModel, nextWalletReadModel)) {
       _walletReadModel = nextWalletReadModel;
       _receivedPaymentsStream = nextWalletReadModel
           .watchRecentReceivedQrPayments();
@@ -56,6 +59,11 @@ class _RiderReceivePaymentContentState
   }
 
   Future<void> _loadQr() async {
+    final startup = _startup;
+    if (startup != null) {
+      startup.refreshQr();
+      return;
+    }
     final service = _service;
     if (service == null) return;
 
@@ -100,6 +108,7 @@ class _RiderReceivePaymentContentState
   Future<void> _generateQr() async {
     final service = _service;
     if (service == null || _state == _DriverQrViewState.generating) return;
+    final startupUserId = _startup?.state.userId;
 
     widget.onGenerateQrCode?.call();
     setState(() {
@@ -111,6 +120,7 @@ class _RiderReceivePaymentContentState
     try {
       final qr = await service.generateForCurrentDriver();
       if (!mounted) return;
+      _startup?.recordGeneratedQr(qr);
       setState(() {
         _qr = qr;
         _state = _DriverQrViewState.ready;
@@ -119,6 +129,13 @@ class _RiderReceivePaymentContentState
       if (!mounted) return;
       setState(() {
         if (error.code == DriverPaymentQrService.disabledCode) {
+          final startup = _startup;
+          if (startup != null && startupUserId != null) {
+            startup.recordQrResult(
+              DriverPaymentQrLookupResult.disabled(message: error.message),
+              expectedUserId: startupUserId,
+            );
+          }
           _state = _DriverQrViewState.disabled;
           _disabledMessage = error.message;
         } else {
@@ -158,6 +175,9 @@ class _RiderReceivePaymentContentState
   }
 
   Widget _buildBody(BuildContext context) {
+    final startup = context.watch<DriverWalletStartupCoordinator?>();
+    if (startup != null) return _buildCoordinatedBody(startup.state);
+
     switch (_state) {
       case _DriverQrViewState.loading:
         return const _CenteredStatus(
@@ -190,6 +210,54 @@ class _RiderReceivePaymentContentState
           errorMessage: _errorMessage,
           isLoading: _state == _DriverQrViewState.generating,
           onGenerateQrCode: _generateQr,
+        );
+    }
+  }
+
+  Widget _buildCoordinatedBody(DriverWalletStartupState startup) {
+    final result = startup.qrResult;
+    if (result == null) {
+      if (startup.qrError != null) {
+        return _ErrorView(
+          key: const ValueKey('error'),
+          message: startup.qrError!,
+          onRetry: _loadQr,
+        );
+      }
+      return const _CenteredStatus(
+        key: ValueKey('loading'),
+        child: CircularProgressIndicator(strokeWidth: 3),
+      );
+    }
+
+    switch (result.status) {
+      case DriverPaymentQrAvailabilityStatus.available:
+        return _QrReadyView(
+          key: const ValueKey('ready'),
+          qr: result.profile!,
+          payments: startup.surface?.receivedPayments,
+          paymentsLoading:
+              startup.surface == null && startup.walletError == null,
+          verificationMessage: startup.qrServerConfirmed
+              ? null
+              : startup.qrError ?? 'Updating payment QR...',
+          onRetryVerification:
+              !startup.qrServerConfirmed && startup.qrError != null
+              ? _loadQr
+              : null,
+        );
+      case DriverPaymentQrAvailabilityStatus.missing:
+        return _GenerateQrView(
+          key: const ValueKey('generate'),
+          errorMessage: _errorMessage,
+          isLoading: _state == _DriverQrViewState.generating,
+          onGenerateQrCode: _generateQr,
+        );
+      case DriverPaymentQrAvailabilityStatus.disabled:
+        return _DisabledView(
+          key: const ValueKey('disabled'),
+          message:
+              result.message ?? 'Receiving payments is currently unavailable.',
         );
     }
   }
@@ -226,11 +294,19 @@ class _QrReadyView extends StatelessWidget {
   const _QrReadyView({
     super.key,
     required this.qr,
-    required this.paymentsStream,
+    this.paymentsStream,
+    this.payments,
+    this.paymentsLoading = false,
+    this.verificationMessage,
+    this.onRetryVerification,
   });
 
   final DriverPaymentQr qr;
   final Stream<List<QrPaymentReadModel>>? paymentsStream;
+  final List<QrPaymentReadModel>? payments;
+  final bool paymentsLoading;
+  final String? verificationMessage;
+  final VoidCallback? onRetryVerification;
 
   @override
   Widget build(BuildContext context) {
@@ -239,6 +315,22 @@ class _QrReadyView extends StatelessWidget {
       child: Column(
         children: [
           _DriverQrCard(qr: qr),
+          if (verificationMessage != null) ...[
+            const SizedBox(height: 10),
+            Text(
+              verificationMessage!,
+              textAlign: TextAlign.center,
+              style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                color: const Color(0xFF555A60),
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+            if (onRetryVerification != null)
+              TextButton(
+                onPressed: onRetryVerification,
+                child: const Text('Try Again'),
+              ),
+          ],
           if (qr.paymentCode != null) ...[
             const SizedBox(height: 16),
             _PaymentCodePanel(paymentCode: qr.paymentCode!),
@@ -257,7 +349,11 @@ class _QrReadyView extends StatelessWidget {
           const SizedBox(height: 8),
           _DriverProfileMeta(qr: qr),
           const SizedBox(height: 28),
-          _RecentQrPayments(stream: paymentsStream),
+          _RecentQrPayments(
+            stream: paymentsStream,
+            payments: payments,
+            isLoading: paymentsLoading,
+          ),
         ],
       ),
     );
@@ -265,68 +361,91 @@ class _QrReadyView extends StatelessWidget {
 }
 
 class _RecentQrPayments extends StatelessWidget {
-  const _RecentQrPayments({required this.stream});
+  const _RecentQrPayments({this.stream, this.payments, this.isLoading = false});
 
   final Stream<List<QrPaymentReadModel>>? stream;
+  final List<QrPaymentReadModel>? payments;
+  final bool isLoading;
 
   @override
   Widget build(BuildContext context) {
+    if (isLoading) {
+      return const Padding(
+        padding: EdgeInsets.symmetric(vertical: 12),
+        child: Center(child: CircularProgressIndicator(strokeWidth: 2)),
+      );
+    }
+    final resolvedPayments = payments;
+    if (resolvedPayments != null) {
+      return _RecentQrPaymentsList(payments: resolvedPayments);
+    }
     final paymentsStream = stream;
     if (paymentsStream == null) return const SizedBox.shrink();
 
     return StreamBuilder<List<QrPaymentReadModel>>(
       stream: paymentsStream,
       builder: (context, snapshot) {
-        final payments = snapshot.data ?? const <QrPaymentReadModel>[];
-        if (payments.isEmpty) return const SizedBox.shrink();
+        return _RecentQrPaymentsList(
+          payments: snapshot.data ?? const <QrPaymentReadModel>[],
+        );
+      },
+    );
+  }
+}
 
-        return Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Text(
-              'Recent payments',
-              style: Theme.of(context).textTheme.titleMedium?.copyWith(
-                color: Colors.black,
-                fontWeight: FontWeight.w900,
+class _RecentQrPaymentsList extends StatelessWidget {
+  const _RecentQrPaymentsList({required this.payments});
+
+  final List<QrPaymentReadModel> payments;
+
+  @override
+  Widget build(BuildContext context) {
+    if (payments.isEmpty) return const SizedBox.shrink();
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Text(
+          'Recent payments',
+          style: Theme.of(context).textTheme.titleMedium?.copyWith(
+            color: Colors.black,
+            fontWeight: FontWeight.w900,
+          ),
+        ),
+        const SizedBox(height: 10),
+        for (final payment in payments)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 8),
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                color: const Color(0xFFF8FAFC),
+                borderRadius: BorderRadius.circular(8),
+                border: Border.all(color: const Color(0xFFE2E8F0)),
               ),
-            ),
-            const SizedBox(height: 10),
-            for (final payment in payments)
-              Padding(
-                padding: const EdgeInsets.only(bottom: 8),
-                child: DecoratedBox(
-                  decoration: BoxDecoration(
-                    color: const Color(0xFFF8FAFC),
-                    borderRadius: BorderRadius.circular(8),
-                    border: Border.all(color: const Color(0xFFE2E8F0)),
+              child: ListTile(
+                dense: true,
+                contentPadding: const EdgeInsets.symmetric(
+                  horizontal: 14,
+                  vertical: 4,
+                ),
+                title: Text(
+                  'Payment received',
+                  style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                    color: Colors.black,
+                    fontWeight: FontWeight.w900,
                   ),
-                  child: ListTile(
-                    dense: true,
-                    contentPadding: const EdgeInsets.symmetric(
-                      horizontal: 14,
-                      vertical: 4,
-                    ),
-                    title: Text(
-                      'Payment received',
-                      style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                        color: Colors.black,
-                        fontWeight: FontWeight.w900,
-                      ),
-                    ),
-                    subtitle: const Text('From student wallet'),
-                    trailing: Text(
-                      _formatNaira(payment.amountNaira),
-                      style: Theme.of(context).textTheme.titleMedium?.copyWith(
-                        color: UnirideTheme.splashBlueTop,
-                        fontWeight: FontWeight.w900,
-                      ),
-                    ),
+                ),
+                subtitle: const Text('From student wallet'),
+                trailing: Text(
+                  _formatNaira(payment.amountNaira),
+                  style: Theme.of(context).textTheme.titleMedium?.copyWith(
+                    color: UnirideTheme.splashBlueTop,
+                    fontWeight: FontWeight.w900,
                   ),
                 ),
               ),
-          ],
-        );
-      },
+            ),
+          ),
+      ],
     );
   }
 }

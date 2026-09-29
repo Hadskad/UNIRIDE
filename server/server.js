@@ -663,13 +663,13 @@ async function main() {
   app.get(
     "/payments/driver-profile/code/:paymentCode",
     authReadLimiter,
-    requireAuthenticated,
+    requireStudent,
     walletController.getDriverPaymentProfileByCode({ wallets: walletStore, logger })
   );
   app.get(
     "/payments/driver-profile/:driverId",
     authReadLimiter,
-    requireAuthenticated,
+    requireStudent,
     walletController.getDriverPaymentProfile({ wallets: walletStore, logger })
   );
   app.get(
@@ -685,16 +685,6 @@ async function main() {
     walletController.getPayDriverStatus({ wallets: walletStore, logger })
   );
   app.post(
-    "/wallet/pay-driver/quote",
-    authReadLimiter,
-    requireStudent,
-    walletController.quotePayDriver({
-      wallets: walletStore,
-      rides: stores.rides,
-      logger,
-    })
-  );
-  app.post(
     "/wallet/pin/setup",
     walletPinSetupLimiter,
     requireAuthenticated,
@@ -707,7 +697,6 @@ async function main() {
     requireStudent,
     walletController.payDriver({
       wallets: walletStore,
-      rides: stores.rides,
       logger,
     })
   );

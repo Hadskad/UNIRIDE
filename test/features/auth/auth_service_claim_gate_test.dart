@@ -51,13 +51,20 @@ void main() {
     'driver shell reaches rider home through the claim verification gate',
     () {
       final source = File('lib/app/uniride_shell.dart').readAsStringSync();
+      final riderHomeSource = File(
+        'lib/features/rider/rider_home.dart',
+      ).readAsStringSync();
 
       expect(source, contains('await widget.authService.ensureClaimRole('));
       expect(source, contains('syncClaimsIfNeeded: true,'));
       expect(
         source,
+        contains('return _DriverWalletLaunchGate(userId: userId);'),
+      );
+      expect(
+        riderHomeSource,
         contains(
-          'return const NotificationPermissionPromptGate(child: RiderHome());',
+          'RiderNavDestination.rides => NotificationPermissionPromptGate(',
         ),
       );
     },
