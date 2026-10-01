@@ -8,6 +8,7 @@ This service is the authenticated, static-egress transport for DigiCamp driver w
 - `FLW_CLIENT_SECRET`
 - `FLW_TRANSFER_CALLBACK_URL`
 - `PAYOUT_GATEWAY_HMAC_KEYS_JSON`, containing one current and optionally one previous base64-encoded 32-byte key
+- `PAYOUT_JOURNAL_HMAC_SECRET`, a separate base64-encoded secret of at least 32 bytes used to authenticate journal payload fingerprints
 
 Deploy from the `uniride` directory so the Docker build can include the shared transfer client:
 
@@ -15,7 +16,8 @@ Deploy from the `uniride` directory so the Docker build can include the shared t
 fly apps create digicamp-payout-service
 fly ips allocate-egress --app digicamp-payout-service -r fra
 fly ips list --app digicamp-payout-service
-fly secrets set FLW_CLIENT_ID=... FLW_CLIENT_SECRET=... FLW_TRANSFER_CALLBACK_URL=... PAYOUT_GATEWAY_HMAC_KEYS_JSON=... --app digicamp-payout-service
+fly volumes create payout_gateway_data --region fra --size 1 --app digicamp-payout-service
+fly secrets set FLW_CLIENT_ID=... FLW_CLIENT_SECRET=... FLW_TRANSFER_CALLBACK_URL=... PAYOUT_GATEWAY_HMAC_KEYS_JSON=... PAYOUT_JOURNAL_HMAC_SECRET=... --app digicamp-payout-service
 fly deploy --config payout-gateway/fly.toml
 fly scale count 1 --app digicamp-payout-service
 ```
@@ -54,7 +56,7 @@ For HMAC rotation, add the new key to Fly first, switch Render's active key ID a
 Sign in at the Fly dashboard.
 Create or select the production organization.
 Add a valid payment method.
-Do not provision Postgres, Redis, volumes, or other add-ons. The gateway is stateless.
+Provision the single encrypted Fly volume declared in `fly.toml`. The SQLite WAL journal on this volume preserves request nonces and provider idempotency results across restarts.
 Install and authenticate flyctl from PowerShell:
 pwsh -Command "iwr https://fly.io/install.ps1 -useb | iex"
 fly auth login
@@ -87,11 +89,12 @@ FLW_CLIENT_ID	Flutterwave production v4 client ID
 FLW_CLIENT_SECRET	Flutterwave production v4 client secret
 FLW_TRANSFER_CALLBACK_URL	https://<production-render-api>/webhooks/flutterwave
 PAYOUT_GATEWAY_HMAC_KEYS_JSON	{"v1":"<base64-secret>"}
+PAYOUT_JOURNAL_HMAC_SECRET	<separate-base64-secret>
 
 
 Do not place these values under ordinary environment variables. Do not add FLW_SECRET_KEY or FLW_SECRET_HASH to Fly.
 If the dashboard does not expose Secrets before the first deployment, use:
-fly secrets set FLW_CLIENT_ID="..." FLW_CLIENT_SECRET="..." FLW_TRANSFER_CALLBACK_URL="https://<production-render-api>/webhooks/flutterwave" PAYOUT_GATEWAY_HMAC_KEYS_JSON='{"v1":"<base64-secret>"}' --app digicamp-payout-service
+fly secrets set FLW_CLIENT_ID="..." FLW_CLIENT_SECRET="..." FLW_TRANSFER_CALLBACK_URL="https://<production-render-api>/webhooks/flutterwave" PAYOUT_GATEWAY_HMAC_KEYS_JSON='{"v1":"<base64-secret>"}' PAYOUT_JOURNAL_HMAC_SECRET="<separate-base64-secret>" --app digicamp-payout-service
 Fly stores secrets encrypted and only exposes their names afterward. Fly secrets documentation
 5. Allocate Static Egress
 Run:
@@ -108,8 +111,9 @@ Confirm the webhook URL is:
 https://<production-render-api>/webhooks/flutterwave
 Keep the existing webhook secret hash configured.
 Flutterwave requires API credentials, a webhook, sufficient balance, and whitelisted source IPs for transfers. Official transfer requirements
-7. Deploy The Gateway
+7. Create The Durable Journal Volume And Deploy The Gateway
 From the uniride directory:
+fly volumes create payout_gateway_data --region fra --size 1 --app digicamp-payout-service
 fly deploy --config payout-gateway/fly.toml
 fly scale count 1 --app digicamp-payout-service
 The configuration should produce:
@@ -138,7 +142,8 @@ WITHDRAWAL_PROVIDER_TRANSPORT=fly_gateway_v1
 PAYOUT_GATEWAY_BASE_URL=https://digicamp-payout-service.fly.dev
 PAYOUT_GATEWAY_HMAC_KEY_ID=v1
 PAYOUT_GATEWAY_HMAC_SECRET=<raw-base64-secret>
+WALLET_BANK_ACCOUNT_ENCRYPTION_KEY=<the-existing-stable-wallet-key>
 On the API, initially keep:
-WITHDRAWALS_ENABLED=true
-Deploy the Render worker first, then the API. After gateway verification, remove FLW_CLIENT_ID and FLW_CLIENT_SECRET from Render, while retaining existing collection and webhook credentials.
-Finally, enable withdrawals only for a controlled ₦500 test and verify the Flutterwave transfer, webhook/reconciliation, wallet debit, ₦10 fee, and admin withdrawal record before leaving the feature enabled.
+WITHDRAWALS_ENABLED=false
+Deploy the Render worker first, backfill missing withdrawal jobs, and verify `/admin/withdrawals/health` before deploying the API. Follow `docs/withdrawal-production-runbook.md` for the controlled rollout. After gateway verification, remove FLW_CLIENT_ID and FLW_CLIENT_SECRET from Render, while retaining existing collection and webhook credentials.
+Finally, enable withdrawals only for a controlled ₦500 test and verify the Flutterwave transfer, webhook/reconciliation, wallet debit, configured fee (currently ₦0), and admin withdrawal record before leaving the feature enabled.

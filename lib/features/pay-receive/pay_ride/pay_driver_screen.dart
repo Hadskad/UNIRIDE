@@ -513,7 +513,7 @@ class _PayDriverScreenState extends State<PayDriverScreen> {
     final balance = wallet?.availableBalanceNaira ?? 0;
     final requiredBalance = amount + kQrPaymentServiceChargeNaira;
     if (requiredBalance > balance) {
-      return 'Insufficient wallet balance. The total debit is '
+      return 'Insufficient balance to cover service charge. The total debit is '
           '${formatNaira(requiredBalance)}, including a '
           '${formatNaira(kQrPaymentServiceChargeNaira)} service charge.';
     }

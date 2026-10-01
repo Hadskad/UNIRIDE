@@ -18,12 +18,16 @@ const { createSearchReconciler } = require("./services/searchReconciler");
 const { createWalletDepositReconciler } = require("./services/walletDepositReconciler");
 const { createWalletPaymentReconciler } = require("./services/walletPaymentReconciler");
 const { createWalletWithdrawalReconciler } = require("./services/walletWithdrawalReconciler");
+const {
+  createWalletWithdrawalJobRunner,
+} = require("./services/walletWithdrawalJobRunner");
 const { createWorkerRuntimeReporter } = require("./services/workerRuntimeReporter");
 const firebase = require("./firebase");
 const fcmService = require("./services/fcmService");
 const { createStores } = require("./storage");
 const { createFlutterwaveClient } = require("./flutterwaveClient");
 const { configureWithdrawalProvider } = require("./withdrawalProvider");
+const { resolveBankAccountEncryptionKey } = require("./bankAccountCrypto");
 const { createWalletStore } = require("./walletStore");
 const { createWorkerDispatcher } = require("./worker/dispatcher");
 const { toErrorLogFields } = require("./errorUtils");
@@ -48,6 +52,10 @@ const DEFAULT_WALLET_RECONCILE_PENDING_AGE_MS = 120_000;
 const DEFAULT_WALLET_RECONCILE_ABANDON_AFTER_MS = 86_400_000;
 const DEFAULT_WALLET_RECONCILE_BATCH_SIZE = 25;
 const DEFAULT_WALLET_RECONCILE_CONCURRENCY = 3;
+const DEFAULT_WITHDRAWAL_JOB_BATCH_SIZE = 25;
+const DEFAULT_WITHDRAWAL_JOB_CONCURRENCY = 4;
+const DEFAULT_WITHDRAWAL_JOB_LEASE_MS = 60_000;
+const DEFAULT_WITHDRAWAL_JOB_IDLE_MS = 1_000;
 
 function createFlaggedFcmService(baseService, enabled) {
   if (enabled) return baseService;
@@ -232,6 +240,33 @@ function buildWorkerConfig(env = process.env) {
       1,
       "WALLET_RECONCILE_CONCURRENCY"
     ),
+    withdrawalJobRunnerEnabled: parseBooleanFlag(
+      env.WITHDRAWAL_JOB_RUNNER_ENABLED
+    ),
+    withdrawalJobBatchSize: readPositiveInteger(
+      env.WITHDRAWAL_JOB_BATCH_SIZE,
+      DEFAULT_WITHDRAWAL_JOB_BATCH_SIZE,
+      1,
+      "WITHDRAWAL_JOB_BATCH_SIZE"
+    ),
+    withdrawalJobConcurrency: readPositiveInteger(
+      env.WITHDRAWAL_JOB_CONCURRENCY,
+      DEFAULT_WITHDRAWAL_JOB_CONCURRENCY,
+      1,
+      "WITHDRAWAL_JOB_CONCURRENCY"
+    ),
+    withdrawalJobLeaseMs: readPositiveInteger(
+      env.WITHDRAWAL_JOB_LEASE_MS,
+      DEFAULT_WITHDRAWAL_JOB_LEASE_MS,
+      10_000,
+      "WITHDRAWAL_JOB_LEASE_MS"
+    ),
+    withdrawalJobIdleMs: readPositiveInteger(
+      env.WITHDRAWAL_JOB_IDLE_MS,
+      DEFAULT_WITHDRAWAL_JOB_IDLE_MS,
+      100,
+      "WITHDRAWAL_JOB_IDLE_MS"
+    ),
   };
 }
 
@@ -347,6 +382,11 @@ async function runDisabledShell({ config, mode, stores }) {
 
 async function main() {
   const config = buildWorkerConfig();
+  if (config.workerProcessingEnabled && config.withdrawalJobRunnerEnabled) {
+    // Fail at boot instead of advertising a healthy dispatcher that cannot
+    // decrypt the bank account locked by the API.
+    resolveBankAccountEncryptionKey();
+  }
   const { mode, stores } = await createStores({ logger });
   const hybridFlags = readHybridFlags();
 
@@ -374,6 +414,11 @@ async function main() {
     walletReconcileAbandonAfterMs: config.walletReconcileAbandonAfterMs,
     walletReconcileBatchSize: config.walletReconcileBatchSize,
     walletReconcileConcurrency: config.walletReconcileConcurrency,
+    withdrawalJobRunnerEnabled: config.withdrawalJobRunnerEnabled,
+    withdrawalJobBatchSize: config.withdrawalJobBatchSize,
+    withdrawalJobConcurrency: config.withdrawalJobConcurrency,
+    withdrawalJobLeaseMs: config.withdrawalJobLeaseMs,
+    withdrawalJobIdleMs: config.withdrawalJobIdleMs,
     workerFcmEnabled: hybridFlags.workerFcmEnabled,
     scheduledDispatchEnabled: hybridFlags.scheduledDispatchEnabled,
     workerRideRequestsEnabled: hybridFlags.workerRideRequestsEnabled,
@@ -465,7 +510,20 @@ async function main() {
     pendingAgeMs: config.walletReconcilePendingAgeMs,
     batchSize: config.walletReconcileBatchSize,
     concurrency: config.walletReconcileConcurrency,
+    jobMode: config.withdrawalJobRunnerEnabled,
   });
+  const withdrawalJobRunner = config.withdrawalJobRunnerEnabled
+    ? createWalletWithdrawalJobRunner({
+        wallets: walletStore,
+        flutterwave,
+        logger,
+        workerId: config.workerId,
+        batchSize: config.withdrawalJobBatchSize,
+        concurrency: config.withdrawalJobConcurrency,
+        leaseMs: config.withdrawalJobLeaseMs,
+        idleMs: config.withdrawalJobIdleMs,
+      })
+    : null;
   const walletPaymentReconcile = createWalletPaymentReconciler({
     wallets: walletStore,
     pendingAgeMs: config.walletReconcilePendingAgeMs,
@@ -602,12 +660,18 @@ async function main() {
         () => runtimeReporter.markStopRequested()
       );
       loop.requestStop();
+      withdrawalJobRunner?.requestStop();
     },
   });
 
   try {
-    await loop.run();
+    await Promise.all([
+      loop.run(),
+      ...(withdrawalJobRunner ? [withdrawalJobRunner.run()] : []),
+    ]);
   } finally {
+    loop.requestStop();
+    withdrawalJobRunner?.requestStop();
     await safeRuntimeReporterCall(
       {
         workerId: config.workerId,

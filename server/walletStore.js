@@ -22,6 +22,9 @@ const WALLET_PAYMENT_ATTEMPTS_COLLECTION = "wallet_payment_attempts";
 const DRIVER_BANK_ACCOUNTS_COLLECTION = "driver_bank_accounts";
 const WITHDRAWALS_COLLECTION = "withdrawals";
 const WITHDRAWAL_ATTEMPTS_COLLECTION = "withdrawal_attempts";
+const WITHDRAWAL_JOBS_COLLECTION = "withdrawal_jobs";
+const WITHDRAWAL_WEBHOOK_EVENTS_COLLECTION = "withdrawal_webhook_events";
+const WITHDRAWAL_RUNTIME_COLLECTION = "withdrawal_runtime";
 const WITHDRAWAL_IDEMPOTENCY_COLLECTION = "withdrawal_idempotency";
 const WITHDRAWAL_DAILY_LIMITS_COLLECTION = "withdrawal_daily_limits";
 const MANUAL_PAYOUT_LOCKS_COLLECTION = "manual_payout_locks";
@@ -37,8 +40,8 @@ const BASIS_POINTS = 10000;
 const ACCOUNTING_SCHEMA_VERSION = 1;
 const WALLET_PAYMENT_OPERATION_SCHEMA_VERSION = 2;
 const WITHDRAWAL_CONCURRENCY_VERSION = 2;
-const WITHDRAWAL_DISPATCH_MAX_RECOVERIES = 2;
 const WITHDRAWAL_DISPATCH_RECOVERY_LEASE_MS = 2 * 60 * 1000;
+const WITHDRAWAL_JOB_SCHEMA_VERSION = 1;
 const ACCOUNTING_MINOR_UNITS_PER_NAIRA = 100;
 const ADMIN_LIST_DEFAULT_LIMIT = 50;
 const ADMIN_LIST_MAX_LIMIT = 100;
@@ -113,7 +116,7 @@ function normalizeUserRole(value) {
 
 function normalizeMoneyAmount(value, fieldName = "amount") {
   const amount = Number(value);
-  if (!Number.isFinite(amount) || !Number.isInteger(amount) || amount <= 0) {
+  if (!Number.isSafeInteger(amount) || amount <= 0) {
     throw new Error(`${fieldName} must be a positive integer.`);
   }
   return amount;
@@ -907,6 +910,9 @@ function serializeWithdrawal(snapshot) {
     clientRequestId: data.clientRequestId ?? null,
     failureReason: data.failureReason ?? null,
     reviewReason: data.reviewReason ?? null,
+    reviewCode: data.reviewCode ?? null,
+    reviewSource: data.reviewSource ?? null,
+    reviewEvidence: data.reviewEvidence ?? null,
     reviewMarkedByAdminId: data.reviewMarkedByAdminId ?? null,
     reviewMarkedAt: data.reviewMarkedAt ?? null,
     dayKey: data.dayKey ?? null,
@@ -968,6 +974,9 @@ function serializeWithdrawalAttempt(snapshot) {
     dispatchStatus: data.dispatchStatus ?? "pending",
     failureReason: data.failureReason ?? null,
     reviewReason: data.reviewReason ?? null,
+    reviewCode: data.reviewCode ?? null,
+    reviewSource: data.reviewSource ?? null,
+    reviewEvidence: data.reviewEvidence ?? null,
     amount: data.amount == null ? null : Number(data.amount),
     grossAmount: data.grossAmount == null ? null : Number(data.grossAmount),
     feeAmount: Number(data.feeAmount ?? 0),
@@ -993,6 +1002,17 @@ function serializeWithdrawalAttempt(snapshot) {
   };
 }
 
+function serializeWithdrawalJob(snapshot) {
+  if (!snapshot?.exists) return null;
+  const data = snapshot.data() ?? {};
+  return {
+    ...data,
+    jobId: data.jobId ?? snapshot.id,
+    attemptCount: Number(data.attemptCount ?? 0),
+    schemaVersion: Number(data.schemaVersion ?? WITHDRAWAL_JOB_SCHEMA_VERSION),
+  };
+}
+
 function createWalletStore({ firestore = firebase.firestore() } = {}) {
   const wallets = firestore.collection(WALLET_COLLECTION);
   const transactions = firestore.collection(WALLET_TRANSACTIONS_COLLECTION);
@@ -1009,6 +1029,11 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
   const driverBankAccounts = firestore.collection(DRIVER_BANK_ACCOUNTS_COLLECTION);
   const withdrawals = firestore.collection(WITHDRAWALS_COLLECTION);
   const withdrawalAttempts = firestore.collection(WITHDRAWAL_ATTEMPTS_COLLECTION);
+  const withdrawalJobs = firestore.collection(WITHDRAWAL_JOBS_COLLECTION);
+  const withdrawalWebhookEvents = firestore.collection(
+    WITHDRAWAL_WEBHOOK_EVENTS_COLLECTION
+  );
+  const withdrawalRuntime = firestore.collection(WITHDRAWAL_RUNTIME_COLLECTION);
   const withdrawalIdempotency = firestore.collection(WITHDRAWAL_IDEMPOTENCY_COLLECTION);
   const withdrawalDailyLimits = firestore.collection(WITHDRAWAL_DAILY_LIMITS_COLLECTION);
   const accountingAccounts = firestore.collection(ACCOUNTING_ACCOUNTS_COLLECTION);
@@ -1168,6 +1193,18 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
 
   function withdrawalAttemptRef(attemptId) {
     return withdrawalAttempts.doc(requireNonEmptyString(attemptId, "attemptId"));
+  }
+
+  function withdrawalJobRef(jobId) {
+    return withdrawalJobs.doc(requireNonEmptyString(jobId, "jobId"));
+  }
+
+  function withdrawalWebhookEventRef(eventId) {
+    return withdrawalWebhookEvents.doc(requireNonEmptyString(eventId, "eventId"));
+  }
+
+  function withdrawalRuntimeRef() {
+    return withdrawalRuntime.doc("dispatcher");
   }
 
   function withdrawalAttemptId({ withdrawalId, attemptNumber } = {}) {
@@ -1365,17 +1402,27 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
       activeWithdrawalId != null && !clearsActiveWithdrawal;
     const availableBefore = Number(walletData.availableBalance ?? 0);
     const pendingBefore = Number(walletData.pendingWithdrawalBalance ?? 0);
-    if (
-      !Number.isFinite(availableBefore) ||
-      !Number.isFinite(pendingBefore) ||
-      pendingBefore < withdrawal.amount
-    ) {
-      const reviewReason = "Pending withdrawal balance is below withdrawal amount.";
+    const availableAfterCandidate = availableBefore + withdrawal.amount;
+    const availableBalanceInvalid =
+      !Number.isSafeInteger(availableBefore) ||
+      availableBefore < 0 ||
+      !Number.isSafeInteger(availableAfterCandidate);
+    const pendingBalanceInvalid =
+      !Number.isSafeInteger(pendingBefore) || pendingBefore !== withdrawal.amount;
+    if (availableBalanceInvalid || pendingBalanceInvalid) {
+      const reviewReason = pendingBalanceInvalid
+        ? "Pending withdrawal balance does not match withdrawal amount."
+        : "Wallet available balance is invalid.";
+      const reviewCode = pendingBalanceInvalid
+        ? "PENDING_BALANCE_INVARIANT_BROKEN"
+        : "AVAILABLE_BALANCE_INVARIANT_BROKEN";
       transaction.set(
         withdrawalRef(withdrawal.withdrawalId),
         {
           status: "review_required",
           reviewReason,
+          reviewCode,
+          reviewSource: "wallet_store",
           updatedAt: FieldValue.serverTimestamp(),
         },
         { merge: true }
@@ -1383,7 +1430,7 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
       return {
         blockedReviewRequired: true,
         errorCode: "wallet/pending-withdrawal-invalid",
-        errorMessage: "Pending withdrawal balance is below withdrawal amount.",
+        errorMessage: reviewReason,
         withdrawal: {
           ...withdrawal,
           status: "review_required",
@@ -1393,7 +1440,7 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
     }
 
     const now = FieldValue.serverTimestamp();
-    const availableAfter = availableBefore + withdrawal.amount;
+    const availableAfter = availableAfterCandidate;
     const pendingAfter = pendingBefore - withdrawal.amount;
     const ledgerDocumentRef = ledgerRef(buildWithdrawalReversalLedgerId(withdrawal.withdrawalId));
     const existingLedger = await transaction.get(ledgerDocumentRef);
@@ -1541,17 +1588,16 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
     if (dailyRef != null && dailySnapshot?.exists) {
       const dailyData = dailySnapshot.data() ?? {};
       const dailyAmount = Number(dailyData.amount ?? 0);
-      transaction.set(
-        dailyRef,
-        {
-          amount: Math.max(
-            0,
-            Number.isFinite(dailyAmount) ? dailyAmount - withdrawal.amount : 0
-          ),
-          updatedAt: now,
-        },
-        { merge: true }
-      );
+      if (Number.isSafeInteger(dailyAmount) && dailyAmount >= withdrawal.amount) {
+        transaction.set(
+          dailyRef,
+          {
+            amount: dailyAmount - withdrawal.amount,
+            updatedAt: now,
+          },
+          { merge: true }
+        );
+      }
     }
 
     return {
@@ -1611,19 +1657,56 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
     const walletData = walletSnapshot.data() ?? {};
     const availableBefore = Number(walletData.availableBalance ?? 0);
     const totalWithdrawnBefore = Number(walletData.totalWithdrawn ?? 0);
+    const availableAfter = availableBefore + withdrawal.amount;
     if (
-      !Number.isFinite(availableBefore) ||
+      !Number.isSafeInteger(availableBefore) ||
       availableBefore < 0 ||
-      !Number.isFinite(totalWithdrawnBefore) ||
+      !Number.isSafeInteger(availableAfter) ||
+      !Number.isSafeInteger(totalWithdrawnBefore) ||
       totalWithdrawnBefore < withdrawal.netAmount
     ) {
-      const error = new Error("Finalized withdrawal accounting requires review.");
-      error.code = "wallet/finalized-withdrawal-accounting-invalid";
-      throw error;
+      const now = FieldValue.serverTimestamp();
+      const reviewReason = "Finalized withdrawal accounting requires review.";
+      const reviewCode = "FINALIZED_REVERSAL_ACCOUNTING_INVARIANT_BROKEN";
+      transaction.set(
+        withdrawalRef(withdrawal.withdrawalId),
+        {
+          status: "review_required",
+          reviewReason,
+          reviewCode,
+          reviewSource: "wallet_store",
+          flutterwaveStatus: asNonEmptyString(providerStatus) ?? "reversed",
+          updatedAt: now,
+        },
+        { merge: true }
+      );
+      if (attemptRef != null) {
+        transaction.set(
+          attemptRef,
+          {
+            status: "review_required",
+            reviewReason,
+            reviewCode,
+            reviewSource: "wallet_store",
+            providerStatus: asNonEmptyString(providerStatus) ?? "reversed",
+            updatedAt: now,
+          },
+          { merge: true }
+        );
+      }
+      return {
+        alreadyReversed: false,
+        blockedReviewRequired: true,
+        withdrawal: {
+          ...withdrawal,
+          status: "review_required",
+          reviewReason,
+          reviewCode,
+        },
+      };
     }
 
     const now = FieldValue.serverTimestamp();
-    const availableAfter = availableBefore + withdrawal.amount;
     const totalWithdrawnAfter = totalWithdrawnBefore - withdrawal.netAmount;
     const safeFailureReason =
       asNonEmptyString(failureReason) ??
@@ -1747,17 +1830,16 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
     });
     if (dailyRef != null && dailySnapshot?.exists) {
       const dailyAmount = Number(dailySnapshot.data()?.amount ?? 0);
-      transaction.set(
-        dailyRef,
-        {
-          amount: Math.max(
-            0,
-            Number.isFinite(dailyAmount) ? dailyAmount - withdrawal.amount : 0
-          ),
-          updatedAt: now,
-        },
-        { merge: true }
-      );
+      if (Number.isSafeInteger(dailyAmount) && dailyAmount >= withdrawal.amount) {
+        transaction.set(
+          dailyRef,
+          {
+            amount: dailyAmount - withdrawal.amount,
+            updatedAt: now,
+          },
+          { merge: true }
+        );
+      }
     }
 
     return {
@@ -2987,6 +3069,7 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
       attemptNumber: 1,
     });
     const initialAttemptRef = withdrawalAttemptRef(initialAttemptId);
+    const initialJobRef = withdrawalJobRef(initialAttemptId);
     const ledgerDocumentRef = ledgerRef(`ledger_${normalizedWithdrawalId}_lock`);
     const idempotencyRef = withdrawalIdempotencyRef({
       driverId: normalizedDriverId,
@@ -3131,8 +3214,8 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
       const availableBefore = Number(walletData.availableBalance ?? 0);
       const pendingBefore = Number(walletData.pendingWithdrawalBalance ?? 0);
       if (
-        !Number.isFinite(availableBefore) ||
-        !Number.isFinite(pendingBefore) ||
+        !Number.isSafeInteger(availableBefore) ||
+        !Number.isSafeInteger(pendingBefore) ||
         availableBefore < 0 ||
         pendingBefore < 0
       ) {
@@ -3140,7 +3223,10 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
         error.code = "wallet/negative-balance";
         throw error;
       }
-      if (activeWithdrawalId == null && pendingBefore > 0) {
+      // Once any non-terminal pointer has been rejected above, the only safe
+      // precondition for a new withdrawal is an empty pending balance. A stale
+      // terminal pointer must not hide orphaned reserved funds.
+      if (pendingBefore > 0) {
         const error = new Error("Pending withdrawal state requires review.");
         error.code = "wallet/active-withdrawal-invalid";
         throw error;
@@ -3153,7 +3239,7 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
 
       const dailyData = dailySnapshot.exists ? dailySnapshot.data() ?? {} : {};
       const dailyTotalBefore = Number(dailyData.amount ?? 0);
-      if (!Number.isFinite(dailyTotalBefore) || dailyTotalBefore < 0) {
+      if (!Number.isSafeInteger(dailyTotalBefore) || dailyTotalBefore < 0) {
         const error = new Error("Withdrawal daily limit record requires review.");
         error.code = "wallet/daily-limit-invalid";
         throw error;
@@ -3298,6 +3384,27 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
         dispatchRecoveryNextAt: null,
       };
       transaction.create(initialAttemptRef, attemptDocument);
+
+      transaction.create(initialJobRef, {
+        jobId: initialAttemptId,
+        withdrawalId: normalizedWithdrawalId,
+        attemptId: initialAttemptId,
+        driverId: normalizedDriverId,
+        phase: "dispatch",
+        status: "ready",
+        nextAttemptAt: now,
+        leaseOwner: null,
+        leaseToken: null,
+        leaseExpiresAt: null,
+        attemptCount: 0,
+        lastErrorClass: null,
+        lastErrorMessage: null,
+        dispatchPayloadFingerprint,
+        schemaVersion: WITHDRAWAL_JOB_SCHEMA_VERSION,
+        createdAt: now,
+        updatedAt: now,
+        completedAt: null,
+      });
 
       transaction.create(ledgerDocumentRef, {
         ledgerId: ledgerDocumentRef.path.split("/").pop(),
@@ -3509,6 +3616,9 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
     withdrawalId,
     attemptId = null,
     reason,
+    reviewCode = "UNSPECIFIED_CONTRADICTION",
+    reviewSource = "system",
+    reviewEvidence = null,
     status = "review_required",
     adminId = null,
   } = {}) {
@@ -3552,6 +3662,9 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
       const update = omitUndefined({
         status,
         reviewReason: safeReason,
+        reviewCode: asNonEmptyString(reviewCode) ?? "UNSPECIFIED_CONTRADICTION",
+        reviewSource: asNonEmptyString(reviewSource) ?? "system",
+        reviewEvidence: reviewEvidence ?? undefined,
         reviewMarkedByAdminId: asNonEmptyString(adminId) ?? undefined,
         reviewMarkedAt: asNonEmptyString(adminId) == null ? undefined : now,
         updatedAt: now,
@@ -3563,6 +3676,9 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
           {
             status: "review_required",
             reviewReason: safeReason,
+            reviewCode: asNonEmptyString(reviewCode) ?? "UNSPECIFIED_CONTRADICTION",
+            reviewSource: asNonEmptyString(reviewSource) ?? "system",
+            ...(reviewEvidence == null ? {} : { reviewEvidence }),
             updatedAt: now,
           },
           { merge: true }
@@ -3632,8 +3748,8 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
       transaction.set(
         ref,
         {
-          status: beforeProvider ? "review_required" : "processing",
-          reviewReason: beforeProvider ? safeReason : null,
+          status: "processing",
+          reviewReason: null,
           updatedAt: now,
         },
         { merge: true }
@@ -3642,8 +3758,8 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
         updated: true,
         withdrawal: {
           ...withdrawal,
-          status: beforeProvider ? "review_required" : "processing",
-          reviewReason: beforeProvider ? safeReason : null,
+          status: "processing",
+          reviewReason: null,
         },
         attempt: {
           ...attempt,
@@ -3709,12 +3825,24 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
         const now = FieldValue.serverTimestamp();
         transaction.set(
           attemptRef,
-          { status: "review_required", reviewReason: reason, updatedAt: now },
+          {
+            status: "review_required",
+            reviewReason: reason,
+            reviewCode: "DISPATCH_IDENTITY_INCOMPLETE",
+            reviewSource: "withdrawal_job_runner",
+            updatedAt: now,
+          },
           { merge: true }
         );
         transaction.set(
           withdrawalDocumentRef,
-          { status: "review_required", reviewReason: reason, updatedAt: now },
+          {
+            status: "review_required",
+            reviewReason: reason,
+            reviewCode: "DISPATCH_IDENTITY_INCOMPLETE",
+            reviewSource: "withdrawal_job_runner",
+            updatedAt: now,
+          },
           { merge: true }
         );
         return { claimed: false, attempt, withdrawal, reviewRequired: true, reason };
@@ -3734,22 +3862,6 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
       }
 
       const recoveryCount = Number(attempt.dispatchRecoveryCount ?? 0);
-      if (recoveryCount >= WITHDRAWAL_DISPATCH_MAX_RECOVERIES) {
-        const reason = "Idempotent dispatch recovery was exhausted without a transfer ID.";
-        const now = FieldValue.serverTimestamp();
-        transaction.set(
-          attemptRef,
-          { status: "review_required", reviewReason: reason, updatedAt: now },
-          { merge: true }
-        );
-        transaction.set(
-          withdrawalDocumentRef,
-          { status: "review_required", reviewReason: reason, updatedAt: now },
-          { merge: true }
-        );
-        return { claimed: false, attempt, withdrawal, reviewRequired: true, reason };
-      }
-
       const nextCount = recoveryCount + 1;
       const claimedAt = new Date(currentMs);
       transaction.set(
@@ -3784,6 +3896,7 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
     claimToken,
     reason,
     retryable = false,
+    definitivelyRejected = false,
     nextRecoveryAt = null,
     rawSafeProviderResponse = null,
   } = {}) {
@@ -3812,11 +3925,36 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
         return { updated: false, attempt, withdrawal };
       }
 
-      const canRetry =
-        retryable === true &&
-        Number(attempt.dispatchRecoveryCount ?? 0) <
-          WITHDRAWAL_DISPATCH_MAX_RECOVERIES;
+      const canRetry = retryable === true;
       const now = FieldValue.serverTimestamp();
+      if (definitivelyRejected === true) {
+        transaction.set(
+          attemptRef,
+          omitUndefined({
+            status: "failed",
+            dispatchStatus: "failed_before_provider",
+            dispatchRecoveryClaimToken: null,
+            dispatchRecoveryNextAt: null,
+            failureReason: safeReason,
+            rawSafeProviderResponse: rawSafeProviderResponse ?? undefined,
+            terminalAt: now,
+            updatedAt: now,
+          }),
+          { merge: true }
+        );
+        transaction.set(
+          withdrawalDocumentRef,
+          { status: "processing", reviewReason: null, updatedAt: now },
+          { merge: true }
+        );
+        return {
+          updated: true,
+          reviewRequired: false,
+          safeToReverse: true,
+          attempt,
+          withdrawal,
+        };
+      }
       if (canRetry) {
         const retryAt =
           nextRecoveryAt instanceof Date && !Number.isNaN(nextRecoveryAt.getTime())
@@ -3841,9 +3979,11 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
         attemptRef,
         omitUndefined({
           status: "review_required",
-          dispatchStatus: "dispatch_recovery_exhausted",
+          dispatchStatus: "dispatch_recovery_contradiction",
           dispatchRecoveryClaimToken: null,
           reviewReason: safeReason,
+          reviewCode: "PROVIDER_DISPATCH_CONTRADICTION",
+          reviewSource: "withdrawal_job_runner",
           failureReason: safeReason,
           rawSafeProviderResponse: rawSafeProviderResponse ?? undefined,
           updatedAt: now,
@@ -3852,7 +3992,13 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
       );
       transaction.set(
         withdrawalDocumentRef,
-        { status: "review_required", reviewReason: safeReason, updatedAt: now },
+        {
+          status: "review_required",
+          reviewReason: safeReason,
+          reviewCode: "PROVIDER_DISPATCH_CONTRADICTION",
+          reviewSource: "withdrawal_job_runner",
+          updatedAt: now,
+        },
         { merge: true }
       );
       return { updated: true, reviewRequired: true, attempt, withdrawal };
@@ -4088,6 +4234,8 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
       return markWithdrawalReview({
         withdrawalId: normalizedWithdrawalId,
         reason: `Unsupported provider transfer status: ${providerStatus}.`,
+        reviewCode: "UNSUPPORTED_TERMINAL_PROVIDER_STATUS",
+        reviewSource: "wallet_store",
       });
     }
 
@@ -4163,6 +4311,8 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
           {
             status: "review_required",
             reviewReason: "Provider transfer details did not match withdrawal.",
+            reviewCode: "PROVIDER_IDENTITY_MISMATCH",
+            reviewSource: "wallet_store",
             flutterwaveStatus: providerStatus,
             updatedAt: now,
           },
@@ -4172,9 +4322,11 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
           transaction.set(
             attemptRef,
             {
-              status: "processing",
+              status: "review_required",
               providerStatus,
               reviewReason: "Provider transfer details did not match withdrawal.",
+              reviewCode: "PROVIDER_IDENTITY_MISMATCH",
+              reviewSource: "wallet_store",
               verifiedAt: now,
               updatedAt: now,
             },
@@ -4250,12 +4402,37 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
         activeWithdrawalId != null && !clearsActiveWithdrawal;
       const availableBefore = Number(walletData.availableBalance ?? 0);
       const pendingBefore = Number(walletData.pendingWithdrawalBalance ?? 0);
-      if (!Number.isFinite(pendingBefore) || pendingBefore < withdrawal.amount) {
+      const totalWithdrawnBefore = Number(walletData.totalWithdrawn ?? 0);
+      const availableBalanceInvalid =
+        !Number.isSafeInteger(availableBefore) || availableBefore < 0;
+      const pendingBalanceInvalid =
+        !Number.isSafeInteger(pendingBefore) || pendingBefore !== withdrawal.amount;
+      const totalWithdrawnInvalid =
+        !Number.isSafeInteger(totalWithdrawnBefore) ||
+        totalWithdrawnBefore < 0 ||
+        !Number.isSafeInteger(totalWithdrawnBefore + withdrawal.netAmount);
+      if (availableBalanceInvalid || pendingBalanceInvalid || totalWithdrawnInvalid) {
+        const [reviewReason, reviewCode] = pendingBalanceInvalid
+          ? [
+              "Pending withdrawal balance does not match withdrawal amount.",
+              "PENDING_BALANCE_INVARIANT_BROKEN",
+            ]
+          : availableBalanceInvalid
+            ? [
+                "Wallet available balance is invalid.",
+                "AVAILABLE_BALANCE_INVARIANT_BROKEN",
+              ]
+            : [
+                "Wallet withdrawn total is invalid.",
+                "TOTAL_WITHDRAWN_INVARIANT_BROKEN",
+              ];
         transaction.set(
           ref,
           {
             status: "review_required",
-            reviewReason: "Pending withdrawal balance is below withdrawal amount.",
+            reviewReason,
+            reviewCode,
+            reviewSource: "wallet_store",
             flutterwaveStatus: providerStatus,
             updatedAt: FieldValue.serverTimestamp(),
           },
@@ -4263,7 +4440,11 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
         );
         return {
           alreadyFinalized: false,
-          withdrawal: { ...withdrawal, status: "review_required" },
+          withdrawal: {
+            ...withdrawal,
+            status: "review_required",
+            reviewReason,
+          },
         };
       }
 
@@ -4339,7 +4520,7 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
         {
           availableBalance: availableAfter,
           pendingWithdrawalBalance: pendingAfter,
-          totalWithdrawn: Number(walletData.totalWithdrawn ?? 0) + withdrawal.netAmount,
+          totalWithdrawn: totalWithdrawnBefore + withdrawal.netAmount,
           ...(clearsActiveWithdrawal
             ? { activeWithdrawalId: null, activeWithdrawalStartedAt: null }
             : {}),
@@ -4407,6 +4588,494 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
         activeWithdrawalMarkerMismatch,
       };
     });
+  }
+
+  async function getWithdrawalJob(jobId) {
+    return serializeWithdrawalJob(await withdrawalJobRef(jobId).get());
+  }
+
+  async function claimWithdrawalJob({ jobId, workerId, leaseToken, nowMs, leaseMs } = {}) {
+    const normalizedJobId = requireNonEmptyString(jobId, "jobId");
+    const normalizedWorkerId = requireNonEmptyString(workerId, "workerId");
+    const normalizedLeaseToken = requireNonEmptyString(leaseToken, "leaseToken");
+    const currentMs = Number(nowMs);
+    const normalizedLeaseMs = Number(leaseMs);
+    if (!Number.isFinite(currentMs) || currentMs <= 0) {
+      throw new Error("nowMs must be a valid timestamp.");
+    }
+    if (!Number.isFinite(normalizedLeaseMs) || normalizedLeaseMs < 10_000) {
+      throw new Error("leaseMs must be at least 10000 milliseconds.");
+    }
+    const ref = withdrawalJobRef(normalizedJobId);
+    return firestore.runTransaction(async (transaction) => {
+      const job = serializeWithdrawalJob(await transaction.get(ref));
+      if (!job || job.status === "complete") return null;
+      const nextAttemptAtMs = timestampToMillis(job.nextAttemptAt) ?? 0;
+      const leaseExpiresAtMs = timestampToMillis(job.leaseExpiresAt) ?? 0;
+      const ready = job.status === "ready" && nextAttemptAtMs <= currentMs;
+      const expiredLease = job.status === "leased" && leaseExpiresAtMs <= currentMs;
+      if (!ready && !expiredLease) return null;
+      const leaseExpiresAt = new Date(currentMs + normalizedLeaseMs);
+      transaction.set(
+        ref,
+        {
+          status: "leased",
+          leaseOwner: normalizedWorkerId,
+          leaseToken: normalizedLeaseToken,
+          leaseExpiresAt,
+          attemptCount: Number(job.attemptCount ?? 0) + 1,
+          updatedAt: FieldValue.serverTimestamp(),
+        },
+        { merge: true }
+      );
+      return {
+        ...job,
+        status: "leased",
+        leaseOwner: normalizedWorkerId,
+        leaseToken: normalizedLeaseToken,
+        leaseExpiresAt,
+        attemptCount: Number(job.attemptCount ?? 0) + 1,
+      };
+    });
+  }
+
+  async function claimDueWithdrawalJobs({
+    workerId,
+    nowMs = Date.now(),
+    limit = 25,
+    leaseMs = 60_000,
+    randomToken = () => crypto.randomBytes(18).toString("hex"),
+  } = {}) {
+    const currentMs = Number(nowMs);
+    if (!Number.isFinite(currentMs) || currentMs <= 0) {
+      throw new Error("nowMs must be a valid timestamp.");
+    }
+    const safeLimit = Number.isInteger(limit) && limit > 0 ? Math.min(limit, 100) : 25;
+    const dueAt = new Date(currentMs);
+    const [readySnapshot, leasedSnapshot] = await Promise.all([
+      withdrawalJobs
+        .where("status", "==", "ready")
+        .where("nextAttemptAt", "<=", dueAt)
+        .orderBy("nextAttemptAt", "asc")
+        .limit(safeLimit)
+        .get(),
+      withdrawalJobs
+        .where("status", "==", "leased")
+        .where("leaseExpiresAt", "<=", dueAt)
+        .orderBy("leaseExpiresAt", "asc")
+        .limit(safeLimit)
+        .get(),
+    ]);
+    const candidates = [];
+    const seen = new Set();
+    for (const [snapshot, dueField] of [
+      [readySnapshot, "nextAttemptAt"],
+      [leasedSnapshot, "leaseExpiresAt"],
+    ]) {
+      for (const document of snapshot.docs) {
+        if (seen.has(document.id)) continue;
+        seen.add(document.id);
+        candidates.push({
+          jobId: document.id,
+          dueAtMs: timestampToMillis(document.data()?.[dueField]) ?? 0,
+        });
+      }
+    }
+    candidates.sort((left, right) => left.dueAtMs - right.dueAtMs);
+    const candidateIds = candidates.slice(0, safeLimit).map((candidate) => candidate.jobId);
+    const claimed = [];
+    for (const jobId of candidateIds) {
+      const job = await claimWithdrawalJob({
+        jobId,
+        workerId,
+        leaseToken: randomToken(),
+        nowMs: currentMs,
+        leaseMs,
+      });
+      if (job) claimed.push(job);
+    }
+    return claimed;
+  }
+
+  async function renewWithdrawalJobLease({ jobId, leaseToken, nowMs, leaseMs } = {}) {
+    const ref = withdrawalJobRef(jobId);
+    const token = requireNonEmptyString(leaseToken, "leaseToken");
+    const currentMs = Number(nowMs);
+    const normalizedLeaseMs = Number(leaseMs);
+    if (!Number.isFinite(currentMs) || currentMs <= 0) {
+      throw new Error("nowMs must be a valid timestamp.");
+    }
+    if (!Number.isFinite(normalizedLeaseMs) || normalizedLeaseMs < 10_000) {
+      throw new Error("leaseMs must be at least 10000 milliseconds.");
+    }
+    return firestore.runTransaction(async (transaction) => {
+      const job = serializeWithdrawalJob(await transaction.get(ref));
+      if (!job || job.status !== "leased" || job.leaseToken !== token) return false;
+      transaction.set(
+        ref,
+        {
+          leaseExpiresAt: new Date(currentMs + normalizedLeaseMs),
+          updatedAt: FieldValue.serverTimestamp(),
+        },
+        { merge: true }
+      );
+      return true;
+    });
+  }
+
+  async function rescheduleWithdrawalJob({
+    jobId,
+    leaseToken,
+    nextAttemptAt,
+    phase = null,
+    errorClass = null,
+    errorMessage = null,
+  } = {}) {
+    const ref = withdrawalJobRef(jobId);
+    const token = requireNonEmptyString(leaseToken, "leaseToken");
+    const retryAt = nextAttemptAt instanceof Date ? nextAttemptAt : new Date(nextAttemptAt);
+    if (Number.isNaN(retryAt.getTime())) throw new Error("nextAttemptAt is invalid.");
+    return firestore.runTransaction(async (transaction) => {
+      const job = serializeWithdrawalJob(await transaction.get(ref));
+      if (!job || job.status !== "leased" || job.leaseToken !== token) return false;
+      const wakeRequestedAtMs = timestampToMillis(job.webhookWakeRequestedAt);
+      const effectiveRetryAt =
+        wakeRequestedAtMs != null && wakeRequestedAtMs < retryAt.getTime()
+          ? new Date(wakeRequestedAtMs)
+          : retryAt;
+      transaction.set(
+        ref,
+        omitUndefined({
+          status: "ready",
+          phase: asNonEmptyString(phase) ?? undefined,
+          nextAttemptAt: effectiveRetryAt,
+          leaseOwner: null,
+          leaseToken: null,
+          leaseExpiresAt: null,
+          webhookWakeRequestedAt: null,
+          lastErrorClass: asNonEmptyString(errorClass),
+          lastErrorMessage: asNonEmptyString(errorMessage),
+          updatedAt: FieldValue.serverTimestamp(),
+        }),
+        { merge: true }
+      );
+      return true;
+    });
+  }
+
+  async function advanceWithdrawalJobToVerification({
+    jobId,
+    leaseToken,
+    nextAttemptAt = new Date(),
+  } = {}) {
+    return rescheduleWithdrawalJob({
+      jobId,
+      leaseToken,
+      nextAttemptAt,
+      phase: "verify",
+      errorClass: null,
+      errorMessage: null,
+    });
+  }
+
+  async function completeWithdrawalJob({ jobId, leaseToken = null } = {}) {
+    const ref = withdrawalJobRef(jobId);
+    const token = asNonEmptyString(leaseToken);
+    return firestore.runTransaction(async (transaction) => {
+      const job = serializeWithdrawalJob(await transaction.get(ref));
+      if (!job) return false;
+      if (job.status === "complete") return true;
+      if (token != null && (job.status !== "leased" || job.leaseToken !== token)) {
+        return false;
+      }
+      const now = FieldValue.serverTimestamp();
+      transaction.set(
+        ref,
+        {
+          status: "complete",
+          leaseOwner: null,
+          leaseToken: null,
+          leaseExpiresAt: null,
+          nextAttemptAt: null,
+          completedAt: now,
+          updatedAt: now,
+        },
+        { merge: true }
+      );
+      return true;
+    });
+  }
+
+  async function ensureWithdrawalJobForAttempt({ withdrawal, attempt, nowMs = Date.now() } = {}) {
+    if (!withdrawal || !attempt || attempt.withdrawalId !== withdrawal.withdrawalId) {
+      throw new Error("A matching withdrawal and attempt are required.");
+    }
+    if (isTerminalWithdrawal(withdrawal)) return { created: false, terminal: true };
+    const currentMs = Number(nowMs);
+    if (!Number.isFinite(currentMs) || currentMs <= 0) {
+      throw new Error("nowMs must be a valid timestamp.");
+    }
+    const ref = withdrawalJobRef(attempt.attemptId);
+    return firestore.runTransaction(async (transaction) => {
+      const existing = serializeWithdrawalJob(await transaction.get(ref));
+      if (existing) return { created: false, job: existing };
+      const phase = attempt.providerTransferId ? "verify" : "dispatch";
+      const document = {
+        jobId: attempt.attemptId,
+        withdrawalId: withdrawal.withdrawalId,
+        attemptId: attempt.attemptId,
+        driverId: withdrawal.driverId,
+        phase,
+        status: "ready",
+        nextAttemptAt: new Date(currentMs),
+        leaseOwner: null,
+        leaseToken: null,
+        leaseExpiresAt: null,
+        attemptCount: 0,
+        lastErrorClass: null,
+        lastErrorMessage: null,
+        dispatchPayloadFingerprint: attempt.dispatchPayloadFingerprint ?? null,
+        schemaVersion: WITHDRAWAL_JOB_SCHEMA_VERSION,
+        createdAt: FieldValue.serverTimestamp(),
+        updatedAt: FieldValue.serverTimestamp(),
+        completedAt: null,
+      };
+      transaction.create(ref, document);
+      return { created: true, job: document };
+    });
+  }
+
+  async function recordWithdrawalWebhookEvent({
+    eventId,
+    withdrawalId,
+    attemptId,
+    driverId = null,
+    dispatchPayloadFingerprint = null,
+    providerTransferId = null,
+    providerReference = null,
+    providerStatus = null,
+    receivedAtMs = Date.now(),
+  } = {}) {
+    const normalizedEventId = requireNonEmptyString(eventId, "eventId");
+    const currentMs = Number(receivedAtMs);
+    if (!Number.isFinite(currentMs) || currentMs <= 0) {
+      throw new Error("receivedAtMs must be a valid timestamp.");
+    }
+    const eventRef = withdrawalWebhookEventRef(normalizedEventId);
+    const normalizedAttemptId = asNonEmptyString(attemptId);
+    const jobRef = normalizedAttemptId == null ? null : withdrawalJobRef(normalizedAttemptId);
+    return firestore.runTransaction(async (transaction) => {
+      const existing = await transaction.get(eventRef);
+      if (existing.exists) return { idempotent: true };
+      const job = jobRef == null ? null : serializeWithdrawalJob(await transaction.get(jobRef));
+      const receivedAt = new Date(currentMs);
+      transaction.create(eventRef, {
+        eventId: normalizedEventId,
+        withdrawalId: asNonEmptyString(withdrawalId),
+        attemptId: normalizedAttemptId,
+        providerTransferId: asNonEmptyString(providerTransferId),
+        providerReference: asNonEmptyString(providerReference),
+        providerStatus: asNonEmptyString(providerStatus),
+        receivedAt,
+        expireAt: new Date(receivedAt.getTime() + 90 * 24 * 60 * 60 * 1000),
+      });
+      if (jobRef != null) {
+        if (!job && asNonEmptyString(withdrawalId) && asNonEmptyString(driverId)) {
+          transaction.create(jobRef, {
+            jobId: normalizedAttemptId,
+            withdrawalId: asNonEmptyString(withdrawalId),
+            attemptId: normalizedAttemptId,
+            driverId: asNonEmptyString(driverId),
+            phase: "dispatch",
+            status: "ready",
+            nextAttemptAt: receivedAt,
+            leaseOwner: null,
+            leaseToken: null,
+            leaseExpiresAt: null,
+            attemptCount: 0,
+            lastErrorClass: null,
+            lastErrorMessage: null,
+            dispatchPayloadFingerprint: asNonEmptyString(dispatchPayloadFingerprint),
+            schemaVersion: WITHDRAWAL_JOB_SCHEMA_VERSION,
+            createdAt: FieldValue.serverTimestamp(),
+            updatedAt: FieldValue.serverTimestamp(),
+            completedAt: null,
+          });
+        } else if (job && job.status !== "complete") {
+          const update =
+            job.status === "leased"
+              ? { webhookWakeRequestedAt: receivedAt, updatedAt: FieldValue.serverTimestamp() }
+              : {
+                  status: "ready",
+                  nextAttemptAt: receivedAt,
+                  leaseOwner: null,
+                  leaseToken: null,
+                  leaseExpiresAt: null,
+                  updatedAt: FieldValue.serverTimestamp(),
+                };
+          transaction.set(jobRef, update, { merge: true });
+        }
+      }
+      return { idempotent: false };
+    });
+  }
+
+  async function updateWithdrawalDispatcherRuntime({
+    workerId,
+    status = "running",
+    gatewayReady,
+    providerTransport = null,
+    nowMs = Date.now(),
+    lastError = null,
+  } = {}) {
+    const currentMs = Number(nowMs);
+    if (!Number.isFinite(currentMs) || currentMs <= 0) {
+      throw new Error("nowMs must be a valid timestamp.");
+    }
+    const now = new Date(currentMs);
+    await withdrawalRuntimeRef().set(
+      {
+        workerId: requireNonEmptyString(workerId, "workerId"),
+        status: requireNonEmptyString(status, "status"),
+        heartbeatAt: now,
+        gatewayReady: gatewayReady === true,
+        providerTransport: asNonEmptyString(providerTransport),
+        gatewayCheckedAt: now,
+        lastError: asNonEmptyString(lastError),
+        updatedAt: FieldValue.serverTimestamp(),
+      },
+      { merge: true }
+    );
+  }
+
+  async function getWithdrawalDispatcherReadiness({ nowMs = Date.now(), maxAgeMs = 90_000 } = {}) {
+    const currentMs = Number(nowMs);
+    const normalizedMaxAgeMs = Number(maxAgeMs);
+    if (!Number.isFinite(currentMs) || currentMs <= 0) {
+      throw new Error("nowMs must be a valid timestamp.");
+    }
+    if (!Number.isFinite(normalizedMaxAgeMs) || normalizedMaxAgeMs <= 0) {
+      throw new Error("maxAgeMs must be greater than zero.");
+    }
+    const runtime = await withdrawalRuntimeRef().get();
+    if (!runtime.exists) return { ready: false, reason: "dispatcher_missing" };
+    const data = runtime.data() ?? {};
+    const heartbeatAtMs = timestampToMillis(data.heartbeatAt);
+    const heartbeatAgeMs = heartbeatAtMs == null ? null : currentMs - heartbeatAtMs;
+    if (heartbeatAgeMs != null && heartbeatAgeMs < -30_000) {
+      return { ready: false, reason: "dispatcher_clock_skew", heartbeatAt: data.heartbeatAt ?? null };
+    }
+    if (heartbeatAgeMs == null || heartbeatAgeMs > normalizedMaxAgeMs) {
+      return { ready: false, reason: "dispatcher_stale", heartbeatAt: data.heartbeatAt ?? null };
+    }
+    if (data.status !== "running" || data.gatewayReady !== true) {
+      return { ready: false, reason: "gateway_unavailable", heartbeatAt: data.heartbeatAt ?? null };
+    }
+    if (data.providerTransport !== "fly_gateway_v1") {
+      return { ready: false, reason: "dispatcher_transport_mismatch", heartbeatAt: data.heartbeatAt ?? null };
+    }
+    return { ready: true, reason: "ready", heartbeatAt: data.heartbeatAt ?? null };
+  }
+
+  async function getWithdrawalOperationalHealth({ nowMs = Date.now() } = {}) {
+    const now = Number(nowMs);
+    if (!Number.isFinite(now) || now <= 0) {
+      throw new Error("nowMs must be a valid timestamp.");
+    }
+    const exactCount = async (query) => {
+      if (typeof query.count === "function") {
+        const aggregate = await query.count().get();
+        return Number(aggregate.data().count ?? 0);
+      }
+      return (await query.get()).docs.length;
+    };
+    const readyQuery = withdrawalJobs.where("status", "==", "ready");
+    const leasedQuery = withdrawalJobs.where("status", "==", "leased");
+    const reviewQuery = withdrawals.where("status", "==", "review_required");
+    const processingQuery = withdrawals.where("status", "==", "processing");
+    const [
+      runtimeSnapshot,
+      readySnapshot,
+      reviewSnapshot,
+      processingSnapshot,
+      readyCount,
+      leasedCount,
+      expiredLeaseCount,
+      reviewRequiredCount,
+      processingCount,
+    ] = await Promise.all([
+        withdrawalRuntimeRef().get(),
+        readyQuery.orderBy("nextAttemptAt", "asc").limit(1).get(),
+        reviewQuery.orderBy("updatedAt", "asc").limit(100).get(),
+        processingQuery.orderBy("createdAt", "asc").limit(100).get(),
+        exactCount(readyQuery),
+        exactCount(leasedQuery),
+        exactCount(
+          leasedQuery.where("leaseExpiresAt", "<=", new Date(now))
+        ),
+        exactCount(reviewQuery),
+        exactCount(processingQuery),
+      ]);
+    const readyJobs = readySnapshot.docs.map(serializeWithdrawalJob).filter(Boolean);
+    const reviews = reviewSnapshot.docs.map(serializeWithdrawal).filter(Boolean);
+    const processing = processingSnapshot.docs.map(serializeWithdrawal).filter(Boolean);
+    const age = (value) => {
+      const timestamp = timestampToMillis(value);
+      return timestamp == null ? null : Math.max(0, now - timestamp);
+    };
+    const oldestReadyAgeMs = readyJobs.reduce(
+      (maximum, job) => Math.max(maximum, age(job.nextAttemptAt) ?? 0),
+      0
+    );
+    const oldestProcessingAgeMs = processing.reduce(
+      (maximum, withdrawal) => Math.max(maximum, age(withdrawal.createdAt) ?? 0),
+      0
+    );
+    const runtime = runtimeSnapshot.exists ? runtimeSnapshot.data() ?? {} : {};
+    const heartbeatAgeMs = age(runtime.heartbeatAt);
+    const dispatcherReady =
+      runtime.status === "running" &&
+      runtime.gatewayReady === true &&
+      runtime.providerTransport === "fly_gateway_v1" &&
+      heartbeatAgeMs != null &&
+      heartbeatAgeMs <= 120_000;
+    const level =
+      reviewRequiredCount > 0 ||
+      !dispatcherReady ||
+      oldestReadyAgeMs > 60_000 ||
+      expiredLeaseCount > 0 ||
+      oldestProcessingAgeMs > 60 * 60 * 1000
+        ? "critical"
+        : oldestReadyAgeMs > 10_000 || oldestProcessingAgeMs > 10 * 60 * 1000
+          ? "warning"
+          : "ok";
+    return {
+      level,
+      now,
+      dispatcher: {
+        ready: dispatcherReady,
+        status: runtime.status ?? "missing",
+        gatewayReady: runtime.gatewayReady === true,
+        providerTransport: runtime.providerTransport ?? null,
+        heartbeatAgeMs,
+        lastError: runtime.lastError ?? null,
+      },
+      jobs: {
+        readyCount,
+        leasedCount,
+        expiredLeaseCount,
+        oldestReadyAgeMs,
+      },
+      withdrawals: {
+        processingCount,
+        reviewRequiredCount,
+        oldestProcessingAgeMs,
+        staleProcessingWithdrawalIds: processing
+          .filter((withdrawal) => (age(withdrawal.createdAt) ?? 0) > 10 * 60 * 1000)
+          .map((withdrawal) => withdrawal.withdrawalId),
+        reviewRequiredWithdrawalIds: reviews.map((withdrawal) => withdrawal.withdrawalId),
+      },
+    };
   }
 
   async function listProcessingWithdrawalsForReconciliation({
@@ -5675,6 +6344,9 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
       driverBankAccounts: DRIVER_BANK_ACCOUNTS_COLLECTION,
       withdrawals: WITHDRAWALS_COLLECTION,
       withdrawalAttempts: WITHDRAWAL_ATTEMPTS_COLLECTION,
+      withdrawalJobs: WITHDRAWAL_JOBS_COLLECTION,
+      withdrawalWebhookEvents: WITHDRAWAL_WEBHOOK_EVENTS_COLLECTION,
+      withdrawalRuntime: WITHDRAWAL_RUNTIME_COLLECTION,
       withdrawalIdempotency: WITHDRAWAL_IDEMPOTENCY_COLLECTION,
       withdrawalDailyLimits: WITHDRAWAL_DAILY_LIMITS_COLLECTION,
       accountingAccounts: ACCOUNTING_ACCOUNTS_COLLECTION,
@@ -5694,6 +6366,9 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
     driverBankAccountRef,
     withdrawalRef,
     withdrawalAttemptRef,
+    withdrawalJobRef,
+    withdrawalWebhookEventRef,
+    withdrawalRuntimeRef,
     withdrawalIdempotencyRef,
     withdrawalDailyLimitRef,
     accountingAccountRef,
@@ -5749,6 +6424,18 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
     reverseWithdrawalPending,
     recordWithdrawalAttemptProviderStatus,
     finalizeWithdrawal,
+    getWithdrawalJob,
+    claimWithdrawalJob,
+    claimDueWithdrawalJobs,
+    renewWithdrawalJobLease,
+    rescheduleWithdrawalJob,
+    advanceWithdrawalJobToVerification,
+    completeWithdrawalJob,
+    ensureWithdrawalJobForAttempt,
+    recordWithdrawalWebhookEvent,
+    updateWithdrawalDispatcherRuntime,
+    getWithdrawalDispatcherReadiness,
+    getWithdrawalOperationalHealth,
     listProcessingWithdrawalsForReconciliation,
     listProcessingWithdrawalAttemptsForReconciliation,
     listReviewRequiredWithdrawalsForAlert,
@@ -5796,6 +6483,9 @@ module.exports = {
   DRIVER_BANK_ACCOUNTS_COLLECTION,
   WITHDRAWALS_COLLECTION,
   WITHDRAWAL_ATTEMPTS_COLLECTION,
+  WITHDRAWAL_JOBS_COLLECTION,
+  WITHDRAWAL_WEBHOOK_EVENTS_COLLECTION,
+  WITHDRAWAL_RUNTIME_COLLECTION,
   WITHDRAWAL_IDEMPOTENCY_COLLECTION,
   WITHDRAWAL_DAILY_LIMITS_COLLECTION,
   ACCOUNTING_ACCOUNTS_COLLECTION,
@@ -5809,7 +6499,7 @@ module.exports = {
   ACCOUNTING_SCHEMA_VERSION,
   WALLET_PAYMENT_OPERATION_SCHEMA_VERSION,
   WITHDRAWAL_CONCURRENCY_VERSION,
-  WITHDRAWAL_DISPATCH_MAX_RECOVERIES,
+  WITHDRAWAL_JOB_SCHEMA_VERSION,
   ADMIN_DEPOSIT_BUCKETS,
   ADMIN_PAYMENT_BUCKETS,
   ACCOUNTING_MINOR_UNITS_PER_NAIRA,
@@ -5827,6 +6517,7 @@ module.exports = {
   serializeDriverBankAccount,
   serializeWithdrawal,
   serializeWithdrawalAttempt,
+  serializeWithdrawalJob,
   isTerminalWithdrawal,
   calculateDepositCommission,
   createWalletStore,

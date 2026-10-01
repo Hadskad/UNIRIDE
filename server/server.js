@@ -447,6 +447,16 @@ async function main() {
     })
   );
   app.get(
+    "/admin/withdrawals/health",
+    requireVerifiedToken,
+    authReadLimiter,
+    requireAdmin,
+    walletController.getAdminWithdrawalHealth({
+      wallets: walletStore,
+      logger,
+    })
+  );
+  app.get(
     "/admin/withdrawals/:id",
     requireVerifiedToken,
     authReadLimiter,

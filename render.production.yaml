@@ -75,6 +75,8 @@ services:
         value: "fly_gateway_v1"
       - key: WITHDRAWALS_ENABLED
         value: "true"
+      - key: WITHDRAWAL_ASYNC_DISPATCH_ENABLED
+        value: "true"
       - key: PAYOUT_GATEWAY_BASE_URL
         value: "https://digicamp-payout-service.fly.dev"
       - key: PAYOUT_GATEWAY_HMAC_KEY_ID
@@ -135,6 +137,16 @@ services:
         value: "25"
       - key: WALLET_RECONCILE_CONCURRENCY
         value: "4"
+      - key: WITHDRAWAL_JOB_RUNNER_ENABLED
+        value: "true"
+      - key: WITHDRAWAL_JOB_BATCH_SIZE
+        value: "25"
+      - key: WITHDRAWAL_JOB_CONCURRENCY
+        value: "4"
+      - key: WITHDRAWAL_JOB_LEASE_MS
+        value: "60000"
+      - key: WITHDRAWAL_JOB_IDLE_MS
+        value: "1000"
       - key: HYBRID_OUTBOX_WRITE_ENABLED
         value: "true"
       - key: HYBRID_WORKER_PROCESSING_ENABLED
@@ -164,6 +176,8 @@ services:
       - key: FLW_SECRET_KEY
         sync: false
       - key: FIREBASE_SERVICE_ACCOUNT_JSON
+        sync: false
+      - key: WALLET_BANK_ACCOUNT_ENCRYPTION_KEY
         sync: false
       - key: WITHDRAWAL_PROVIDER_TRANSPORT
         value: "fly_gateway_v1"

@@ -78,7 +78,7 @@ function createHandler(flutterwave, overrides = {}) {
   });
 }
 
-function validCreateBody() {
+function validCreateBody(overrides = {}) {
   return {
     bankCode: "058",
     accountNumber: "0123456789",
@@ -91,6 +91,7 @@ function validCreateBody() {
     providerTraceId: "UNIRIDEWDdriver120260815abc123",
     withdrawalId: "withdrawal_123456",
     attemptId: "withdrawal_123456_attempt_1",
+    ...overrides,
   };
 }
 
@@ -142,6 +143,32 @@ test("gateway creates only a validated NGN transfer and returns no bank details"
   });
   assert.equal(response.body.transfer.accountNumber, undefined);
   assert.equal(response.body.transfer.recipient, undefined);
+});
+
+test("gateway preserves incomplete provider amount and currency as null", async () => {
+  const flutterwave = {
+    async getTransferAccessToken() {},
+    async createDirectBankTransfer(input) {
+      return {
+        id: "trf_incomplete",
+        reference: input.reference,
+        status: "PENDING",
+        amount: null,
+        destination_currency: null,
+      };
+    },
+  };
+  const path = "/internal/v1/transfers:create";
+  const rawBody = JSON.stringify(validCreateBody());
+  const response = await requestHandler(createHandler(flutterwave), {
+    path,
+    body: rawBody,
+    headers: signedHeaders(path, rawBody),
+  });
+
+  assert.equal(response.statusCode, 201);
+  assert.equal(response.body.transfer.amount, null);
+  assert.equal(response.body.transfer.currency, null);
 });
 
 test("gateway rejects a signed create command with a different callback URL", async () => {
@@ -218,6 +245,77 @@ test("gateway rejects a replayed authenticated request nonce", async () => {
   assert.equal(providerCalls, 1);
 });
 
+test("gateway journal replays a completed idempotent transfer across fresh request nonces", async () => {
+  let providerCalls = 0;
+  const flutterwave = {
+    async getTransferAccessToken() {},
+    async createDirectBankTransfer(input) {
+      providerCalls += 1;
+      return {
+        id: "trf_journal_1",
+        reference: input.reference,
+        status: "NEW",
+        amount: { value: input.amountNaira },
+        destination_currency: input.currency,
+      };
+    },
+  };
+  const handler = createHandler(flutterwave);
+  const path = "/internal/v1/transfers:create";
+  const rawBody = JSON.stringify(validCreateBody());
+  const first = await requestHandler(handler, {
+    path,
+    body: rawBody,
+    headers: signedHeaders(path, rawBody, "11111111111111111111111111111111"),
+  });
+  const replay = await requestHandler(handler, {
+    path,
+    body: rawBody,
+    headers: signedHeaders(path, rawBody, "22222222222222222222222222222222"),
+  });
+
+  assert.equal(first.statusCode, 201);
+  assert.equal(replay.statusCode, 200);
+  assert.equal(replay.body.replayed, true);
+  assert.equal(replay.body.transfer.id, "trf_journal_1");
+  assert.equal(providerCalls, 1);
+});
+
+test("gateway journal rejects reuse of an idempotency key with a different payload", async () => {
+  let providerCalls = 0;
+  const flutterwave = {
+    async getTransferAccessToken() {},
+    async createDirectBankTransfer(input) {
+      providerCalls += 1;
+      return {
+        id: "trf_journal_2",
+        reference: input.reference,
+        status: "NEW",
+        amount: { value: input.amountNaira },
+        destination_currency: input.currency,
+      };
+    },
+  };
+  const handler = createHandler(flutterwave);
+  const path = "/internal/v1/transfers:create";
+  const firstBody = JSON.stringify(validCreateBody());
+  const conflictingBody = JSON.stringify(validCreateBody({ amountNaira: 991 }));
+  await requestHandler(handler, {
+    path,
+    body: firstBody,
+    headers: signedHeaders(path, firstBody, "33333333333333333333333333333333"),
+  });
+  const conflict = await requestHandler(handler, {
+    path,
+    body: conflictingBody,
+    headers: signedHeaders(path, conflictingBody, "44444444444444444444444444444444"),
+  });
+
+  assert.equal(conflict.statusCode, 409);
+  assert.equal(conflict.body.error.code, "IDEMPOTENCY_PAYLOAD_MISMATCH");
+  assert.equal(providerCalls, 1);
+});
+
 test("gateway distinguishes provider rejection from an ambiguous provider outcome", async () => {
   const path = "/internal/v1/transfers:create";
   const rawBody = JSON.stringify(validCreateBody());
@@ -227,7 +325,7 @@ test("gateway distinguishes provider rejection from an ambiguous provider outcom
     async createDirectBankTransfer() {
       calls += 1;
       const error = new Error("provider failure");
-      error.statusCode = calls === 1 ? 400 : 500;
+      error.statusCode = calls === 1 ? 422 : 500;
       throw error;
     },
   };
@@ -238,16 +336,30 @@ test("gateway distinguishes provider rejection from an ambiguous provider outcom
     body: rawBody,
     headers: signedHeaders(path, rawBody, "0123456789abcdef0123456789abcdef"),
   });
+  const secondBody = JSON.stringify(
+    validCreateBody({
+      providerIdempotencyKey: "UNIRIDEWDIDEMPOTENCYKEY99999",
+      providerTraceId: "UNIRIDEWDTRACEID99999",
+    })
+  );
   const unknown = await requestHandler(handler, {
     path,
+    body: secondBody,
+    headers: signedHeaders(path, secondBody, "fedcba9876543210fedcba9876543210"),
+  });
+  const replayedRejection = await requestHandler(handler, {
+    path,
     body: rawBody,
-    headers: signedHeaders(path, rawBody, "fedcba9876543210fedcba9876543210"),
+    headers: signedHeaders(path, rawBody, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"),
   });
 
   assert.equal(rejected.statusCode, 422);
   assert.equal(rejected.body.error.dispatchOutcome, "provider_rejected");
   assert.equal(unknown.statusCode, 502);
   assert.equal(unknown.body.error.dispatchOutcome, "outcome_unknown");
+  assert.equal(replayedRejection.statusCode, 422);
+  assert.equal(replayedRejection.body.replayed, true);
+  assert.equal(calls, 2);
 });
 
 test("gateway readiness proves Flutterwave OAuth is usable", async () => {

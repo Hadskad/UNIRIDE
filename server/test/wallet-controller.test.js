@@ -101,6 +101,14 @@ function withPaymentAttemptTracking(wallets) {
 const FIXED_WITHDRAWAL_REQUEST_NOW = () =>
   Date.parse("2026-08-17T10:00:00.000Z");
 
+async function getMissingWithdrawalStatus() {
+  return {
+    status: "not_found",
+    terminal: false,
+    withdrawal: null,
+  };
+}
+
 test("getWallet requires an authenticated Firebase user", async () => {
   const handler = walletController.getWallet({
     wallets: {
@@ -2038,7 +2046,7 @@ test("handleFlutterwaveDepositWebhook returns 200 for already credited deposits"
   });
 });
 
-test("handleFlutterwaveDepositWebhook auto-reverses verified failed transfer webhooks", async () => {
+test("handleFlutterwaveDepositWebhook durably queues failed transfer verification", async () => {
   const calls = [];
   const handler = walletController.handleFlutterwaveDepositWebhook({
     wallets: {
@@ -2055,6 +2063,9 @@ test("handleFlutterwaveDepositWebhook auto-reverses verified failed transfer web
       },
       async findWithdrawalAttemptByTransferId() {
         throw new Error("should not look up by transfer id when reference matches");
+      },
+      async recordWithdrawalWebhookEvent(input) {
+        calls.push(["queued", input.attemptId, input.providerTransferId]);
       },
       async getWithdrawalForAdmin(id) {
         assert.equal(id, "wd_1");
@@ -2116,17 +2127,14 @@ test("handleFlutterwaveDepositWebhook auto-reverses verified failed transfer web
 
   assert.equal(res.statusCode, 200);
   assert.deepEqual(res.body, {
-    success: false,
-    status: "failed",
-    alreadyFinalized: false,
+    success: true,
+    queued: true,
+    status: "verification_queued",
   });
-  assert.deepEqual(calls, [
-    ["record", "failed", "trf_1"],
-    ["finalize", "failed", "wd_1_attempt_1", 990],
-  ]);
+  assert.deepEqual(calls, [["queued", "wd_1_attempt_1", "trf_1"]]);
 });
 
-test("withdrawal webhook persists a verified transfer ID before leaving it pending", async () => {
+test("withdrawal webhook durably wakes verification for a pending transfer", async () => {
   const calls = [];
   const handler = walletController.handleFlutterwaveDepositWebhook({
     wallets: {
@@ -2142,6 +2150,9 @@ test("withdrawal webhook persists a verified transfer ID before leaving it pendi
       },
       async findWithdrawalAttemptByTransferId() {
         throw new Error("reference lookup should resolve the attempt");
+      },
+      async recordWithdrawalWebhookEvent(input) {
+        calls.push(input);
       },
       async getWithdrawalForAdmin() {
         return {
@@ -2193,14 +2204,16 @@ test("withdrawal webhook persists a verified transfer ID before leaving it pendi
   );
 
   assert.equal(res.statusCode, 200);
-  assert.deepEqual(res.body, { success: true, status: "processing" });
+  assert.deepEqual(res.body, {
+    success: true,
+    queued: true,
+    status: "verification_queued",
+  });
   assert.equal(calls.length, 1);
   assert.equal(calls[0].attemptId, "wd_unknown_attempt_1");
   assert.equal(calls[0].providerTransferId, "trf_pending");
   assert.equal(calls[0].providerReference, "UNIRIDE_WD_drv_20260531_pending");
-  assert.equal(calls[0].providerStatus, "processing");
-  assert.equal(calls[0].amount, 990);
-  assert.equal(calls[0].currency, "NGN");
+  assert.equal(calls[0].providerStatus, "NEW");
 });
 
 test("handleFlutterwaveDepositWebhook ignores signed payloads without deposit identifiers", async () => {
@@ -2322,6 +2335,61 @@ test("reverifyAdminWithdrawal keeps a verified pending transfer reserved", async
     ["retrieve", "trf_1"],
     ["record", "processing", "trf_1"],
   ]);
+});
+
+test("reverifyAdminWithdrawal keeps incomplete provider responses out of review", async () => {
+  const calls = [];
+  const handler = walletController.reverifyAdminWithdrawal({
+    wallets: {
+      async getWithdrawalForAdmin() {
+        return {
+          withdrawalId: "wd_1",
+          driverId: "driver_1",
+          status: "processing",
+          activeAttemptId: "wd_1_attempt_1",
+          finalizedAttemptId: null,
+          amount: 1000,
+          feeAmount: 10,
+          netAmount: 990,
+          currency: "NGN",
+        };
+      },
+      async getWithdrawalAttempt() {
+        return {
+          attemptId: "wd_1_attempt_1",
+          withdrawalId: "wd_1",
+          providerTransferId: "trf_1",
+          providerReference: "UNIRIDEWDdriver120260815abc123",
+          providerIdempotencyKey: "idem_123456789",
+          traceId: "trace_123456",
+        };
+      },
+      async markWithdrawalReview() { calls.push("review"); },
+      async recordWithdrawalAttemptProviderStatus() { calls.push("record"); },
+      async finalizeWithdrawal() { calls.push("finalize"); },
+    },
+    flutterwave: {
+      async retrieveTransfer() {
+        return {
+          id: "trf_1",
+          reference: "UNIRIDEWDdriver120260815abc123",
+          status: "PENDING",
+          amount: null,
+          destination_currency: "NGN",
+        };
+      },
+    },
+  });
+  const res = createJsonResponseCapture();
+
+  await handler(
+    { params: { id: "wd_1" }, body: {}, auth: { uid: "admin_1" } },
+    res
+  );
+
+  assert.equal(res.statusCode, 502);
+  assert.equal(res.body.code, "WITHDRAWAL_PROVIDER_RESPONSE_INCOMPLETE");
+  assert.deepEqual(calls, []);
 });
 
 test("reverifyAdminWithdrawal resolves the exact verified failed attempt", async () => {
@@ -2450,6 +2518,7 @@ test("requestWithdrawal keeps an ambiguous dispatch processing for idempotent re
   const calls = [];
   const handler = walletController.requestWithdrawal({
     wallets: {
+      getWithdrawalStatusForDriver: getMissingWithdrawalStatus,
       async getWalletSecurity() {
         return storedSecurity;
       },
@@ -2564,6 +2633,150 @@ test("requestWithdrawal keeps an ambiguous dispatch processing for idempotent re
   ]);
 });
 
+test("requestWithdrawal commits and returns a queued response without calling the provider", async () => {
+  const previous = {
+    callback: process.env.FLW_TRANSFER_CALLBACK_URL,
+    async: process.env.WITHDRAWAL_ASYNC_DISPATCH_ENABLED,
+    enabled: process.env.WITHDRAWALS_ENABLED,
+  };
+  process.env.FLW_TRANSFER_CALLBACK_URL = "https://api.uniride.app/webhooks/flutterwave";
+  process.env.WITHDRAWAL_ASYNC_DISPATCH_ENABLED = "true";
+  process.env.WITHDRAWALS_ENABLED = "true";
+  const storedSecurity = await walletController.createWalletPinHash("1234");
+  const calls = [];
+  const handler = walletController.requestWithdrawal({
+    wallets: {
+      getWithdrawalStatusForDriver: getMissingWithdrawalStatus,
+      async getWithdrawalDispatcherReadiness() {
+        calls.push("readiness");
+        return { ready: true, reason: "ready" };
+      },
+      async getWalletSecurity() { return storedSecurity; },
+      async recordWalletPinFailure() { throw new Error("unexpected pin failure"); },
+      async resetWalletPinFailures() {},
+      async lockWithdrawalRequest() {
+        calls.push("lock");
+        return {
+          idempotent: false,
+          withdrawal: {
+            withdrawalId: "wd_async_1",
+            driverId: "driver_1",
+            status: "processing",
+            activeAttemptId: "wd_async_1_attempt_1",
+          },
+          attempt: { attemptId: "wd_async_1_attempt_1" },
+        };
+      },
+    },
+    flutterwave: {
+      providerTransport: "fly_gateway_v1",
+      providerKeyVersion: "sha256_v1",
+      canDispatchTransfer: () => true,
+      async createDirectBankTransfer() { throw new Error("provider must run in worker"); },
+    },
+    logger: createTestLogger(),
+    now: FIXED_WITHDRAWAL_REQUEST_NOW,
+  });
+  const res = createJsonResponseCapture();
+
+  try {
+    await handler(
+      {
+        auth: { uid: "driver_1", appRole: "rider" },
+        headers: { "x-uniride-withdrawal-protocol": "3" },
+        body: {
+          amount: 1000,
+          bankAccountId: "ba_1",
+          clientRequestId: "withdraw_async_123",
+          pin: "1234",
+        },
+      },
+      res
+    );
+  } finally {
+    if (previous.callback == null) delete process.env.FLW_TRANSFER_CALLBACK_URL;
+    else process.env.FLW_TRANSFER_CALLBACK_URL = previous.callback;
+    if (previous.async == null) delete process.env.WITHDRAWAL_ASYNC_DISPATCH_ENABLED;
+    else process.env.WITHDRAWAL_ASYNC_DISPATCH_ENABLED = previous.async;
+    if (previous.enabled == null) delete process.env.WITHDRAWALS_ENABLED;
+    else process.env.WITHDRAWALS_ENABLED = previous.enabled;
+  }
+
+  assert.equal(res.statusCode, 202);
+  assert.equal(res.body.dispatchState, "queued");
+  assert.deepEqual(calls, ["readiness", "lock"]);
+});
+
+test("requestWithdrawal returns an idempotent replay while the dispatcher is unavailable", async () => {
+  const previous = {
+    async: process.env.WITHDRAWAL_ASYNC_DISPATCH_ENABLED,
+    enabled: process.env.WITHDRAWALS_ENABLED,
+  };
+  process.env.WITHDRAWAL_ASYNC_DISPATCH_ENABLED = "true";
+  process.env.WITHDRAWALS_ENABLED = "true";
+  const storedSecurity = await walletController.createWalletPinHash("1234");
+  const existingWithdrawal = {
+    withdrawalId: "wd_existing_1",
+    driverId: "driver_1",
+    clientRequestId: "withdraw_existing_123",
+    bankAccountId: "ba_1",
+    amount: 1000,
+    status: "processing",
+  };
+  const handler = walletController.requestWithdrawal({
+    wallets: {
+      async getWalletSecurity() { return storedSecurity; },
+      async recordWalletPinFailure() { throw new Error("unexpected pin failure"); },
+      async resetWalletPinFailures() {},
+      async getWithdrawalStatusForDriver() {
+        return {
+          status: "processing",
+          terminal: false,
+          withdrawal: existingWithdrawal,
+        };
+      },
+      async getWithdrawalDispatcherReadiness() {
+        throw new Error("readiness must not gate an existing request");
+      },
+      async lockWithdrawalRequest() {
+        throw new Error("an existing request must not reserve funds again");
+      },
+    },
+    flutterwave: {
+      providerTransport: "unavailable",
+      canDispatchTransfer: () => false,
+    },
+    logger: createTestLogger(),
+    now: FIXED_WITHDRAWAL_REQUEST_NOW,
+  });
+  const res = createJsonResponseCapture();
+
+  try {
+    await handler(
+      {
+        auth: { uid: "driver_1", appRole: "rider" },
+        headers: { "x-uniride-withdrawal-protocol": "3" },
+        body: {
+          amount: 1000,
+          bankAccountId: "ba_1",
+          clientRequestId: "withdraw_existing_123",
+          pin: "1234",
+        },
+      },
+      res
+    );
+  } finally {
+    if (previous.async == null) delete process.env.WITHDRAWAL_ASYNC_DISPATCH_ENABLED;
+    else process.env.WITHDRAWAL_ASYNC_DISPATCH_ENABLED = previous.async;
+    if (previous.enabled == null) delete process.env.WITHDRAWALS_ENABLED;
+    else process.env.WITHDRAWALS_ENABLED = previous.enabled;
+  }
+
+  assert.equal(res.statusCode, 200);
+  assert.equal(res.body.idempotent, true);
+  assert.deepEqual(res.body.withdrawal, existingWithdrawal);
+});
+
 test("requestWithdrawal rejects clients without a supported protocol before any work", async () => {
   let called = false;
   const handler = walletController.requestWithdrawal({
@@ -2606,6 +2819,7 @@ test("requestWithdrawal requires an explicit kill-switch enable in gateway mode"
   };
   const handler = walletController.requestWithdrawal({
     wallets: {
+      getWithdrawalStatusForDriver: getMissingWithdrawalStatus,
       getWalletSecurity: unavailable,
       recordWalletPinFailure: unavailable,
       resetWalletPinFailures: unavailable,
@@ -2650,6 +2864,7 @@ test("requestWithdrawal accepts protocol v2 without applying the new fee", async
   };
   const handler = walletController.requestWithdrawal({
     wallets: {
+      getWithdrawalStatusForDriver: getMissingWithdrawalStatus,
       getWalletSecurity: unavailable,
       recordWalletPinFailure: unavailable,
       resetWalletPinFailures: unavailable,
@@ -2782,6 +2997,7 @@ test("requestWithdrawal uses the full amount during a Lagos free-withdrawal wind
   const calls = [];
   const handler = walletController.requestWithdrawal({
     wallets: {
+      getWithdrawalStatusForDriver: getMissingWithdrawalStatus,
       async getWalletSecurity() {
         return storedSecurity;
       },
@@ -2911,6 +3127,7 @@ test("requestWithdrawal returns funds immediately when dispatch fails before pro
   const calls = [];
   const handler = walletController.requestWithdrawal({
     wallets: {
+      getWithdrawalStatusForDriver: getMissingWithdrawalStatus,
       async getWalletSecurity() {
         return storedSecurity;
       },
@@ -3030,6 +3247,7 @@ test("requestWithdrawal auto-reverses when Flutterwave rejects the request as in
   const calls = [];
   const handler = walletController.requestWithdrawal({
     wallets: {
+      getWithdrawalStatusForDriver: getMissingWithdrawalStatus,
       async getWalletSecurity() {
         return storedSecurity;
       },
@@ -3230,7 +3448,7 @@ test("returnAdminWithdrawalFunds verifies provider failure before returning fund
   ]);
 });
 
-test("returnAdminWithdrawalFunds blocks pending provider transfers", async () => {
+test("returnAdminWithdrawalFunds blocks pending provider transfers without forcing review", async () => {
   const calls = [];
   const handler = walletController.returnAdminWithdrawalFunds({
     wallets: {
@@ -3258,9 +3476,7 @@ test("returnAdminWithdrawalFunds blocks pending provider transfers", async () =>
       async recordWithdrawalAttemptProviderStatus(input) {
         calls.push(["record", input.providerStatus]);
       },
-      async markWithdrawalReview(input) {
-        calls.push(["review", input.reason]);
-      },
+      async markWithdrawalReview() { calls.push(["review"]); },
       async reverseWithdrawalPending() {
         throw new Error("should not reverse pending provider transfer");
       },
@@ -3283,10 +3499,7 @@ test("returnAdminWithdrawalFunds blocks pending provider transfers", async () =>
   await handler({ auth: { uid: "admin_1" }, params: { id: "wd_1" }, body: {} }, res);
 
   assert.equal(res.statusCode, 409);
-  assert.deepEqual(calls, [
-    ["record", "processing"],
-    ["review", "Return funds blocked because provider transfer is not terminal failed."],
-  ]);
+  assert.deepEqual(calls, [["record", "processing"]]);
 });
 
 test("admin withdrawal list and detail include safe attempt context", async () => {
@@ -3443,4 +3656,30 @@ test("getAdminWalletFinancialSummary fails without returning misleading zeros", 
   assert.equal(res.statusCode, 500);
   assert.deepEqual(res.body, { error: "Unable to load wallet summary." });
   assert.equal(logger.entries.at(-1).event, "wallet_admin_summary_failed");
+});
+
+test("getAdminWithdrawalHealth returns an uncached operational snapshot", async () => {
+  const health = {
+    status: "ok",
+    dispatcher: { ready: true },
+    jobs: { ready: 0, leased: 0, expiredLeases: 0 },
+    withdrawals: { processing: 0, reviewRequired: 0 },
+  };
+  const handler = walletController.getAdminWithdrawalHealth({
+    wallets: {
+      async getWithdrawalOperationalHealth({ nowMs }) {
+        assert.equal(nowMs, 1785405600000);
+        return health;
+      },
+    },
+    logger: createTestLogger(),
+    now: () => 1785405600000,
+  });
+  const res = createJsonResponseCapture();
+
+  await handler({}, res);
+
+  assert.equal(res.statusCode, 200);
+  assert.deepEqual(res.body, { health });
+  assert.equal(res.headers["Cache-Control"], "private, no-store, max-age=0");
 });

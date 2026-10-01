@@ -282,6 +282,30 @@
       ]
     },
     {
+      "collectionGroup": "withdrawals",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "status", "order": "ASCENDING" },
+        { "fieldPath": "createdAt", "order": "ASCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "withdrawal_jobs",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "status", "order": "ASCENDING" },
+        { "fieldPath": "nextAttemptAt", "order": "ASCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "withdrawal_jobs",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "status", "order": "ASCENDING" },
+        { "fieldPath": "leaseExpiresAt", "order": "ASCENDING" }
+      ]
+    },
+    {
       "collectionGroup": "withdrawal_attempts",
       "queryScope": "COLLECTION",
       "fields": [
@@ -338,10 +362,6 @@
         {
           "fieldPath": "createdAt",
           "order": "DESCENDING"
-        },
-        {
-          "fieldPath": "__name__",
-          "order": "DESCENDING"
         }
       ]
     }
@@ -350,6 +370,12 @@
     {
       "collectionGroup": "wallet_payment_attempts",
       "fieldPath": "journal",
+      "indexes": []
+    },
+    {
+      "collectionGroup": "withdrawal_webhook_events",
+      "fieldPath": "expireAt",
+      "ttl": true,
       "indexes": []
     }
   ]

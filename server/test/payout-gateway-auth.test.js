@@ -11,6 +11,7 @@ const {
   PayoutGatewayError,
   createPayoutGatewayClient,
   createProviderIdempotencyKey,
+  transferToProviderShape,
 } = require("../payoutGatewayClient");
 const { configureWithdrawalProvider } = require("../withdrawalProvider");
 
@@ -72,6 +73,22 @@ test("provider idempotency keys are deterministic and Flutterwave-v4 safe", () =
   assert.equal(first, replay);
   assert.notEqual(first, retry);
   assert.match(first, /^[A-Za-z0-9]{12,255}$/);
+});
+
+test("payout gateway client preserves missing provider amounts as incomplete", () => {
+  const transfer = transferToProviderShape(
+    {
+      id: "trf_123",
+      reference: "UNIRIDEWDdriver120260815abc123",
+      status: "PENDING",
+      amount: null,
+      currency: null,
+    },
+    "GWrequest123"
+  );
+
+  assert.equal(transfer.amount, null);
+  assert.equal(transfer.destination_currency, null);
 });
 
 test("payout gateway client signs create commands and returns provider-compatible data", async () => {

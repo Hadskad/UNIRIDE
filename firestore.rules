@@ -191,6 +191,22 @@ service cloud.firestore {
       allow read, write: if false;
     }
 
+    match /withdrawal_attempts/{attemptId} {
+      allow read, write: if false;
+    }
+
+    match /withdrawal_jobs/{jobId} {
+      allow read, write: if false;
+    }
+
+    match /withdrawal_webhook_events/{eventId} {
+      allow read, write: if false;
+    }
+
+    match /withdrawal_runtime/{runtimeId} {
+      allow read, write: if false;
+    }
+
     match /wallet_payment_attempts/{attemptId} {
       allow read, write: if false;
     }

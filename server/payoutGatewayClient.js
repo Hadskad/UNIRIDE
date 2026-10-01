@@ -6,7 +6,9 @@ const { decodeHmacSecret, signGatewayRequest } = require("./payoutGatewayAuth");
 
 const GATEWAY_TRANSPORT = "fly_gateway_v1";
 const GATEWAY_KEY_VERSION = "sha256_v1";
-const DEFAULT_TIMEOUT_MS = 20_000;
+// The gateway may refresh its OAuth token before the provider request. Keep the
+// caller timeout above both downstream 15 second request budgets.
+const DEFAULT_TIMEOUT_MS = 35_000;
 const CIRCUIT_FAILURE_THRESHOLD = 3;
 const CIRCUIT_WINDOW_MS = 60_000;
 const CIRCUIT_OPEN_MS = 60_000;
@@ -90,13 +92,19 @@ function defaultRequest({ url, method, headers, rawBody, timeoutMs = DEFAULT_TIM
 }
 
 function transferToProviderShape(transfer, gatewayRequestId) {
-  const amount = Number(transfer?.amount);
+  const amountRaw = transfer?.amount;
+  const amount =
+    amountRaw == null || amountRaw?.toString?.().trim?.() === ""
+      ? null
+      : Number.isFinite(Number(amountRaw))
+        ? Number(amountRaw)
+        : null;
   return {
     id: asNonEmptyString(transfer?.id),
     reference: asNonEmptyString(transfer?.reference),
     status: asNonEmptyString(transfer?.status) ?? "processing",
-    amount: Number.isFinite(amount) ? { value: amount, applies_to: "destination_currency" } : null,
-    destination_currency: asNonEmptyString(transfer?.currency) ?? "NGN",
+    amount: amount == null ? null : { value: amount, applies_to: "destination_currency" },
+    destination_currency: asNonEmptyString(transfer?.currency),
     gatewayRequestId: asNonEmptyString(gatewayRequestId),
   };
 }

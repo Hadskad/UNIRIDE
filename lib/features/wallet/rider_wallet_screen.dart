@@ -583,7 +583,7 @@ String? _walletStatusMessage(
     return 'Withdrawal needs review. Your funds are being checked by support.';
   }
   if (_isProcessingWithdrawal(latestWithdrawal)) {
-    return 'Withdrawal processing. Most bank transfers complete shortly.';
+    return _withdrawalProcessingMessage(latestWithdrawal);
   }
   if ((wallet?.pendingWithdrawalBalanceNaira ?? 0) > 0) {
     return 'Withdrawal processing. Most bank transfers complete shortly.';
@@ -614,7 +614,7 @@ String? _coordinatedWalletStatus(
   }
   if (_isProcessingWithdrawal(latestWithdrawal) ||
       surface.balance.pendingWithdrawalBalanceNaira > 0) {
-    return 'Withdrawal processing. Most bank transfers complete shortly.';
+    return _withdrawalProcessingMessage(latestWithdrawal);
   }
   if (!startup.walletServerConfirmed) {
     return startup.walletError == null
@@ -633,6 +633,15 @@ bool _isReviewRequiredWithdrawal(WalletWithdrawalReadModel? withdrawal) {
 bool _isProcessingWithdrawal(WalletWithdrawalReadModel? withdrawal) {
   final status = withdrawal?.status;
   return status == 'processing';
+}
+
+String _withdrawalProcessingMessage(WalletWithdrawalReadModel? withdrawal) {
+  final createdAt = withdrawal?.createdAt;
+  if (createdAt != null &&
+      DateTime.now().difference(createdAt).inMinutes >= 2) {
+    return 'This is taking longer than usual. Your withdrawal is still processing; you do not need to submit another request.';
+  }
+  return 'Withdrawal processing. Most bank transfers complete shortly.';
 }
 
 bool _isTerminalWithdrawal(WalletWithdrawalReadModel withdrawal) {

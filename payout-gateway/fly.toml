@@ -1,5 +1,7 @@
 app = "digicamp-payout-service"
 primary_region = "fra"
+kill_signal = "SIGTERM"
+kill_timeout = 30
 
 [build]
   dockerfile = "Dockerfile"
@@ -7,8 +9,18 @@ primary_region = "fra"
 
 [env]
   NODE_ENV = "production"
+  PAYOUT_JOURNAL_PATH = "/data/payout-gateway.sqlite"
   FLW_TRANSFER_API_BASE_URL = "https://f4bexperience.flutterwave.com"
   FLW_IDP_BASE_URL = "https://idp.flutterwave.com/realms/flutterwave/protocol/openid-connect"
+
+[[mounts]]
+  source = "payout_gateway_data"
+  destination = "/data"
+  initial_size = "1gb"
+  snapshot_retention = 14
+  auto_extend_size_threshold = 80
+  auto_extend_size_increment = "1GB"
+  auto_extend_size_limit = "5GB"
 
 [http_service]
   internal_port = 8080
@@ -17,6 +29,11 @@ primary_region = "fra"
   auto_start_machines = false
   min_machines_running = 1
   processes = ["app"]
+
+  [http_service.concurrency]
+    type = "requests"
+    soft_limit = 20
+    hard_limit = 50
 
   [[http_service.checks]]
     interval = "15s"

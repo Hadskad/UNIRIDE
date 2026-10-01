@@ -34,8 +34,7 @@ The money transaction can validate the signature locally and atomically consume 
 The student profile is read only to copy a display name. That is not a financial invariant and should not hold wallet locks open.
 Driver presentation information should come from the payment intent. The financial transaction should operate on stable account IDs, not names.
 Driver eligibility can be validated when issuing a short-lived payment intent. If immediate suspension is required, maintain a minimal eligibility/version record rather than reading the complete driver profile.
-5. Avoid reading the driver wallet for ordinary credits
-The driver side only needs an atomic credit. Firestore can update monetary counters using an atomic increment without first reading the driver balance.
+
 The transaction would:
 - Read and validate the student balance
 - Atomically decrement the student balance
@@ -44,13 +43,7 @@ The transaction would:
 - Write an outbox event if required
 This removes the driver-wallet read and substantially shortens the high-contention transaction. It does not eliminate the physical single-document write limit, but it prevents every incoming payment from locking and version-checking the driver wallet first.
 Withdrawals still need a strongly consistent balance check.
-6. Eliminate heuristic duplicate detection
-The query in [walletStore.js (line 5206)](/C:/Users/HP/flutter_projects/uniride-parent-folder/uniride/server/walletStore.js:5206) treats two nearby payments with the same driver and amount as suspicious only after both payments have succeeded.
-Replace it with a server-issued, unique payment-intent ID:
-- All retries and devices for the same intended payment use the same ID.
-- A database uniqueness guarantee prevents the second debit.
-- Two genuinely separate purchases for the same amount remain valid.
-Heuristic analysis can remain as asynchronous fraud analytics, but it should not delay the payment response.
+
 7. Make transaction history a derived read model
 The app currently merges multiple live Firestore queries for deposits, sent payments, received payments, and withdrawals.
 Instead:

@@ -100,7 +100,11 @@ test("admin withdrawal routes require Firebase admin auth and are not public", (
   const publicRouteBlock = extractCallOptionsBlock(source, "function isPublicRoutePath");
   assert.doesNotMatch(publicRouteBlock, /admin\/withdrawals/);
 
-  for (const marker of ['"/admin/withdrawals"', '"/admin/withdrawals/:id"']) {
+  for (const marker of [
+    '"/admin/withdrawals"',
+    '"/admin/withdrawals/health"',
+    '"/admin/withdrawals/:id"',
+  ]) {
     const route = extractRouteRegistration(source, marker);
     assert.match(route, /\brequireVerifiedToken\b/, `${marker} must verify token`);
     assert.match(route, /\brequireAdmin\b/, `${marker} must require admin`);
@@ -277,15 +281,41 @@ test("production Render services route withdrawals through Fly without transfer 
   assert.notEqual(workerStart, -1);
   assert.notEqual(campaignStart, -1);
 
-  for (const service of [
-    source.slice(apiStart, workerStart),
-    source.slice(workerStart, campaignStart),
-  ]) {
+  const apiService = source.slice(apiStart, workerStart);
+  const workerService = source.slice(workerStart, campaignStart);
+  for (const service of [apiService, workerService]) {
     assert.match(service, /WITHDRAWAL_PROVIDER_TRANSPORT\s*\n\s*value: "fly_gateway_v1"/);
     assert.match(service, /PAYOUT_GATEWAY_HMAC_SECRET/);
+    assert.match(service, /WALLET_BANK_ACCOUNT_ENCRYPTION_KEY/);
     assert.doesNotMatch(service, /FLW_CLIENT_ID|FLW_CLIENT_SECRET/);
     assert.doesNotMatch(service, /FLW_TRANSFER_API_BASE_URL|FLW_IDP_BASE_URL/);
   }
+  assert.match(apiService, /WITHDRAWAL_ASYNC_DISPATCH_ENABLED\s*\n\s*value: "true"/);
+  assert.match(workerService, /WITHDRAWAL_JOB_RUNNER_ENABLED\s*\n\s*value: "true"/);
+});
+
+test("staging Render services enable the durable withdrawal path", () => {
+  const source = fs.readFileSync(
+    path.join(__dirname, "..", "..", "render.staging.yaml"),
+    "utf8"
+  );
+  const apiStart = source.indexOf("- name: uniride-api-staging");
+  const workerStart = source.indexOf("- name: uniride-worker-staging");
+  const campaignStart = source.indexOf("- name: uniride-campaign-worker-staging");
+  assert.notEqual(apiStart, -1);
+  assert.notEqual(workerStart, -1);
+  assert.notEqual(campaignStart, -1);
+
+  const apiService = source.slice(apiStart, workerStart);
+  const workerService = source.slice(workerStart, campaignStart);
+  for (const service of [apiService, workerService]) {
+    assert.match(service, /WITHDRAWAL_PROVIDER_TRANSPORT\s*\n\s*value: "fly_gateway_v1"/);
+    assert.match(service, /PAYOUT_GATEWAY_BASE_URL/);
+    assert.match(service, /PAYOUT_GATEWAY_HMAC_SECRET/);
+    assert.match(service, /WALLET_BANK_ACCOUNT_ENCRYPTION_KEY/);
+  }
+  assert.match(apiService, /WITHDRAWAL_ASYNC_DISPATCH_ENABLED\s*\n\s*value: "true"/);
+  assert.match(workerService, /WITHDRAWAL_JOB_RUNNER_ENABLED\s*\n\s*value: "true"/);
 });
 
 test("non-fund wallet routes keep normal token verification", () => {
@@ -345,6 +375,25 @@ test("Firestore rules keep wallet payment attempts backend-owned", () => {
     rules,
     /match \/wallet_payment_attempts\/\{attemptId\} \{\s*allow read, write: if false;\s*\}/m
   );
+});
+
+test("Firestore rules keep withdrawal orchestration state backend-owned", () => {
+  const rules = fs.readFileSync(
+    path.join(__dirname, "..", "..", "firestore.rules"),
+    "utf8"
+  );
+  for (const collection of [
+    "withdrawal_attempts",
+    "withdrawal_jobs",
+    "withdrawal_webhook_events",
+    "withdrawal_runtime",
+  ]) {
+    const matchBlock = new RegExp(
+      `match /${collection}/\\{[^}]+\\} \\{\\s*allow read, write: if false;\\s*\\}`,
+      "m"
+    );
+    assert.match(rules, matchBlock, `${collection} must deny client access`);
+  }
 });
 
 test("Firestore rules keep manual payout collections backend-owned", () => {
@@ -479,6 +528,33 @@ test("Firestore indexes cover wallet withdrawal production queries", () => {
       { fieldPath: "createdAt", order: "ASCENDING" },
     ]),
     true
+  );
+  assert.equal(
+    hasIndex("withdrawal_jobs", [
+      { fieldPath: "status", order: "ASCENDING" },
+      { fieldPath: "nextAttemptAt", order: "ASCENDING" },
+    ]),
+    true
+  );
+  assert.equal(
+    hasIndex("withdrawal_jobs", [
+      { fieldPath: "status", order: "ASCENDING" },
+      { fieldPath: "leaseExpiresAt", order: "ASCENDING" },
+    ]),
+    true
+  );
+  assert.deepEqual(
+    indexConfig.fieldOverrides.find(
+      (override) =>
+        override.collectionGroup === "withdrawal_webhook_events" &&
+        override.fieldPath === "expireAt"
+    ),
+    {
+      collectionGroup: "withdrawal_webhook_events",
+      fieldPath: "expireAt",
+      ttl: true,
+      indexes: [],
+    }
   );
   assert.equal(
     hasIndex("driver_bank_accounts", [

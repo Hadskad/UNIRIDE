@@ -561,7 +561,7 @@ class _PayRideHeader extends StatelessWidget {
 
 class _PaymentLoadCard extends StatelessWidget {
   const _PaymentLoadCard({
-    this.message = 'Loading assigned driver payment details...',
+    this.message = 'Loading driver payment details...',
   });
 
   final String message;

@@ -6,6 +6,10 @@ const {
   decodeHmacSecret,
   verifyGatewayRequest,
 } = require("../server/payoutGatewayAuth");
+const {
+  createMemoryGatewayJournal,
+  createSqliteGatewayJournal,
+} = require("./journal");
 
 const MAX_BODY_BYTES = 16 * 1024;
 const MAX_REQUESTS_PER_MINUTE = 120;
@@ -97,7 +101,14 @@ function normalizeTransfer(value) {
       : {};
   const instructionAmount =
     instruction.amount && typeof instruction.amount === "object" ? instruction.amount : null;
-  const amount = Number(amountObject?.value ?? instructionAmount?.value ?? data.amount ?? data.value);
+  const amountRaw =
+    amountObject?.value ?? instructionAmount?.value ?? data.amount ?? data.value;
+  const amount =
+    amountRaw == null || amountRaw?.toString?.().trim?.() === ""
+      ? null
+      : Number.isFinite(Number(amountRaw))
+        ? Number(amountRaw)
+        : null;
   return {
     id:
       asNonEmptyString(data.id?.toString?.()) ??
@@ -111,12 +122,11 @@ function normalizeTransfer(value) {
       asNonEmptyString(data.status?.toString?.()) ??
       asNonEmptyString(data.transfer_status?.toString?.()) ??
       "processing",
-    amount: Number.isFinite(amount) ? amount : null,
+    amount,
     currency:
       asNonEmptyString(data.destination_currency?.toString?.()) ??
       asNonEmptyString(data.currency?.toString?.()) ??
-      asNonEmptyString(instruction.destination_currency?.toString?.()) ??
-      "NGN",
+      asNonEmptyString(instruction.destination_currency?.toString?.()),
   };
 }
 
@@ -190,7 +200,11 @@ function sendJson(res, statusCode, body) {
 
 function providerFailure(error) {
   const statusCode = Number(error?.statusCode);
-  const definitelyRejected = [400, 401, 403].includes(statusCode);
+  const definitelyRejected =
+    Number.isInteger(statusCode) &&
+    statusCode >= 400 &&
+    statusCode < 500 &&
+    ![408, 409, 425, 429].includes(statusCode);
   return {
     statusCode: definitelyRejected ? 422 : 502,
     code: definitelyRejected ? "PROVIDER_REJECTED" : "PROVIDER_OUTCOME_UNKNOWN",
@@ -260,6 +274,7 @@ function createGatewayHandler({
   logger = console,
   now = Date.now,
   nonceStore = createNonceStore(),
+  journal = createMemoryGatewayJournal(),
   rateLimiter = createRateLimiter(),
 } = {}) {
   if (!flutterwave?.getTransferAccessToken || !flutterwave?.createDirectBankTransfer) {
@@ -272,7 +287,13 @@ function createGatewayHandler({
     const startedAt = now();
     const requestUrl = new URL(req.url, "http://gateway.internal");
     if (req.method === "GET" && requestUrl.pathname === "/healthz") {
-      return sendJson(res, 200, { status: "ok", service: "digicamp-payout-service" });
+      try {
+        journal.healthCheck(startedAt);
+        return sendJson(res, 200, { status: "ok", service: "digicamp-payout-service" });
+      } catch (error) {
+        logger.error?.({ event: "payout_gateway_health_failed", message: error?.message ?? String(error) });
+        return sendJson(res, 503, { status: "unavailable", service: "digicamp-payout-service" });
+      }
     }
     if (req.method !== "POST" || !ALLOWED_PATHS.has(requestUrl.pathname) || requestUrl.search) {
       return sendJson(res, 404, { error: { code: "NOT_FOUND", message: "Not found." } });
@@ -314,7 +335,10 @@ function createGatewayHandler({
         error: { code: "RATE_LIMITED", message: "Request rate limit exceeded.", dispatchOutcome: "not_sent", retryable: true },
       });
     }
-    if (!nonceStore.claim(`${verification.keyId}:${verification.nonce}`, startedAt)) {
+    const nonceClaimed = journal?.claimNonce
+      ? journal.claimNonce(`${verification.keyId}:${verification.nonce}`, startedAt, NONCE_TTL_MS)
+      : nonceStore.claim(`${verification.keyId}:${verification.nonce}`, startedAt);
+    if (!nonceClaimed) {
       logger.warn?.({ event: "payout_gateway_replay_rejected", keyId: verification.keyId, path: requestUrl.pathname });
       return sendJson(res, 409, {
         error: { code: "REPLAYED_REQUEST", message: "Request nonce has already been used.", dispatchOutcome: "not_sent", retryable: false },
@@ -323,6 +347,7 @@ function createGatewayHandler({
 
     const gatewayRequestId = `GW${verification.nonce}`;
     let body;
+    let journalOperation = null;
     try {
       body = JSON.parse(rawBody.toString("utf8"));
     } catch (_) {
@@ -338,6 +363,7 @@ function createGatewayHandler({
       let operation = "readiness";
       if (requestUrl.pathname === "/internal/v1/readiness") {
         if (!exactObject(body, [])) throw new GatewayRequestError("Readiness body must be empty.");
+        journal.healthCheck(startedAt);
         await flutterwave.getTransferAccessToken();
         return sendJson(res, 200, { status: "ready", gatewayRequestId });
       }
@@ -348,6 +374,56 @@ function createGatewayHandler({
         if (input.callbackUrl !== configuredCallbackUrl) {
           throw new GatewayRequestError("Create transfer callback URL does not match gateway configuration.");
         }
+        const payloadDigest = journal.payloadDigest(input);
+        const journalResult = journal.beginOperation({
+          idempotencyKey: input.providerIdempotencyKey,
+          payloadDigest,
+          metadata: {
+            withdrawalId: input.withdrawalId,
+            attemptId: input.attemptId,
+            providerReference: input.reference,
+          },
+          nowMs: startedAt,
+        });
+        if (journalResult.action === "conflict") {
+          throw new GatewayRequestError("Idempotency key was already used with a different payload.", {
+            code: "IDEMPOTENCY_PAYLOAD_MISMATCH",
+            statusCode: 409,
+          });
+        }
+        if (journalResult.action === "completed") {
+          return sendJson(res, 200, {
+            gatewayRequestId,
+            replayed: true,
+            transfer: journalResult.response,
+          });
+        }
+        if (journalResult.action === "rejected") {
+          const stored = journalResult.error ?? {};
+          return sendJson(res, stored.statusCode ?? 422, {
+            gatewayRequestId,
+            replayed: true,
+            error: {
+              code: stored.code ?? "PROVIDER_REJECTED",
+              message: stored.message ?? "Flutterwave rejected the transfer operation.",
+              dispatchOutcome: stored.dispatchOutcome ?? "provider_rejected",
+              retryable: false,
+              providerCode: stored.providerCode ?? null,
+            },
+          });
+        }
+        if (journalResult.action === "pending") {
+          return sendJson(res, 409, {
+            gatewayRequestId,
+            error: {
+              code: "IDEMPOTENT_OPERATION_IN_PROGRESS",
+              message: "The same payout operation is already in progress.",
+              dispatchOutcome: "outcome_unknown",
+              retryable: true,
+            },
+          });
+        }
+        journalOperation = { idempotencyKey: input.providerIdempotencyKey };
         transfer = await flutterwave.createDirectBankTransfer({
           accountBank: input.bankCode,
           accountNumber: input.accountNumber,
@@ -375,6 +451,13 @@ function createGatewayHandler({
       if (!normalized.id || !normalized.reference) {
         throw new Error("Flutterwave response did not include transfer identity.");
       }
+      if (journalOperation) {
+        journal.completeOperation({
+          idempotencyKey: journalOperation.idempotencyKey,
+          response: normalized,
+          nowMs: now(),
+        });
+      }
       logger.info?.({
         event: "payout_gateway_operation_completed",
         gatewayRequestId,
@@ -394,6 +477,29 @@ function createGatewayHandler({
             retryable: error.retryable,
           }
         : providerFailure(error);
+      if (journalOperation) {
+        try {
+          journal.failOperation({
+            idempotencyKey: journalOperation.idempotencyKey,
+            error: failure,
+            rejected:
+              failure.retryable === false &&
+              ["not_sent", "provider_rejected"].includes(failure.dispatchOutcome),
+            nowMs: now(),
+          });
+        } catch (journalError) {
+          logger.error?.({
+            event: "payout_gateway_journal_failure",
+            gatewayRequestId,
+            message: journalError?.message ?? String(journalError),
+          });
+          failure.statusCode = 503;
+          failure.code = "JOURNAL_WRITE_FAILED";
+          failure.message = "Payout operation status could not be durably recorded.";
+          failure.dispatchOutcome = "outcome_unknown";
+          failure.retryable = true;
+        }
+      }
       logger.error?.({
         event: "payout_gateway_operation_failed",
         gatewayRequestId,
@@ -445,24 +551,53 @@ function buildProductionServer(env = process.env) {
     request: (input) => requestJson({ ...input, family: 4 }),
     logger,
   });
+  const journal = createSqliteGatewayJournal({
+    path: env.PAYOUT_JOURNAL_PATH ?? "/data/payout-gateway.sqlite",
+    hmacSecret: env.PAYOUT_JOURNAL_HMAC_SECRET,
+  });
   const handler = createGatewayHandler({
     flutterwave,
     hmacKeys,
     callbackUrl: env.FLW_TRANSFER_CALLBACK_URL,
     logger,
+    journal,
   });
-  return http.createServer(handler);
+  const server = http.createServer(handler);
+  server.requestTimeout = 40_000;
+  server.headersTimeout = 15_000;
+  server.keepAliveTimeout = 5_000;
+  server.maxHeadersCount = 64;
+  server.on("close", () => journal.close());
+  return server;
 }
 
 if (require.main === module) {
   const port = Number(process.env.PORT ?? 8080);
   const server = buildProductionServer();
+  let shuttingDown = false;
   server.listen(port, "0.0.0.0", () => {
     process.stdout.write(`${JSON.stringify({ level: "info", event: "payout_gateway_started", port })}\n`);
   });
-  const shutdown = () => server.close(() => process.exit(0));
-  process.on("SIGTERM", shutdown);
-  process.on("SIGINT", shutdown);
+  const shutdown = (signal) => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    process.stdout.write(
+      `${JSON.stringify({ level: "info", event: "payout_gateway_stopping", signal })}\n`
+    );
+    const forceExit = setTimeout(() => process.exit(1), 25_000);
+    forceExit.unref?.();
+    server.close((error) => {
+      clearTimeout(forceExit);
+      if (error) {
+        process.stderr.write(
+          `${JSON.stringify({ level: "error", event: "payout_gateway_stop_failed", message: error.message })}\n`
+        );
+        process.exitCode = 1;
+      }
+    });
+  };
+  process.once("SIGTERM", () => shutdown("SIGTERM"));
+  process.once("SIGINT", () => shutdown("SIGINT"));
 }
 
 module.exports = {
@@ -470,6 +605,7 @@ module.exports = {
   createGatewayHandler,
   createNonceStore,
   createRateLimiter,
+  createMemoryGatewayJournal,
   normalizeTransfer,
   parseHmacKeys,
   providerSafeRequestId,

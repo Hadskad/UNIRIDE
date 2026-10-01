@@ -44,7 +44,7 @@ function normalizeTransferStatus(status) {
 
 function withdrawalProviderAmount(withdrawal) {
   const amount = Number(withdrawal?.netAmount ?? withdrawal?.amount);
-  if (!Number.isInteger(amount) || amount <= 0) {
+  if (!Number.isSafeInteger(amount) || amount <= 0) {
     throw new Error("Withdrawal provider amount is invalid.");
   }
   return amount;
@@ -81,7 +81,12 @@ function readTransferFields(transfer) {
       null,
     rawStatus,
     status: normalizeTransferStatus(rawStatus),
-    amount: Number.isFinite(Number(amountRaw)) ? Number(amountRaw) : null,
+    amount:
+      amountRaw == null || amountRaw?.toString?.().trim?.() === ""
+        ? null
+        : Number.isFinite(Number(amountRaw))
+          ? Number(amountRaw)
+          : null,
     currency:
       data.currency?.toString?.().trim?.() ||
       data.destination_currency?.toString?.().trim?.() ||
@@ -133,6 +138,7 @@ function createWalletWithdrawalReconciler({
   reviewAlertAgeMs = DEFAULT_REVIEW_ALERT_AGE_MS,
   batchSize = DEFAULT_BATCH_SIZE,
   concurrency = DEFAULT_CONCURRENCY,
+  jobMode = false,
 } = {}) {
   const safePendingAgeMs = positiveInteger(pendingAgeMs, DEFAULT_PENDING_AGE_MS);
   const safeReviewAlertAgeMs = positiveInteger(
@@ -163,7 +169,7 @@ function createWalletWithdrawalReconciler({
       });
       return summary;
     }
-    if (!flutterwave?.retrieveTransfer) {
+    if (!jobMode && !flutterwave?.retrieveTransfer) {
       logger?.error?.({
         event: "wallet_withdrawal_reconcile_skipped",
         reason: "flutterwave_transfer_verifier_missing",
@@ -194,6 +200,39 @@ function createWalletWithdrawalReconciler({
           updatedAt: withdrawal.updatedAt,
         });
       }
+    }
+
+    if (jobMode) {
+      await processWithConcurrency(attempts, safeConcurrency, async (attempt) => {
+        try {
+          const withdrawal = await wallets.getWithdrawalForAdmin?.(attempt.withdrawalId);
+          if (!withdrawal) {
+            summary.errored += 1;
+            return;
+          }
+          const result = await wallets.ensureWithdrawalJobForAttempt({
+            withdrawal,
+            attempt,
+            nowMs: currentNow,
+          });
+          if (result.created) summary.recovered += 1;
+          else summary.pending += 1;
+        } catch (error) {
+          summary.errored += 1;
+          logger?.error?.({
+            event: "wallet_withdrawal_job_backfill_failed",
+            withdrawalId: attempt.withdrawalId,
+            attemptId: attempt.attemptId,
+            ...toErrorLogFields(error),
+          });
+        }
+      });
+      logger?.info?.({
+        event: "wallet_withdrawal_job_backfill_completed",
+        ...summary,
+        batchSize: safeBatchSize,
+      });
+      return summary;
     }
 
     await processWithConcurrency(attempts, safeConcurrency, async (attempt) => {
@@ -444,7 +483,10 @@ function createWalletWithdrawalReconciler({
 
 module.exports = {
   createWalletWithdrawalReconciler,
+  isIdempotentRecoveryRetryable,
   normalizeTransferStatus,
   readTransferFields,
+  sanitizeProviderTransferData,
   timestampMillis,
+  withdrawalProviderAmount,
 };

@@ -404,7 +404,6 @@ class _WithdrawalSheetState extends State<_WithdrawalSheet> {
         _submitting = false;
       });
     }
-    if (quote == null) return;
     Navigator.of(context).pop(
       _WithdrawalRequest(
         amountNaira: amount,
