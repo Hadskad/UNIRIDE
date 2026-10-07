@@ -16,105 +16,217 @@ enum DriverWalletStartupPhase {
 
 enum DriverWalletGateReleaseReason { ready, timeout, userIntent, sessionReset }
 
+enum _DriverWalletSourceKind { balance, activity }
+
 @immutable
 class DriverWalletStartupState {
   const DriverWalletStartupState({
     required this.phase,
     required this.userId,
-    required this.surface,
+    required this.balance,
+    required this.activity,
     required this.qrResult,
-    required this.cacheLookupComplete,
-    required this.walletServerConfirmed,
     required this.qrServerConfirmed,
     required this.qrRefreshing,
     required this.lastServerConfirmedAt,
-    required this.walletError,
+    required this.balanceError,
+    required this.activityError,
     required this.qrError,
+    required this.activityVisible,
+    required this.activitySubscribed,
     required this.gateReleased,
     required this.gateReleaseReason,
   });
 
-  factory DriverWalletStartupState.idle() {
-    return const DriverWalletStartupState(
-      phase: DriverWalletStartupPhase.idle,
-      userId: null,
-      surface: null,
-      qrResult: null,
-      cacheLookupComplete: false,
-      walletServerConfirmed: false,
-      qrServerConfirmed: false,
-      qrRefreshing: false,
-      lastServerConfirmedAt: null,
-      walletError: null,
-      qrError: null,
-      gateReleased: false,
-      gateReleaseReason: null,
-    );
-  }
+  factory DriverWalletStartupState.idle() => const DriverWalletStartupState(
+    phase: DriverWalletStartupPhase.idle,
+    userId: null,
+    balance: null,
+    activity: null,
+    qrResult: null,
+    qrServerConfirmed: false,
+    qrRefreshing: false,
+    lastServerConfirmedAt: null,
+    balanceError: null,
+    activityError: null,
+    qrError: null,
+    activityVisible: false,
+    activitySubscribed: false,
+    gateReleased: false,
+    gateReleaseReason: null,
+  );
 
   final DriverWalletStartupPhase phase;
   final String? userId;
-  final DriverWalletSurfaceSnapshot? surface;
+  final DriverWalletSourceSnapshot<WalletBalanceReadModel>? balance;
+  final DriverWalletSourceSnapshot<DriverWalletActivityReadModel>? activity;
   final DriverPaymentQrLookupResult? qrResult;
-  final bool cacheLookupComplete;
-  final bool walletServerConfirmed;
   final bool qrServerConfirmed;
   final bool qrRefreshing;
   final DateTime? lastServerConfirmedAt;
-  final String? walletError;
+  final String? balanceError;
+  final String? activityError;
   final String? qrError;
+  final bool activityVisible;
+  final bool activitySubscribed;
   final bool gateReleased;
   final DriverWalletGateReleaseReason? gateReleaseReason;
 
-  bool get hasUsableWallet => surface != null;
+  bool get cacheLookupComplete => userId != null;
   bool get hasQrState => qrResult != null;
-  bool get walletSettled => hasUsableWallet || walletError != null;
-  bool get qrSettled => hasQrState || qrError != null;
-  bool get prioritySettled => walletSettled && qrSettled;
+  bool get hasUsableWallet => balance != null || activity != null;
+  bool get balanceServerConfirmed => balance?.isServerConfirmed == true;
+  bool get activityServerConfirmed => activity?.isServerConfirmed == true;
+  bool get paymentsServerConfirmed => activityServerConfirmed;
+  bool get depositsServerConfirmed => activityServerConfirmed;
+  bool get withdrawalsServerConfirmed => activityServerConfirmed;
+  bool get walletServerConfirmed =>
+      balanceServerConfirmed && activityServerConfirmed;
+  bool get prioritySettled =>
+      (balance != null || balanceError != null) &&
+      (activity != null || activityError != null);
   bool get isShowingCachedWallet => hasUsableWallet && !walletServerConfirmed;
+  String? get walletError => balanceError ?? activityError;
+  String? get paymentsError => activityError;
+  String? get depositsError => activityError;
+  String? get withdrawalsError => activityError;
+  bool get depositsCurrent => activity != null;
+  bool get withdrawalsCurrent => activity != null;
+
+  List<WalletTransactionReadModel> get transactions =>
+      activity?.value.transactions ?? const [];
+  List<WalletWithdrawalReadModel> get withdrawalItems =>
+      activity?.value.withdrawals ?? const [];
+  List<QrPaymentReadModel> get paymentReceipts =>
+      activity?.value.receipts ?? const [];
+
+  DriverWalletSourceSnapshot<DriverReceivedPaymentsReadModel>?
+  get receivedPayments {
+    final snapshot = activity;
+    if (snapshot == null) return null;
+    return DriverWalletSourceSnapshot<DriverReceivedPaymentsReadModel>(
+      userId: snapshot.userId,
+      value: DriverReceivedPaymentsReadModel(
+        transactions: List.unmodifiable(
+          snapshot.value.transactions.where(
+            (item) => item.kind == WalletTransactionKind.qrPaymentReceived,
+          ),
+        ),
+        receipts: snapshot.value.receipts,
+      ),
+      freshness: snapshot.freshness,
+      hasPendingWrites: snapshot.hasPendingWrites,
+    );
+  }
+
+  DriverWalletSourceSnapshot<List<WalletTransactionReadModel>>? get deposits {
+    final snapshot = activity;
+    if (snapshot == null) return null;
+    return DriverWalletSourceSnapshot<List<WalletTransactionReadModel>>(
+      userId: snapshot.userId,
+      value: List.unmodifiable(
+        snapshot.value.transactions.where(
+          (item) => item.kind == WalletTransactionKind.deposit,
+        ),
+      ),
+      freshness: snapshot.freshness,
+      hasPendingWrites: snapshot.hasPendingWrites,
+    );
+  }
+
+  DriverWalletSourceSnapshot<DriverWithdrawalsReadModel>? get withdrawals {
+    final snapshot = activity;
+    if (snapshot == null) return null;
+    return DriverWalletSourceSnapshot<DriverWithdrawalsReadModel>(
+      userId: snapshot.userId,
+      value: DriverWithdrawalsReadModel(
+        transactions: List.unmodifiable(
+          snapshot.value.transactions.where(
+            (item) => item.kind == WalletTransactionKind.withdrawal,
+          ),
+        ),
+        withdrawals: snapshot.value.withdrawals,
+      ),
+      freshness: snapshot.freshness,
+      hasPendingWrites: snapshot.hasPendingWrites,
+    );
+  }
+
+  bool get hasPendingWrites =>
+      (balance?.hasPendingWrites ?? false) ||
+      (activity?.hasPendingWrites ?? false);
+
+  DriverWalletSurfaceSnapshot? get surface {
+    if (!hasUsableWallet) return null;
+    final resolvedUserId = userId;
+    return DriverWalletSurfaceSnapshot(
+      userId: resolvedUserId,
+      balance:
+          balance?.value ??
+          (resolvedUserId == null
+              ? WalletBalanceReadModel.unavailable()
+              : WalletBalanceReadModel.fromMap(
+                  userId: resolvedUserId,
+                  exists: false,
+                )),
+      transactions: transactions,
+      withdrawals: withdrawalItems,
+      receivedPayments: paymentReceipts,
+      freshness: walletServerConfirmed
+          ? DriverWalletSurfaceFreshness.serverConfirmed
+          : DriverWalletSurfaceFreshness.cached,
+      hasPendingWrites: hasPendingWrites,
+    );
+  }
 
   DriverWalletStartupState copyWith({
     DriverWalletStartupPhase? phase,
     Object? userId = _unset,
-    Object? surface = _unset,
+    Object? balance = _unset,
+    Object? activity = _unset,
     Object? qrResult = _unset,
-    bool? cacheLookupComplete,
-    bool? walletServerConfirmed,
     bool? qrServerConfirmed,
     bool? qrRefreshing,
     Object? lastServerConfirmedAt = _unset,
-    Object? walletError = _unset,
+    Object? balanceError = _unset,
+    Object? activityError = _unset,
     Object? qrError = _unset,
+    bool? activityVisible,
+    bool? activitySubscribed,
     bool? gateReleased,
     Object? gateReleaseReason = _unset,
-  }) {
-    return DriverWalletStartupState(
-      phase: phase ?? this.phase,
-      userId: identical(userId, _unset) ? this.userId : userId as String?,
-      surface: identical(surface, _unset)
-          ? this.surface
-          : surface as DriverWalletSurfaceSnapshot?,
-      qrResult: identical(qrResult, _unset)
-          ? this.qrResult
-          : qrResult as DriverPaymentQrLookupResult?,
-      cacheLookupComplete: cacheLookupComplete ?? this.cacheLookupComplete,
-      walletServerConfirmed:
-          walletServerConfirmed ?? this.walletServerConfirmed,
-      qrServerConfirmed: qrServerConfirmed ?? this.qrServerConfirmed,
-      qrRefreshing: qrRefreshing ?? this.qrRefreshing,
-      lastServerConfirmedAt: identical(lastServerConfirmedAt, _unset)
-          ? this.lastServerConfirmedAt
-          : lastServerConfirmedAt as DateTime?,
-      walletError: identical(walletError, _unset)
-          ? this.walletError
-          : walletError as String?,
-      qrError: identical(qrError, _unset) ? this.qrError : qrError as String?,
-      gateReleased: gateReleased ?? this.gateReleased,
-      gateReleaseReason: identical(gateReleaseReason, _unset)
-          ? this.gateReleaseReason
-          : gateReleaseReason as DriverWalletGateReleaseReason?,
-    );
-  }
+  }) => DriverWalletStartupState(
+    phase: phase ?? this.phase,
+    userId: identical(userId, _unset) ? this.userId : userId as String?,
+    balance: identical(balance, _unset)
+        ? this.balance
+        : balance as DriverWalletSourceSnapshot<WalletBalanceReadModel>?,
+    activity: identical(activity, _unset)
+        ? this.activity
+        : activity
+              as DriverWalletSourceSnapshot<DriverWalletActivityReadModel>?,
+    qrResult: identical(qrResult, _unset)
+        ? this.qrResult
+        : qrResult as DriverPaymentQrLookupResult?,
+    qrServerConfirmed: qrServerConfirmed ?? this.qrServerConfirmed,
+    qrRefreshing: qrRefreshing ?? this.qrRefreshing,
+    lastServerConfirmedAt: identical(lastServerConfirmedAt, _unset)
+        ? this.lastServerConfirmedAt
+        : lastServerConfirmedAt as DateTime?,
+    balanceError: identical(balanceError, _unset)
+        ? this.balanceError
+        : balanceError as String?,
+    activityError: identical(activityError, _unset)
+        ? this.activityError
+        : activityError as String?,
+    qrError: identical(qrError, _unset) ? this.qrError : qrError as String?,
+    activityVisible: activityVisible ?? this.activityVisible,
+    activitySubscribed: activitySubscribed ?? this.activitySubscribed,
+    gateReleased: gateReleased ?? this.gateReleased,
+    gateReleaseReason: identical(gateReleaseReason, _unset)
+        ? this.gateReleaseReason
+        : gateReleaseReason as DriverWalletGateReleaseReason?,
+  );
 }
 
 class DriverWalletStartupCoordinator extends ChangeNotifier {
@@ -131,8 +243,10 @@ class DriverWalletStartupCoordinator extends ChangeNotifier {
        _storage = storage,
        _now = now ?? DateTime.now;
 
-  static const _cacheMarkerPrefix = 'driver_wallet_surface_sync_v1';
-  static const _cacheMarkerVersion = 1;
+  static const _legacyCacheMarkerPrefix = 'driver_wallet_surface_sync_v1';
+  static const _legacyCacheMarkerVersion = 1;
+  static const _sourceCacheMarkerPrefix = 'driver_wallet_source_sync_v2';
+  static const _sourceCacheMarkerVersion = 2;
 
   final WalletReadModelService _walletReadModel;
   final DriverPaymentQrService _qrService;
@@ -145,15 +259,19 @@ class DriverWalletStartupCoordinator extends ChangeNotifier {
   DriverWalletStartupState _state = DriverWalletStartupState.idle();
   DriverWalletStartupState get state => _state;
 
-  StreamSubscription<DriverWalletSurfaceSnapshot>? _walletSubscription;
+  StreamSubscription<DriverWalletSourceSnapshot<WalletBalanceReadModel>>?
+  _balanceSubscription;
+  StreamSubscription<DriverWalletSourceSnapshot<DriverWalletActivityReadModel>>?
+  _activitySubscription;
   final List<Completer<DriverWalletGateReleaseReason>> _gateWaiters = [];
-  Timer? _cacheTimer;
+  final Set<_DriverWalletSourceKind> _trustedSources = {};
+  final Set<_DriverWalletSourceKind> _writtenMarkerSources = {};
   Timer? _gateTimer;
+  Future<void> _listenerMutation = Future<void>.value();
   int _generation = 0;
-  int? _qrLoadGeneration;
-  bool _walletInitialResolved = false;
-  bool _qrCacheResolved = false;
-  bool _trustedCacheMarker = false;
+  int _listenerEpoch = 0;
+  int? _qrRefreshGeneration;
+  bool _automaticQrRefreshAttempted = false;
   bool _pendingUserIntent = false;
   bool _disposed = false;
 
@@ -165,13 +283,17 @@ class DriverWalletStartupCoordinator extends ChangeNotifier {
         _state.phase != DriverWalletStartupPhase.idle) {
       return;
     }
-
     _beginSession(normalizedUid);
   }
 
+  void setWalletVisible(bool visible) {
+    if (_disposed || _state.activityVisible == visible) return;
+    _setState(_state.copyWith(activityVisible: visible));
+  }
+
   void retry() {
-    refreshWallet();
-    refreshQr();
+    refreshPriority();
+    refreshQrForUserIntent();
   }
 
   Future<DriverWalletGateReleaseReason> waitUntilPriorityReleased() {
@@ -189,34 +311,20 @@ class DriverWalletStartupCoordinator extends ChangeNotifier {
       _pendingUserIntent = true;
       return;
     }
-    _completeCacheLookup();
     _releaseGate(DriverWalletGateReleaseReason.userIntent);
   }
 
   void refreshQr() {
-    final uid = _state.userId;
-    if (_disposed ||
-        uid == null ||
-        _state.qrRefreshing ||
-        _qrLoadGeneration == _generation) {
-      return;
-    }
-    unawaited(_loadQr(_generation, uid));
+    if (_state.balanceServerConfirmed) _startQrRefresh();
   }
 
-  void refreshWallet() {
-    final uid = _state.userId;
-    if (_disposed || uid == null) return;
-    unawaited(_walletSubscription?.cancel());
-    _walletSubscription = null;
-    _setState(
-      _state.copyWith(
-        walletError: null,
-        phase: DriverWalletStartupPhase.loadingRemote,
-      ),
-    );
-    _subscribeWallet(_generation, uid);
+  void refreshQrForUserIntent() {
+    if (!_state.qrServerConfirmed) _startQrRefresh();
   }
+
+  void refreshPriority() => _queueListenerReplacement();
+  void refreshActivity() => _queueListenerReplacement();
+  void refreshWallet() => refreshPriority();
 
   void recordGeneratedQr(DriverPaymentQr qr) {
     if (_disposed || qr.driverId != _state.userId) return;
@@ -228,7 +336,6 @@ class DriverWalletStartupCoordinator extends ChangeNotifier {
         qrError: null,
       ),
     );
-    _maybeReleaseGate();
   }
 
   void recordQrResult(
@@ -244,258 +351,395 @@ class DriverWalletStartupCoordinator extends ChangeNotifier {
         qrError: null,
       ),
     );
-    _maybeReleaseGate();
   }
 
   void resetSession() {
-    if (_disposed && _state.phase == DriverWalletStartupPhase.idle) return;
-    if (_state.phase == DriverWalletStartupPhase.idle &&
-        _walletSubscription == null &&
-        _cacheTimer == null &&
-        _gateTimer == null) {
-      _pendingUserIntent = false;
-      return;
-    }
-    _generation++;
-    _walletSubscription?.cancel();
-    _walletSubscription = null;
-    _cacheTimer?.cancel();
+    if (_disposed) return;
+    _generation += 1;
+    _listenerEpoch += 1;
     _gateTimer?.cancel();
-    _cacheTimer = null;
     _gateTimer = null;
-    _walletInitialResolved = false;
-    _qrCacheResolved = false;
-    _trustedCacheMarker = false;
+    _trustedSources.clear();
+    _writtenMarkerSources.clear();
     _pendingUserIntent = false;
-    _qrLoadGeneration = null;
+    _qrRefreshGeneration = null;
+    _automaticQrRefreshAttempted = false;
     _completeWaiters(DriverWalletGateReleaseReason.sessionReset);
+    final balance = _balanceSubscription;
+    final activity = _activitySubscription;
+    _balanceSubscription = null;
+    _activitySubscription = null;
+    _listenerMutation = _listenerMutation.then((_) async {
+      await Future.wait<void>([
+        if (balance != null) balance.cancel(),
+        if (activity != null) activity.cancel(),
+      ]);
+    });
     _setState(DriverWalletStartupState.idle());
   }
 
   void _beginSession(String uid) {
     final releaseForPendingUserIntent = _pendingUserIntent;
+    final activityVisible = _state.activityVisible;
     resetSession();
-    _generation++;
+    _generation += 1;
     final generation = _generation;
-    final marker = _readCacheMarker(uid);
-    final parsedConfirmedAt = DateTime.tryParse(
-      (marker?['confirmedAt'] ?? '').toString(),
-    );
-    _trustedCacheMarker =
-        marker?['version'] == _cacheMarkerVersion && parsedConfirmedAt != null;
-    if (marker != null && !_trustedCacheMarker) {
-      unawaited(_removeCacheMarker(_cacheMarkerKey(uid)));
-    }
-    final lastConfirmedAt = _trustedCacheMarker ? parsedConfirmedAt : null;
-
+    final lastConfirmedAt = _loadTrustedSources(uid);
     _setState(
       DriverWalletStartupState.idle().copyWith(
         phase: DriverWalletStartupPhase.resolvingCache,
         userId: uid,
         lastServerConfirmedAt: lastConfirmedAt,
+        activityVisible: activityVisible,
       ),
     );
     onMilestone?.call('driver wallet priority start');
-
-    _cacheTimer = Timer(cacheLookupTimeout, () {
-      if (!_isCurrent(generation)) return;
-      _completeCacheLookup();
-    });
     _gateTimer = Timer(gateTimeout, () {
-      if (!_isCurrent(generation)) return;
-      _completeCacheLookup();
-      _releaseGate(DriverWalletGateReleaseReason.timeout);
+      if (_isCurrent(generation)) {
+        _releaseGate(DriverWalletGateReleaseReason.timeout);
+      }
     });
-
-    _subscribeWallet(generation, uid);
-    unawaited(_loadQr(generation, uid));
+    _queueListenerReplacement();
+    unawaited(_loadCachedQr(generation, uid));
     if (releaseForPendingUserIntent) {
-      _completeCacheLookup();
       _releaseGate(DriverWalletGateReleaseReason.userIntent);
     }
   }
 
-  void _subscribeWallet(int generation, String uid) {
+  void _queueListenerReplacement() {
+    final generation = _generation;
+    final uid = _state.userId;
+    if (_disposed || uid == null) return;
+    final epoch = ++_listenerEpoch;
+    _listenerMutation = _listenerMutation
+        .then((_) async {
+          if (!_isCurrent(generation) || epoch != _listenerEpoch) return;
+          final oldBalance = _balanceSubscription;
+          final oldActivity = _activitySubscription;
+          _balanceSubscription = null;
+          _activitySubscription = null;
+          await Future.wait<void>([
+            if (oldBalance != null) oldBalance.cancel(),
+            if (oldActivity != null) oldActivity.cancel(),
+          ]);
+          if (!_isCurrent(generation) || epoch != _listenerEpoch) return;
+          _setState(
+            _state.copyWith(
+              balance: _state.balance?.asCached(),
+              activity: _state.activity?.asCached(),
+              balanceError: null,
+              activityError: null,
+              activitySubscribed: true,
+              phase: DriverWalletStartupPhase.loadingRemote,
+            ),
+          );
+          _subscribeBalance(generation, epoch, uid);
+          _subscribeActivity(generation, epoch, uid);
+        })
+        .catchError((Object _) {
+          if (_isCurrent(generation)) _handleActivityError(generation, epoch);
+        });
+  }
+
+  void _subscribeBalance(int generation, int epoch, String uid) {
     try {
-      _walletSubscription = _walletReadModel.watchCurrentDriverSurface().listen(
-        (snapshot) => _handleWalletSnapshot(generation, uid, snapshot),
-        onError: (Object error, StackTrace stackTrace) {
-          _handleWalletError(generation, error);
-        },
-      );
-    } catch (error) {
-      _handleWalletError(generation, error);
+      _balanceSubscription = _walletReadModel
+          .watchDriverBalance(uid)
+          .listen(
+            (snapshot) => _handleBalance(generation, epoch, uid, snapshot),
+            onError: (Object _, StackTrace __) =>
+                _handleBalanceError(generation, epoch),
+          );
+    } catch (_) {
+      _handleBalanceError(generation, epoch);
     }
   }
 
-  void _handleWalletSnapshot(
+  void _subscribeActivity(int generation, int epoch, String uid) {
+    try {
+      _activitySubscription = _walletReadModel
+          .watchDriverActivity(uid, limit: 6)
+          .listen(
+            (snapshot) => _handleActivity(generation, epoch, uid, snapshot),
+            onError: (Object _, StackTrace __) =>
+                _handleActivityError(generation, epoch),
+          );
+      onMilestone?.call('driver wallet activity subscribed');
+    } catch (_) {
+      _handleActivityError(generation, epoch);
+    }
+  }
+
+  void _handleBalance(
     int generation,
+    int epoch,
     String uid,
-    DriverWalletSurfaceSnapshot snapshot,
+    DriverWalletSourceSnapshot<WalletBalanceReadModel> snapshot,
   ) {
-    if (!_isCurrent(generation)) return;
-    _walletInitialResolved = true;
-
-    if (snapshot.userId != uid) {
-      _setState(
-        _state.copyWith(
-          walletError: 'Wallet session is unavailable.',
-          phase: DriverWalletStartupPhase.error,
-        ),
-      );
-      _finishCacheLookupIfResolved();
-      _maybeReleaseGate();
-      return;
-    }
-
-    final serverConfirmed = snapshot.isServerConfirmed;
-    final trustedCachedSnapshot =
-        !serverConfirmed &&
-        _trustedCacheMarker &&
-        snapshot.balance.exists &&
-        snapshot.balance.state == WalletReadModelState.ready;
-    if (serverConfirmed || trustedCachedSnapshot) {
-      _setState(
-        _state.copyWith(
-          surface: snapshot,
-          walletServerConfirmed: serverConfirmed,
-          walletError: null,
-          phase: serverConfirmed
-              ? DriverWalletStartupPhase.ready
-              : DriverWalletStartupPhase.loadingRemote,
-        ),
-      );
-    }
-
-    if (serverConfirmed) {
-      final confirmedAt = _now().toUtc();
-      _trustedCacheMarker = true;
-      _setState(
-        _state.copyWith(
-          lastServerConfirmedAt: confirmedAt,
-          walletServerConfirmed: true,
-        ),
-      );
-      unawaited(_writeCacheMarker(uid, confirmedAt));
-      onMilestone?.call('driver wallet server confirmed');
-    } else if (trustedCachedSnapshot) {
-      onMilestone?.call('driver wallet cache ready');
-    }
-
-    _finishCacheLookupIfResolved();
-    _maybeReleaseGate();
-  }
-
-  void _handleWalletError(int generation, Object error) {
-    if (!_isCurrent(generation)) return;
-    _walletInitialResolved = true;
+    if (!_isCurrentListener(generation, epoch, uid, snapshot.userId)) return;
+    if (!_acceptSnapshot(_DriverWalletSourceKind.balance, snapshot)) return;
     _setState(
       _state.copyWith(
-        walletError: 'Unable to refresh wallet data.',
-        walletServerConfirmed: false,
+        balance: snapshot,
+        balanceError: null,
+        phase: DriverWalletStartupPhase.loadingRemote,
+      ),
+    );
+    _recordSourceMilestone(_DriverWalletSourceKind.balance, snapshot);
+    _afterPriorityUpdate();
+  }
+
+  void _handleActivity(
+    int generation,
+    int epoch,
+    String uid,
+    DriverWalletSourceSnapshot<DriverWalletActivityReadModel> snapshot,
+  ) {
+    if (!_isCurrentListener(generation, epoch, uid, snapshot.userId)) return;
+    if (!_acceptSnapshot(_DriverWalletSourceKind.activity, snapshot)) return;
+    _setState(
+      _state.copyWith(
+        activity: snapshot,
+        activityError: null,
+        activitySubscribed: true,
+        phase: DriverWalletStartupPhase.loadingRemote,
+      ),
+    );
+    _recordSourceMilestone(_DriverWalletSourceKind.activity, snapshot);
+    _afterPriorityUpdate();
+  }
+
+  void _handleBalanceError(int generation, int epoch) {
+    if (!_isCurrentListener(generation, epoch)) return;
+    _setState(
+      _state.copyWith(
+        balance: _state.balance?.asCached(),
+        balanceError: 'Unable to refresh wallet balance.',
         phase: _state.hasUsableWallet
             ? DriverWalletStartupPhase.loadingRemote
             : DriverWalletStartupPhase.error,
       ),
     );
-    _finishCacheLookupIfResolved();
-    _maybeReleaseGate();
+    _afterPriorityUpdate();
   }
 
-  Future<void> _loadQr(int generation, String uid) async {
-    if (!_isCurrent(generation) || _qrLoadGeneration == generation) return;
-    _qrLoadGeneration = generation;
-    try {
-      try {
-        final cached = await _qrService.readCachedForCurrentDriver();
-        if (!_isCurrent(generation)) return;
-        if (cached != null && cached.driverId == uid && cached.canDisplayQr) {
-          _setState(
-            _state.copyWith(
-              qrResult: DriverPaymentQrLookupResult.available(cached),
-              qrError: null,
-            ),
-          );
-          onMilestone?.call('driver QR cache ready');
-        }
-      } catch (_) {
-        // A malformed or unavailable local QR must not block remote recovery.
-      } finally {
-        if (_isCurrent(generation)) {
-          _qrCacheResolved = true;
-          _finishCacheLookupIfResolved();
-          _maybeReleaseGate();
-        }
-      }
+  void _handleActivityError(int generation, int epoch) {
+    if (!_isCurrentListener(generation, epoch)) return;
+    _setState(
+      _state.copyWith(
+        activity: _state.activity?.asCached(),
+        activityError: 'Unable to refresh wallet activity.',
+        activitySubscribed: true,
+        phase: _state.hasUsableWallet
+            ? DriverWalletStartupPhase.loadingRemote
+            : DriverWalletStartupPhase.error,
+      ),
+    );
+    _afterPriorityUpdate();
+  }
 
-      if (!_isCurrent(generation)) return;
-      _setState(_state.copyWith(qrRefreshing: true, qrError: null));
-      try {
-        final result = await _qrService.refreshForCurrentDriver();
-        if (!_isCurrent(generation)) return;
+  void _afterPriorityUpdate() {
+    if (_state.walletServerConfirmed) {
+      final confirmedAt = _now().toUtc();
+      _setState(
+        _state.copyWith(
+          phase: DriverWalletStartupPhase.ready,
+          lastServerConfirmedAt: confirmedAt,
+        ),
+      );
+      _releaseGate(DriverWalletGateReleaseReason.ready);
+      if (!_automaticQrRefreshAttempted && !_state.qrServerConfirmed) {
+        _automaticQrRefreshAttempted = true;
+        _startQrRefresh();
+      }
+    }
+  }
+
+  bool _acceptSnapshot<T>(
+    _DriverWalletSourceKind kind,
+    DriverWalletSourceSnapshot<T> snapshot,
+  ) {
+    if (snapshot.isServerConfirmed) {
+      _trustedSources.add(kind);
+      if (_writtenMarkerSources.add(kind)) {
+        unawaited(_writeSourceMarker(snapshot.userId, kind, _now().toUtc()));
+      }
+      return true;
+    }
+    return _trustedSources.contains(kind);
+  }
+
+  void _recordSourceMilestone<T>(
+    _DriverWalletSourceKind kind,
+    DriverWalletSourceSnapshot<T> snapshot,
+  ) {
+    final freshness = snapshot.isServerConfirmed
+        ? 'server confirmed'
+        : 'cache ready';
+    onMilestone?.call('driver wallet ${kind.name} $freshness');
+  }
+
+  Future<void> _loadCachedQr(int generation, String uid) async {
+    try {
+      final cached = await _qrService.readCachedForDriver(uid);
+      if (!_isCurrent(generation) || _state.qrServerConfirmed) return;
+      if (cached != null && cached.driverId == uid && cached.canDisplayQr) {
         _setState(
           _state.copyWith(
-            qrResult: result,
-            qrServerConfirmed: true,
-            qrRefreshing: false,
+            qrResult: DriverPaymentQrLookupResult.available(cached),
             qrError: null,
           ),
         );
-        onMilestone?.call('driver QR server confirmed');
-      } on DriverPaymentQrServiceException catch (error) {
-        if (!_isCurrent(generation)) return;
-        _setState(_state.copyWith(qrRefreshing: false, qrError: error.message));
-      } catch (_) {
-        if (!_isCurrent(generation)) return;
-        _setState(
-          _state.copyWith(
-            qrRefreshing: false,
-            qrError: 'Unable to refresh driver QR code.',
-          ),
-        );
+        onMilestone?.call('driver QR cache ready');
       }
-      _maybeReleaseGate();
+    } catch (_) {
+      // Optional QR cache corruption must not block Home.
+    }
+  }
+
+  void _startQrRefresh() {
+    final uid = _state.userId;
+    if (_disposed ||
+        uid == null ||
+        _state.qrRefreshing ||
+        _qrRefreshGeneration == _generation) {
+      return;
+    }
+    unawaited(_refreshQr(_generation, uid));
+  }
+
+  Future<void> _refreshQr(int generation, String uid) async {
+    _qrRefreshGeneration = generation;
+    _setState(_state.copyWith(qrRefreshing: true, qrError: null));
+    try {
+      final result = await _qrService.refreshForCurrentDriver();
+      if (!_isCurrent(generation) || _state.userId != uid) return;
+      _setState(
+        _state.copyWith(
+          qrResult: result,
+          qrServerConfirmed: true,
+          qrRefreshing: false,
+          qrError: null,
+        ),
+      );
+      onMilestone?.call('driver QR server confirmed');
+    } on DriverPaymentQrServiceException catch (error) {
+      if (!_isCurrent(generation)) return;
+      _setState(_state.copyWith(qrRefreshing: false, qrError: error.message));
+    } catch (_) {
+      if (!_isCurrent(generation)) return;
+      _setState(
+        _state.copyWith(
+          qrRefreshing: false,
+          qrError: 'Unable to refresh driver QR code.',
+        ),
+      );
     } finally {
-      if (_qrLoadGeneration == generation) _qrLoadGeneration = null;
+      if (_qrRefreshGeneration == generation) _qrRefreshGeneration = null;
     }
   }
 
-  void _finishCacheLookupIfResolved() {
-    if (_walletInitialResolved && _qrCacheResolved) _completeCacheLookup();
+  DateTime? _loadTrustedSources(String uid) {
+    DateTime? latest;
+    final legacy = _readMarker(_legacyMarkerKey(uid));
+    final legacyConfirmedAt = DateTime.tryParse(
+      (legacy?['confirmedAt'] ?? '').toString(),
+    );
+    if (legacy?['version'] == _legacyCacheMarkerVersion &&
+        legacyConfirmedAt != null) {
+      _trustedSources.addAll(_DriverWalletSourceKind.values);
+      latest = legacyConfirmedAt;
+    } else if (legacy != null) {
+      unawaited(_removeMarker(_legacyMarkerKey(uid)));
+    }
+
+    for (final source in _DriverWalletSourceKind.values) {
+      final marker = _readMarker(_sourceMarkerKey(uid, source.name));
+      final confirmedAt = DateTime.tryParse(
+        (marker?['confirmedAt'] ?? '').toString(),
+      );
+      if (marker?['version'] == _sourceCacheMarkerVersion &&
+          confirmedAt != null) {
+        _trustedSources.add(source);
+        _writtenMarkerSources.add(source);
+        if (latest == null || confirmedAt.isAfter(latest)) latest = confirmedAt;
+      }
+    }
+
+    if (!_trustedSources.contains(_DriverWalletSourceKind.activity)) {
+      final oldConfirmed = ['payments', 'deposits', 'withdrawals']
+          .map((name) => _readMarker(_sourceMarkerKey(uid, name)))
+          .map(
+            (marker) => marker?['version'] == _sourceCacheMarkerVersion
+                ? DateTime.tryParse((marker?['confirmedAt'] ?? '').toString())
+                : null,
+          )
+          .toList(growable: false);
+      if (oldConfirmed.every((value) => value != null)) {
+        _trustedSources.add(_DriverWalletSourceKind.activity);
+        for (final value in oldConfirmed.whereType<DateTime>()) {
+          if (latest == null || value.isAfter(latest)) latest = value;
+        }
+      }
+    }
+    return latest;
   }
 
-  void _completeCacheLookup() {
-    if (_state.cacheLookupComplete) return;
-    _cacheTimer?.cancel();
-    _cacheTimer = null;
-    _setState(_state.copyWith(cacheLookupComplete: true));
-    onMilestone?.call('driver wallet cache lookup complete');
-  }
-
-  void _maybeReleaseGate() {
-    if (_state.prioritySettled) {
-      _releaseGate(DriverWalletGateReleaseReason.ready);
+  Map<String, dynamic>? _readMarker(String key) {
+    try {
+      return _storage.getJsonMap(key);
+    } catch (_) {
+      unawaited(_removeMarker(key));
+      return null;
     }
   }
+
+  Future<void> _writeSourceMarker(
+    String uid,
+    _DriverWalletSourceKind source,
+    DateTime confirmedAt,
+  ) async {
+    try {
+      await _storage.setJsonMap(_sourceMarkerKey(uid, source.name), {
+        'version': _sourceCacheMarkerVersion,
+        'confirmedAt': confirmedAt.toIso8601String(),
+      });
+    } catch (_) {
+      // Trust metadata is an optimization and must never fail startup.
+    }
+  }
+
+  Future<void> _removeMarker(String key) async {
+    try {
+      await _storage.remove(key);
+    } catch (_) {
+      // Corrupt optional metadata can be ignored.
+    }
+  }
+
+  String _legacyMarkerKey(String uid) => '$_legacyCacheMarkerPrefix.$uid';
+  String _sourceMarkerKey(String uid, String source) =>
+      '$_sourceCacheMarkerPrefix.$uid.$source';
 
   void _releaseGate(DriverWalletGateReleaseReason reason) {
     if (_state.gateReleased) return;
     _gateTimer?.cancel();
     _gateTimer = null;
-    _setState(
-      _state.copyWith(
-        gateReleased: true,
-        gateReleaseReason: reason,
-        phase: _state.prioritySettled
-            ? DriverWalletStartupPhase.ready
-            : _state.phase,
-      ),
-    );
+    _setState(_state.copyWith(gateReleased: true, gateReleaseReason: reason));
     onMilestone?.call('driver wallet priority released (${reason.name})');
     _completeWaiters(reason);
   }
 
   bool _isCurrent(int generation) => !_disposed && generation == _generation;
+  bool _isCurrentListener(
+    int generation,
+    int epoch, [
+    String? uid,
+    String? snapshotUid,
+  ]) =>
+      _isCurrent(generation) &&
+      epoch == _listenerEpoch &&
+      (uid == null || (uid == snapshotUid && _state.userId == uid));
 
   void _completeWaiters(DriverWalletGateReleaseReason reason) {
     final waiters = List<Completer<DriverWalletGateReleaseReason>>.of(
@@ -513,50 +757,11 @@ class DriverWalletStartupCoordinator extends ChangeNotifier {
     notifyListeners();
   }
 
-  String _cacheMarkerKey(String uid) => '$_cacheMarkerPrefix.$uid';
-
-  Map<String, dynamic>? _readCacheMarker(String uid) {
-    final key = _cacheMarkerKey(uid);
-    try {
-      return _storage.getJsonMap(key);
-    } catch (_) {
-      unawaited(_removeCacheMarker(key));
-      return null;
-    }
-  }
-
-  Future<void> _writeCacheMarker(String uid, DateTime confirmedAt) async {
-    try {
-      await _storage.setJsonMap(_cacheMarkerKey(uid), {
-        'version': _cacheMarkerVersion,
-        'confirmedAt': confirmedAt.toIso8601String(),
-      });
-    } catch (_) {
-      // Cache metadata is an optimization and must never fail app startup.
-    }
-  }
-
-  Future<void> _removeCacheMarker(String key) async {
-    try {
-      await _storage.remove(key);
-    } catch (_) {
-      // A corrupt optional marker can be ignored if storage cleanup fails.
-    }
-  }
-
   @override
   void dispose() {
     if (_disposed) return;
+    resetSession();
     _disposed = true;
-    _generation++;
-    _walletSubscription?.cancel();
-    _walletSubscription = null;
-    _cacheTimer?.cancel();
-    _gateTimer?.cancel();
-    _cacheTimer = null;
-    _gateTimer = null;
-    _qrLoadGeneration = null;
-    _completeWaiters(DriverWalletGateReleaseReason.sessionReset);
     super.dispose();
   }
 }

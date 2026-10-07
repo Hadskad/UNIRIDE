@@ -2,6 +2,7 @@ const crypto = require("node:crypto");
 const { FieldValue } = require("firebase-admin/firestore");
 
 const firebase = require("./firebase");
+const { writeWithdrawalActivityProjection } = require("./walletActivityProjection");
 
 const MANUAL_PAYOUT_INTENTS_COLLECTION = "manual_payout_intents";
 const MANUAL_PAYOUT_LOCKS_COLLECTION = "manual_payout_locks";
@@ -550,6 +551,12 @@ function createManualPayoutStore({ firestore = firebase.firestore() } = {}) {
         { merge: true }
       );
       transaction.create(withdrawalRef, withdrawalDocument);
+      writeWithdrawalActivityProjection({
+        firestore,
+        writer: transaction,
+        withdrawal: withdrawalDocument,
+        projectedAt: now,
+      });
       transaction.create(attemptRef, attemptDocument);
       transaction.create(ledgerRef, {
         ledgerId: `ledger_${withdrawalId}_manual_payout`,

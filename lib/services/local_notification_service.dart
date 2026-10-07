@@ -3,13 +3,11 @@ import 'dart:convert';
 
 import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:flutter/foundation.dart';
-import 'package:flutter/services.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 
 // Keep the proven channel ID stable so existing Android channel behavior
 // and user settings continue to apply to all high-urgency notifications.
 const String kHighUrgencyNotificationsChannelId = 'ride_requests_v2';
-const String kRideRequestsChannelId = kHighUrgencyNotificationsChannelId;
 const String kRideUpdatesChannelId = 'ride_updates_v2';
 const String kStudentCampaignNotificationsChannelId = 'student_campaigns_v1';
 const String kLegacyUrgentRideUpdatesChannelId = 'ride_updates_urgent_v2';
@@ -161,11 +159,6 @@ class LocalNotificationService {
 
   Stream<NotificationRoutePayload> get tapStream => _tapController.stream;
 
-  void _log(String message) {
-    if (!kDebugMode) return;
-    debugPrint('[LocalNotifications] $message');
-  }
-
   Future<void> init() async {
     if (_initialized) return;
 
@@ -203,52 +196,6 @@ class LocalNotificationService {
     final payload = _launchPayload;
     _launchPayload = null;
     return payload;
-  }
-
-  Future<bool> showForegroundRideRequestNotification(
-    RemoteMessage message,
-  ) async {
-    await init();
-
-    final payload = payloadFromRemoteMessage(message);
-    if (payload == null) return false;
-
-    final title = message.notification?.title?.trim().isNotEmpty == true
-        ? message.notification!.title!.trim()
-        : 'New ride request';
-    final body = message.notification?.body?.trim().isNotEmpty == true
-        ? message.notification!.body!.trim()
-        : 'A nearby student needs a ride right now.';
-
-    await _showRideRequestNotification(
-      payload: payload,
-      title: title,
-      body: body,
-    );
-    return true;
-  }
-
-  Future<bool> showForegroundRideRequestAlert({
-    required NotificationRoutePayload payload,
-    String? title,
-    String? body,
-  }) async {
-    await init();
-
-    if (payload.rideId.trim().isEmpty || payload.type.trim().isEmpty) {
-      return false;
-    }
-
-    await _showRideRequestNotification(
-      payload: payload,
-      title: title?.trim().isNotEmpty == true
-          ? title!.trim()
-          : 'New ride request',
-      body: body?.trim().isNotEmpty == true
-          ? body!.trim()
-          : 'A nearby student needs a ride right now.',
-    );
-    return true;
   }
 
   Future<bool> showForegroundScheduledRideNotification(
@@ -350,87 +297,6 @@ class LocalNotificationService {
     return true;
   }
 
-  Future<void> _showRideRequestNotification({
-    required NotificationRoutePayload payload,
-    required String title,
-    required String body,
-  }) async {
-    final details = NotificationDetails(
-      android: AndroidNotificationDetails(
-        kHighUrgencyNotificationsChannelId,
-        _rideRequestsChannel.name,
-        channelDescription: _rideRequestsChannel.description,
-        icon: 'ic_stat_uniride',
-        importance: Importance.high,
-        priority: Priority.high,
-        playSound: true,
-        sound: const RawResourceAndroidNotificationSound(
-          kRideRequestAlertSoundResourceName,
-        ),
-        enableVibration: true,
-        vibrationPattern: _rideRequestVibrationPattern,
-        visibility: NotificationVisibility.public,
-        category: AndroidNotificationCategory.recommendation,
-        styleInformation: BigTextStyleInformation(body),
-        ticker: title,
-        audioAttributesUsage: AudioAttributesUsage.notification,
-        tag: _notificationTagForOffer(payload),
-      ),
-    );
-
-    await _plugin.show(
-      id: _notificationIdForOffer(payload),
-      title: title,
-      body: body,
-      notificationDetails: details,
-      payload: payload.toJson(),
-    );
-  }
-
-  Future<void> showDriverAlertTestNotification() async {
-    await init();
-
-    final details = NotificationDetails(
-      android: AndroidNotificationDetails(
-        kHighUrgencyNotificationsChannelId,
-        _rideRequestsChannel.name,
-        channelDescription: _rideRequestsChannel.description,
-        icon: 'ic_stat_uniride',
-        importance: Importance.high,
-        priority: Priority.high,
-        playSound: true,
-        sound: const RawResourceAndroidNotificationSound(
-          kRideRequestAlertSoundResourceName,
-        ),
-        enableVibration: true,
-        vibrationPattern: _rideRequestVibrationPattern,
-        visibility: NotificationVisibility.public,
-        category: AndroidNotificationCategory.recommendation,
-        styleInformation: const BigTextStyleInformation(
-          'This is a local Ride requests channel test. If you hear the custom tone here, the driver alert channel is configured correctly on this device.',
-        ),
-        ticker: 'Driver alert test',
-        audioAttributesUsage: AudioAttributesUsage.notification,
-      ),
-    );
-
-    try {
-      await _plugin.show(
-        id: 0x554E4952,
-        title: 'Driver alert test',
-        body: 'Testing the Ride requests channel sound and heads-up behavior.',
-        notificationDetails: details,
-      );
-    } on PlatformException catch (e) {
-      final message = 'PlatformException(${e.code}): ${e.message ?? 'unknown'}';
-      _log('test notification failed: $message');
-      throw StateError(message);
-    } catch (e) {
-      _log('test notification failed: $e');
-      rethrow;
-    }
-  }
-
   NotificationRoutePayload? payloadFromRemoteMessage(RemoteMessage message) {
     final rideId = (message.data['rideId'] ?? '').toString().trim();
     final type = (message.data['type'] ?? '').toString().trim();
@@ -471,30 +337,6 @@ class LocalNotificationService {
     final payload = NotificationRoutePayload.tryParse(response.payload);
     if (payload == null) return;
     _tapController.add(payload);
-  }
-
-  int _notificationIdForOffer(NotificationRoutePayload payload) {
-    return _offerNotificationIdentity(payload).hashCode & 0x7fffffff;
-  }
-
-  String _notificationTagForOffer(NotificationRoutePayload payload) {
-    final safeIdentity = _offerNotificationIdentity(
-      payload,
-    ).replaceAll(RegExp(r'[^A-Za-z0-9_.:-]'), '_');
-    return 'driver_offer_$safeIdentity';
-  }
-
-  String _offerNotificationIdentity(NotificationRoutePayload payload) {
-    final explicit = (payload.notificationIdentity ?? '').trim();
-    if (explicit.isNotEmpty) return explicit;
-    final offerId = (payload.offerId ?? '').trim();
-    if (offerId.isNotEmpty) return offerId;
-    final driverId = (payload.driverId ?? '').trim();
-    final rideId = payload.rideId.trim();
-    if (driverId.isNotEmpty && rideId.isNotEmpty) {
-      return '$driverId:$rideId';
-    }
-    return rideId;
   }
 
   int _notificationIdForRideUpdate(

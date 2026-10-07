@@ -52,6 +52,10 @@ Instead:
 - Subscribe only while the wallet/history screen is visible.
 - Maintain one shared app-wide balance stream, rather than opening another listener on the payment screen.
 - Use the committed HTTP response to update the UI immediately, then reconcile with the shared balance stream.
+
+
+
+
 8. Reduce index fanout
 The current indexes include numerous combinations for mutable payment-attempt fields, and there are no broad single-field exemptions.
 The optimized design should:
@@ -75,6 +79,9 @@ Writes
 4. Outbox event for notifications and read-model projection
 5. Conditional security reset, only when necessary
 That is roughly 4 reads and 4–5 writes, compared with the present normal 12 reads and 10 writes, while retaining atomic debit/credit, idempotency, an auditable journal, and asynchronous delivery.
+
+
+
 Commercial-scale recommendation
 Even after these improvements, Firestore retains a structural problem: every payment to a busy driver updates the same wallet document. Reducing the transaction duration helps considerably, but a single driver remains a hot write key.
 For a commercial system targeting millions of daily payments, my recommended final boundary is:

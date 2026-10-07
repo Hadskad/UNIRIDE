@@ -2,7 +2,9 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
 import '../../app/uniride_theme.dart';
+import '../../services/connectivity_service.dart';
 import '../../services/driver_wallet_startup_coordinator.dart';
+import '../../services/pending_withdrawal_recovery_coordinator.dart';
 import '../../services/wallet_read_model_service.dart';
 import '../../services/wallet_withdrawal_service.dart';
 import 'widgets/wallet_transactions_section.dart';
@@ -28,20 +30,51 @@ class RiderWalletContent extends StatefulWidget {
   State<RiderWalletContent> createState() => _RiderWalletContentState();
 }
 
-class _RiderWalletContentState extends State<RiderWalletContent> {
+class _RiderWalletContentState extends State<RiderWalletContent>
+    with WidgetsBindingObserver {
   WalletReadModelService? _walletReadModel;
   Stream<WalletBalanceReadModel>? _walletStream;
   Stream<List<WalletWithdrawalReadModel>>? _withdrawalStream;
   Stream<List<WalletTransactionReadModel>>? _transactionStream;
   DriverWalletStartupCoordinator? _startup;
+  WalletWithdrawalService? _withdrawalService;
+  ConnectivityService? _connectivity;
+  PendingWithdrawalRecoveryCoordinator? _withdrawalRecovery;
+  Object? _scheduledWithdrawalRevision;
+  int _handledRecoveryOutcomeVersion = 0;
   bool _withdrawalLocked = false;
   bool _checkingWithdrawalStatus = false;
-  bool _withdrawalRecoveryStarted = false;
+  bool _legacyRecoveryRequested = false;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+  }
 
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
     _startup = context.read<DriverWalletStartupCoordinator?>();
+    final nextWithdrawalService = context.read<WalletWithdrawalService?>();
+    final nextConnectivity = context.read<ConnectivityService?>();
+    if (!identical(_withdrawalService, nextWithdrawalService) ||
+        !identical(_connectivity, nextConnectivity)) {
+      _withdrawalRecovery?.removeListener(_handleRecoveryChanged);
+      _withdrawalRecovery?.dispose();
+      _withdrawalService = nextWithdrawalService;
+      _connectivity = nextConnectivity;
+      _withdrawalRecovery = nextWithdrawalService == null
+          ? null
+          : (PendingWithdrawalRecoveryCoordinator(
+              withdrawalService: nextWithdrawalService,
+              connectivity: nextConnectivity,
+            )..addListener(_handleRecoveryChanged));
+      _withdrawalRecovery?.setForeground(_isAppForeground);
+      _handledRecoveryOutcomeVersion = 0;
+      _scheduledWithdrawalRevision = null;
+      _legacyRecoveryRequested = false;
+    }
     final nextWalletReadModel = context.read<WalletReadModelService>();
     if (!identical(_walletReadModel, nextWalletReadModel)) {
       _walletReadModel = nextWalletReadModel;
@@ -52,13 +85,32 @@ class _RiderWalletContentState extends State<RiderWalletContent> {
           audience: WalletTransactionAudience.driver,
         );
       }
-      if (_startup == null && !_withdrawalRecoveryStarted) {
-        _withdrawalRecoveryStarted = true;
-        WidgetsBinding.instance.addPostFrameCallback((_) {
-          if (mounted) _recoverPendingWithdrawal();
-        });
-      }
     }
+    if (_startup == null && !_legacyRecoveryRequested) {
+      _legacyRecoveryRequested = true;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _withdrawalRecovery?.requestRecovery();
+      });
+    }
+  }
+
+  bool get _isAppForeground {
+    final lifecycleState = WidgetsBinding.instance.lifecycleState;
+    return lifecycleState == null ||
+        lifecycleState == AppLifecycleState.resumed;
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    _withdrawalRecovery?.setForeground(state == AppLifecycleState.resumed);
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _withdrawalRecovery?.removeListener(_handleRecoveryChanged);
+    _withdrawalRecovery?.dispose();
+    super.dispose();
   }
 
   @override
@@ -91,20 +143,33 @@ class _RiderWalletContentState extends State<RiderWalletContent> {
                   balanceKobo: walletAvailable
                       ? wallet!.availableBalanceKobo
                       : null,
-                  balanceStatusMessage: _checkingWithdrawalStatus
-                      ? 'Checking withdrawal status...'
-                      : _walletStatusMessage(snapshot, wallet, withdrawals),
+                  balanceStatusMessage:
+                      _withdrawalRecoveryStatusMessage ??
+                      (_checkingWithdrawalStatus
+                          ? 'Checking withdrawal status...'
+                          : _walletStatusMessage(
+                              snapshot,
+                              wallet,
+                              withdrawals,
+                            )),
                   transactions: transactions,
                   onHelp: () {},
                   onTopUp: () => startWalletDepositFlow(context),
                   onWithdraw:
                       !walletAvailable ||
                           _withdrawalLocked ||
+                          (_withdrawalRecovery?.hasBlockingUncertainty ??
+                              false) ||
                           hasActiveWithdrawal
                       ? null
                       : _handleWithdraw,
-                  withdrawalBusy: _withdrawalLocked,
+                  withdrawalBusy:
+                      _withdrawalLocked ||
+                      (_withdrawalRecovery?.isRecovering ?? false),
                   onViewMore: _openTransactionHistory,
+                  onRetry: _canRetryWithdrawalRecovery
+                      ? _withdrawalRecovery?.retryNow
+                      : null,
                 );
               },
             );
@@ -115,56 +180,121 @@ class _RiderWalletContentState extends State<RiderWalletContent> {
   }
 
   Widget _buildCoordinated(DriverWalletStartupState startup) {
-    final surface = startup.surface;
-    final withdrawals =
-        surface?.withdrawals ?? const <WalletWithdrawalReadModel>[];
+    final balance = startup.balance?.value;
+    final withdrawals = startup.withdrawalItems;
     final walletAvailable =
-        surface?.balance.state == WalletReadModelState.ready &&
-        surface?.balance.exists == true;
-    final hasActiveWithdrawal = withdrawals.any(
-      (withdrawal) => !_isTerminalWithdrawal(withdrawal),
-    );
-    if (startup.prioritySettled && !_withdrawalRecoveryStarted) {
-      _withdrawalRecoveryStarted = true;
+        balance?.state == WalletReadModelState.ready && balance?.exists == true;
+    final hasActiveWithdrawal =
+        balance?.activeWithdrawalId != null ||
+        (balance?.pendingWithdrawalBalanceNaira ?? 0) > 0;
+    final userId = startup.userId;
+    final withdrawalRevision = startup.balance;
+    if (startup.balanceServerConfirmed &&
+        userId != null &&
+        withdrawalRevision != null &&
+        !identical(_scheduledWithdrawalRevision, withdrawalRevision)) {
+      _scheduledWithdrawalRevision = withdrawalRevision;
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) _recoverPendingWithdrawal();
+        if (!mounted) return;
+        _withdrawalRecovery?.observeAuthoritativeSnapshot(
+          userId: userId,
+          revision: withdrawalRevision,
+        );
       });
     }
 
     return _RiderWalletView(
-      balanceKobo: walletAvailable
-          ? surface!.balance.availableBalanceKobo
+      balanceKobo: walletAvailable ? balance!.availableBalanceKobo : null,
+      balanceStatusMessage:
+          _withdrawalRecoveryStatusMessage ??
+          (_checkingWithdrawalStatus
+              ? 'Checking withdrawal status...'
+              : _coordinatedWalletStatus(startup, withdrawals)),
+      transactions: startup.transactions,
+      transactionsLoading:
+          startup.activity == null && startup.activityError == null,
+      transactionStatusMessage:
+          startup.activity == null && startup.activityError != null
+          ? startup.activityError
           : null,
-      balanceStatusMessage: _checkingWithdrawalStatus
-          ? 'Checking withdrawal status...'
-          : _coordinatedWalletStatus(startup, withdrawals),
-      transactions:
-          surface?.transactions ?? const <WalletTransactionReadModel>[],
-      transactionsLoading: surface == null && startup.walletError == null,
-      transactionStatusMessage: surface == null && startup.walletError != null
-          ? startup.walletError
+      activityStatusMessage: _activityStatusMessage(startup),
+      onRetryActivity: startup.activityError != null
+          ? () =>
+                context.read<DriverWalletStartupCoordinator>().refreshActivity()
           : null,
       onHelp: () {},
       onTopUp: () => startWalletDepositFlow(context),
       onWithdraw:
           !walletAvailable ||
-              !startup.walletServerConfirmed ||
-              (surface?.hasPendingWrites ?? false) ||
+              !startup.balanceServerConfirmed ||
+              (startup.balance?.hasPendingWrites ?? false) ||
               _withdrawalLocked ||
+              (_withdrawalRecovery?.hasBlockingUncertainty ?? false) ||
               hasActiveWithdrawal
           ? null
           : _handleWithdraw,
-      withdrawalBusy: _withdrawalLocked,
+      withdrawalBusy:
+          _withdrawalLocked || (_withdrawalRecovery?.isRecovering ?? false),
       onViewMore: _openTransactionHistory,
-      onRetry:
-          startup.walletError != null || (surface != null && !walletAvailable)
-          ? () => context.read<DriverWalletStartupCoordinator>().refreshWallet()
+      onRetry: _canRetryWithdrawalRecovery
+          ? _withdrawalRecovery?.retryNow
+          : startup.balanceError != null ||
+                startup.paymentsError != null ||
+                (startup.balance != null && !walletAvailable)
+          ? () =>
+                context.read<DriverWalletStartupCoordinator>().refreshPriority()
           : null,
     );
   }
 
+  bool get _canRetryWithdrawalRecovery {
+    final recovery = _withdrawalRecovery;
+    return recovery != null &&
+        !recovery.isRecovering &&
+        recovery.hasBlockingUncertainty;
+  }
+
+  String? get _withdrawalRecoveryStatusMessage {
+    final recovery = _withdrawalRecovery;
+    if (recovery == null) return null;
+    if (recovery.isRecovering) return 'Checking withdrawal status...';
+    if (recovery.retryExhausted) {
+      return 'Withdrawal status is still unavailable. Your request is protected; retry when connected.';
+    }
+    if (recovery.needsRetry) {
+      return 'Waiting to recheck your pending withdrawal securely...';
+    }
+    if (recovery.lastError != null ||
+        recovery.lastResult?.status == 'unknown') {
+      return 'Unable to confirm the pending withdrawal. Your request is protected; retry before withdrawing again.';
+    }
+    return null;
+  }
+
+  void _handleRecoveryChanged() {
+    if (!mounted) return;
+    final recovery = _withdrawalRecovery;
+    if (recovery == null) return;
+    final hasNewOutcome =
+        recovery.outcomeVersion != _handledRecoveryOutcomeVersion;
+    if (hasNewOutcome) {
+      _handledRecoveryOutcomeVersion = recovery.outcomeVersion;
+    }
+    setState(() {});
+    final result = recovery.lastResult;
+    if (hasNewOutcome && result != null && !result.shouldRetry) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _refreshWithdrawalHistory();
+      });
+    }
+  }
+
   Future<void> _handleWithdraw() async {
-    if (_withdrawalLocked) return;
+    final recovery = _withdrawalRecovery;
+    if (_withdrawalLocked || (recovery?.hasBlockingUncertainty ?? false)) {
+      return;
+    }
+    recovery?.setSuspended(true);
     setState(() {
       _withdrawalLocked = true;
       _checkingWithdrawalStatus = false;
@@ -176,44 +306,13 @@ class _RiderWalletContentState extends State<RiderWalletContent> {
       if (!mounted) return;
       if (outcome == WalletWithdrawalFlowOutcome.checkingStatus) {
         setState(() => _checkingWithdrawalStatus = true);
+        recovery?.requestRecovery();
       }
       if (outcome != WalletWithdrawalFlowOutcome.none) {
         await _refreshWithdrawalHistory();
       }
     } finally {
-      if (mounted) {
-        setState(() {
-          _withdrawalLocked = false;
-          _checkingWithdrawalStatus = false;
-        });
-      }
-    }
-  }
-
-  Future<void> _recoverPendingWithdrawal() async {
-    if (_withdrawalLocked) return;
-    setState(() {
-      _withdrawalLocked = true;
-      _checkingWithdrawalStatus = true;
-    });
-    try {
-      final result = await context
-          .read<WalletWithdrawalService>()
-          .recoverPendingWithdrawal();
-      if (result != null && mounted) await _refreshWithdrawalHistory();
-    } on WalletWithdrawalException catch (error) {
-      if (!mounted) return;
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(SnackBar(content: Text(error.message)));
-    } catch (_) {
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Unable to recover the pending withdrawal.'),
-        ),
-      );
-    } finally {
+      recovery?.setSuspended(false);
       if (mounted) {
         setState(() {
           _withdrawalLocked = false;
@@ -268,6 +367,8 @@ class _RiderWalletView extends StatelessWidget {
     required this.onViewMore,
     this.transactionsLoading = false,
     this.transactionStatusMessage,
+    this.activityStatusMessage,
+    this.onRetryActivity,
     this.onRetry,
   });
 
@@ -281,6 +382,8 @@ class _RiderWalletView extends StatelessWidget {
   final VoidCallback onViewMore;
   final bool transactionsLoading;
   final String? transactionStatusMessage;
+  final String? activityStatusMessage;
+  final VoidCallback? onRetryActivity;
   final VoidCallback? onRetry;
 
   @override
@@ -307,6 +410,8 @@ class _RiderWalletView extends StatelessWidget {
             isLoading: transactionsLoading,
             emptyMessage:
                 transactionStatusMessage ?? 'No wallet transactions yet.',
+            statusMessage: activityStatusMessage,
+            onRetry: onRetryActivity,
           ),
         ],
       ),
@@ -600,12 +705,12 @@ String? _coordinatedWalletStatus(
   DriverWalletStartupState startup,
   List<WalletWithdrawalReadModel> withdrawals,
 ) {
-  final surface = startup.surface;
-  if (surface == null) {
-    return startup.walletError ?? 'Loading wallet balance...';
+  final balanceSnapshot = startup.balance;
+  if (balanceSnapshot == null) {
+    return startup.balanceError ?? 'Loading wallet balance...';
   }
-  if (surface.balance.state != WalletReadModelState.ready ||
-      !surface.balance.exists) {
+  final balance = balanceSnapshot.value;
+  if (balance.state != WalletReadModelState.ready || !balance.exists) {
     return 'Wallet account is unavailable. Please try again.';
   }
   final latestWithdrawal = withdrawals.isEmpty ? null : withdrawals.first;
@@ -613,15 +718,31 @@ String? _coordinatedWalletStatus(
     return 'Withdrawal needs review. Your funds are being checked by support.';
   }
   if (_isProcessingWithdrawal(latestWithdrawal) ||
-      surface.balance.pendingWithdrawalBalanceNaira > 0) {
-    return _withdrawalProcessingMessage(latestWithdrawal);
+      balance.activeWithdrawalId != null ||
+      balance.pendingWithdrawalBalanceNaira > 0) {
+    return _withdrawalProcessingMessage(
+      latestWithdrawal,
+      startedAt: balance.activeWithdrawalStartedAt,
+    );
   }
-  if (!startup.walletServerConfirmed) {
-    return startup.walletError == null
+  if (!startup.balanceServerConfirmed) {
+    return startup.balanceError == null
         ? 'Updating wallet...'
         : 'Offline. Showing your last confirmed wallet.';
   }
-  if (surface.hasPendingWrites) return 'Updating wallet...';
+  if (balanceSnapshot.hasPendingWrites) return 'Updating wallet...';
+  return null;
+}
+
+String? _activityStatusMessage(DriverWalletStartupState startup) {
+  if (startup.activityError != null) {
+    return 'Wallet activity could not be refreshed.';
+  }
+  if (!startup.activityServerConfirmed) {
+    return startup.activity == null
+        ? 'Loading recent transactions...'
+        : 'Showing previously loaded transactions.';
+  }
   return null;
 }
 
@@ -635,8 +756,11 @@ bool _isProcessingWithdrawal(WalletWithdrawalReadModel? withdrawal) {
   return status == 'processing';
 }
 
-String _withdrawalProcessingMessage(WalletWithdrawalReadModel? withdrawal) {
-  final createdAt = withdrawal?.createdAt;
+String _withdrawalProcessingMessage(
+  WalletWithdrawalReadModel? withdrawal, {
+  DateTime? startedAt,
+}) {
+  final createdAt = withdrawal?.createdAt ?? startedAt;
   if (createdAt != null &&
       DateTime.now().difference(createdAt).inMinutes >= 2) {
     return 'This is taking longer than usual. Your withdrawal is still processing; you do not need to submit another request.';

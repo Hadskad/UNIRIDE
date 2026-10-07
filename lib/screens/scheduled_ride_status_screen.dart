@@ -493,9 +493,9 @@ class ScheduledRideStatusContent extends StatelessWidget {
       children: [
         Text(
           'Pull down to refresh status',
-          style: Theme.of(context).textTheme.titleSmall?.copyWith(
-            fontWeight: FontWeight.w800,
-          ),
+          style: Theme.of(
+            context,
+          ).textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w800),
         ),
         const SizedBox(height: 12),
         ConstrainedBox(
@@ -749,7 +749,6 @@ class ScheduledRideViewState {
             'You can go prepare for class now.',
             "You'll receive a notification once a driver is assigned to your ride. This usually happens 1 hour to your scheduled time.",
             "To identify your driver, tap the Driver Assigned notification sent or click My Active Ride button at the top left of the homescreen. Then scroll down to the Driver Information section, you should see something like Tricycle ID, Driver ID, or Plate Number",
-            
           ],
           icon: Icons.check_circle,
           color: Color(0xFF16A34A),
@@ -847,9 +846,11 @@ class ScheduledRideViewState {
         screenTitle: 'Pickup is almost time',
         timelinePhase: ScheduledRideTimelinePhase.pickup,
         lifecycle: ScheduledRideLifecycleSpec(
-          statusLabel: '${_minuteCountLabel(pickupReminderLeadMinutes)} to pickup',
+          statusLabel:
+              '${_minuteCountLabel(pickupReminderLeadMinutes)} to pickup',
           headline: 'Pickup is almost time',
-          message: 'Please start heading to your pickup point. Scroll down to see the driver\'s details and payment information',
+          message:
+              'Please start heading to your pickup point. Scroll down to see the driver\'s details and payment information',
           icon: Icons.access_time_filled_rounded,
           color: const Color(0xFFF59E0B),
         ),
@@ -871,9 +872,11 @@ class ScheduledRideViewState {
         screenTitle: 'Pickup in ${_minuteCountLabel(finalReminderLeadMinutes)}',
         timelinePhase: ScheduledRideTimelinePhase.pickup,
         lifecycle: ScheduledRideLifecycleSpec(
-          statusLabel: '${_minuteCountLabel(finalReminderLeadMinutes)} to pickup',
+          statusLabel:
+              '${_minuteCountLabel(finalReminderLeadMinutes)} to pickup',
           headline: 'Pickup is almost time',
-          message: 'Please head to your pickup point now. Scroll down to see the driver\'s details and payment information',
+          message:
+              'Please head to your pickup point now. Scroll down to see the driver\'s details and payment information',
           icon: Icons.access_time_filled_rounded,
           color: const Color(0xFFEA580C),
         ),
@@ -1243,9 +1246,7 @@ class ScheduledRideViewState {
       );
     }
     if (request.canCancel == true) {
-      instructions.add(
-        '',
-      );
+      instructions.add('');
     }
     return instructions;
   }
@@ -1473,6 +1474,8 @@ class _ScheduledRideTimelineCard extends StatelessWidget {
   }
 }
 
+// Retained for the scheduled ride capacity surface while the current layout is simplified.
+// ignore: unused_element
 class _ScheduledRideSeatProgressCard extends StatelessWidget {
   const _ScheduledRideSeatProgressCard({required this.request});
 

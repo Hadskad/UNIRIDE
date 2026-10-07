@@ -10,10 +10,13 @@
     "campaign-worker": "node campaignWorker.js",
     "test:campaign-fcm": "node scripts/send-direct-campaign-fcm-test.js",
     "test": "node --test test",
+    "test:wallet-activity-rules": "node scripts/run-wallet-activity-rules-tests.js",
     "backfill:wallet-operations": "node scripts/backfill-wallet-operation-buckets.js",
     "backfill:withdrawal-active-pointers": "node scripts/backfill-withdrawal-active-pointers.js",
     "backfill:withdrawal-jobs": "node scripts/backfill-withdrawal-jobs.js",
+    "backfill:wallet-activity": "node scripts/backfill-wallet-activity.js",
     "audit:wallet-summary": "node scripts/audit-wallet-summary.js",
+    "audit:wallet-activity": "node scripts/audit-wallet-activity-parity.js",
     "backfill:driver-efficiency": "node scripts/backfill-driver-efficiency.js",
     "test:supabase-concurrency": "node scripts/supabase-shared-route-concurrency.js",
     "test:shared-pool-race": "node scripts/create-shared-pool-race-test1.js",
@@ -38,6 +41,8 @@
     "pino": "^10.3.1"
   },
   "devDependencies": {
+    "@firebase/rules-unit-testing": "^5.0.2",
+    "firebase": "^12.19.0",
     "pg": "^8.20.0"
   },
   "overrides": {
@@ -45,6 +50,3 @@
     "uuid": "11.1.1"
   }
 }
-
-
-

@@ -61,7 +61,7 @@ class _RiderReceivePaymentContentState
   Future<void> _loadQr() async {
     final startup = _startup;
     if (startup != null) {
-      startup.refreshQr();
+      startup.refreshQrForUserIntent();
       return;
     }
     final service = _service;
@@ -235,9 +235,11 @@ class _RiderReceivePaymentContentState
         return _QrReadyView(
           key: const ValueKey('ready'),
           qr: result.profile!,
-          payments: startup.surface?.receivedPayments,
+          payments: startup.paymentReceipts,
           paymentsLoading:
-              startup.surface == null && startup.walletError == null,
+              startup.receivedPayments == null && startup.paymentsError == null,
+          paymentsServerConfirmed: startup.paymentsServerConfirmed,
+          paymentsError: startup.paymentsError,
           verificationMessage: startup.qrServerConfirmed
               ? null
               : startup.qrError ?? 'Updating payment QR...',
@@ -297,6 +299,8 @@ class _QrReadyView extends StatelessWidget {
     this.paymentsStream,
     this.payments,
     this.paymentsLoading = false,
+    this.paymentsServerConfirmed,
+    this.paymentsError,
     this.verificationMessage,
     this.onRetryVerification,
   });
@@ -305,6 +309,8 @@ class _QrReadyView extends StatelessWidget {
   final Stream<List<QrPaymentReadModel>>? paymentsStream;
   final List<QrPaymentReadModel>? payments;
   final bool paymentsLoading;
+  final bool? paymentsServerConfirmed;
+  final String? paymentsError;
   final String? verificationMessage;
   final VoidCallback? onRetryVerification;
 
@@ -353,6 +359,8 @@ class _QrReadyView extends StatelessWidget {
             stream: paymentsStream,
             payments: payments,
             isLoading: paymentsLoading,
+            isServerConfirmed: paymentsServerConfirmed,
+            errorMessage: paymentsError,
           ),
         ],
       ),
@@ -361,23 +369,30 @@ class _QrReadyView extends StatelessWidget {
 }
 
 class _RecentQrPayments extends StatelessWidget {
-  const _RecentQrPayments({this.stream, this.payments, this.isLoading = false});
+  const _RecentQrPayments({
+    this.stream,
+    this.payments,
+    this.isLoading = false,
+    this.isServerConfirmed,
+    this.errorMessage,
+  });
 
   final Stream<List<QrPaymentReadModel>>? stream;
   final List<QrPaymentReadModel>? payments;
   final bool isLoading;
+  final bool? isServerConfirmed;
+  final String? errorMessage;
 
   @override
   Widget build(BuildContext context) {
-    if (isLoading) {
-      return const Padding(
-        padding: EdgeInsets.symmetric(vertical: 12),
-        child: Center(child: CircularProgressIndicator(strokeWidth: 2)),
-      );
-    }
     final resolvedPayments = payments;
     if (resolvedPayments != null) {
-      return _RecentQrPaymentsList(payments: resolvedPayments);
+      return _RecentQrPaymentsList(
+        payments: resolvedPayments,
+        isLoading: isLoading,
+        isServerConfirmed: isServerConfirmed,
+        errorMessage: errorMessage,
+      );
     }
     final paymentsStream = stream;
     if (paymentsStream == null) return const SizedBox.shrink();
@@ -387,6 +402,9 @@ class _RecentQrPayments extends StatelessWidget {
       builder: (context, snapshot) {
         return _RecentQrPaymentsList(
           payments: snapshot.data ?? const <QrPaymentReadModel>[],
+          isLoading:
+              snapshot.connectionState == ConnectionState.waiting &&
+              !snapshot.hasData,
         );
       },
     );
@@ -394,13 +412,29 @@ class _RecentQrPayments extends StatelessWidget {
 }
 
 class _RecentQrPaymentsList extends StatelessWidget {
-  const _RecentQrPaymentsList({required this.payments});
+  const _RecentQrPaymentsList({
+    required this.payments,
+    this.isLoading = false,
+    this.isServerConfirmed,
+    this.errorMessage,
+  });
 
   final List<QrPaymentReadModel> payments;
+  final bool isLoading;
+  final bool? isServerConfirmed;
+  final String? errorMessage;
 
   @override
   Widget build(BuildContext context) {
-    if (payments.isEmpty) return const SizedBox.shrink();
+    final freshnessMessage = _paymentFreshnessMessage(
+      hasPayments: payments.isNotEmpty,
+      isLoading: isLoading,
+      isServerConfirmed: isServerConfirmed,
+      errorMessage: errorMessage,
+    );
+    if (payments.isEmpty && freshnessMessage == null) {
+      return const SizedBox.shrink();
+    }
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -411,9 +445,27 @@ class _RecentQrPaymentsList extends StatelessWidget {
             fontWeight: FontWeight.w900,
           ),
         ),
+        if (freshnessMessage != null) ...[
+          const SizedBox(height: 10),
+          _PaymentFreshnessBanner(
+            message: freshnessMessage,
+            hasError: errorMessage != null,
+          ),
+        ],
+        if (payments.isEmpty && isServerConfirmed == true) ...[
+          const SizedBox(height: 10),
+          Text(
+            'No recent payments yet.',
+            style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+              color: const Color(0xFF64748B),
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+        ],
         const SizedBox(height: 10),
         for (final payment in payments)
           Padding(
+            key: ValueKey('received-payment-${payment.txId}'),
             padding: const EdgeInsets.only(bottom: 8),
             child: DecoratedBox(
               decoration: BoxDecoration(
@@ -425,27 +477,115 @@ class _RecentQrPaymentsList extends StatelessWidget {
                 dense: true,
                 contentPadding: const EdgeInsets.symmetric(
                   horizontal: 14,
-                  vertical: 4,
+                  vertical: 8,
                 ),
                 title: Text(
-                  'Payment received',
+                  _paymentTitle(payment),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
                   style: Theme.of(context).textTheme.bodyMedium?.copyWith(
                     color: Colors.black,
                     fontWeight: FontWeight.w900,
                   ),
                 ),
-                subtitle: const Text('From student wallet'),
-                trailing: Text(
-                  _formatNaira(payment.amountNaira),
-                  style: Theme.of(context).textTheme.titleMedium?.copyWith(
-                    color: UnirideTheme.splashBlueTop,
-                    fontWeight: FontWeight.w900,
-                  ),
+                subtitle: Text(
+                  _paymentDetails(context, payment),
+                  key: ValueKey('received-payment-details-${payment.txId}'),
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                ),
+                trailing: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.end,
+                  children: [
+                    Text(
+                      _formatNaira(payment.amountNaira),
+                      style: Theme.of(context).textTheme.titleMedium?.copyWith(
+                        color: UnirideTheme.splashBlueTop,
+                        fontWeight: FontWeight.w900,
+                      ),
+                    ),
+                    if (isServerConfirmed != null) ...[
+                      const SizedBox(height: 3),
+                      _PaymentFreshnessLabel(
+                        isConfirmed: isServerConfirmed == true,
+                      ),
+                    ],
+                  ],
                 ),
               ),
             ),
           ),
       ],
+    );
+  }
+}
+
+class _PaymentFreshnessBanner extends StatelessWidget {
+  const _PaymentFreshnessBanner({
+    required this.message,
+    required this.hasError,
+  });
+
+  final String message;
+  final bool hasError;
+
+  @override
+  Widget build(BuildContext context) {
+    return Semantics(
+      liveRegion: true,
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          color: hasError ? const Color(0xFFFEF3F2) : const Color(0xFFFFFAEB),
+          borderRadius: BorderRadius.circular(8),
+          border: Border.all(
+            color: hasError ? const Color(0xFFFECACA) : const Color(0xFFFDE68A),
+          ),
+        ),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+          child: Row(
+            children: [
+              Icon(
+                hasError ? Icons.cloud_off_outlined : Icons.sync_rounded,
+                size: 18,
+                color: hasError
+                    ? const Color(0xFFB42318)
+                    : const Color(0xFF92400E),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  message,
+                  style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                    color: hasError
+                        ? const Color(0xFFB42318)
+                        : const Color(0xFF92400E),
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _PaymentFreshnessLabel extends StatelessWidget {
+  const _PaymentFreshnessLabel({required this.isConfirmed});
+
+  final bool isConfirmed;
+
+  @override
+  Widget build(BuildContext context) {
+    return Text(
+      isConfirmed ? 'Confirmed' : 'Previously loaded',
+      style: Theme.of(context).textTheme.labelSmall?.copyWith(
+        color: isConfirmed ? const Color(0xFF067647) : const Color(0xFF64748B),
+        fontWeight: FontWeight.w800,
+      ),
     );
   }
 }
@@ -717,6 +857,53 @@ class _GenerateQrCodeButton extends StatelessWidget {
       ),
     );
   }
+}
+
+String? _paymentFreshnessMessage({
+  required bool hasPayments,
+  required bool isLoading,
+  required bool? isServerConfirmed,
+  required String? errorMessage,
+}) {
+  if (isServerConfirmed == true) return null;
+  if (errorMessage != null) {
+    return hasPayments
+        ? 'Unable to check for new payments. Showing previously loaded payments.'
+        : 'Unable to check for new payments.';
+  }
+  if (isLoading || isServerConfirmed == false) {
+    return 'Checking for new payments…';
+  }
+  return null;
+}
+
+String _paymentTitle(QrPaymentReadModel payment) {
+  final payerName = payment.fromUserName?.trim();
+  return payerName == null || payerName.isEmpty
+      ? 'Payment received'
+      : 'Payment from $payerName';
+}
+
+String _paymentDetails(BuildContext context, QrPaymentReadModel payment) {
+  final details = <String>[];
+  final createdAt = payment.createdAt;
+  if (createdAt != null) {
+    final localDateTime = createdAt.toLocal();
+    final localizations = MaterialLocalizations.of(context);
+    final date = localizations.formatMediumDate(localDateTime);
+    final time = localizations.formatTimeOfDay(
+      TimeOfDay.fromDateTime(localDateTime),
+    );
+    details.add('$date, $time');
+  }
+  details.add('Ref ${_shortPaymentReference(payment.txId)}');
+  return details.join(' • ');
+}
+
+String _shortPaymentReference(String transactionId) {
+  final normalized = transactionId.trim();
+  if (normalized.length <= 12) return normalized.toUpperCase();
+  return normalized.substring(normalized.length - 8).toUpperCase();
 }
 
 String _formatNaira(int amount) {

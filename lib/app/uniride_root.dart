@@ -5,11 +5,9 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
 import '../features/auth/auth_service.dart';
-import '../screens/driver_home_screen.dart';
 import '../services/connectivity_service.dart';
 import '../services/fcm_registration_service.dart';
 import '../services/fcm_service.dart';
-import '../services/driver_offers_realtime_service.dart';
 import '../services/driver_wallet_startup_coordinator.dart';
 import '../services/local_notification_service.dart';
 import '../services/ride_scheduling_runtime.dart';
@@ -45,10 +43,8 @@ class _UnirideRootState extends State<UnirideRoot> with WidgetsBindingObserver {
   StreamSubscription<NotificationRoutePayload>? _localNotificationTapSub;
   StreamSubscription? _authSub;
   ConnectivityService? _connectivity;
-  DriverOffersRealtimeService? _driverOffersRealtime;
   DriverWalletStartupCoordinator? _driverWalletStartup;
   StudentQrPaymentService? _studentQrPaymentService;
-  AppLifecycleState _lifecycleState = AppLifecycleState.resumed;
 
   String? _latestFcmToken;
   String? _lastFirestoreSyncKey;
@@ -77,12 +73,6 @@ class _UnirideRootState extends State<UnirideRoot> with WidgetsBindingObserver {
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    final driverOffers = context.read<DriverOffersRealtimeService>();
-    if (!identical(_driverOffersRealtime, driverOffers)) {
-      _driverOffersRealtime?.removeListener(_handleDriverOfferAlertsChanged);
-      _driverOffersRealtime = driverOffers;
-      _driverOffersRealtime?.addListener(_handleDriverOfferAlertsChanged);
-    }
     _studentQrPaymentService = context.read<StudentQrPaymentService>();
     _driverWalletStartup = context.read<DriverWalletStartupCoordinator>();
     if (_authBound) return;
@@ -150,44 +140,27 @@ class _UnirideRootState extends State<UnirideRoot> with WidgetsBindingObserver {
         if (_connectivity!.isOnline) _refreshDriverQrIfNeeded();
       }),
     );
+    _queueTokenRegistration();
     if (controller.userType == UserType.student) {
       unawaited(_recoverPendingQrPaymentQuietly());
-    }
-    _queueTokenRegistration();
-    if (controller.userType == UserType.rider) {
-      unawaited(
-        _runQuietly(
-          'driver availability',
-          controller.prepareDriverAvailability,
-        ),
-      );
-      unawaited(
-        _runQuietly('driver dependencies', () async {
-          await runtime.ensureLocalReady();
-          if (startup.isCurrent(generation)) {
-            await runtime.ensureRealtimeReady();
-          }
-        }),
-      );
-    } else {
       startup.enqueueOptional(
         'ride local preparation',
         () => runtime.ensureLocalReady(beforeStep: startup.waitForIdle),
         delay: startup.idleDelay,
       );
+      startup.enqueueOptional('ride data refresh', runtime.refreshOptionalData);
+      await _runQuietly('ride session cache', runtime.ensureSessionReady);
+      if (mounted && startup.isCurrent(generation)) _handleRideSessionChanged();
     }
-    startup.enqueueOptional('ride data refresh', runtime.refreshOptionalData);
-    await _runQuietly('ride session cache', runtime.ensureSessionReady);
-    if (mounted && startup.isCurrent(generation)) _handleRideSessionChanged();
   }
 
   void _handleRideSessionChanged() {
     if (!mounted ||
         _startup?.hasHome != true ||
-        _rideSessions?.current == null) {
+        _rideSessions?.hasRecoverableStudentRide != true) {
       return;
     }
-    // Active-ride fallback recovery must not depend on Supabase authentication.
+    // Student active-ride fallback recovery must not depend on Supabase authentication.
     context.read<RideRealtimeService>().start();
     unawaited(
       _runQuietly(
@@ -263,7 +236,6 @@ class _UnirideRootState extends State<UnirideRoot> with WidgetsBindingObserver {
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    _lifecycleState = state;
     _startup?.setForeground(state == AppLifecycleState.resumed);
     if (state == AppLifecycleState.resumed) {
       _queueTokenRegistration();
@@ -273,7 +245,6 @@ class _UnirideRootState extends State<UnirideRoot> with WidgetsBindingObserver {
         if (_driverWalletStartup?.state.gateReleased != true) return;
       }
       _handleRideSessionChanged();
-      unawaited(context.read<DriverOffersRealtimeService>().handleAppResumed());
       unawaited(context.read<RideRealtimeService>().handleAppResumed());
       if (controller.userType == UserType.student) {
         unawaited(_recoverPendingQrPaymentQuietly());
@@ -318,26 +289,6 @@ class _UnirideRootState extends State<UnirideRoot> with WidgetsBindingObserver {
     }
 
     if (type == 'new_ride_request') {
-      final navContext = widget.navigatorKey.currentContext;
-      if (navContext != null) {
-        final shouldShow = navContext
-            .read<DriverOffersRealtimeService>()
-            .shouldShowForegroundFcmOfferNotification(
-              rideId: rideId,
-              offerId: _optionalMessageData(message, 'offerId'),
-              eventId: _optionalMessageData(message, 'eventId'),
-              driverId: _optionalMessageData(message, 'driverId'),
-              createdAt: _parseMessageDateTime(message, 'createdAt'),
-            );
-        if (!shouldShow) return;
-        unawaited(
-          navContext.read<DriverOffersRealtimeService>().recoverNow(
-            reason: RecoveryReason.notification,
-            resubscribe: false,
-          ),
-        );
-      }
-      unawaited(_showDriverRideRequestNotification(message));
       return;
     }
 
@@ -373,45 +324,14 @@ class _UnirideRootState extends State<UnirideRoot> with WidgetsBindingObserver {
     );
   }
 
-  Future<void> _showDriverRideRequestNotification(RemoteMessage message) async {
-    final navContext = widget.navigatorKey.currentContext;
-    if (navContext == null) return;
-
-    final controller = navContext.read<AppController>();
-    if (controller.userType != UserType.rider) return;
-
-    final localNotifications = navContext.read<LocalNotificationService>();
-    final messenger = ScaffoldMessenger.maybeOf(navContext);
-    final shown = await localNotifications
-        .showForegroundRideRequestNotification(message);
-    if (shown) return;
-
-    final notification = message.notification;
-    final title = notification?.title?.trim();
-    final body = notification?.body?.trim();
-    if ((title == null || title.isEmpty) && (body == null || body.isEmpty)) {
-      return;
-    }
-
-    if (!mounted || messenger == null) return;
-
-    messenger.showSnackBar(
-      SnackBar(
-        content: Text(
-          [
-            if (title != null && title.isNotEmpty) title,
-            if (body != null && body.isNotEmpty) body,
-          ].join('\n'),
-        ),
-      ),
-    );
-  }
-
   Future<void> _showScheduledRideStatusNotification(
     RemoteMessage message,
   ) async {
     final navContext = widget.navigatorKey.currentContext;
     if (navContext == null) return;
+
+    final controller = navContext.read<AppController>();
+    if (controller.userType != UserType.student) return;
 
     final localNotifications = navContext.read<LocalNotificationService>();
     final messenger = ScaffoldMessenger.maybeOf(navContext);
@@ -474,68 +394,6 @@ class _UnirideRootState extends State<UnirideRoot> with WidgetsBindingObserver {
     );
   }
 
-  void _handleDriverOfferAlertsChanged() {
-    final alerts = _driverOffersRealtime?.takePendingForegroundAlerts();
-    if (alerts == null || alerts.isEmpty) return;
-    for (final alert in alerts) {
-      unawaited(_showRealtimeRideRequestAlert(alert));
-    }
-  }
-
-  Future<void> _showRealtimeRideRequestAlert(
-    DriverOfferForegroundAlert alert,
-  ) async {
-    if (_lifecycleState != AppLifecycleState.resumed) return;
-
-    final navContext = widget.navigatorKey.currentContext;
-    if (navContext == null) return;
-
-    final controller = navContext.read<AppController>();
-    if (controller.userType != UserType.rider) return;
-
-    final localNotifications = navContext.read<LocalNotificationService>();
-    final messenger = ScaffoldMessenger.maybeOf(navContext);
-    final payload = NotificationRoutePayload(
-      rideId: alert.rideId,
-      type: 'new_ride_request',
-      offerId: alert.offerId,
-      driverId: alert.driverId,
-      eventId: alert.eventId,
-      notificationIdentity: alert.notificationIdentity,
-      createdAt: alert.createdAt?.millisecondsSinceEpoch.toString(),
-    );
-    final shown = await _tryShowRealtimeRideRequestNotification(
-      localNotifications: localNotifications,
-      payload: payload,
-      alert: alert,
-    );
-    if (shown) return;
-
-    if (!mounted || messenger == null) return;
-    messenger.showSnackBar(
-      SnackBar(content: Text('${alert.title}\n${alert.body}')),
-    );
-  }
-
-  Future<bool> _tryShowRealtimeRideRequestNotification({
-    required LocalNotificationService localNotifications,
-    required NotificationRoutePayload payload,
-    required DriverOfferForegroundAlert alert,
-  }) async {
-    try {
-      return await localNotifications.showForegroundRideRequestAlert(
-        payload: payload,
-        title: alert.title,
-        body: alert.body,
-      );
-    } catch (error) {
-      debugPrint(
-        '[UnirideRoot] realtime ride request foreground alert failed: $error',
-      );
-      return false;
-    }
-  }
-
   void _onOpenedFromNotification(RemoteMessage message) {
     _driverWalletStartup?.releaseForUserIntent();
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -593,22 +451,7 @@ class _UnirideRootState extends State<UnirideRoot> with WidgetsBindingObserver {
 
     final controller = navContext.read<AppController>();
 
-    if (type == 'new_ride_request' && controller.userType == UserType.rider) {
-      final driverOffers = navContext.read<DriverOffersRealtimeService>();
-      driverOffers.recordFcmOfferOpened(
-        rideId: rideId,
-        offerId: payload.offerId,
-        eventId: payload.eventId,
-        driverId: payload.driverId,
-        notificationIdentity: payload.notificationIdentity,
-        createdAt: _parsePayloadDateTime(payload.createdAt),
-      );
-      driverOffers.markNotificationTapRecoveryPending();
-      if (!mounted) return;
-      final latestContext = widget.navigatorKey.currentContext;
-      if (latestContext == null) return;
-      if (!latestContext.mounted) return;
-      await showDriverRequestsBottomSheet(latestContext);
+    if (controller.userType == UserType.rider || type == 'new_ride_request') {
       return;
     }
 
@@ -703,20 +546,6 @@ class _UnirideRootState extends State<UnirideRoot> with WidgetsBindingObserver {
   String? _optionalMessageData(RemoteMessage message, String key) {
     final trimmed = (message.data[key] ?? '').toString().trim();
     return trimmed.isEmpty ? null : trimmed;
-  }
-
-  DateTime? _parseMessageDateTime(RemoteMessage message, String key) {
-    return _parsePayloadDateTime(_optionalMessageData(message, key));
-  }
-
-  DateTime? _parsePayloadDateTime(String? rawValue) {
-    final raw = (rawValue ?? '').trim();
-    if (raw.isEmpty) return null;
-    final epochMs = int.tryParse(raw);
-    if (epochMs != null) {
-      return DateTime.fromMillisecondsSinceEpoch(epochMs);
-    }
-    return DateTime.tryParse(raw);
   }
 
   Future<void> _refreshTokenAndRegister() async {
@@ -820,7 +649,6 @@ class _UnirideRootState extends State<UnirideRoot> with WidgetsBindingObserver {
     _startup?.removeListener(_handleStartupChanged);
     _rideSessions?.removeListener(_handleRideSessionChanged);
     _connectivity?.removeListener(_handleConnectivityChange);
-    _driverOffersRealtime?.removeListener(_handleDriverOfferAlertsChanged);
     _tokenSub?.cancel();
     _foregroundSub?.cancel();
     _openedSub?.cancel();

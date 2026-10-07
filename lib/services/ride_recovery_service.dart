@@ -5,10 +5,8 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
 import '../features/auth/auth_service.dart';
-import '../models/ride_offer.dart';
 import '../models/ride_request.dart';
 import '../models/ride_session.dart';
-import '../screens/active_ride_screen.dart';
 import '../screens/ride_matched_screen.dart';
 import '../screens/scheduled_ride_status_screen.dart';
 import '../screens/waiting_for_driver_screen.dart';
@@ -179,34 +177,8 @@ class RideRecoveryService {
           );
           return true;
         case UserType.rider:
-          final recovered = await _resolveRiderRide(
-            context,
-            preferredRideId: preferredRideId,
-          );
-          if (recovered == null) return false;
-          if (!context.mounted || auth?.currentUser?.uid != userId) {
-            return false;
-          }
-          if (!navigate) return true;
-          if (!context.mounted) return false;
-          await navigator.push(
-            MaterialPageRoute(
-              builder: (_) => ActiveRideScreen(
-                offer: recovered.offer,
-                studentName: recovered.studentName,
-                studentPhone: recovered.studentPhone,
-                scheduledTimeLabel: recovered.scheduledTimeLabel,
-                fareNaira: recovered.fareNaira,
-                driverToPickupMeters: recovered.driverToPickupMeters,
-                routeBaseFareNaira: recovered.routeBaseFareNaira,
-                driverPickupSurchargeNaira:
-                    recovered.driverPickupSurchargeNaira,
-                fareMessage: recovered.fareMessage,
-                passengers: recovered.passengers,
-              ),
-            ),
-          );
-          return true;
+          await context.read<RideSessionService>().clear();
+          return false;
       }
     } finally {
       _recovering = false;
@@ -264,177 +236,6 @@ class RideRecoveryService {
       online: context.read<AppController>().isOnline,
     );
     return resolver.resolve(preferredRideId: preferredRideId);
-  }
-
-  Future<RiderActiveSessionData?> _resolveRiderRide(
-    BuildContext context, {
-    String? preferredRideId,
-  }) async {
-    final sessions = context.read<RideSessionService>();
-    final rideService = context.read<RideService>();
-    final online = context.read<AppController>().isOnline;
-    final session = sessions.current;
-    final existing = session?.role == RideSessionRole.rider
-        ? session?.riderActiveData
-        : null;
-    RideStatusSnapshot? snapshot;
-
-    if (online) {
-      snapshot = await _tryFetchCurrentDriverRide(rideService);
-      if (snapshot == null) {
-        await sessions.clear();
-        return null;
-      }
-    }
-
-    if (snapshot != null && !_isRiderActiveStatus(snapshot.status)) {
-      await sessions.clear();
-      return null;
-    }
-
-    RiderActiveSessionData? resolved;
-    if (snapshot != null) {
-      resolved = _mergeRiderSnapshot(snapshot, existing);
-      if (resolved != null) {
-        await sessions.saveRiderActive(
-          offer: resolved.offer,
-          studentName: resolved.studentName,
-          studentPhone: resolved.studentPhone,
-          scheduledTimeLabel: resolved.scheduledTimeLabel,
-          fareNaira: resolved.fareNaira,
-          driverToPickupMeters: resolved.driverToPickupMeters,
-          routeBaseFareNaira: resolved.routeBaseFareNaira,
-          driverPickupSurchargeNaira: resolved.driverPickupSurchargeNaira,
-          fareMessage: resolved.fareMessage,
-          passengers: resolved.passengers,
-          stateVersion: snapshot.stateVersion,
-          remoteUpdatedAtMs: snapshot.updatedAt,
-        );
-      }
-      return resolved;
-    }
-
-    if (existing == null) {
-      await sessions.clear();
-      return null;
-    }
-    return existing;
-  }
-
-  Future<RideStatusSnapshot?> _tryFetchCurrentDriverRide(
-    RideService rideService,
-  ) async {
-    try {
-      return await rideService.fetchCurrentDriverRide();
-    } catch (_) {
-      return null;
-    }
-  }
-
-  RiderActiveSessionData? _mergeRiderSnapshot(
-    RideStatusSnapshot snapshot,
-    RiderActiveSessionData? existing,
-  ) {
-    final pickupName =
-        _normalize(snapshot.pickupName) ?? existing?.offer.pickupName;
-    final destinationName =
-        _normalize(snapshot.destinationName) ?? existing?.offer.destinationName;
-    final pickupLat = snapshot.pickupLat ?? existing?.offer.pickupLat;
-    final pickupLng = snapshot.pickupLng ?? existing?.offer.pickupLng;
-    final destLat = snapshot.destLat ?? existing?.offer.destLat;
-    final destLng = snapshot.destLng ?? existing?.offer.destLng;
-
-    if (pickupName == null ||
-        destinationName == null ||
-        pickupLat == null ||
-        pickupLng == null ||
-        destLat == null ||
-        destLng == null) {
-      return existing;
-    }
-
-    final offer = RideOffer(
-      id: snapshot.rideId,
-      pickupName: pickupName,
-      pickupLat: pickupLat,
-      pickupLng: pickupLng,
-      destLat: destLat,
-      destLng: destLng,
-      destinationName: destinationName,
-      scheduledTimeLabel:
-          _normalize(snapshot.scheduledTimeLabel) ??
-          existing?.offer.scheduledTimeLabel,
-      scheduleType:
-          _normalize(snapshot.scheduleType) ??
-          existing?.offer.scheduleType ??
-          RideRequest.scheduleTypeOnDemand,
-      scheduledDate:
-          _normalize(snapshot.scheduledDate) ?? existing?.offer.scheduledDate,
-      scheduledDepartureAt:
-          snapshot.scheduledDepartureAt ?? existing?.offer.scheduledDepartureAt,
-      latestArrivalAt:
-          snapshot.latestArrivalAt ?? existing?.offer.latestArrivalAt,
-      dispatchAt: snapshot.dispatchAt ?? existing?.offer.dispatchAt,
-      scheduleGroupKey:
-          _normalize(snapshot.scheduleGroupKey) ??
-          existing?.offer.scheduleGroupKey,
-      rideType:
-          _normalize(snapshot.rideType) ??
-          existing?.offer.rideType ??
-          'private',
-      seatCount: snapshot.seatCount ?? existing?.offer.seatCount ?? 1,
-      passengerCount:
-          snapshot.passengerCount ?? existing?.offer.passengerCount ?? 1,
-      seatCapacity: snapshot.seatCapacity ?? existing?.offer.seatCapacity ?? 1,
-    );
-    final pendingAcceptedFare =
-        snapshot.status.trim().toLowerCase() == RideRequest.statusAccepted &&
-        snapshot.fareCalculatedAt == null &&
-        snapshot.fareNaira == null &&
-        (snapshot.fareMessage == null || snapshot.fareMessage!.trim().isEmpty);
-
-    return RiderActiveSessionData(
-      offer: offer,
-      studentName: _normalize(snapshot.studentName) ?? existing?.studentName,
-      studentPhone: _normalize(snapshot.studentPhone) ?? existing?.studentPhone,
-      scheduledTimeLabel:
-          _normalize(snapshot.scheduledTimeLabel) ??
-          existing?.scheduledTimeLabel,
-      stateVersion: snapshot.stateVersion ?? existing?.stateVersion,
-      remoteUpdatedAtMs: snapshot.updatedAt ?? existing?.remoteUpdatedAtMs,
-      fareNaira: pendingAcceptedFare
-          ? null
-          : (snapshot.fareNaira ?? existing?.fareNaira),
-      driverToPickupMeters: pendingAcceptedFare
-          ? null
-          : (snapshot.driverToPickupMeters ?? existing?.driverToPickupMeters),
-      routeBaseFareNaira: pendingAcceptedFare
-          ? null
-          : (snapshot.routeBaseFareNaira ?? existing?.routeBaseFareNaira),
-      driverPickupSurchargeNaira: pendingAcceptedFare
-          ? null
-          : (snapshot.driverPickupSurchargeNaira ??
-                existing?.driverPickupSurchargeNaira),
-      fareMessage: pendingAcceptedFare
-          ? null
-          : (_normalize(snapshot.fareMessage) ?? existing?.fareMessage),
-      passengers: snapshot.passengers.isNotEmpty
-          ? snapshot.passengers
-          : (existing?.passengers ?? const []),
-    );
-  }
-
-  bool _isRiderActiveStatus(String status) {
-    final normalized = status.trim().toLowerCase();
-    return normalized == RideRequest.statusAccepted ||
-        normalized == RideRequest.statusPickedUp ||
-        normalized == RideRequest.statusInProgress;
-  }
-
-  String? _normalize(String? value) {
-    final trimmed = value?.trim();
-    if (trimmed == null || trimmed.isEmpty) return null;
-    return trimmed;
   }
 }
 

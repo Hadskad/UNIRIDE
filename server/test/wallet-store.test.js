@@ -324,6 +324,8 @@ test("buildPendingDepositTransaction creates the pending Flutterwave deposit sha
   assert.deepEqual(deposit, {
     txId: "dep_123",
     userId: "student_1",
+    activityOwnerId: "student_1",
+    activitySchemaVersion: 1,
     type: "deposit",
     direction: "credit",
     amount: 1500,
@@ -1429,6 +1431,8 @@ test("payDriverWithWallet moves QR payment money atomically and records audit ro
   assert.equal(payment.fromUserId, "student_1");
   assert.equal(payment.fromUserName, "Ada Student");
   assert.equal(payment.toUserId, "driver_1");
+  assert.equal(payment.activityOwnerId, "driver_1");
+  assert.equal(payment.activitySchemaVersion, 1);
   assert.equal(payment.toUserName, "Ada Driver");
   assert.equal(payment.amount, 300);
   assert.equal(payment.driverAmount, 300);
@@ -2021,6 +2025,9 @@ test("lockWithdrawalRequest creates an immutable provider attempt record", async
   const withdrawal = firestore.documents.get("withdrawals/wd_1");
   const attempt = firestore.documents.get("withdrawal_attempts/wd_1_attempt_1");
   const job = firestore.documents.get("withdrawal_jobs/wd_1_attempt_1");
+  const activity = firestore.documents.get(
+    "wallet_transactions/withdrawal_activity_wd_1"
+  );
 
   assert.equal(result.attempt.attemptId, "wd_1_attempt_1");
   assert.equal(wallet.availableBalance, 1000);
@@ -2029,6 +2036,10 @@ test("lockWithdrawalRequest creates an immutable provider attempt record", async
   assert.equal(withdrawal.activeAttemptId, "wd_1_attempt_1");
   assert.equal(withdrawal.feeAmount, 10);
   assert.equal(withdrawal.netAmount, 990);
+  assert.equal(activity.activityOwnerId, "driver_1");
+  assert.equal(activity.activitySchemaVersion, 1);
+  assert.equal(activity.withdrawalId, "wd_1");
+  assert.equal(activity.status, "processing");
   assert.equal(withdrawal.feePolicyVersion, "withdrawal_fee_v1");
   assert.equal(attempt.providerReference, "UNIRIDE_WD_drv_20260531_a");
   assert.equal(attempt.providerIdempotencyKey, "driver_1_withdraw_123");
@@ -3080,6 +3091,10 @@ test("finalizeWithdrawal clears its active pointer after verified success", asyn
     "accounting_entries/wd_1_success_entry_003"
   );
   assert.equal(result.withdrawal.status, "successful");
+  assert.equal(
+    firestore.documents.get("wallet_transactions/withdrawal_activity_wd_1").status,
+    "successful"
+  );
   assert.equal(wallet.pendingWithdrawalBalance, 0);
   assert.equal(wallet.activeWithdrawalId, null);
   assert.equal(wallet.totalWithdrawn, 990);

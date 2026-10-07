@@ -13,8 +13,6 @@ import '../../features/wallet/widgets/wallet_pin_dialog.dart';
 import '../../services/account_service.dart';
 import '../../services/fcm_service.dart';
 import '../../services/firebase_services.dart';
-import '../../services/local_notification_service.dart';
-import '../../services/notification_settings_service.dart';
 import '../../services/student_qr_payment_service.dart';
 import '../../state/app_controller.dart';
 
@@ -62,8 +60,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
     final authService = context.watch<AuthService?>();
     final accountService = context.watch<AccountService>();
     final fcm = context.read<FcmService?>();
-    final localNotifications = context.read<LocalNotificationService>();
-    final notificationSettings = context.read<NotificationSettingsService>();
 
     final firebaseUser = firebase?.auth.currentUser;
     final profile = controller.profile;
@@ -78,7 +74,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
         firebaseUser != null &&
         authService != null &&
         _isPasswordAccount(firebaseUser);
-    final rider = controller.userType == UserType.rider;
 
     return Scaffold(
       backgroundColor: UnirideTheme.splashBlueTop,
@@ -142,29 +137,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     : _handleWalletPinTileTap,
               ),
               const SizedBox(height: 18),
-              if (rider) ...[
-                _SectionTitle('SECTION 2: RIDER & VEHICLE'),
-                const SizedBox(height: 10),
-                _RoleVehicleCard(
-                  roleLabel: 'Role: Rider',
-                  plateNumber: profile?.plateNumber,
-                ),
-                const SizedBox(height: 18),
-                _SectionTitle('RIDE ALERTS'),
-                const SizedBox(height: 10),
-                _SettingsTile(
-                  icon: Icons.notifications_paused_outlined,
-                  title: 'Driver Alert Setup',
-                  trailing: const Icon(Icons.chevron_right),
-                  onTap: _busy
-                      ? null
-                      : () => _openDriverAlertSetup(
-                          notificationSettings: notificationSettings,
-                          localNotifications: localNotifications,
-                        ),
-                ),
-                const SizedBox(height: 18),
-              ],
               _SectionTitle('GENERAL'),
               const SizedBox(height: 10),
               if (fcm != null) ...[
@@ -573,8 +545,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     }
   }
 
-
-Future<void> _openTermsOfService() async {
+  Future<void> _openTermsOfService() async {
     try {
       final ok = await launchUrl(
         _termsOfService,
@@ -597,11 +568,6 @@ Future<void> _openTermsOfService() async {
       );
     }
   }
-
-
-
-
-
 
   void _openSupportHelp() {
     showDialog<void>(
@@ -649,122 +615,6 @@ Future<void> _openTermsOfService() async {
         const SnackBar(content: Text('Could not copy. Please try again.')),
       );
     }
-  }
-
-  Future<void> _openDriverAlertSetup({
-    required NotificationSettingsService notificationSettings,
-    required LocalNotificationService localNotifications,
-  }) async {
-    await showDialog<void>(
-      context: context,
-      builder: (dialogContext) {
-        return AlertDialog(
-          title: const Text('Driver ride alerts'),
-          content: SizedBox(
-            width: 420,
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  'DigiCamp now uses a dedicated Ride requests alert channel with a stronger sound. To make it harder to miss ride requests on Android, enable sound, Pop on screen, and lock-screen visibility for that channel.',
-                  style: Theme.of(
-                    context,
-                  ).textTheme.bodyMedium?.copyWith(fontWeight: FontWeight.w700),
-                ),
-                const SizedBox(height: 12),
-                Text(
-                  'Unlocked phone: Android can show a heads-up popup.',
-                  style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                    color: Colors.black.withValues(alpha: 0.72),
-                    fontWeight: FontWeight.w600,
-                  ),
-                ),
-                const SizedBox(height: 6),
-                Text(
-                  'Screen off or locked: Android should still sound and show on the lock screen, but normal notifications do not guarantee waking the screen on every device.',
-                  style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                    color: Colors.black.withValues(alpha: 0.72),
-                    fontWeight: FontWeight.w600,
-                  ),
-                ),
-                const SizedBox(height: 14),
-                SizedBox(
-                  width: double.infinity,
-                  child: FilledButton.icon(
-                    onPressed: () =>
-                        unawaited(_playDriverAlertTest(localNotifications)),
-                    icon: const Icon(Icons.volume_up_outlined),
-                    label: const Text('Play test alert'),
-                  ),
-                ),
-              ],
-            ),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () {
-                Navigator.of(dialogContext).pop();
-                unawaited(_openRideAlertChannelSettings(notificationSettings));
-              },
-              child: const Text('Ride alert settings'),
-            ),
-            TextButton(
-              onPressed: () {
-                Navigator.of(dialogContext).pop();
-                unawaited(_openAppNotificationSettings(notificationSettings));
-              },
-              child: const Text('App notifications'),
-            ),
-            TextButton(
-              onPressed: () => Navigator.of(dialogContext).pop(),
-              child: const Text('Close'),
-            ),
-          ],
-        );
-      },
-    );
-  }
-
-  Future<void> _playDriverAlertTest(
-    LocalNotificationService localNotifications,
-  ) async {
-    try {
-      await localNotifications.showDriverAlertTestNotification();
-    } catch (e) {
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(
-            'Could not play the driver alert test: ${e.toString()}',
-          ),
-        ),
-      );
-    }
-  }
-
-  Future<void> _openRideAlertChannelSettings(
-    NotificationSettingsService notificationSettings,
-  ) async {
-    final ok = await notificationSettings.openDriverRideAlertSettings();
-    if (!mounted || ok) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(
-        content: Text('Could not open Ride requests settings on this device.'),
-      ),
-    );
-  }
-
-  Future<void> _openAppNotificationSettings(
-    NotificationSettingsService notificationSettings,
-  ) async {
-    final ok = await notificationSettings.openAppNotificationSettings();
-    if (!mounted || ok) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(
-        content: Text('Could not open app notification settings.'),
-      ),
-    );
   }
 
   String _diagnosticSummary(FcmDiagnostics diagnostics) {
@@ -1095,7 +945,6 @@ Future<void> _openTermsOfService() async {
                         ),
                       ],
                       const SizedBox(height: 8),
-                     
                     ],
                   ),
                 );
@@ -1346,63 +1195,6 @@ class _AccountCard extends StatelessWidget {
                   ),
                 ],
               ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-class _RoleVehicleCard extends StatelessWidget {
-  const _RoleVehicleCard({required this.roleLabel, required this.plateNumber});
-
-  final String roleLabel;
-  final String? plateNumber;
-
-  @override
-  Widget build(BuildContext context) {
-    final plate = (plateNumber ?? '').trim();
-    final plateText = plate.isEmpty ? '—' : plate;
-
-    return Card(
-      elevation: 3,
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
-      child: Padding(
-        padding: const EdgeInsets.fromLTRB(14, 14, 14, 14),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Text(
-              roleLabel,
-              style: Theme.of(
-                context,
-              ).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w900),
-            ),
-            const SizedBox(height: 10),
-            Row(
-              children: [
-                const Icon(Icons.confirmation_number_outlined),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: Text(
-                    plateText,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: Theme.of(context).textTheme.bodyLarge?.copyWith(
-                      fontWeight: FontWeight.w800,
-                    ),
-                  ),
-                ),
-                const SizedBox(width: 10),
-                Text(
-                  'Not editable',
-                  style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                    color: Colors.black.withValues(alpha: 0.55),
-                    fontWeight: FontWeight.w700,
-                  ),
-                ),
-              ],
             ),
           ],
         ),

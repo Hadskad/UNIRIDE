@@ -4,17 +4,15 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:firebase_core/firebase_core.dart';
+import 'package:firebase_remote_config/firebase_remote_config.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:hive_ce_flutter/hive_ce_flutter.dart';
 
 import '../services/connectivity_service.dart';
 import '../services/account_service.dart';
 import '../features/auth/auth_service.dart';
-import '../services/driver_location_service.dart';
 import '../services/driver_payment_qr_service.dart';
 import '../services/driver_wallet_startup_coordinator.dart';
-import '../services/driver_offers_polling_service.dart';
-import '../services/driver_request_service.dart';
 import '../services/fcm_registration_service.dart';
 import '../services/fcm_service.dart';
 import '../services/firebase_services.dart';
@@ -24,7 +22,6 @@ import '../services/notification_permission_coordinator.dart';
 import '../services/notification_settings_service.dart';
 import '../services/pickup_service.dart';
 import '../services/ride_service.dart';
-import '../services/ride_action_service.dart';
 import '../services/ride_config_service.dart';
 import '../services/ride_realtime_service.dart';
 import '../services/ride_recovery_service.dart';
@@ -42,7 +39,6 @@ import '../services/wallet_deposit_deep_link_service.dart';
 import '../services/wallet_deposit_service.dart';
 import '../services/wallet_read_model_service.dart';
 import '../services/wallet_withdrawal_service.dart';
-import '../services/driver_offers_realtime_service.dart';
 import '../state/app_controller.dart';
 import '../firebase/firebase_environment.dart';
 import 'uniride_theme.dart';
@@ -113,19 +109,6 @@ class _UnirideBootstrapState extends State<UnirideBootstrap> {
       apiBaseUri: apiBaseUri,
       auth: firebase?.auth,
     );
-    final driverLocationService = DriverLocationService(
-      apiBaseUri: apiBaseUri,
-      storage: storage,
-      auth: firebase?.auth,
-    );
-    final driverRequestService = DriverRequestService(
-      apiBaseUri: apiBaseUri,
-      auth: firebase?.auth,
-    );
-    final rideActionService = RideActionService(
-      apiBaseUri: apiBaseUri,
-      auth: firebase?.auth,
-    );
     final rideConfigService = RideConfigService(
       storage: storage,
       connectivity: connectivity,
@@ -139,9 +122,13 @@ class _UnirideBootstrapState extends State<UnirideBootstrap> {
       apiBaseUri: apiBaseUri,
       auth: firebase?.auth,
     );
+    final unifiedDriverActivityEnabled = firebase == null
+        ? false
+        : await _resolveUnifiedDriverActivityFlag();
     final walletReadModelService = WalletReadModelService(
       auth: firebase?.auth,
       firestore: firebase?.firestore,
+      unifiedDriverActivityEnabled: unifiedDriverActivityEnabled,
     );
     final walletWithdrawalService = WalletWithdrawalService(
       apiBaseUri: apiBaseUri,
@@ -212,20 +199,6 @@ class _UnirideBootstrapState extends State<UnirideBootstrap> {
     }
     StartupTrace.mark('app controller cache ready');
     _setProgress(0.76);
-    final driverOffersPollingService = DriverOffersPollingService(
-      controller: controller,
-      driverLocationService: driverLocationService,
-      driverRequestService: driverRequestService,
-      rideSessionService: rideSessionService,
-    );
-    final driverOffersRealtimeService = DriverOffersRealtimeService(
-      supabase: supabase,
-      authBridge: supabaseAuthBridge,
-      controller: controller,
-      rideSessionService: rideSessionService,
-      fallbackPollingService: driverOffersPollingService,
-      connectivity: connectivity,
-    );
     final rideRealtimeService = RideRealtimeService(
       autoStart: false,
       supabase: supabase,
@@ -298,10 +271,6 @@ class _UnirideBootstrapState extends State<UnirideBootstrap> {
       controller: controller,
       pickupService: pickupService,
       rideService: rideService,
-      driverLocationService: driverLocationService,
-      driverOffersPollingService: driverOffersPollingService,
-      driverRequestService: driverRequestService,
-      rideActionService: rideActionService,
       rideConfigService: rideConfigService,
       accountService: accountService,
       walletDepositService: walletDepositService,
@@ -319,13 +288,44 @@ class _UnirideBootstrapState extends State<UnirideBootstrap> {
       syncService: syncService,
       supabase: supabase,
       supabaseAuthBridge: supabaseAuthBridge,
-      driverOffersRealtimeService: driverOffersRealtimeService,
       rideRealtimeService: rideRealtimeService,
       rideSchedulingRuntime: rideSchedulingRuntime,
     );
     _resolvedBootstrapped = boot;
     StartupTrace.mark('bootstrap complete');
     return boot;
+  }
+
+  Future<bool> _resolveUnifiedDriverActivityFlag() async {
+    try {
+      final remoteConfig = FirebaseRemoteConfig.instance;
+      await remoteConfig.setDefaults(const {
+        'unified_driver_wallet_activity_enabled': false,
+      });
+      final enabled = remoteConfig.getBool(
+        'unified_driver_wallet_activity_enabled',
+      );
+      unawaited(_refreshWalletRemoteConfig(remoteConfig));
+      return enabled;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<void> _refreshWalletRemoteConfig(
+    FirebaseRemoteConfig remoteConfig,
+  ) async {
+    try {
+      await remoteConfig.setConfigSettings(
+        RemoteConfigSettings(
+          fetchTimeout: const Duration(seconds: 5),
+          minimumFetchInterval: const Duration(hours: 1),
+        ),
+      );
+      await remoteConfig.fetchAndActivate();
+    } catch (_) {
+      // The previously activated/default value remains in force.
+    }
   }
 
   Future<FirebaseServices?> _initFirebase() async {
@@ -389,26 +389,13 @@ class _UnirideBootstrapState extends State<UnirideBootstrap> {
               value: boot.pickupService,
             ),
             Provider<RideService>.value(value: boot.rideService),
-            ChangeNotifierProvider<DriverLocationService>.value(
-              value: boot.driverLocationService,
-            ),
-            ChangeNotifierProvider<DriverOffersPollingService>.value(
-              value: boot.driverOffersPollingService,
-            ),
             Provider<SupabaseClientService>.value(value: boot.supabase),
-            ChangeNotifierProvider<DriverOffersRealtimeService>.value(
-              value: boot.driverOffersRealtimeService,
-            ),
             ChangeNotifierProvider<RideRealtimeService>.value(
               value: boot.rideRealtimeService,
             ),
             ChangeNotifierProvider<RideSchedulingRuntime>.value(
               value: boot.rideSchedulingRuntime,
             ),
-            Provider<DriverRequestService>.value(
-              value: boot.driverRequestService,
-            ),
-            Provider<RideActionService>.value(value: boot.rideActionService),
             ChangeNotifierProvider<RideConfigService>.value(
               value: boot.rideConfigService,
             ),
@@ -523,10 +510,6 @@ class _Bootstrapped {
     required this.controller,
     required this.pickupService,
     required this.rideService,
-    required this.driverLocationService,
-    required this.driverOffersPollingService,
-    required this.driverRequestService,
-    required this.rideActionService,
     required this.rideConfigService,
     required this.accountService,
     required this.walletDepositService,
@@ -543,7 +526,6 @@ class _Bootstrapped {
     required this.syncService,
     required this.supabase,
     required this.supabaseAuthBridge,
-    required this.driverOffersRealtimeService,
     required this.rideRealtimeService,
     required this.rideSchedulingRuntime,
   });
@@ -561,10 +543,6 @@ class _Bootstrapped {
   final AppController controller;
   final PickupService pickupService;
   final RideService rideService;
-  final DriverLocationService driverLocationService;
-  final DriverOffersPollingService driverOffersPollingService;
-  final DriverRequestService driverRequestService;
-  final RideActionService rideActionService;
   final RideConfigService rideConfigService;
   final AccountService accountService;
   final WalletDepositService walletDepositService;
@@ -582,7 +560,6 @@ class _Bootstrapped {
   final SyncService syncService;
   final SupabaseClientService supabase;
   final SupabaseAuthBridge? supabaseAuthBridge;
-  final DriverOffersRealtimeService driverOffersRealtimeService;
   final RideRealtimeService rideRealtimeService;
   final RideSchedulingRuntime rideSchedulingRuntime;
   bool _disposed = false;
@@ -593,7 +570,6 @@ class _Bootstrapped {
     if (_disposed) return;
     _disposed = true;
     startup.dispose();
-    driverOffersRealtimeService.dispose();
     rideRealtimeService.dispose();
     rideSchedulingRuntime.dispose();
     rideConfigService.dispose();

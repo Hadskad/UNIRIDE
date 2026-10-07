@@ -114,6 +114,12 @@ test("manual payout confirmation deducts once and preserves later credits", asyn
   });
 
   assert.equal(result.withdrawal.status, "successful");
+  assert.equal(
+    firestore.documents.get(
+      `wallet_transactions/withdrawal_activity_manual_${started.intent.intentId}`
+    ).status,
+    "successful"
+  );
   assert.equal(repeated.idempotent, true);
   assert.equal(firestore.documents.get("wallets/driver_1").availableBalance, 600);
   assert.equal(firestore.documents.get("wallets/driver_1").totalWithdrawn, 2500);

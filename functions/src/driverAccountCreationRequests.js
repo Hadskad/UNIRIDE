@@ -10,9 +10,17 @@ const {
 const { HttpsError, onCall } = require("firebase-functions/v2/https");
 const logger = require("firebase-functions/logger");
 
+const {
+  WALLET_COLLECTION,
+  assertValidExistingDriverWallet,
+  buildDriverWalletDocument,
+} = require("./driverWalletProvisioning");
 const { normalizeCompleteUserProfileInput } = require("./profileInput");
-const { completeProfileAndClaimsForUid } = require("./profileCompletion");
-const { normalizeUserProfileForClaims } = require("./userProfileClaims");
+const { buildUserProfileUpdate } = require("./profileUpdate");
+const {
+  normalizeUserProfileForClaims,
+  syncClaimsForExistingProfile,
+} = require("./userProfileClaims");
 
 const COLLECTION = "driver_account_creation_requests";
 const VALID_STATUSES = new Set(["pending", "approved"]);
@@ -287,7 +295,6 @@ async function acquireApprovalLease({ requestId, admin, firestore }) {
   const operationId = randomUUID();
   const nowMs = Date.now();
   let alreadyApproved = false;
-  let profile = null;
 
   await firestore.runTransaction(async (transaction) => {
     const snapshot = await transaction.get(requestRef);
@@ -311,7 +318,7 @@ async function acquireApprovalLease({ requestId, admin, firestore }) {
       );
     }
 
-    profile = normalizeDriverRequestInput(data);
+    normalizeDriverRequestInput(data);
     transaction.update(requestRef, {
       approvalLease: {
         operationId,
@@ -327,20 +334,111 @@ async function acquireApprovalLease({ requestId, admin, firestore }) {
     });
   });
 
-  return { requestRef, operationId, alreadyApproved, profile };
+  return { requestRef, operationId, alreadyApproved };
+}
+
+function assertPendingApprovalLease({ requestId, data, operationId }) {
+  if (data.status !== "pending") {
+    throw new HttpsError("aborted", "Driver request is no longer pending.");
+  }
+  if (data.approvalLease?.operationId !== operationId) {
+    throw new HttpsError("aborted", "The approval lease is no longer valid.");
+  }
+  if (data.uid !== requestId) {
+    throw new HttpsError(
+      "failed-precondition",
+      "Driver request identity is invalid.",
+    );
+  }
+}
+
+async function provisionDriverProfileAndWallet({
+  requestRef,
+  operationId,
+  firestore,
+}) {
+  const userRef = firestore.collection("users").doc(requestRef.id);
+  const walletRef = firestore.collection(WALLET_COLLECTION).doc(requestRef.id);
+
+  return firestore.runTransaction(async (transaction) => {
+    const [requestSnapshot, userSnapshot, walletSnapshot] = await Promise.all([
+      transaction.get(requestRef),
+      transaction.get(userRef),
+      transaction.get(walletRef),
+    ]);
+    if (!requestSnapshot.exists) {
+      throw new HttpsError("not-found", "Driver account request not found.");
+    }
+
+    const requestData = requestSnapshot.data() ?? {};
+    assertPendingApprovalLease({
+      requestId: requestRef.id,
+      data: requestData,
+      operationId,
+    });
+    const profile = normalizeDriverRequestInput(requestData);
+    const now = FieldValue.serverTimestamp();
+    const profileUpdate = buildUserProfileUpdate({
+      existing: userSnapshot.data() ?? {},
+      profile,
+      serverTimestamp: now,
+    });
+
+    let walletProvisioningResult = "existing";
+    if (walletSnapshot.exists) {
+      assertValidExistingDriverWallet({
+        uid: requestRef.id,
+        data: walletSnapshot.data(),
+      });
+    } else {
+      transaction.create(
+        walletRef,
+        buildDriverWalletDocument({ uid: requestRef.id, timestamp: now }),
+      );
+      walletProvisioningResult = "created";
+    }
+    transaction.set(userRef, profileUpdate, { merge: true });
+
+    return { walletProvisioningResult };
+  });
 }
 
 async function finalizeApproval({ requestRef, operationId, admin, firestore }) {
+  const userRef = firestore.collection("users").doc(requestRef.id);
+  const walletRef = firestore.collection(WALLET_COLLECTION).doc(requestRef.id);
+
   await firestore.runTransaction(async (transaction) => {
-    const snapshot = await transaction.get(requestRef);
-    if (!snapshot.exists) {
+    const [requestSnapshot, userSnapshot, walletSnapshot] = await Promise.all([
+      transaction.get(requestRef),
+      transaction.get(userRef),
+      transaction.get(walletRef),
+    ]);
+    if (!requestSnapshot.exists) {
       throw new HttpsError("not-found", "Driver account request not found.");
     }
-    const data = snapshot.data() ?? {};
-    if (data.status === "approved") return;
-    if (data.approvalLease?.operationId !== operationId) {
-      throw new HttpsError("aborted", "The approval lease is no longer valid.");
+    const requestData = requestSnapshot.data() ?? {};
+    assertPendingApprovalLease({
+      requestId: requestRef.id,
+      data: requestData,
+      operationId,
+    });
+    if (!userSnapshot.exists) {
+      throw new HttpsError("failed-precondition", "Driver profile is missing.");
     }
+    if (
+      normalizeUserProfileForClaims(requestRef.id, userSnapshot.data()).appRole !==
+      "rider"
+    ) {
+      throw new HttpsError("failed-precondition", "Driver profile is invalid.");
+    }
+    if (!walletSnapshot.exists) {
+      throw new HttpsError("failed-precondition", "Driver wallet is missing.");
+    }
+    assertValidExistingDriverWallet({
+      uid: requestRef.id,
+      data: walletSnapshot.data(),
+    });
+
     transaction.update(requestRef, {
       status: "approved",
       approvedAt: FieldValue.serverTimestamp(),
@@ -388,7 +486,8 @@ async function approveDriverAccountCreationRequestCore({
   admin,
   auth = getAuth(),
   firestore = getFirestore(),
-  completeProfile = completeProfileAndClaimsForUid,
+  provisionAccount = provisionDriverProfileAndWallet,
+  syncClaims = syncClaimsForExistingProfile,
 }) {
   const normalizedRequestId = asNonEmptyString(requestId);
   if (normalizedRequestId == null) {
@@ -405,13 +504,15 @@ async function approveDriverAccountCreationRequestCore({
     return { request: serializeRequestSnapshot(snapshot), idempotent: true };
   }
 
+  let walletProvisioningResult = null;
   try {
-    await completeProfile({
-      uid: normalizedRequestId,
-      profile: lease.profile,
-      auth,
+    const provisioning = await provisionAccount({
+      requestRef: lease.requestRef,
+      operationId: lease.operationId,
       firestore,
     });
+    walletProvisioningResult = provisioning.walletProvisioningResult;
+    await syncClaims({ uid: normalizedRequestId, auth, firestore });
     await finalizeApproval({
       requestRef: lease.requestRef,
       operationId: lease.operationId,
@@ -430,6 +531,8 @@ async function approveDriverAccountCreationRequestCore({
       adminUid: admin.uid,
       operationId: lease.operationId,
       code: approvalFailureCode(error),
+      approvalReason: asNonEmptyString(error?.approvalReason),
+      walletProvisioningResult,
     });
     throw new HttpsError(
       "internal",
@@ -441,6 +544,7 @@ async function approveDriverAccountCreationRequestCore({
     requestId: normalizedRequestId,
     adminUid: admin.uid,
     operationId: lease.operationId,
+    walletProvisioningResult,
   });
   const snapshot = await lease.requestRef.get();
   return { request: serializeRequestSnapshot(snapshot), idempotent: false };
@@ -492,6 +596,7 @@ module.exports = {
   COLLECTION,
   approveDriverAccountCreationRequest,
   approveDriverAccountCreationRequestCore,
+  assertPendingApprovalLease,
   assertNoDriverRequest,
   createDriverAccountCreationRequest,
   handleApproveDriverAccountCreationRequest,
@@ -501,6 +606,7 @@ module.exports = {
   listDriverAccountCreationRequests,
   listDriverAccountCreationRequestsCore,
   normalizeDriverRequestInput,
+  provisionDriverProfileAndWallet,
   serializeRequestSnapshot,
   submitDriverAccountCreationRequest,
 };

@@ -453,12 +453,6 @@ class _WithdrawalFeeBreakdown extends StatelessWidget {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         _WithdrawalFeeRow(
-          label: 'Wallet debit',
-          value: '₦${quote.amountNaira}',
-          textStyle: textStyle,
-        ),
-        const SizedBox(height: 4),
-        _WithdrawalFeeRow(
           label: 'Service charge',
           value: '₦${quote.feeAmountNaira}',
           textStyle: textStyle,

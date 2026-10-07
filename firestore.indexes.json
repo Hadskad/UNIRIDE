@@ -4,6 +4,15 @@
       "collectionGroup": "wallet_transactions",
       "queryScope": "COLLECTION",
       "fields": [
+        { "fieldPath": "activityOwnerId", "order": "ASCENDING" },
+        { "fieldPath": "createdAt", "order": "DESCENDING" },
+        { "fieldPath": "__name__", "order": "DESCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "wallet_transactions",
+      "queryScope": "COLLECTION",
+      "fields": [
         {
           "fieldPath": "type",
           "order": "ASCENDING"
@@ -367,6 +376,11 @@
     }
   ],
   "fieldOverrides": [
+    {
+      "collectionGroup": "wallet_transactions",
+      "fieldPath": "createdAt",
+      "indexes": []
+    },
     {
       "collectionGroup": "wallet_payment_attempts",
       "fieldPath": "journal",

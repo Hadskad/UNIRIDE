@@ -1,0 +1,143 @@
+const fs = require("node:fs");
+const path = require("node:path");
+const test = require("node:test");
+
+const {
+  assertFails,
+  assertSucceeds,
+  initializeTestEnvironment,
+} = require("@firebase/rules-unit-testing");
+const {
+  collection,
+  doc,
+  getDoc,
+  getDocs,
+  limit,
+  orderBy,
+  query,
+  setDoc,
+  where,
+} = require("firebase/firestore");
+
+const emulatorAvailable = Boolean(process.env.FIRESTORE_EMULATOR_HOST);
+
+test(
+  "wallet activity rules enforce owner-scoped reads and deny client writes",
+  { skip: !emulatorAvailable },
+  async (context) => {
+    const rules = fs.readFileSync(
+      path.join(__dirname, "..", "..", "firestore.rules"),
+      "utf8"
+    );
+    const environment = await initializeTestEnvironment({
+      projectId: process.env.GCLOUD_PROJECT ?? "demo-uniride-wallet-activity",
+      firestore: { rules },
+    });
+    context.after(() => environment.cleanup());
+
+    await environment.withSecurityRulesDisabled(async (adminContext) => {
+      const firestore = adminContext.firestore();
+      await Promise.all([
+        setDoc(doc(firestore, "wallet_transactions", "payment_driver_1"), {
+          activityOwnerId: "driver_1",
+          toUserId: "driver_1",
+          source: "driver_permanent_qr",
+          type: "permanent_qr_payment",
+          createdAt: new Date("2026-10-06T10:00:00.000Z"),
+        }),
+        setDoc(doc(firestore, "wallet_transactions", "deposit_driver_1"), {
+          activityOwnerId: "driver_1",
+          userId: "driver_1",
+          type: "deposit",
+          createdAt: new Date("2026-10-06T09:00:00.000Z"),
+        }),
+        setDoc(doc(firestore, "wallet_transactions", "payment_driver_2"), {
+          activityOwnerId: "driver_2",
+          toUserId: "driver_2",
+          source: "driver_permanent_qr",
+          type: "permanent_qr_payment",
+          createdAt: new Date("2026-10-06T08:00:00.000Z"),
+        }),
+      ]);
+    });
+
+    const driverOne = environment
+      .authenticatedContext("driver_1")
+      .firestore();
+    const driverTwo = environment
+      .authenticatedContext("driver_2")
+      .firestore();
+    const signedOut = environment.unauthenticatedContext().firestore();
+    const transactions = collection(driverOne, "wallet_transactions");
+
+    await assertSucceeds(
+      getDocs(
+        query(
+          transactions,
+          where("activityOwnerId", "==", "driver_1"),
+          orderBy("createdAt", "desc"),
+          orderBy("__name__", "desc"),
+          limit(6)
+        )
+      )
+    );
+    await assertFails(
+      getDocs(
+        query(
+          collection(driverTwo, "wallet_transactions"),
+          where("activityOwnerId", "==", "driver_1"),
+          orderBy("createdAt", "desc"),
+          orderBy("__name__", "desc"),
+          limit(6)
+        )
+      )
+    );
+    await assertFails(
+      getDocs(
+        query(
+          collection(signedOut, "wallet_transactions"),
+          where("activityOwnerId", "==", "driver_1"),
+          orderBy("createdAt", "desc"),
+          orderBy("__name__", "desc"),
+          limit(6)
+        )
+      )
+    );
+    await assertFails(getDocs(transactions));
+    await assertFails(
+      getDoc(doc(driverOne, "wallet_transactions", "payment_driver_2"))
+    );
+
+    // Existing clients remain authorized through the original ownership
+    // fields during the supported rollback window.
+    await assertSucceeds(
+      getDocs(
+        query(
+          transactions,
+          where("toUserId", "==", "driver_1"),
+          where("source", "==", "driver_permanent_qr"),
+          orderBy("createdAt", "desc"),
+          limit(6)
+        )
+      )
+    );
+    await assertSucceeds(
+      getDocs(
+        query(
+          transactions,
+          where("userId", "==", "driver_1"),
+          where("type", "==", "deposit"),
+          orderBy("createdAt", "desc"),
+          limit(6)
+        )
+      )
+    );
+    await assertFails(
+      setDoc(doc(driverOne, "wallet_transactions", "client_write"), {
+        activityOwnerId: "driver_1",
+        type: "deposit",
+        createdAt: new Date(),
+      })
+    );
+  }
+);

@@ -448,15 +448,18 @@ class WalletWithdrawalRecoveryResult {
     required this.status,
     required this.terminal,
     this.withdrawal,
+    this.retryableFailure = false,
   });
 
   final PendingWithdrawalAttempt attempt;
   final String status;
   final bool terminal;
   final WalletWithdrawalResult? withdrawal;
+  final bool retryableFailure;
 
   bool get canRetryOriginal => status == 'not_found';
   bool get isTerminal => terminal;
+  bool get shouldRetry => !terminal && status == 'unknown' && retryableFailure;
 }
 
 class WalletWithdrawalService {
@@ -701,23 +704,26 @@ class WalletWithdrawalService {
         terminal: false,
         withdrawal: withdrawal,
       );
-    } on WalletWithdrawalException {
+    } on WalletWithdrawalException catch (error) {
       return WalletWithdrawalRecoveryResult(
         attempt: attempt,
         status: 'unknown',
         terminal: false,
+        retryableFailure: _isRetryableWithdrawalRecoveryError(error),
       );
     } on TimeoutException {
       return WalletWithdrawalRecoveryResult(
         attempt: attempt,
         status: 'unknown',
         terminal: false,
+        retryableFailure: true,
       );
     } on SocketException {
       return WalletWithdrawalRecoveryResult(
         attempt: attempt,
         status: 'unknown',
         terminal: false,
+        retryableFailure: true,
       );
     }
   }
@@ -1013,6 +1019,18 @@ bool _isDefinitiveWithdrawalRejection(WalletWithdrawalException error) {
     'MANUAL_PAYOUT_ACTIVE',
     'WALLET_PIN_NOT_SET',
   }.contains(error.code);
+}
+
+bool _isRetryableWithdrawalRecoveryError(WalletWithdrawalException error) {
+  if (error.code == 'TRANSPORT_NOT_SENT' ||
+      error.code == 'WITHDRAWAL_STATUS_UNKNOWN') {
+    return true;
+  }
+  final statusCode = error.statusCode;
+  return statusCode == 408 ||
+      statusCode == 425 ||
+      statusCode == 429 ||
+      (statusCode != null && statusCode >= 500);
 }
 
 int? _readInt(Object? value) {

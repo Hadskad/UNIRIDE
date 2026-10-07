@@ -995,12 +995,8 @@ class _DriverWalletLaunchGateState extends State<_DriverWalletLaunchGate> {
 
   @override
   Widget build(BuildContext context) {
-    final state = context.watch<DriverWalletStartupCoordinator>().state;
-    if (!state.cacheLookupComplete) {
-      return const _AuthLoading(message: 'Loading wallet');
-    }
     _markFirstFrame();
-    if (state.gateReleased) _markInteractive();
+    _markInteractive();
     return const RiderHome();
   }
 }

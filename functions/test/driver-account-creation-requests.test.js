@@ -11,11 +11,24 @@ const {
   handleSubmitDriverAccountCreationRequest,
   isCompleteRiderProfile,
   normalizeDriverRequestInput,
+  provisionDriverProfileAndWallet,
 } = require("../src/driverAccountCreationRequests");
 
 function materializeValue(value) {
   if (value?.constructor?.name === "ServerTimestampTransform") {
     return Timestamp.now();
+  }
+  return value;
+}
+
+function cloneValue(value) {
+  if (value instanceof Timestamp) return Timestamp.fromMillis(value.toMillis());
+  if (value instanceof Date) return new Date(value.getTime());
+  if (Array.isArray(value)) return value.map(cloneValue);
+  if (value && typeof value === "object") {
+    return Object.fromEntries(
+      Object.entries(value).map(([key, nested]) => [key, cloneValue(nested)]),
+    );
   }
   return value;
 }
@@ -41,7 +54,7 @@ class FakeSnapshot {
   }
 
   data() {
-    return this._value == null ? undefined : structuredClone(this._value);
+    return this._value == null ? undefined : cloneValue(this._value);
   }
 }
 
@@ -59,11 +72,21 @@ class FakeDocumentReference {
   async get() {
     return new FakeSnapshot(this.id, this.store.documents.get(this.key()));
   }
+
+  async set(value, options) {
+    const current = options?.merge
+      ? cloneValue(this.store.documents.get(this.key()) ?? {})
+      : {};
+    applyUpdate(current, value);
+    this.store.documents.set(this.key(), current);
+  }
 }
 
 class FakeFirestore {
   constructor(seed = {}) {
-    this.documents = new Map(Object.entries(structuredClone(seed)));
+    this.documents = new Map(
+      Object.entries(seed).map(([key, value]) => [key, cloneValue(value)]),
+    );
   }
 
   collection(name) {
@@ -73,29 +96,41 @@ class FakeFirestore {
   }
 
   async runTransaction(callback) {
+    const workingDocuments = new Map(
+      [...this.documents.entries()].map(([key, value]) => [key, cloneValue(value)]),
+    );
+    let writeStarted = false;
     const transaction = {
-      get: (ref) => ref.get(),
+      get: async (ref) => {
+        if (writeStarted) throw new Error("transaction read after write");
+        return new FakeSnapshot(ref.id, workingDocuments.get(ref.key()));
+      },
       create: (ref, value) => {
-        if (this.documents.has(ref.key())) throw new Error("already exists");
+        writeStarted = true;
+        if (workingDocuments.has(ref.key())) throw new Error("already exists");
         const next = {};
         applyUpdate(next, value);
-        this.documents.set(ref.key(), next);
+        workingDocuments.set(ref.key(), next);
       },
       set: (ref, value, options) => {
+        writeStarted = true;
         const current = options?.merge
-          ? structuredClone(this.documents.get(ref.key()) ?? {})
+          ? cloneValue(workingDocuments.get(ref.key()) ?? {})
           : {};
         applyUpdate(current, value);
-        this.documents.set(ref.key(), current);
+        workingDocuments.set(ref.key(), current);
       },
       update: (ref, value) => {
-        const current = structuredClone(this.documents.get(ref.key()));
+        writeStarted = true;
+        const current = cloneValue(workingDocuments.get(ref.key()));
         if (current == null) throw new Error("missing document");
         applyUpdate(current, value);
-        this.documents.set(ref.key(), current);
+        workingDocuments.set(ref.key(), current);
       },
     };
-    return callback(transaction);
+    const result = await callback(transaction);
+    this.documents = workingDocuments;
+    return result;
   }
 }
 
@@ -105,6 +140,33 @@ const driverProfile = {
   phone: "+2348000000000",
   plateNumber: "ABC-123DE",
 };
+
+function pendingDriverRequest() {
+  return {
+    uid: "rider_1",
+    email: "driver@example.com",
+    name: driverProfile.name,
+    phone: driverProfile.phone,
+    plateNumber: driverProfile.plateNumber,
+    status: "pending",
+    createdAt: Timestamp.fromMillis(1000),
+    updatedAt: Timestamp.fromMillis(1000),
+    approvalAttemptCount: 0,
+  };
+}
+
+function successfulAuth() {
+  const claimWrites = [];
+  return {
+    claimWrites,
+    async getUser(uid) {
+      return { uid, customClaims: { is_admin: false } };
+    },
+    async setCustomUserClaims(uid, claims) {
+      claimWrites.push({ uid, claims });
+    },
+  };
+}
 
 test("workflow callables require the expected Firebase authorization", async () => {
   await assert.rejects(
@@ -205,74 +267,98 @@ test("submission rejects an account with an existing student role", async () => 
   );
 });
 
-test("approval uses stored data and is idempotent", async () => {
+test("approval atomically provisions a Driver profile and wallet and is idempotent", async () => {
   const firestore = new FakeFirestore({
-    "driver_account_creation_requests/rider_1": {
-      uid: "rider_1",
-      email: "driver@example.com",
-      name: driverProfile.name,
-      phone: driverProfile.phone,
-      plateNumber: driverProfile.plateNumber,
-      status: "pending",
-      createdAt: Timestamp.fromMillis(1000),
-      updatedAt: Timestamp.fromMillis(1000),
-      approvalAttemptCount: 0,
-    },
+    "driver_account_creation_requests/rider_1": pendingDriverRequest(),
   });
-  const completed = [];
-  const completeProfile = async (input) => completed.push(input);
+  const auth = successfulAuth();
   const admin = { uid: "admin_1", email: "admin@example.com" };
 
   const first = await approveDriverAccountCreationRequestCore({
     requestId: "rider_1",
     admin,
-    auth: {},
+    auth,
     firestore,
-    completeProfile,
   });
   assert.equal(first.idempotent, false);
   assert.equal(first.request.status, "approved");
   assert.deepEqual(first.request.approvedBy, admin);
-  assert.equal(completed.length, 1);
-  assert.deepEqual(completed[0].profile, driverProfile);
+  assert.equal(auth.claimWrites.length, 1);
+  assert.deepEqual(auth.claimWrites[0], {
+    uid: "rider_1",
+    claims: { is_admin: false, role: "authenticated", app_role: "rider" },
+  });
+  assert.deepEqual(
+    {
+      ...firestore.documents.get("users/rider_1"),
+      createdAt: null,
+      updatedAt: null,
+      claimsSync: null,
+    },
+    {
+      name: driverProfile.name,
+      phone: driverProfile.phone,
+      role: "rider",
+      plateNumber: driverProfile.plateNumber,
+      deleted: false,
+      createdAt: null,
+      updatedAt: null,
+      claimsSync: null,
+    },
+  );
+  const wallet = firestore.documents.get("wallets/rider_1");
+  assert.deepEqual(
+    {
+      ...wallet,
+      createdAt: null,
+      updatedAt: null,
+    },
+    {
+      userId: "rider_1",
+      role: "rider",
+      currency: "NGN",
+      availableBalance: 0,
+      pendingBalance: 0,
+      pendingWithdrawalBalance: 0,
+      activeWithdrawalId: null,
+      activeWithdrawalStartedAt: null,
+      withdrawalConcurrencyVersion: 2,
+      totalDeposited: 0,
+      totalDepositFees: 0,
+      totalSpent: 0,
+      totalWithdrawn: 0,
+      createdAt: null,
+      updatedAt: null,
+    },
+  );
 
   const second = await approveDriverAccountCreationRequestCore({
     requestId: "rider_1",
     admin,
-    auth: {},
+    auth,
     firestore,
-    completeProfile,
   });
   assert.equal(second.idempotent, true);
-  assert.equal(completed.length, 1);
+  assert.equal(auth.claimWrites.length, 1);
 });
 
-test("failed approval clears its lease and records a retryable failure", async () => {
+test("claim failure preserves provisioning and retry reuses wallet values", async () => {
   const firestore = new FakeFirestore({
-    "driver_account_creation_requests/rider_1": {
-      uid: "rider_1",
-      email: "driver@example.com",
-      name: driverProfile.name,
-      phone: driverProfile.phone,
-      plateNumber: driverProfile.plateNumber,
-      status: "pending",
-      createdAt: Timestamp.fromMillis(1000),
-      updatedAt: Timestamp.fromMillis(1000),
-      approvalAttemptCount: 0,
-    },
+    "driver_account_creation_requests/rider_1": pendingDriverRequest(),
   });
+  const auth = successfulAuth();
+  auth.setCustomUserClaims = async () => {
+    const error = new Error("sensitive provider detail");
+    error.code = "auth/internal-error";
+    throw error;
+  };
 
   await assert.rejects(
     approveDriverAccountCreationRequestCore({
       requestId: "rider_1",
       admin: { uid: "admin_1", email: "admin@example.com" },
-      auth: {},
+      auth,
       firestore,
-      completeProfile: async () => {
-        const error = new Error("sensitive provider detail");
-        error.code = "auth/internal-error";
-        throw error;
-      },
     }),
     (error) => error instanceof HttpsError && error.code === "internal",
   );
@@ -284,4 +370,171 @@ test("failed approval clears its lease and records a retryable failure", async (
   assert.equal(stored.approvalLease, undefined);
   assert.equal(stored.lastApprovalFailure.code, "auth/internal-error");
   assert.equal(JSON.stringify(stored).includes("sensitive provider detail"), false);
+  assert.equal(firestore.documents.get("users/rider_1").role, "rider");
+  const provisionedWallet = firestore.documents.get("wallets/rider_1");
+  assert.equal(provisionedWallet.availableBalance, 0);
+
+  provisionedWallet.availableBalance = 125000;
+  const createdAt = provisionedWallet.createdAt;
+  const retryAuth = successfulAuth();
+  const retried = await approveDriverAccountCreationRequestCore({
+    requestId: "rider_1",
+    admin: { uid: "admin_1", email: "admin@example.com" },
+    auth: retryAuth,
+    firestore,
+  });
+  assert.equal(retried.request.status, "approved");
+  assert.equal(firestore.documents.get("wallets/rider_1").availableBalance, 125000);
+  assert.equal(
+    firestore.documents.get("wallets/rider_1").createdAt.toMillis(),
+    createdAt.toMillis(),
+  );
+});
+
+test("invalid existing wallet blocks approval without creating a profile", async () => {
+  const invalidWallet = {
+    userId: "another_user",
+    role: "rider",
+    currency: "NGN",
+    availableBalance: 0,
+    pendingBalance: 0,
+    pendingWithdrawalBalance: 0,
+    activeWithdrawalId: null,
+    activeWithdrawalStartedAt: null,
+    withdrawalConcurrencyVersion: 2,
+    totalDeposited: 0,
+    totalDepositFees: 0,
+    totalSpent: 0,
+    totalWithdrawn: 0,
+    createdAt: Timestamp.fromMillis(1000),
+    updatedAt: Timestamp.fromMillis(1000),
+  };
+  const firestore = new FakeFirestore({
+    "driver_account_creation_requests/rider_1": pendingDriverRequest(),
+    "wallets/rider_1": invalidWallet,
+  });
+
+  await assert.rejects(
+    approveDriverAccountCreationRequestCore({
+      requestId: "rider_1",
+      admin: { uid: "admin_1", email: "admin@example.com" },
+      auth: successfulAuth(),
+      firestore,
+    }),
+    (error) => error instanceof HttpsError && error.code === "internal",
+  );
+
+  assert.equal(firestore.documents.has("users/rider_1"), false);
+  assert.deepEqual(firestore.documents.get("wallets/rider_1"), invalidWallet);
+  const stored = firestore.documents.get(
+    "driver_account_creation_requests/rider_1",
+  );
+  assert.equal(stored.status, "pending");
+  assert.equal(stored.approvalLease, undefined);
+  assert.equal(stored.lastApprovalFailure.code, "failed-precondition");
+});
+
+test("incompatible existing profile does not leave a newly-created wallet", async () => {
+  const studentProfile = {
+    role: "student",
+    name: "Existing Student",
+    phone: "+2348000000000",
+  };
+  const firestore = new FakeFirestore({
+    "driver_account_creation_requests/rider_1": pendingDriverRequest(),
+    "users/rider_1": studentProfile,
+  });
+
+  await assert.rejects(
+    approveDriverAccountCreationRequestCore({
+      requestId: "rider_1",
+      admin: { uid: "admin_1", email: "admin@example.com" },
+      auth: successfulAuth(),
+      firestore,
+    }),
+    (error) => error instanceof HttpsError && error.code === "internal",
+  );
+
+  assert.deepEqual(firestore.documents.get("users/rider_1"), studentProfile);
+  assert.equal(firestore.documents.has("wallets/rider_1"), false);
+});
+
+test("provisioning rejects a stale approval lease before writing", async () => {
+  const request = pendingDriverRequest();
+  request.approvalLease = { operationId: "current_operation" };
+  const firestore = new FakeFirestore({
+    "driver_account_creation_requests/rider_1": request,
+  });
+  const requestRef = firestore
+    .collection("driver_account_creation_requests")
+    .doc("rider_1");
+
+  await assert.rejects(
+    provisionDriverProfileAndWallet({
+      requestRef,
+      operationId: "stale_operation",
+      firestore,
+    }),
+    (error) => error instanceof HttpsError && error.code === "aborted",
+  );
+
+  assert.equal(firestore.documents.has("users/rider_1"), false);
+  assert.equal(firestore.documents.has("wallets/rider_1"), false);
+});
+
+test("a lease replaced after provisioning cannot finalize the account", async () => {
+  const firestore = new FakeFirestore({
+    "driver_account_creation_requests/rider_1": pendingDriverRequest(),
+  });
+  const replacementOperationId = "replacement_operation";
+
+  await assert.rejects(
+    approveDriverAccountCreationRequestCore({
+      requestId: "rider_1",
+      admin: { uid: "admin_1", email: "admin@example.com" },
+      auth: successfulAuth(),
+      firestore,
+      provisionAccount: async (input) => {
+        const result = await provisionDriverProfileAndWallet(input);
+        firestore.documents.get(
+          "driver_account_creation_requests/rider_1",
+        ).approvalLease.operationId = replacementOperationId;
+        return result;
+      },
+    }),
+    (error) => error instanceof HttpsError && error.code === "internal",
+  );
+
+  const request = firestore.documents.get(
+    "driver_account_creation_requests/rider_1",
+  );
+  assert.equal(request.status, "pending");
+  assert.equal(request.approvalLease.operationId, replacementOperationId);
+  assert.equal(request.lastApprovalFailure, undefined);
+});
+
+test("finalization revalidates the wallet after claims are synchronized", async () => {
+  const firestore = new FakeFirestore({
+    "driver_account_creation_requests/rider_1": pendingDriverRequest(),
+  });
+
+  await assert.rejects(
+    approveDriverAccountCreationRequestCore({
+      requestId: "rider_1",
+      admin: { uid: "admin_1", email: "admin@example.com" },
+      auth: successfulAuth(),
+      firestore,
+      syncClaims: async () => {
+        firestore.documents.get("wallets/rider_1").currency = "USD";
+      },
+    }),
+    (error) => error instanceof HttpsError && error.code === "internal",
+  );
+
+  const request = firestore.documents.get(
+    "driver_account_creation_requests/rider_1",
+  );
+  assert.equal(request.status, "pending");
+  assert.equal(request.approvalLease, undefined);
+  assert.equal(request.lastApprovalFailure.code, "failed-precondition");
 });

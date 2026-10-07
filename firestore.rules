@@ -142,7 +142,8 @@ service cloud.firestore {
         (
           resource.data.userId == request.auth.uid ||
           resource.data.fromUserId == request.auth.uid ||
-          resource.data.toUserId == request.auth.uid
+          resource.data.toUserId == request.auth.uid ||
+          resource.data.activityOwnerId == request.auth.uid
         );
       allow write: if false;
     }

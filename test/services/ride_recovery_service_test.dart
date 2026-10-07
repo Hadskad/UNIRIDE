@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -330,8 +329,8 @@ class TestRideService extends RideService {
 }
 
 class TestSyncService extends SyncService {
-  TestSyncService({required RideService rideService})
-    : super(connectivity: TestConnectivityService(), rideService: rideService);
+  TestSyncService({required super.rideService})
+    : super(connectivity: TestConnectivityService());
 
   final Map<String, RideRequest> _rides = <String, RideRequest>{};
 

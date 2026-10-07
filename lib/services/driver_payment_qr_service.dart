@@ -194,6 +194,13 @@ class DriverPaymentQrService {
     final uid = _currentUid;
     if (uid == null) return null;
 
+    return readCachedForDriver(uid);
+  }
+
+  Future<DriverPaymentQr?> readCachedForDriver(String driverId) async {
+    final uid = driverId.trim();
+    if (uid.isEmpty) return null;
+
     final cached = _storage.getJsonMap(_cacheKey(uid));
     if (cached == null) return null;
 

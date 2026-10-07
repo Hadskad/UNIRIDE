@@ -63,10 +63,9 @@ void main() {
       );
       expect(
         riderHomeSource,
-        contains(
-          'RiderNavDestination.rides => NotificationPermissionPromptGate(',
-        ),
+        contains('RiderNavDestination.receive => const Padding('),
       );
+      expect(riderHomeSource, isNot(contains('RiderNavDestination.rides')));
     },
   );
 }

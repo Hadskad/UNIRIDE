@@ -416,6 +416,74 @@ void main() {
     expect(await service.readPendingWithdrawalAttempt(), isNotNull);
   });
 
+  test('temporary status failure is marked retryable for recovery', () async {
+    SharedPreferences.setMockInitialValues({});
+    final storage = await LocalStorage.create();
+    await storage.setJsonMap('wallet_withdrawal_pending_v2.ZHJpdmVyXzE', {
+      'clientRequestId': 'wd_pending_12345678',
+      'amountNaira': 1000,
+      'bankAccountId': 'ba_1',
+      'createdAtMs': 1,
+      'updatedAtMs': 1,
+      'requestSentAtMs': 1,
+    });
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => server.close(force: true));
+    server.listen((request) async {
+      request.response.statusCode = HttpStatus.serviceUnavailable;
+      request.response.headers.contentType = ContentType.json;
+      request.response.write(jsonEncode({'error': 'Temporarily unavailable.'}));
+      await request.response.close();
+    });
+    final service = WalletWithdrawalService(
+      apiBaseUri: Uri.parse('http://${server.address.host}:${server.port}'),
+      storage: storage,
+      currentUidProvider: () => 'driver_1',
+      idTokenProvider: () async => 'token',
+    );
+
+    final recovery = await service.recoverPendingWithdrawal();
+
+    expect(recovery, isNotNull);
+    expect(recovery!.status, 'unknown');
+    expect(recovery.shouldRetry, isTrue);
+    expect(await service.readPendingWithdrawalAttempt(), isNotNull);
+  });
+
+  test('permanent status failure is not retried automatically', () async {
+    SharedPreferences.setMockInitialValues({});
+    final storage = await LocalStorage.create();
+    await storage.setJsonMap('wallet_withdrawal_pending_v2.ZHJpdmVyXzE', {
+      'clientRequestId': 'wd_pending_12345678',
+      'amountNaira': 1000,
+      'bankAccountId': 'ba_1',
+      'createdAtMs': 1,
+      'updatedAtMs': 1,
+      'requestSentAtMs': 1,
+    });
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => server.close(force: true));
+    server.listen((request) async {
+      request.response.statusCode = HttpStatus.unauthorized;
+      request.response.headers.contentType = ContentType.json;
+      request.response.write(jsonEncode({'error': 'Authentication required.'}));
+      await request.response.close();
+    });
+    final service = WalletWithdrawalService(
+      apiBaseUri: Uri.parse('http://${server.address.host}:${server.port}'),
+      storage: storage,
+      currentUidProvider: () => 'driver_1',
+      idTokenProvider: () async => 'token',
+    );
+
+    final recovery = await service.recoverPendingWithdrawal();
+
+    expect(recovery, isNotNull);
+    expect(recovery!.status, 'unknown');
+    expect(recovery.shouldRetry, isFalse);
+    expect(await service.readPendingWithdrawalAttempt(), isNotNull);
+  });
+
   test('corrupt recovery state fails closed', () async {
     SharedPreferences.setMockInitialValues({
       'wallet_withdrawal_pending_v2.ZHJpdmVyXzE': '{invalid-json',

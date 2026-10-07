@@ -9,20 +9,13 @@ import 'package:uniride/features/rider/rider_home.dart';
 import 'package:uniride/features/pay-receive/receive_payment/rider_receive_payment_screen.dart';
 import 'package:uniride/features/settings/settings_screen.dart';
 import 'package:uniride/features/wallet/rider_wallet_screen.dart';
-import 'package:uniride/screens/driver_home_screen.dart';
 import 'package:uniride/services/account_service.dart';
 import 'package:uniride/services/connectivity_service.dart';
-import 'package:uniride/services/driver_location_service.dart';
-import 'package:uniride/services/driver_offers_polling_service.dart';
-import 'package:uniride/services/driver_offers_realtime_service.dart';
 import 'package:uniride/services/driver_payment_qr_service.dart';
-import 'package:uniride/services/driver_request_service.dart';
 import 'package:uniride/services/local_notification_service.dart';
 import 'package:uniride/services/local_storage.dart';
 import 'package:uniride/services/notification_settings_service.dart';
-import 'package:uniride/services/ride_session_service.dart';
 import 'package:uniride/services/student_qr_payment_service.dart';
-import 'package:uniride/services/supabase_client_service.dart';
 import 'package:uniride/services/wallet_read_model_service.dart';
 import 'package:uniride/services/wallet_withdrawal_service.dart';
 import 'package:uniride/state/app_controller.dart';
@@ -98,7 +91,7 @@ class _FakeStudentQrPaymentService extends StudentQrPaymentService {
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
-  testWidgets('driver shell maps Home to wallet and Rides to ride actions', (
+  testWidgets('driver shell exposes wallet, receive payment, and settings', (
     tester,
   ) async {
     final semantics = tester.ensureSemantics();
@@ -118,40 +111,16 @@ void main() {
         phone: '+2348011111111',
         plateNumber: 'ABC-123',
       );
-      final rideSessionService = RideSessionService(storage: storage);
-      final pollingService = DriverOffersPollingService(
-        controller: controller,
-        driverLocationService: DriverLocationService(
-          apiBaseUri: null,
-          storage: storage,
-        ),
-        driverRequestService: DriverRequestService(apiBaseUri: null),
-        rideSessionService: rideSessionService,
-      );
-      final realtimeService = DriverOffersRealtimeService(
-        supabase: SupabaseClientService.fromEnvironment(),
-        authBridge: null,
-        controller: controller,
-        rideSessionService: rideSessionService,
-        fallbackPollingService: pollingService,
-        connectivity: connectivity,
-      );
-
-      addTearDown(realtimeService.dispose);
-      addTearDown(pollingService.dispose);
-      addTearDown(rideSessionService.dispose);
       addTearDown(controller.dispose);
       addTearDown(connectivity.dispose);
 
       await tester.pumpWidget(
         MultiProvider(
           providers: [
+            Provider<LocalStorage>.value(value: storage),
             ChangeNotifierProvider<AppController>.value(value: controller),
             Provider<AccountService>(
               create: (_) => AccountService(apiBaseUri: null),
-            ),
-            ChangeNotifierProvider<DriverOffersRealtimeService>.value(
-              value: realtimeService,
             ),
             Provider<DriverPaymentQrService>(
               create: (_) => _FakeDriverPaymentQrService(storage: storage),
@@ -177,27 +146,35 @@ void main() {
       );
       await tester.pump();
 
-      expect(find.bySemanticsLabel('Wallet'), findsNothing);
-      expect(find.bySemanticsLabel('Rides'), findsOneWidget);
+      expect(find.text('Home'), findsOneWidget);
+      expect(find.text('Receive'), findsNothing);
+      expect(find.text('Settings'), findsNothing);
+      expect(find.text('Rides'), findsNothing);
       expect(find.text('My Wallet'), findsOneWidget);
       expect(find.text('Accept Rides'), findsNothing);
       expect(find.byType(RiderWalletContent), findsOneWidget);
       expect(find.byType(RiderReceivePaymentContent), findsNothing);
-      expect(find.byType(DriverHomeScreen), findsNothing);
       expect(find.byType(SettingsScreen), findsNothing);
 
-      await tester.tap(find.bySemanticsLabel('Rides'));
+      await tester.tap(find.byIcon(Icons.call_received_rounded));
       await tester.pumpAndSettle();
 
-      expect(find.text('Accept Rides'), findsOneWidget);
-      expect(find.text('Accepted Rides'), findsOneWidget);
+      expect(find.byType(RiderReceivePaymentContent), findsOneWidget);
+      expect(find.text('Accept Rides'), findsNothing);
+      expect(find.text('Accepted Rides'), findsNothing);
       expect(find.text('My Wallet'), findsNothing);
 
-      await tester.tap(find.bySemanticsLabel('Home'));
+      await tester.tap(find.byIcon(Icons.home_outlined));
       await tester.pumpAndSettle();
 
       expect(find.text('My Wallet'), findsOneWidget);
       expect(find.text('Accept Rides'), findsNothing);
+
+      await tester.tap(find.byIcon(Icons.settings_outlined));
+      await tester.pumpAndSettle();
+
+      expect(find.byType(SettingsScreen), findsOneWidget);
+      expect(find.text('Driver Alert Setup'), findsNothing);
     } finally {
       semantics.dispose();
     }

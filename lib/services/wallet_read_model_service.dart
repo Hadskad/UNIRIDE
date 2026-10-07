@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
+import 'package:flutter/foundation.dart';
 
 const String kWalletCurrencyNgn = 'NGN';
 
@@ -23,6 +24,69 @@ enum WalletTransactionKind {
 enum WalletTransactionDirection { credit, debit }
 
 enum DriverWalletSurfaceFreshness { cached, serverConfirmed }
+
+@immutable
+class DriverWalletSourceSnapshot<T> {
+  const DriverWalletSourceSnapshot({
+    required this.userId,
+    required this.value,
+    required this.freshness,
+    required this.hasPendingWrites,
+  });
+
+  final String userId;
+  final T value;
+  final DriverWalletSurfaceFreshness freshness;
+  final bool hasPendingWrites;
+
+  bool get isServerConfirmed =>
+      freshness == DriverWalletSurfaceFreshness.serverConfirmed;
+
+  DriverWalletSourceSnapshot<T> asCached() {
+    if (!isServerConfirmed) return this;
+    return DriverWalletSourceSnapshot<T>(
+      userId: userId,
+      value: value,
+      freshness: DriverWalletSurfaceFreshness.cached,
+      hasPendingWrites: hasPendingWrites,
+    );
+  }
+}
+
+@immutable
+class DriverReceivedPaymentsReadModel {
+  const DriverReceivedPaymentsReadModel({
+    required this.transactions,
+    required this.receipts,
+  });
+
+  final List<WalletTransactionReadModel> transactions;
+  final List<QrPaymentReadModel> receipts;
+}
+
+@immutable
+class DriverWalletActivityReadModel {
+  const DriverWalletActivityReadModel({
+    required this.transactions,
+    required this.receipts,
+    required this.withdrawals,
+  });
+
+  final List<WalletTransactionReadModel> transactions;
+  final List<QrPaymentReadModel> receipts;
+  final List<WalletWithdrawalReadModel> withdrawals;
+}
+
+@immutable
+class DriverWithdrawalsReadModel {
+  const DriverWithdrawalsReadModel({
+    required this.transactions,
+    required this.withdrawals,
+  });
+
+  final List<WalletTransactionReadModel> transactions;
+  final List<WalletWithdrawalReadModel> withdrawals;
+}
 
 class DriverWalletSurfaceSnapshot {
   const DriverWalletSurfaceSnapshot({
@@ -68,6 +132,8 @@ class WalletBalanceReadModel {
     required this.availableBalanceNaira,
     required this.pendingBalanceNaira,
     required this.pendingWithdrawalBalanceNaira,
+    required this.activeWithdrawalId,
+    required this.activeWithdrawalStartedAt,
     required this.totalDepositedNaira,
     required this.totalDepositFeesNaira,
     required this.totalSpentNaira,
@@ -83,6 +149,8 @@ class WalletBalanceReadModel {
       availableBalanceNaira: 0,
       pendingBalanceNaira: 0,
       pendingWithdrawalBalanceNaira: 0,
+      activeWithdrawalId: null,
+      activeWithdrawalStartedAt: null,
       totalDepositedNaira: 0,
       totalDepositFeesNaira: 0,
       totalSpentNaira: 0,
@@ -99,6 +167,8 @@ class WalletBalanceReadModel {
       availableBalanceNaira: 0,
       pendingBalanceNaira: 0,
       pendingWithdrawalBalanceNaira: 0,
+      activeWithdrawalId: null,
+      activeWithdrawalStartedAt: null,
       totalDepositedNaira: 0,
       totalDepositFeesNaira: 0,
       totalSpentNaira: 0,
@@ -121,6 +191,10 @@ class WalletBalanceReadModel {
       pendingWithdrawalBalanceNaira: _readWholeNaira(
         data?['pendingWithdrawalBalance'],
       ),
+      activeWithdrawalId: _readString(data?['activeWithdrawalId']),
+      activeWithdrawalStartedAt: _readDateTime(
+        data?['activeWithdrawalStartedAt'],
+      ),
       totalDepositedNaira: _readWholeNaira(data?['totalDeposited']),
       totalDepositFeesNaira: _readWholeNaira(data?['totalDepositFees']),
       totalSpentNaira: _readWholeNaira(data?['totalSpent']),
@@ -135,6 +209,8 @@ class WalletBalanceReadModel {
   final int availableBalanceNaira;
   final int pendingBalanceNaira;
   final int pendingWithdrawalBalanceNaira;
+  final String? activeWithdrawalId;
+  final DateTime? activeWithdrawalStartedAt;
   final int totalDepositedNaira;
   final int totalDepositFeesNaira;
   final int totalSpentNaira;
@@ -378,12 +454,264 @@ class WalletTransactionReadModel {
 }
 
 class WalletReadModelService {
-  WalletReadModelService({FirebaseAuth? auth, FirebaseFirestore? firestore})
-    : _auth = auth,
-      _firestore = firestore;
+  WalletReadModelService({
+    FirebaseAuth? auth,
+    FirebaseFirestore? firestore,
+    bool unifiedDriverActivityEnabled = true,
+  }) : _auth = auth,
+       _firestore = firestore,
+       _unifiedDriverActivityEnabled = unifiedDriverActivityEnabled;
 
   final FirebaseAuth? _auth;
   final FirebaseFirestore? _firestore;
+  final bool _unifiedDriverActivityEnabled;
+
+  Stream<DriverWalletSourceSnapshot<WalletBalanceReadModel>> watchDriverBalance(
+    String driverId,
+  ) {
+    final firestore = _requireDriverFirestore(driverId);
+    return firestore
+        .collection('wallets')
+        .doc(driverId)
+        .snapshots(includeMetadataChanges: true)
+        .map(
+          (snapshot) => DriverWalletSourceSnapshot<WalletBalanceReadModel>(
+            userId: driverId,
+            value: WalletBalanceReadModel.fromMap(
+              userId: driverId,
+              exists: snapshot.exists,
+              data: snapshot.data(),
+            ),
+            freshness: snapshot.metadata.isFromCache
+                ? DriverWalletSurfaceFreshness.cached
+                : DriverWalletSurfaceFreshness.serverConfirmed,
+            hasPendingWrites: snapshot.metadata.hasPendingWrites,
+          ),
+        );
+  }
+
+  Stream<DriverWalletSourceSnapshot<DriverWalletActivityReadModel>>
+  watchDriverActivity(String driverId, {int limit = 6}) {
+    if (!_unifiedDriverActivityEnabled) {
+      return _watchLegacyDriverActivity(driverId, limit: limit);
+    }
+    final firestore = _requireDriverFirestore(driverId);
+    final safeLimit = limit.clamp(1, 50).toInt();
+    return firestore
+        .collection('wallet_transactions')
+        .where('activityOwnerId', isEqualTo: driverId)
+        .orderBy('createdAt', descending: true)
+        .orderBy(FieldPath.documentId, descending: true)
+        .limit(safeLimit)
+        .snapshots(includeMetadataChanges: true)
+        .map((snapshot) {
+          final model = _driverActivityFromDocuments(snapshot.docs);
+          return DriverWalletSourceSnapshot<DriverWalletActivityReadModel>(
+            userId: driverId,
+            value: model,
+            freshness: snapshot.metadata.isFromCache
+                ? DriverWalletSurfaceFreshness.cached
+                : DriverWalletSurfaceFreshness.serverConfirmed,
+            hasPendingWrites: snapshot.metadata.hasPendingWrites,
+          );
+        });
+  }
+
+  Stream<DriverWalletSourceSnapshot<DriverWalletActivityReadModel>>
+  _watchLegacyDriverActivity(String driverId, {required int limit}) {
+    return Stream<
+      DriverWalletSourceSnapshot<DriverWalletActivityReadModel>
+    >.multi((controller) {
+      DriverWalletSourceSnapshot<DriverReceivedPaymentsReadModel>? payments;
+      DriverWalletSourceSnapshot<List<WalletTransactionReadModel>>? deposits;
+      DriverWalletSourceSnapshot<DriverWithdrawalsReadModel>? withdrawals;
+
+      void emit() {
+        if (payments == null && deposits == null && withdrawals == null) return;
+        final allServerConfirmed =
+            payments?.isServerConfirmed == true &&
+            deposits?.isServerConfirmed == true &&
+            withdrawals?.isServerConfirmed == true;
+        controller.add(
+          DriverWalletSourceSnapshot(
+            userId: driverId,
+            value: DriverWalletActivityReadModel(
+              transactions: mergeWalletTransactions([
+                ...?payments?.value.transactions,
+                ...?deposits?.value,
+                ...?withdrawals?.value.transactions,
+              ], limit: limit),
+              receipts: payments?.value.receipts ?? const [],
+              withdrawals: withdrawals?.value.withdrawals ?? const [],
+            ),
+            freshness: allServerConfirmed
+                ? DriverWalletSurfaceFreshness.serverConfirmed
+                : DriverWalletSurfaceFreshness.cached,
+            hasPendingWrites:
+                (payments?.hasPendingWrites ?? false) ||
+                (deposits?.hasPendingWrites ?? false) ||
+                (withdrawals?.hasPendingWrites ?? false),
+          ),
+        );
+      }
+
+      final subscriptions = <StreamSubscription<dynamic>>[
+        watchDriverReceivedPayments(driverId, limit: limit).listen((snapshot) {
+          payments = snapshot;
+          emit();
+        }, onError: controller.addError),
+        watchDriverDeposits(driverId, limit: limit).listen((snapshot) {
+          deposits = snapshot;
+          emit();
+        }, onError: controller.addError),
+        watchDriverWithdrawals(
+          driverId,
+          transactionLimit: limit,
+          withdrawalLimit: limit,
+        ).listen((snapshot) {
+          withdrawals = snapshot;
+          emit();
+        }, onError: controller.addError),
+      ];
+      controller.onCancel = () async {
+        for (final subscription in subscriptions) {
+          await subscription.cancel();
+        }
+      };
+    });
+  }
+
+  Stream<DriverWalletSourceSnapshot<DriverReceivedPaymentsReadModel>>
+  watchDriverReceivedPayments(String driverId, {int limit = 6}) {
+    final firestore = _requireDriverFirestore(driverId);
+    final safeLimit = limit.clamp(1, 50).toInt();
+    return firestore
+        .collection('wallet_transactions')
+        .where('toUserId', isEqualTo: driverId)
+        .where('source', isEqualTo: 'driver_permanent_qr')
+        .orderBy('createdAt', descending: true)
+        .limit(safeLimit)
+        .snapshots(includeMetadataChanges: true)
+        .map((snapshot) {
+          final transactions = <WalletTransactionReadModel>[];
+          final receipts = <QrPaymentReadModel>[];
+          for (final doc in snapshot.docs) {
+            final transaction =
+                WalletTransactionReadModel.qrPaymentReceivedFromMap(
+                  transactionId: doc.id,
+                  data: doc.data(),
+                );
+            if (transaction.isValid) transactions.add(transaction);
+            final receipt = QrPaymentReadModel.fromMap(
+              txId: doc.id,
+              data: doc.data(),
+            );
+            if (receipt != null) receipts.add(receipt);
+          }
+          return DriverWalletSourceSnapshot<DriverReceivedPaymentsReadModel>(
+            userId: driverId,
+            value: DriverReceivedPaymentsReadModel(
+              transactions: List.unmodifiable(transactions),
+              receipts: List.unmodifiable(receipts),
+            ),
+            freshness: snapshot.metadata.isFromCache
+                ? DriverWalletSurfaceFreshness.cached
+                : DriverWalletSurfaceFreshness.serverConfirmed,
+            hasPendingWrites: snapshot.metadata.hasPendingWrites,
+          );
+        });
+  }
+
+  Stream<DriverWalletSourceSnapshot<List<WalletTransactionReadModel>>>
+  watchDriverDeposits(String driverId, {int limit = 6}) {
+    final firestore = _requireDriverFirestore(driverId);
+    final safeLimit = limit.clamp(1, 50).toInt();
+    return firestore
+        .collection('wallet_transactions')
+        .where('userId', isEqualTo: driverId)
+        .where('type', isEqualTo: 'deposit')
+        .orderBy('createdAt', descending: true)
+        .limit(safeLimit)
+        .snapshots(includeMetadataChanges: true)
+        .map((snapshot) {
+          final transactions = snapshot.docs
+              .map(
+                (doc) => WalletTransactionReadModel.depositFromMap(
+                  transactionId: doc.id,
+                  data: doc.data(),
+                ),
+              )
+              .where((transaction) => transaction.isValid)
+              .toList(growable: false);
+          return DriverWalletSourceSnapshot<List<WalletTransactionReadModel>>(
+            userId: driverId,
+            value: List.unmodifiable(transactions),
+            freshness: snapshot.metadata.isFromCache
+                ? DriverWalletSurfaceFreshness.cached
+                : DriverWalletSurfaceFreshness.serverConfirmed,
+            hasPendingWrites: snapshot.metadata.hasPendingWrites,
+          );
+        });
+  }
+
+  Stream<DriverWalletSourceSnapshot<DriverWithdrawalsReadModel>>
+  watchDriverWithdrawals(
+    String driverId, {
+    int transactionLimit = 6,
+    int withdrawalLimit = 5,
+  }) {
+    final firestore = _requireDriverFirestore(driverId);
+    final queryLimit = transactionLimit > withdrawalLimit
+        ? transactionLimit
+        : withdrawalLimit;
+    return firestore
+        .collection('withdrawals')
+        .where('driverId', isEqualTo: driverId)
+        .orderBy('createdAt', descending: true)
+        .limit(queryLimit.clamp(1, 50).toInt())
+        .snapshots(includeMetadataChanges: true)
+        .map((snapshot) {
+          final withdrawals = <WalletWithdrawalReadModel>[];
+          final transactions = <WalletTransactionReadModel>[];
+          for (final doc in snapshot.docs) {
+            withdrawals.add(
+              WalletWithdrawalReadModel.fromMap(
+                withdrawalId: doc.id,
+                data: doc.data(),
+              ),
+            );
+            final transaction = WalletTransactionReadModel.withdrawalFromMap(
+              withdrawalId: doc.id,
+              data: doc.data(),
+            );
+            if (transaction.isValid) transactions.add(transaction);
+          }
+          return DriverWalletSourceSnapshot<DriverWithdrawalsReadModel>(
+            userId: driverId,
+            value: DriverWithdrawalsReadModel(
+              transactions: List.unmodifiable(transactions),
+              withdrawals: List.unmodifiable(withdrawals.take(withdrawalLimit)),
+            ),
+            freshness: snapshot.metadata.isFromCache
+                ? DriverWalletSurfaceFreshness.cached
+                : DriverWalletSurfaceFreshness.serverConfirmed,
+            hasPendingWrites: snapshot.metadata.hasPendingWrites,
+          );
+        });
+  }
+
+  FirebaseFirestore _requireDriverFirestore(String driverId) {
+    final normalized = driverId.trim();
+    final firestore = _firestore;
+    final currentUser = _auth?.currentUser;
+    if (normalized.isEmpty ||
+        firestore == null ||
+        currentUser == null ||
+        currentUser.uid != normalized) {
+      throw StateError('The driver wallet session is unavailable.');
+    }
+    return firestore;
+  }
 
   Stream<DriverWalletSurfaceSnapshot> watchCurrentDriverSurface({
     int transactionLimit = 6,
@@ -691,6 +1019,13 @@ class WalletReadModelService {
         return Stream<List<WalletTransactionReadModel>>.value(const []);
       }
 
+      if (audience == WalletTransactionAudience.driver) {
+        return watchDriverActivity(
+          user.uid,
+          limit: limit,
+        ).map((snapshot) => snapshot.value.transactions);
+      }
+
       final depositsStream = _watchRecentDepositsForUser(
         firestore,
         user.uid,
@@ -777,6 +1112,27 @@ class WalletReadModelService {
     }
 
     final safeLimit = limit > 0 ? limit.clamp(1, 50).toInt() : 25;
+    if (audience == WalletTransactionAudience.driver &&
+        _unifiedDriverActivityEnabled) {
+      Query<Map<String, dynamic>> query = firestore
+          .collection('wallet_transactions')
+          .where('activityOwnerId', isEqualTo: user.uid)
+          .orderBy('createdAt', descending: true)
+          .orderBy(FieldPath.documentId, descending: true);
+      if (pageToken case _DriverActivityPageToken(:final cursor)) {
+        query = query.startAfterDocument(cursor);
+      }
+      final snapshot = await query.limit(safeLimit + 1).get();
+      final selected = snapshot.docs.take(safeLimit).toList(growable: false);
+      final activity = _driverActivityFromDocuments(selected);
+      return WalletTransactionPage(
+        items: activity.transactions,
+        hasMore: snapshot.docs.length > safeLimit,
+        nextPageToken: selected.isEmpty
+            ? null
+            : _DriverActivityPageToken(selected.last),
+      );
+    }
     final cursor = pageToken is _WalletTransactionPageToken
         ? pageToken
         : const _WalletTransactionPageToken();
@@ -1348,6 +1704,20 @@ int _compareWalletTransactions(
   return right.transactionId.compareTo(left.transactionId);
 }
 
+List<WalletTransactionReadModel> mergeWalletTransactions(
+  Iterable<WalletTransactionReadModel> transactions, {
+  int limit = 6,
+}) {
+  final byId = <String, WalletTransactionReadModel>{};
+  for (final transaction in transactions) {
+    if (transaction.isValid) byId[transaction.transactionId] = transaction;
+  }
+  final merged = byId.values.toList()..sort(_compareWalletTransactions);
+  return List<WalletTransactionReadModel>.unmodifiable(
+    merged.take(limit.clamp(0, 50).toInt()),
+  );
+}
+
 enum _WalletTransactionSource {
   deposit,
   sentPayment,
@@ -1379,6 +1749,63 @@ class _WalletTransactionPageToken {
   final DocumentSnapshot<Map<String, dynamic>>? sentPaymentCursor;
   final DocumentSnapshot<Map<String, dynamic>>? receivedPaymentCursor;
   final DocumentSnapshot<Map<String, dynamic>>? withdrawalCursor;
+}
+
+class _DriverActivityPageToken {
+  const _DriverActivityPageToken(this.cursor);
+
+  final DocumentSnapshot<Map<String, dynamic>> cursor;
+}
+
+DriverWalletActivityReadModel _driverActivityFromDocuments(
+  Iterable<QueryDocumentSnapshot<Map<String, dynamic>>> documents,
+) {
+  final transactions = <WalletTransactionReadModel>[];
+  final receipts = <QrPaymentReadModel>[];
+  final withdrawals = <WalletWithdrawalReadModel>[];
+
+  for (final document in documents) {
+    final data = document.data();
+    final type = _readString(data['type']);
+    final source = _readString(data['source']);
+    WalletTransactionReadModel? transaction;
+    if (type == 'deposit') {
+      transaction = WalletTransactionReadModel.depositFromMap(
+        transactionId: document.id,
+        data: data,
+      );
+    } else if (type == 'withdrawal' ||
+        data['recordType'] == 'withdrawal_activity_projection') {
+      final withdrawalId =
+          _readString(data['withdrawalId']) ??
+          _readString(data['sourceId']) ??
+          document.id;
+      final withdrawal = WalletWithdrawalReadModel.fromMap(
+        withdrawalId: withdrawalId,
+        data: data,
+      );
+      transaction = WalletTransactionReadModel.withdrawalFromMap(
+        withdrawalId: withdrawalId,
+        data: data,
+      );
+      if (transaction.isValid) withdrawals.add(withdrawal);
+    } else if (type == 'permanent_qr_payment' ||
+        source == 'driver_permanent_qr') {
+      transaction = WalletTransactionReadModel.qrPaymentReceivedFromMap(
+        transactionId: document.id,
+        data: data,
+      );
+      final receipt = QrPaymentReadModel.fromMap(txId: document.id, data: data);
+      if (receipt != null) receipts.add(receipt);
+    }
+    if (transaction?.isValid == true) transactions.add(transaction!);
+  }
+
+  return DriverWalletActivityReadModel(
+    transactions: List.unmodifiable(transactions),
+    receipts: List.unmodifiable(receipts),
+    withdrawals: List.unmodifiable(withdrawals),
+  );
 }
 
 String _readCurrency(Object? value) {

@@ -12,6 +12,8 @@ class WalletTransactionsSection extends StatelessWidget {
     this.cardBorderRadius = 25,
     this.horizontalPadding,
     this.isLoading = false,
+    this.statusMessage,
+    this.onRetry,
   });
 
   final List<WalletTransactionReadModel> transactions;
@@ -20,6 +22,8 @@ class WalletTransactionsSection extends StatelessWidget {
   final double cardBorderRadius;
   final double? horizontalPadding;
   final bool isLoading;
+  final String? statusMessage;
+  final VoidCallback? onRetry;
 
   @override
   Widget build(BuildContext context) {
@@ -44,6 +48,27 @@ class WalletTransactionsSection extends StatelessWidget {
           child: Column(
             children: [
               _TransactionsHeader(compact: compact, onViewMore: onViewMore),
+              if (statusMessage != null) ...[
+                const SizedBox(height: 10),
+                Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        statusMessage!,
+                        style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                          color: const Color(0xFF666B72),
+                          fontWeight: FontWeight.w500,
+                        ),
+                      ),
+                    ),
+                    if (onRetry != null)
+                      TextButton(
+                        onPressed: onRetry,
+                        child: const Text('Retry'),
+                      ),
+                  ],
+                ),
+              ],
               const SizedBox(height: 22),
               if (isLoading)
                 const _WalletTransactionsPlaceholder()

@@ -10,6 +10,10 @@ const {
   createWithdrawalDispatchFingerprint,
 } = require("./withdrawalDispatchIdentity");
 const { buildQrPaymentPricing } = require("./qrPaymentPricing");
+const {
+  WALLET_ACTIVITY_SCHEMA_VERSION,
+  writeWithdrawalActivityProjection,
+} = require("./walletActivityProjection");
 
 const WALLET_COLLECTION = "wallets";
 const WALLET_TRANSACTIONS_COLLECTION = "wallet_transactions";
@@ -661,6 +665,8 @@ function buildPendingDepositTransaction({
   return omitUndefined({
     txId: normalizedTxId,
     userId: normalizedUserId,
+    activityOwnerId: normalizedUserId,
+    activitySchemaVersion: WALLET_ACTIVITY_SCHEMA_VERSION,
     type: "deposit",
     direction: "credit",
     amount: commission.grossAmount,
@@ -1191,6 +1197,15 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
     return withdrawals.doc(requireNonEmptyString(withdrawalId, "withdrawalId"));
   }
 
+  function writeWithdrawalProjection(transaction, withdrawal, update, now) {
+    return writeWithdrawalActivityProjection({
+      firestore,
+      writer: transaction,
+      withdrawal: { ...withdrawal, ...update },
+      projectedAt: now,
+    });
+  }
+
   function withdrawalAttemptRef(attemptId) {
     return withdrawalAttempts.doc(requireNonEmptyString(attemptId, "attemptId"));
   }
@@ -1416,16 +1431,21 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
       const reviewCode = pendingBalanceInvalid
         ? "PENDING_BALANCE_INVARIANT_BROKEN"
         : "AVAILABLE_BALANCE_INVARIANT_BROKEN";
-      transaction.set(
-        withdrawalRef(withdrawal.withdrawalId),
-        {
-          status: "review_required",
-          reviewReason,
-          reviewCode,
-          reviewSource: "wallet_store",
-          updatedAt: FieldValue.serverTimestamp(),
-        },
-        { merge: true }
+      const withdrawalUpdate = {
+        status: "review_required",
+        reviewReason,
+        reviewCode,
+        reviewSource: "wallet_store",
+        updatedAt: FieldValue.serverTimestamp(),
+      };
+      transaction.set(withdrawalRef(withdrawal.withdrawalId), withdrawalUpdate, {
+        merge: true,
+      });
+      writeWithdrawalProjection(
+        transaction,
+        withdrawal,
+        withdrawalUpdate,
+        withdrawalUpdate.updatedAt
       );
       return {
         blockedReviewRequired: true,
@@ -1546,9 +1566,7 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
       }),
       { merge: true }
     );
-    transaction.set(
-      withdrawalRef(withdrawal.withdrawalId),
-      omitUndefined({
+    const withdrawalUpdate = omitUndefined({
         status: "failed",
         failureReason: safeFailureReason,
         reviewReason: null,
@@ -1560,9 +1578,11 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
         closedAt: now,
         closedByAdminId: asNonEmptyString(adminId) ?? undefined,
         updatedAt: now,
-      }),
-      { merge: true }
-    );
+      });
+    transaction.set(withdrawalRef(withdrawal.withdrawalId), withdrawalUpdate, {
+      merge: true,
+    });
+    writeWithdrawalProjection(transaction, withdrawal, withdrawalUpdate, now);
     transaction.create(ledgerDocumentRef, {
       ledgerId: ledgerDocumentRef.path.split("/").pop(),
       userId: withdrawal.driverId,
@@ -1668,18 +1688,18 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
       const now = FieldValue.serverTimestamp();
       const reviewReason = "Finalized withdrawal accounting requires review.";
       const reviewCode = "FINALIZED_REVERSAL_ACCOUNTING_INVARIANT_BROKEN";
-      transaction.set(
-        withdrawalRef(withdrawal.withdrawalId),
-        {
-          status: "review_required",
-          reviewReason,
-          reviewCode,
-          reviewSource: "wallet_store",
-          flutterwaveStatus: asNonEmptyString(providerStatus) ?? "reversed",
-          updatedAt: now,
-        },
-        { merge: true }
-      );
+      const withdrawalUpdate = {
+        status: "review_required",
+        reviewReason,
+        reviewCode,
+        reviewSource: "wallet_store",
+        flutterwaveStatus: asNonEmptyString(providerStatus) ?? "reversed",
+        updatedAt: now,
+      };
+      transaction.set(withdrawalRef(withdrawal.withdrawalId), withdrawalUpdate, {
+        merge: true,
+      });
+      writeWithdrawalProjection(transaction, withdrawal, withdrawalUpdate, now);
       if (attemptRef != null) {
         transaction.set(
           attemptRef,
@@ -1794,22 +1814,22 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
       },
       { merge: true }
     );
-    transaction.set(
-      withdrawalRef(withdrawal.withdrawalId),
-      {
-        status: "reversed",
-        flutterwaveStatus: asNonEmptyString(providerStatus) ?? "reversed",
-        flutterwaveTransferId:
-          asNonEmptyString(providerTransferId) ?? withdrawal.flutterwaveTransferId,
-        failureReason: safeFailureReason,
-        reviewReason: null,
-        reversedAt: now,
-        fundsReturnedAt: now,
-        closedAt: now,
-        updatedAt: now,
-      },
-      { merge: true }
-    );
+    const withdrawalUpdate = {
+      status: "reversed",
+      flutterwaveStatus: asNonEmptyString(providerStatus) ?? "reversed",
+      flutterwaveTransferId:
+        asNonEmptyString(providerTransferId) ?? withdrawal.flutterwaveTransferId,
+      failureReason: safeFailureReason,
+      reviewReason: null,
+      reversedAt: now,
+      fundsReturnedAt: now,
+      closedAt: now,
+      updatedAt: now,
+    };
+    transaction.set(withdrawalRef(withdrawal.withdrawalId), withdrawalUpdate, {
+      merge: true,
+    });
+    writeWithdrawalProjection(transaction, withdrawal, withdrawalUpdate, now);
     transaction.create(ledgerDocumentRef, {
       ledgerId: ledgerDocumentRef.path.split("/").pop(),
       userId: withdrawal.driverId,
@@ -3342,6 +3362,12 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
         reversedAt: null,
       };
       transaction.create(withdrawalDocumentRef, withdrawalDocument);
+      writeWithdrawalProjection(
+        transaction,
+        withdrawalDocument,
+        {},
+        now
+      );
 
       const attemptDocument = {
         attemptId: initialAttemptId,
@@ -3533,6 +3559,17 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
         }),
         { merge: true }
       );
+      writeWithdrawalProjection(
+        transaction,
+        withdrawal,
+        omitUndefined({
+          flutterwaveTransferId: asNonEmptyString(flutterwaveTransferId),
+          flutterwaveStatus: asNonEmptyString(flutterwaveStatus),
+          sentToFlutterwaveAt: now,
+          updatedAt: now,
+        }),
+        now
+      );
       if (attemptRef != null) {
         transaction.set(
           attemptRef,
@@ -3670,6 +3707,7 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
         updatedAt: now,
       });
       transaction.set(ref, update, { merge: true });
+      writeWithdrawalProjection(transaction, withdrawal, update, now);
       if (attemptRef != null) {
         transaction.set(
           attemptRef,
@@ -3753,6 +3791,12 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
           updatedAt: now,
         },
         { merge: true }
+      );
+      writeWithdrawalProjection(
+        transaction,
+        withdrawal,
+        { status: "processing", reviewReason: null, updatedAt: now },
+        now
       );
       return {
         updated: true,
@@ -3844,6 +3888,16 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
             updatedAt: now,
           },
           { merge: true }
+        );
+        writeWithdrawalProjection(
+          transaction,
+          withdrawal,
+          {
+            status: "review_required",
+            reviewReason: reason,
+            updatedAt: now,
+          },
+          now
         );
         return { claimed: false, attempt, withdrawal, reviewRequired: true, reason };
       }
@@ -3947,6 +4001,12 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
           { status: "processing", reviewReason: null, updatedAt: now },
           { merge: true }
         );
+        writeWithdrawalProjection(
+          transaction,
+          withdrawal,
+          { status: "processing", reviewReason: null, updatedAt: now },
+          now
+        );
         return {
           updated: true,
           reviewRequired: false,
@@ -4000,6 +4060,16 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
           updatedAt: now,
         },
         { merge: true }
+      );
+      writeWithdrawalProjection(
+        transaction,
+        withdrawal,
+        {
+          status: "review_required",
+          reviewReason: safeReason,
+          updatedAt: now,
+        },
+        now
       );
       return { updated: true, reviewRequired: true, attempt, withdrawal };
     });
@@ -4181,18 +4251,16 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
         { merge: true }
       );
       if (withdrawal?.activeAttemptId === normalizedAttemptId) {
-        transaction.set(
-          withdrawalDocumentRef,
-          omitUndefined({
+        const withdrawalUpdate = omitUndefined({
             flutterwaveTransferId:
               asNonEmptyString(providerTransferId) ?? withdrawal.flutterwaveTransferId,
             flutterwaveReference:
               asNonEmptyString(providerReference) ?? withdrawal.flutterwaveReference,
             flutterwaveStatus: providerStatus,
             updatedAt: now,
-          }),
-          { merge: true }
-        );
+          });
+        transaction.set(withdrawalDocumentRef, withdrawalUpdate, { merge: true });
+        writeWithdrawalProjection(transaction, withdrawal, withdrawalUpdate, now);
       }
       return {
         attempt: { ...attempt, status: nextStatus, providerStatus },
@@ -4318,6 +4386,17 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
           },
           { merge: true }
         );
+        writeWithdrawalProjection(
+          transaction,
+          withdrawal,
+          {
+            status: "review_required",
+            reviewReason: "Provider transfer details did not match withdrawal.",
+            flutterwaveStatus: providerStatus,
+            updatedAt: now,
+          },
+          now
+        );
         if (attemptRef != null) {
           transaction.set(
             attemptRef,
@@ -4426,17 +4505,21 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
                 "Wallet withdrawn total is invalid.",
                 "TOTAL_WITHDRAWN_INVARIANT_BROKEN",
               ];
-        transaction.set(
-          ref,
-          {
-            status: "review_required",
-            reviewReason,
-            reviewCode,
-            reviewSource: "wallet_store",
-            flutterwaveStatus: providerStatus,
-            updatedAt: FieldValue.serverTimestamp(),
-          },
-          { merge: true }
+        const reviewUpdatedAt = FieldValue.serverTimestamp();
+        const withdrawalUpdate = {
+          status: "review_required",
+          reviewReason,
+          reviewCode,
+          reviewSource: "wallet_store",
+          flutterwaveStatus: providerStatus,
+          updatedAt: reviewUpdatedAt,
+        };
+        transaction.set(ref, withdrawalUpdate, { merge: true });
+        writeWithdrawalProjection(
+          transaction,
+          withdrawal,
+          withdrawalUpdate,
+          reviewUpdatedAt
         );
         return {
           alreadyFinalized: false,
@@ -4530,9 +4613,7 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
         { merge: true }
       );
 
-      transaction.set(
-        ref,
-        omitUndefined({
+      const withdrawalUpdate = omitUndefined({
           status: "successful",
           finalizedAttemptId: effectiveAttemptId ?? withdrawal.finalizedAttemptId,
           flutterwaveStatus: providerStatus,
@@ -4542,9 +4623,9 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
           completedAt: now,
           reversedAt: null,
           updatedAt: now,
-        }),
-        { merge: true }
-      );
+        });
+      transaction.set(ref, withdrawalUpdate, { merge: true });
+      writeWithdrawalProjection(transaction, withdrawal, withdrawalUpdate, now);
       if (attemptRef != null) {
         transaction.set(
           attemptRef,
@@ -5725,6 +5806,8 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
       transaction.create(transactionDocumentRef, {
         txId: normalizedTxId,
         userId: normalizedStudentId,
+        activityOwnerId: normalizedDriverId,
+        activitySchemaVersion: WALLET_ACTIVITY_SCHEMA_VERSION,
         type: "permanent_qr_payment",
         direction: "debit",
         fromUserId: normalizedStudentId,

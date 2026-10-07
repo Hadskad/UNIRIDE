@@ -1,9 +1,5 @@
-import 'dart:io';
-
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
-
-import 'local_notification_service.dart';
 
 class NotificationSettingsService {
   NotificationSettingsService();
@@ -11,19 +7,6 @@ class NotificationSettingsService {
   static const MethodChannel _channel = MethodChannel(
     'com.neurax.uniride/notification_settings',
   );
-
-  Future<bool> openDriverRideAlertSettings() async {
-    if (!_isAndroid) return false;
-    try {
-      return await _channel.invokeMethod<bool>(
-            'openRideRequestChannelSettings',
-            <String, Object?>{'channelId': kHighUrgencyNotificationsChannelId},
-          ) ??
-          false;
-    } on PlatformException {
-      return false;
-    }
-  }
 
   Future<bool> openAppNotificationSettings() async {
     if (_isWeb) return false;
@@ -36,9 +19,4 @@ class NotificationSettingsService {
   }
 
   bool get _isWeb => kIsWeb;
-
-  bool get _isAndroid {
-    if (_isWeb) return false;
-    return Platform.isAndroid;
-  }
 }
