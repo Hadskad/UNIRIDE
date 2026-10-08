@@ -300,7 +300,7 @@ class _UnirideBootstrapState extends State<UnirideBootstrap> {
     try {
       final remoteConfig = FirebaseRemoteConfig.instance;
       await remoteConfig.setDefaults(const {
-        'unified_driver_wallet_activity_enabled': false,
+        'unified_driver_wallet_activity_enabled': true,
       });
       final enabled = remoteConfig.getBool(
         'unified_driver_wallet_activity_enabled',

@@ -9,7 +9,7 @@
     "worker": "node worker.js",
     "campaign-worker": "node campaignWorker.js",
     "test:campaign-fcm": "node scripts/send-direct-campaign-fcm-test.js",
-    "test": "node --test test",
+    "test": "node --test \"test/*.test.js\"",
     "test:wallet-activity-rules": "node scripts/run-wallet-activity-rules-tests.js",
     "backfill:wallet-operations": "node scripts/backfill-wallet-operation-buckets.js",
     "backfill:withdrawal-active-pointers": "node scripts/backfill-withdrawal-active-pointers.js",

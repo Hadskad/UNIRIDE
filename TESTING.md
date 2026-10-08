@@ -164,14 +164,14 @@ This document defines the **bad-case scenarios** to test before launch for UniRi
 
 
 $body = @{
-  email = "hadidmusbau@gmail.com"
-  password = "musbaujr99"
+  email = $env:FIREBASE_TEST_EMAIL
+  password = $env:FIREBASE_TEST_PASSWORD
   returnSecureToken = $true
 } | ConvertTo-Json
 
 $response = Invoke-RestMethod `
   -Method Post `
-  -Uri "https://identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key=AIzaSyBdJkp2z5DS6FWkHATrSTZMKAwGmWlcoq4" `
+  -Uri "https://identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key=$env:FIREBASE_WEB_API_KEY" `
   -ContentType "application/json" `
   -Body $body
 

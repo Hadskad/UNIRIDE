@@ -400,8 +400,8 @@ Worker service: more CPU/RAM
 
 $env:API_BASE_URL="https://uniride-api-staging.onrender.com"                    
 $env:RUN_ID="soak_20260521_01"      
-$env:SUPABASE_DB_URL="postgresql://postgres:@Musbaujr99@db.yzpqfwrjnhojxowqpyko.supabase.co:5432/postgres"                         
-$env:FIREBASE_WEB_API_KEY="AIzaSyBdJkp2z5DS6FWkHATrSTZMKAwGmWlcoq4"
+$env:SUPABASE_DB_URL="<set outside source control>"                         
+$env:FIREBASE_WEB_API_KEY="<staging Firebase Web API key>"
 $env:GOOGLE_APPLICATION_CREDENTIALS="C:\Users\HP\Downloads\uniride-staging.json"
 $env:SOAK_STUDENT_COUNT="10"                
 $env:SOAK_DRIVER_COUNT="4"
@@ -413,10 +413,10 @@ npm --prefix server run soak:ride-lifecycle
 
 
 
-$apiKey="AIzaSyBdJkp2z5DS6FWkHATrSTZMKAwGmWlcoq4"; $email="obi12@gmail.com"; $password="musbaujr99"; Invoke-RestMethod -Method Post -Uri "https://identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key=$apiKey" -ContentType "application/json" -Body (@{email=$email;password=$password;returnSecureToken=$true} | ConvertTo-Json)
+$apiKey=$env:FIREBASE_WEB_API_KEY; $email=$env:FIREBASE_TEST_EMAIL; $password=$env:FIREBASE_TEST_PASSWORD; Invoke-RestMethod -Method Post -Uri "https://identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key=$apiKey" -ContentType "application/json" -Body (@{email=$email;password=$password;returnSecureToken=$true} | ConvertTo-Json)
 
 
-$token="eyJhbGciOiJSUzI1NiIsImtpZCI6Ijg1NGFhNGMyM2VkZTdiOGNhODc1OWZiMDZlNmExZDU4OTI0MjVkMDYiLCJ0eXAiOiJKV1QifQ.eyJyb2xlIjoiYXV0aGVudGljYXRlZCIsImFwcF9yb2xlIjoicmlkZXIiLCJpc19hZG1pbiI6dHJ1ZSwiaXNzIjoiaHR0cHM6Ly9zZWN1cmV0b2tlbi5nb29nbGUuY29tL3VuaXJpZGUtc3RhZ2luZyIsImF1ZCI6InVuaXJpZGUtc3RhZ2luZyIsImF1dGhfdGltZSI6MTc4MDMyODE5NCwidXNlcl9pZCI6IkJrYmNueWRBZXhnd1lGc0FSS2hOMktkYWVObDIiLCJzdWIiOiJCa2JjbnlkQWV4Z3dZRnNBUktoTjJLZGFlTmwyIiwiaWF0IjoxNzgwMzI4MTk0LCJleHAiOjE3ODAzMzE3OTQsImVtYWlsIjoib2JpMTJAZ21haWwuY29tIiwiZW1haWxfdmVyaWZpZWQiOmZhbHNlLCJmaXJlYmFzZSI6eyJpZGVudGl0aWVzIjp7ImVtYWlsIjpbIm9iaTEyQGdtYWlsLmNvbSJdfSwic2lnbl9pbl9wcm92aWRlciI6InBhc3N3b3JkIn19.IFt0tcxKpQ_yrY36g6m_p6iScCQvGd9RubWJ8MaPMKd8TSGunp9Ix0VhCqRomkHhbHWRuRf3jhi3iwfX4FZ9CX3A9bC3v5147uvPKn2YmfBAZ8MR5pLbk-mmSexCQPxlqyxi8ilna_uc2oObOj8LuRWnhuMOWkIfySo_PR-rjJ7Fa4D2C4SleuPsPLAg3FgCizKTEsN0kS4uBKDaN_J2RAWOW1wHUCwKy8Z0Lpbk3NNfDIp48WrLH-9qmPwUDsFphDHpm82WNKrBhmMa_G8xmlbViMuF3q8X3JwT5H_70AAZYaYmQu4xZoKYhkks2rxYLX_4jDQiLlmH-2thRYg9hQ"
+$token=$env:FIREBASE_ID_TOKEN
 $base="https://uniride-api-staging.onrender.com"
 Invoke-RestMethod -Headers @{Authorization="Bearer $token"} -Uri "$base/admin/withdrawals"
 
