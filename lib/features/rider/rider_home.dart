@@ -10,6 +10,7 @@ import '../pay-receive/receive_payment/rider_receive_payment_screen.dart';
 import '../settings/settings_screen.dart';
 import '../wallet/rider_wallet_screen.dart';
 import 'rider_bottom_nav_bar.dart';
+import 'widgets/driver_wallet_activity_popup.dart';
 
 class RiderHome extends StatefulWidget {
   const RiderHome({super.key});
@@ -164,69 +165,16 @@ class _RiderHomeState extends State<RiderHome> with WidgetsBindingObserver {
       barrierDismissible: false,
       builder: (dialogContext) => PopScope(
         canPop: false,
-        child: AlertDialog(
-          title: const Text('Latest transactions'),
-          content: SizedBox(
-            width: double.maxFinite,
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                if (!isServerConfirmed)
-                  const Padding(
-                    padding: EdgeInsets.only(bottom: 8),
-                    child: Text(
-                      'Previously loaded transactions. We will refresh them when connected.',
-                      style: TextStyle(fontSize: 12, color: Colors.black54),
-                    ),
-                  ),
-                Flexible(
-                  child:
-                      ValueListenableBuilder<List<WalletTransactionReadModel>>(
-                        valueListenable: _popupItems,
-                        builder: (context, items, _) => ListView.separated(
-                          shrinkWrap: true,
-                          itemCount: items.length,
-                          separatorBuilder: (_, __) => const Divider(height: 1),
-                          itemBuilder: (_, index) {
-                            final item = items[index];
-                            final credit =
-                                item.direction ==
-                                WalletTransactionDirection.credit;
-                            return ListTile(
-                              dense: true,
-                              contentPadding: EdgeInsets.zero,
-                              title: Text(_transactionTitle(item)),
-                              subtitle: Text(item.status),
-                              trailing: Text(
-                                '${credit ? '+' : '-'}₦${item.amountNaira}',
-                                style: TextStyle(
-                                  fontWeight: FontWeight.w700,
-                                  color: credit
-                                      ? Colors.green.shade700
-                                      : Colors.black87,
-                                ),
-                              ),
-                            );
-                          },
-                        ),
-                      ),
-                ),
-              ],
-            ),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () {
-                final displayed = List<WalletTransactionReadModel>.of(
-                  _popupItems.value,
-                );
-                _acknowledgements?.acknowledge(userId, displayed);
-                Navigator.of(dialogContext).pop();
-              },
-              child: const Text('OK'),
-            ),
-          ],
+        child: DriverWalletActivityPopup(
+          itemsListenable: _popupItems,
+          isServerConfirmed: isServerConfirmed,
+          onConfirm: () {
+            final displayed = List<WalletTransactionReadModel>.of(
+              _popupItems.value,
+            );
+            _acknowledgements?.acknowledge(userId, displayed);
+            Navigator.of(dialogContext).pop();
+          },
         ),
       ),
     );
@@ -250,17 +198,6 @@ class _RiderHomeState extends State<RiderHome> with WidgetsBindingObserver {
       _schedulePopupEvaluation();
     }
   }
-
-  String _transactionTitle(WalletTransactionReadModel item) =>
-      switch (item.kind) {
-        WalletTransactionKind.deposit => 'Wallet deposit',
-        WalletTransactionKind.qrPaymentReceived =>
-          item.counterpartyName == null
-              ? 'Payment received'
-              : 'From ${item.counterpartyName}',
-        WalletTransactionKind.withdrawal => 'Withdrawal',
-        WalletTransactionKind.qrPaymentSent => 'Payment sent',
-      };
 
   @override
   Widget build(BuildContext context) {

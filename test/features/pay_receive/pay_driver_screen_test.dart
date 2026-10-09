@@ -8,16 +8,21 @@ import 'package:uniride/services/student_qr_payment_service.dart';
 import 'package:uniride/services/wallet_read_model_service.dart';
 
 class _FakeStudentQrPaymentService extends StudentQrPaymentService {
-  _FakeStudentQrPaymentService({this.cachedPinSet = true, this.payDriverError})
-    : super(apiBaseUri: null);
+  _FakeStudentQrPaymentService({
+    this.cachedPinSet = true,
+    this.payDriverError,
+    this.recoveryResult,
+  }) : super(apiBaseUri: null);
 
   final bool? cachedPinSet;
   final StudentQrPaymentException? payDriverError;
+  final QrPaymentRecoveryResult? recoveryResult;
   int pinStatusRequestCount = 0;
   int payDriverRequestCount = 0;
   final setupPins = <String>[];
 
-  final payments = <({String driverId, int amountNaira, String pin})>[];
+  final payments =
+      <({QrPaymentRecipient recipient, int amountNaira, String pin})>[];
 
   @override
   bool? readCachedWalletPinSet() => cachedPinSet;
@@ -36,11 +41,16 @@ class _FakeStudentQrPaymentService extends StudentQrPaymentService {
   }
 
   @override
+  Future<QrPaymentRecoveryResult?> recoverPendingQrPayment({
+    QrPaymentRecipient? recipient,
+  }) async => recoveryResult;
+
+  @override
   String createClientRequestId() => 'qrpay_student_123';
 
   @override
   Future<QrPaymentResult> payDriver({
-    required String driverId,
+    required QrPaymentRecipient recipient,
     required int amountNaira,
     required String clientRequestId,
     required String pin,
@@ -51,7 +61,7 @@ class _FakeStudentQrPaymentService extends StudentQrPaymentService {
       throw error;
     }
     payDriverRequestCount++;
-    payments.add((driverId: driverId, amountNaira: amountNaira, pin: pin));
+    payments.add((recipient: recipient, amountNaira: amountNaira, pin: pin));
     return QrPaymentResult(
       txId: 'wtx_qr_123',
       amountNaira: amountNaira,
@@ -62,6 +72,8 @@ class _FakeStudentQrPaymentService extends StudentQrPaymentService {
       walletBalanceNaira: 1200,
       currency: 'NGN',
       idempotent: false,
+      driverId: 'driver_1',
+      driverDisplayName: 'Server Ada',
       hasActiveRide: false,
       pricingPolicyVersion: 'qr_payment_v4',
     );
@@ -69,12 +81,12 @@ class _FakeStudentQrPaymentService extends StudentQrPaymentService {
 
   @override
   Future<QrPaymentResult> payDriverWithRecovery({
-    required String driverId,
+    required QrPaymentRecipient recipient,
     required int amountNaira,
     required String pin,
   }) async {
     return payDriver(
-      driverId: driverId,
+      recipient: recipient,
       amountNaira: amountNaira,
       clientRequestId: createClientRequestId(),
       pin: pin,
@@ -107,15 +119,9 @@ void main() {
               value: _FakeWalletReadModelService(walletController.stream),
             ),
           ],
-          child: const MaterialApp(
+          child: MaterialApp(
             home: PayDriverScreen(
-              driverProfile: DriverPaymentProfile(
-                driverId: 'driver_1',
-                displayName: 'Ada Driver',
-                canReceivePayment: true,
-                vehicleLabel: 'Toyota Corolla',
-                plateNumberLast4: '1234',
-              ),
+              recipient: QrPaymentRecipient.paymentCode('a1b2c'),
             ),
           ),
         ),
@@ -130,6 +136,8 @@ void main() {
       );
       await tester.pumpAndSettle();
 
+      expect(find.byIcon(Icons.person_rounded), findsOneWidget);
+      expect(find.text('Ada Driver'), findsNothing);
       await tester.enterText(find.byType(TextField).first, '300');
       await tester.pump(const Duration(seconds: 1));
       expect(paymentService.pinStatusRequestCount, 0);
@@ -144,7 +152,8 @@ void main() {
         find.text(
           'Payment: ${formatNaira(300)}\n'
           'Service charge: ${formatNaira(10)}\n'
-          'Total wallet debit: ${formatNaira(310)}\n\n'
+          'Total wallet debit: ${formatNaira(310)}\n'
+          'Payment code: A1B2C\n\n'
           '',
         ),
         findsOneWidget,
@@ -155,9 +164,11 @@ void main() {
       await tester.pump(const Duration(milliseconds: 350));
 
       expect(find.text('Payment Successful'), findsOneWidget);
-      expect(paymentService.payments, [
-        (driverId: 'driver_1', amountNaira: 300, pin: '1234'),
-      ]);
+      expect(find.text('Server Ada'), findsOneWidget);
+      expect(paymentService.payments, hasLength(1));
+      expect(paymentService.payments.single.recipient.value, 'a1b2c');
+      expect(paymentService.payments.single.amountNaira, 300);
+      expect(paymentService.payments.single.pin, '1234');
     },
   );
 
@@ -181,9 +192,10 @@ void main() {
             ),
           ),
         ],
-        child: const MaterialApp(
+        child: MaterialApp(
           home: PayDriverScreen(
-            driverProfile: DriverPaymentProfile(
+            recipient: QrPaymentRecipient.driverId('driver_1'),
+            previewProfile: const DriverPaymentProfile(
               driverId: 'driver_1',
               displayName: 'Ada Driver',
               canReceivePayment: true,
@@ -202,10 +214,60 @@ void main() {
     expect(find.text('Confirm Payment'), findsNothing);
     expect(
       find.text(
-        'Insufficient wallet balance. The total debit is ${formatNaira(310)}, including a ${formatNaira(10)} service charge.',
+        'Insufficient balance to cover service charge. The total debit is ${formatNaira(310)}, including a ${formatNaira(10)} service charge.',
       ),
       findsOneWidget,
     );
+  });
+
+  testWidgets('recovered success shows the server-returned driver name', (
+    tester,
+  ) async {
+    final recipient = QrPaymentRecipient.paymentCode('a1b2c');
+    final paymentService = _FakeStudentQrPaymentService(
+      recoveryResult: QrPaymentRecoveryResult(
+        attempt: PendingQrPaymentAttempt(
+          clientRequestId: 'qrpay_student_123',
+          recipient: recipient,
+          amountNaira: 300,
+          createdAtMs: 1000,
+          updatedAtMs: 1000,
+          requestSentAtMs: 1000,
+        ),
+        status: 'successful',
+        payment: const QrPaymentResult(
+          txId: 'wtx_qr_123',
+          amountNaira: 300,
+          driverAmountNaira: 300,
+          commissionAmountNaira: 0,
+          serviceChargeAmountNaira: 10,
+          walletDebitAmountNaira: 310,
+          walletBalanceNaira: 1200,
+          currency: 'NGN',
+          idempotent: true,
+          driverId: 'driver_1',
+          driverDisplayName: 'Recovered Ada',
+        ),
+      ),
+    );
+
+    await tester.pumpWidget(
+      MultiProvider(
+        providers: [
+          Provider<StudentQrPaymentService>.value(value: paymentService),
+          Provider<WalletReadModelService>.value(
+            value: _FakeWalletReadModelService(
+              const Stream<WalletBalanceReadModel>.empty(),
+            ),
+          ),
+        ],
+        child: MaterialApp(home: PayDriverScreen(recipient: recipient)),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('Payment Successful'), findsOneWidget);
+    expect(find.text('Recovered Ada'), findsOneWidget);
   });
 
   testWidgets('unknown PIN state goes straight to payment confirmation', (
@@ -229,9 +291,10 @@ void main() {
             ),
           ),
         ],
-        child: const MaterialApp(
+        child: MaterialApp(
           home: PayDriverScreen(
-            driverProfile: DriverPaymentProfile(
+            recipient: QrPaymentRecipient.driverId('driver_1'),
+            previewProfile: const DriverPaymentProfile(
               driverId: 'driver_1',
               displayName: 'Ada Driver',
               canReceivePayment: true,
@@ -272,9 +335,10 @@ void main() {
             ),
           ),
         ],
-        child: const MaterialApp(
+        child: MaterialApp(
           home: PayDriverScreen(
-            driverProfile: DriverPaymentProfile(
+            recipient: QrPaymentRecipient.driverId('driver_1'),
+            previewProfile: const DriverPaymentProfile(
               driverId: 'driver_1',
               displayName: 'Ada Driver',
               canReceivePayment: true,
@@ -327,9 +391,10 @@ void main() {
             ),
           ),
         ],
-        child: const MaterialApp(
+        child: MaterialApp(
           home: PayDriverScreen(
-            driverProfile: DriverPaymentProfile(
+            recipient: QrPaymentRecipient.driverId('driver_1'),
+            previewProfile: const DriverPaymentProfile(
               driverId: 'driver_1',
               displayName: 'Ada Driver',
               canReceivePayment: true,

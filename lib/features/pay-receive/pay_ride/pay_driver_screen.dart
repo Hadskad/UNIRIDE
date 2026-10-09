@@ -14,14 +14,21 @@ const int kMinQrPaymentNaira = 50;
 const int kMaxQrPaymentNaira = 5000;
 
 class PayDriverScreen extends StatefulWidget {
-  const PayDriverScreen({
+  PayDriverScreen({
     super.key,
-    required this.driverProfile,
+    required this.recipient,
+    this.previewProfile,
     this.onTopUp,
     this.initialAmountNaira,
-  });
+  }) : assert(
+         previewProfile == null ||
+             (recipient.type == QrPaymentRecipientType.driverId &&
+                 recipient.value == previewProfile.driverId),
+         'A preview profile must match a driver-id recipient.',
+       );
 
-  final DriverPaymentProfile driverProfile;
+  final QrPaymentRecipient recipient;
+  final DriverPaymentProfile? previewProfile;
   final VoidCallback? onTopUp;
   final int? initialAmountNaira;
 
@@ -76,7 +83,7 @@ class _PayDriverScreenState extends State<PayDriverScreen> {
   @override
   void didUpdateWidget(covariant PayDriverScreen oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.driverProfile.driverId != widget.driverProfile.driverId) {
+    if (!oldWidget.recipient.matches(widget.recipient)) {
       _errorMessage = null;
       unawaited(_recoverPendingPayment());
     }
@@ -104,7 +111,7 @@ class _PayDriverScreenState extends State<PayDriverScreen> {
     setState(() => _recoveringPayment = true);
     try {
       final recovery = await service.recoverPendingQrPayment(
-        driverId: widget.driverProfile.driverId,
+        recipient: widget.recipient,
       );
       if (!mounted) return;
       if (recovery == null) {
@@ -115,9 +122,10 @@ class _PayDriverScreenState extends State<PayDriverScreen> {
         return;
       }
 
-      final sameDriver =
-          recovery.attempt.driverId == widget.driverProfile.driverId;
-      if (sameDriver && _amountController.text.trim().isEmpty) {
+      final sameRecipient = recovery.attempt.recipient.matches(
+        widget.recipient,
+      );
+      if (sameRecipient && _amountController.text.trim().isEmpty) {
         _amountController.text = recovery.attempt.amountNaira.toString();
       }
 
@@ -135,7 +143,7 @@ class _PayDriverScreenState extends State<PayDriverScreen> {
         setState(() {
           _recoveringPayment = false;
           _pendingPaymentBlocksNewPayment = false;
-          _errorMessage = sameDriver
+          _errorMessage = sameRecipient
               ? 'Previous payment was not completed. You can try again.'
               : null;
         });
@@ -144,8 +152,8 @@ class _PayDriverScreenState extends State<PayDriverScreen> {
 
       setState(() {
         _recoveringPayment = false;
-        _pendingPaymentBlocksNewPayment = !sameDriver;
-        _errorMessage = sameDriver
+        _pendingPaymentBlocksNewPayment = !sameRecipient;
+        _errorMessage = sameRecipient
             ? 'A previous payment is still being checked. Retry from this screen to safely reuse the same payment request.'
             : 'A previous QR payment is still being checked. Finish that payment before starting another.';
       });
@@ -184,7 +192,8 @@ class _PayDriverScreenState extends State<PayDriverScreen> {
         message:
             'Payment: ${formatNaira(paymentAmount)}\n'
             'Service charge: ${formatNaira(kQrPaymentServiceChargeNaira)}\n'
-            'Total wallet debit: ${formatNaira(totalWalletDebit)}\n\n',
+            'Total wallet debit: ${formatNaira(totalWalletDebit)}'
+            '${widget.recipient.isPaymentCode ? '\nPayment code: ${widget.recipient.value.toUpperCase()}' : ''}\n\n',
       );
       if (confirmedPin == null) return;
 
@@ -195,7 +204,7 @@ class _PayDriverScreenState extends State<PayDriverScreen> {
       });
 
       final result = await service.payDriverWithRecovery(
-        driverId: widget.driverProfile.driverId,
+        recipient: widget.recipient,
         amountNaira: paymentAmount,
         pin: confirmedPin,
       );
@@ -348,7 +357,7 @@ class _PayDriverScreenState extends State<PayDriverScreen> {
                 const SizedBox(height: 12),
 
                 Text(
-                  widget.driverProfile.displayName,
+                  result.driverDisplayName,
                   textAlign: TextAlign.center,
                   style: const TextStyle(
                     fontSize: 35,
@@ -406,14 +415,14 @@ class _PayDriverScreenState extends State<PayDriverScreen> {
               !_preparingPayment &&
               !_recoveringPayment &&
               !_pendingPaymentBlocksNewPayment &&
-              widget.driverProfile.canReceivePayment &&
+              (widget.previewProfile?.canReceivePayment ?? true) &&
               amount != null &&
               amountError == null;
 
           return ListView(
             padding: const EdgeInsets.fromLTRB(20, 18, 20, 32),
             children: [
-              _DriverPaymentHeader(profile: widget.driverProfile),
+              _DriverPaymentHeader(profile: widget.previewProfile),
               const SizedBox(height: 24),
               Text(
                 'Wallet balance',
@@ -522,9 +531,9 @@ class _PayDriverScreenState extends State<PayDriverScreen> {
 }
 
 class _DriverPaymentHeader extends StatelessWidget {
-  const _DriverPaymentHeader({required this.profile});
+  const _DriverPaymentHeader({this.profile});
 
-  final DriverPaymentProfile profile;
+  final DriverPaymentProfile? profile;
 
   @override
   Widget build(BuildContext context) {
@@ -540,17 +549,22 @@ class _DriverPaymentHeader extends StatelessWidget {
           CircleAvatar(
             radius: 28,
             backgroundColor: UnirideTheme.splashBlueTop.withValues(alpha: 0.1),
-            backgroundImage: profile.photoUrl == null
+            backgroundImage: profile?.photoUrl == null
                 ? null
-                : NetworkImage(profile.photoUrl!),
-            child: profile.photoUrl == null
-                ? Text(
-                    profile.displayName.characters.first.toUpperCase(),
-                    style: const TextStyle(
-                      color: UnirideTheme.splashBlueTop,
-                      fontWeight: FontWeight.w900,
-                    ),
-                  )
+                : NetworkImage(profile!.photoUrl!),
+            child: profile?.photoUrl == null
+                ? profile == null
+                      ? const Icon(
+                          Icons.person_rounded,
+                          color: UnirideTheme.splashBlueTop,
+                        )
+                      : Text(
+                          profile!.displayName.characters.first.toUpperCase(),
+                          style: const TextStyle(
+                            color: UnirideTheme.splashBlueTop,
+                            fontWeight: FontWeight.w900,
+                          ),
+                        )
                 : null,
           ),
           const SizedBox(width: 14),

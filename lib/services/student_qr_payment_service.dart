@@ -67,6 +67,60 @@ class DriverPaymentProfile {
   }
 }
 
+enum QrPaymentRecipientType { driverId, paymentCode }
+
+/// A locally parsed payment target. It identifies the recipient without
+/// treating QR-carried data as a trusted driver profile.
+class QrPaymentRecipient {
+  const QrPaymentRecipient._({required this.type, required this.value});
+
+  static final RegExp _paymentCodePattern = RegExp(r'^[a-z0-9]{5}$');
+
+  factory QrPaymentRecipient.driverId(String value) {
+    final normalized = value.trim();
+    if (normalized.isEmpty ||
+        normalized.contains('/') ||
+        normalized.contains('?')) {
+      throw const StudentQrPaymentException(
+        'Invalid driver QR.',
+        code: 'INVALID_DRIVER_QR',
+      );
+    }
+    return QrPaymentRecipient._(
+      type: QrPaymentRecipientType.driverId,
+      value: normalized,
+    );
+  }
+
+  factory QrPaymentRecipient.paymentCode(String value) {
+    final normalized = value.trim().toLowerCase();
+    if (!_paymentCodePattern.hasMatch(normalized)) {
+      throw const StudentQrPaymentException(
+        'Enter a valid 5-character payment code.',
+        code: 'INVALID_PAYMENT_CODE',
+      );
+    }
+    return QrPaymentRecipient._(
+      type: QrPaymentRecipientType.paymentCode,
+      value: normalized,
+    );
+  }
+
+  final QrPaymentRecipientType type;
+  final String value;
+
+  bool get isDriverId => type == QrPaymentRecipientType.driverId;
+  bool get isPaymentCode => type == QrPaymentRecipientType.paymentCode;
+  String get storageType => isDriverId ? 'driverId' : 'paymentCode';
+
+  Map<String, String> get requestBody => {
+    isDriverId ? 'driverId' : 'paymentCode': value,
+  };
+
+  bool matches(QrPaymentRecipient other) =>
+      type == other.type && value == other.value;
+}
+
 class QrPaymentResult {
   const QrPaymentResult({
     required this.txId,
@@ -76,6 +130,8 @@ class QrPaymentResult {
     required this.walletBalanceNaira,
     required this.currency,
     required this.idempotent,
+    required this.driverId,
+    required this.driverDisplayName,
     this.serviceChargeAmountNaira = 0,
     int? walletDebitAmountNaira,
     int? totalPlatformFeeAmountNaira,
@@ -95,6 +151,8 @@ class QrPaymentResult {
   final int walletBalanceNaira;
   final String currency;
   final bool idempotent;
+  final String driverId;
+  final String driverDisplayName;
   final int serviceChargeAmountNaira;
   final int walletDebitAmountNaira;
   final int totalPlatformFeeAmountNaira;
@@ -109,12 +167,16 @@ class QrPaymentResult {
     final driverAmount = _readInt(json['driverAmount']);
     final commissionAmount = _readInt(json['commissionAmount']);
     final walletBalance = _readInt(json['walletBalance']);
+    final driverId = _readString(json['driverId']);
+    final driverDisplayName = _readString(json['driverDisplayName']);
     final currency = _readString(json['currency']) ?? 'NGN';
     if (txId == null ||
         amount == null ||
         driverAmount == null ||
         commissionAmount == null ||
-        walletBalance == null) {
+        walletBalance == null ||
+        driverId == null ||
+        driverDisplayName == null) {
       return null;
     }
 
@@ -126,6 +188,8 @@ class QrPaymentResult {
       walletBalanceNaira: walletBalance,
       currency: currency,
       idempotent: json['idempotent'] == true,
+      driverId: driverId,
+      driverDisplayName: driverDisplayName,
       serviceChargeAmountNaira: _readInt(json['serviceChargeAmount']) ?? 0,
       walletDebitAmountNaira: _readInt(json['walletDebitAmount']),
       totalPlatformFeeAmountNaira: _readInt(json['totalPlatformFeeAmount']),
@@ -142,7 +206,7 @@ class QrPaymentResult {
 class PendingQrPaymentAttempt {
   const PendingQrPaymentAttempt({
     required this.clientRequestId,
-    required this.driverId,
+    required this.recipient,
     required this.amountNaira,
     required this.createdAtMs,
     required this.updatedAtMs,
@@ -153,7 +217,7 @@ class PendingQrPaymentAttempt {
            walletDebitAmountNaira ?? amountNaira + serviceChargeAmountNaira;
 
   final String clientRequestId;
-  final String driverId;
+  final QrPaymentRecipient recipient;
   final int amountNaira;
   final int createdAtMs;
   final int updatedAtMs;
@@ -163,7 +227,8 @@ class PendingQrPaymentAttempt {
 
   Map<String, dynamic> toJson() => {
     'clientRequestId': clientRequestId,
-    'driverId': driverId,
+    'recipientType': recipient.storageType,
+    'recipientValue': recipient.value,
     'amountNaira': amountNaira,
     'createdAtMs': createdAtMs,
     'updatedAtMs': updatedAtMs,
@@ -175,7 +240,7 @@ class PendingQrPaymentAttempt {
   PendingQrPaymentAttempt markRequestSent(int nowMs) {
     return PendingQrPaymentAttempt(
       clientRequestId: clientRequestId,
-      driverId: driverId,
+      recipient: recipient,
       amountNaira: amountNaira,
       createdAtMs: createdAtMs,
       updatedAtMs: nowMs,
@@ -187,7 +252,8 @@ class PendingQrPaymentAttempt {
 
   static PendingQrPaymentAttempt? fromJson(Map<String, dynamic> json) {
     final clientRequestId = _readString(json['clientRequestId']);
-    final driverId = _readString(json['driverId']);
+    final recipientType = _readString(json['recipientType']);
+    final recipientValue = _readString(json['recipientValue']);
     final amount = _readInt(json['amountNaira']);
     final createdAtMs = _readInt(json['createdAtMs']);
     final updatedAtMs = _readInt(json['updatedAtMs']);
@@ -196,7 +262,8 @@ class PendingQrPaymentAttempt {
         _readInt(json['serviceChargeAmountNaira']) ??
         kQrPaymentServiceChargeNaira;
     if (clientRequestId == null ||
-        driverId == null ||
+        recipientType == null ||
+        recipientValue == null ||
         amount == null ||
         amount <= 0 ||
         createdAtMs == null ||
@@ -204,18 +271,37 @@ class PendingQrPaymentAttempt {
       return null;
     }
 
-    return PendingQrPaymentAttempt(
-      clientRequestId: clientRequestId,
-      driverId: driverId,
-      amountNaira: amount,
-      createdAtMs: createdAtMs,
-      updatedAtMs: updatedAtMs,
-      requestSentAtMs: requestSentAtMs,
-      serviceChargeAmountNaira: serviceChargeAmountNaira,
-      walletDebitAmountNaira:
-          _readInt(json['walletDebitAmountNaira']) ??
-          amount + serviceChargeAmountNaira,
-    );
+    try {
+      final recipient = switch (recipientType) {
+        'driverId' => QrPaymentRecipient.driverId(recipientValue),
+        'paymentCode' => QrPaymentRecipient.paymentCode(recipientValue),
+        _ => null,
+      };
+      if (recipient == null) return null;
+      return PendingQrPaymentAttempt(
+        clientRequestId: clientRequestId,
+        recipient: recipient,
+        amountNaira: amount,
+        createdAtMs: createdAtMs,
+        updatedAtMs: updatedAtMs,
+        requestSentAtMs: requestSentAtMs,
+        serviceChargeAmountNaira: serviceChargeAmountNaira,
+        walletDebitAmountNaira:
+            _readInt(json['walletDebitAmountNaira']) ??
+            amount + serviceChargeAmountNaira,
+      );
+    } on StudentQrPaymentException {
+      return null;
+    }
+  }
+
+  static PendingQrPaymentAttempt? fromV1Json(Map<String, dynamic> json) {
+    final migrated = <String, dynamic>{
+      ...json,
+      'recipientType': 'driverId',
+      'recipientValue': json['driverId'],
+    };
+    return fromJson(migrated);
   }
 }
 
@@ -295,13 +381,12 @@ class StudentQrPaymentService {
 
   static const qrPayloadPrefix = 'uniride://pay/driver/';
   static const qrPaymentCodePayloadPrefix = 'uniride://pay/code/';
-  static const _pendingAttemptPrefix = 'student_qr_payment_pending_v1';
+  static const _pendingAttemptPrefix = 'student_qr_payment_pending_v2';
+  static const _legacyPendingAttemptPrefix = 'student_qr_payment_pending_v1';
   static const _pinExistenceHintPrefix = 'student_wallet_pin_hint_v1';
   static const _sentAttemptNotFoundClearGraceMs = 2 * 60 * 1000;
   static const _connectionTimeout = Duration(seconds: 8);
   static const _responseHeaderTimeout = Duration(seconds: 20);
-  static final RegExp _paymentCodePattern = RegExp(r'^[a-z0-9]{5}$');
-
   final Uri? _apiBaseUri;
   final FirebaseAuth? _auth;
   final Random _random;
@@ -333,18 +418,7 @@ class StudentQrPaymentService {
     return driverId;
   }
 
-  String normalizePaymentCode(String value) {
-    final normalized = value.trim().toLowerCase();
-    if (!_paymentCodePattern.hasMatch(normalized)) {
-      throw const StudentQrPaymentException(
-        'Enter a valid 5-character payment code.',
-        code: 'INVALID_PAYMENT_CODE',
-      );
-    }
-    return normalized;
-  }
-
-  Future<DriverPaymentProfile> resolveDriverProfileEntry(String value) async {
+  QrPaymentRecipient parsePaymentRecipientEntry(String value) {
     final normalized = value.trim();
     if (normalized.isEmpty) {
       throw const StudentQrPaymentException(
@@ -354,17 +428,18 @@ class StudentQrPaymentService {
     }
 
     if (normalized.startsWith(qrPayloadPrefix)) {
-      return fetchDriverProfile(parseDriverIdFromQrPayload(normalized));
+      return QrPaymentRecipient.driverId(
+        parseDriverIdFromQrPayload(normalized),
+      );
     }
 
     if (normalized.startsWith(qrPaymentCodePayloadPrefix)) {
-      final paymentCode = normalizePaymentCode(
+      return QrPaymentRecipient.paymentCode(
         normalized.substring(qrPaymentCodePayloadPrefix.length),
       );
-      return fetchDriverProfileByPaymentCode(paymentCode);
     }
 
-    return fetchDriverProfileByPaymentCode(normalizePaymentCode(normalized));
+    return QrPaymentRecipient.paymentCode(normalized);
   }
 
   Future<DriverPaymentProfile> fetchDriverProfile(String driverId) async {
@@ -378,15 +453,6 @@ class StudentQrPaymentService {
 
     return _fetchDriverProfileFromPath(
       '/payments/driver-profile/$normalizedDriverId',
-    );
-  }
-
-  Future<DriverPaymentProfile> fetchDriverProfileByPaymentCode(
-    String paymentCode,
-  ) async {
-    final normalizedPaymentCode = normalizePaymentCode(paymentCode);
-    return _fetchDriverProfileFromPath(
-      '/payments/driver-profile/code/$normalizedPaymentCode',
     );
   }
 
@@ -496,7 +562,7 @@ class StudentQrPaymentService {
   }
 
   Future<QrPaymentResult> payDriver({
-    required String driverId,
+    required QrPaymentRecipient recipient,
     required int amountNaira,
     required String clientRequestId,
     required String pin,
@@ -509,7 +575,7 @@ class StudentQrPaymentService {
         method: 'POST',
         endpoint: _endpoint(base, '/wallet/pay-driver'),
         body: {
-          'driverId': driverId.trim(),
+          ...recipient.requestBody,
           'amount': amountNaira,
           'clientRequestId': clientRequestId.trim(),
           'pin': pin.trim(),
@@ -540,7 +606,7 @@ class StudentQrPaymentService {
   }
 
   Future<QrPaymentResult> payDriverWithRecovery({
-    required String driverId,
+    required QrPaymentRecipient recipient,
     required int amountNaira,
     required String pin,
   }) async {
@@ -548,7 +614,7 @@ class StudentQrPaymentService {
     // A previously sent request is resolved through the read-only status path
     // before PIN validation or another call to the money-moving endpoint.
     if (existingAttempt?.requestSentAtMs != null &&
-        existingAttempt!.driverId == driverId.trim() &&
+        existingAttempt!.recipient.matches(recipient) &&
         existingAttempt.amountNaira == amountNaira) {
       final recoveredPayment = await _recoverCompletedPayment(existingAttempt);
       if (recoveredPayment != null) return recoveredPayment;
@@ -556,7 +622,7 @@ class StudentQrPaymentService {
 
     _validatePin(pin);
     final attempt = await _createOrReusePendingAttempt(
-      driverId: driverId,
+      recipient: recipient,
       amountNaira: amountNaira,
       existingAttempt: existingAttempt,
     );
@@ -564,7 +630,7 @@ class StudentQrPaymentService {
 
     try {
       final result = await payDriver(
-        driverId: driverId,
+        recipient: recipient,
         amountNaira: amountNaira,
         clientRequestId: attempt.clientRequestId,
         pin: pin,
@@ -614,14 +680,11 @@ class StudentQrPaymentService {
   }
 
   Future<QrPaymentRecoveryResult?> recoverPendingQrPayment({
-    String? driverId,
+    QrPaymentRecipient? recipient,
   }) async {
     final attempt = await readPendingQrPaymentAttempt();
     if (attempt == null) return null;
-    final normalizedDriverId = driverId?.trim();
-    if (normalizedDriverId != null &&
-        normalizedDriverId.isNotEmpty &&
-        attempt.driverId != normalizedDriverId) {
+    if (recipient != null && !attempt.recipient.matches(recipient)) {
       return QrPaymentRecoveryResult(attempt: attempt, status: 'pending');
     }
 
@@ -660,7 +723,8 @@ class StudentQrPaymentService {
           '/wallet/pay-driver/status/${Uri.encodeComponent(attempt.clientRequestId)}',
         ).replace(
           queryParameters: {
-            'driverId': attempt.driverId,
+            if (attempt.recipient.isDriverId)
+              'driverId': attempt.recipient.value,
             'amount': attempt.amountNaira.toString(),
           },
         );
@@ -694,15 +758,28 @@ class StudentQrPaymentService {
     final uid = _currentUid;
     if (uid == null) return null;
     try {
-      final raw = storage.getJsonMap(_pendingAttemptKey(uid));
-      if (raw == null) return null;
-      final attempt = PendingQrPaymentAttempt.fromJson(raw);
-      if (attempt == null) {
-        await storage.remove(_pendingAttemptKey(uid));
+      final pendingKey = _pendingAttemptKey(uid);
+      final raw = storage.getJsonMap(pendingKey);
+      if (raw != null) {
+        final attempt = PendingQrPaymentAttempt.fromJson(raw);
+        if (attempt == null) await storage.remove(pendingKey);
+        return attempt;
       }
-      return attempt;
+
+      final legacyKey = _legacyPendingAttemptKey(uid);
+      final legacyRaw = storage.getJsonMap(legacyKey);
+      if (legacyRaw == null) return null;
+      final migrated = PendingQrPaymentAttempt.fromV1Json(legacyRaw);
+      if (migrated == null) {
+        await storage.remove(legacyKey);
+        return null;
+      }
+      await storage.setJsonMap(pendingKey, migrated.toJson());
+      await storage.remove(legacyKey);
+      return migrated;
     } on FormatException {
       await storage.remove(_pendingAttemptKey(uid));
+      await storage.remove(_legacyPendingAttemptKey(uid));
       return null;
     }
   }
@@ -718,17 +795,10 @@ class StudentQrPaymentService {
   }
 
   Future<PendingQrPaymentAttempt> _createOrReusePendingAttempt({
-    required String driverId,
+    required QrPaymentRecipient recipient,
     required int amountNaira,
     required PendingQrPaymentAttempt? existingAttempt,
   }) async {
-    final normalizedDriverId = driverId.trim();
-    if (normalizedDriverId.isEmpty) {
-      throw const StudentQrPaymentException(
-        'Invalid driver QR.',
-        code: 'INVALID_DRIVER_QR',
-      );
-    }
     if (amountNaira < kMinQrPaymentNaira || amountNaira > kMaxQrPaymentNaira) {
       throw const StudentQrPaymentException(
         'Payment amount is outside the allowed range.',
@@ -738,11 +808,11 @@ class StudentQrPaymentService {
 
     final existing = existingAttempt;
     if (existing != null) {
-      if (existing.driverId == normalizedDriverId &&
+      if (existing.recipient.matches(recipient) &&
           existing.amountNaira == amountNaira) {
         return PendingQrPaymentAttempt(
           clientRequestId: existing.clientRequestId,
-          driverId: existing.driverId,
+          recipient: existing.recipient,
           amountNaira: existing.amountNaira,
           createdAtMs: existing.createdAtMs,
           updatedAtMs: _nowMs,
@@ -760,7 +830,7 @@ class StudentQrPaymentService {
     final nowMs = _nowMs;
     final attempt = PendingQrPaymentAttempt(
       clientRequestId: createClientRequestId(),
-      driverId: normalizedDriverId,
+      recipient: recipient,
       amountNaira: amountNaira,
       createdAtMs: nowMs,
       updatedAtMs: nowMs,
@@ -808,6 +878,10 @@ class StudentQrPaymentService {
 
   String _pendingAttemptKey(String uid) {
     return '$_pendingAttemptPrefix.${_safeIdSegment(uid)}';
+  }
+
+  String _legacyPendingAttemptKey(String uid) {
+    return '$_legacyPendingAttemptPrefix.${_safeIdSegment(uid)}';
   }
 
   String _pinExistenceHintKey(String uid) {

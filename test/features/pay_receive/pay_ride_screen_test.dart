@@ -34,11 +34,11 @@ class _FakeStudentQrPaymentService extends StudentQrPaymentService {
   }
 
   @override
-  Future<DriverPaymentProfile> resolveDriverProfileEntry(String value) async {
+  QrPaymentRecipient parsePaymentRecipientEntry(String value) {
     resolveCount += 1;
     lastResolvedEntry = value;
     if (resolveError != null) throw resolveError!;
-    return profile!;
+    return super.parsePaymentRecipientEntry(value);
   }
 
   @override
@@ -46,7 +46,7 @@ class _FakeStudentQrPaymentService extends StudentQrPaymentService {
 
   @override
   Future<QrPaymentRecoveryResult?> recoverPendingQrPayment({
-    String? driverId,
+    QrPaymentRecipient? recipient,
   }) async => null;
 }
 
@@ -174,7 +174,7 @@ void main() {
       expect(
         tester
             .widget<PayDriverScreen>(find.byType(PayDriverScreen))
-            .driverProfile
+            .previewProfile!
             .displayName,
         'Ada Driver',
       );
@@ -275,14 +275,14 @@ void main() {
 
       expect(paymentService.resolveCount, 1);
       expect(paymentService.lastResolvedEntry, 'a1b2c');
+      expect(paymentService.fetchCount, 0);
       expect(find.text('Pay Driver'), findsOneWidget);
-      expect(
-        tester
-            .widget<PayDriverScreen>(find.byType(PayDriverScreen))
-            .driverProfile
-            .displayName,
-        'Ada Driver',
+      final screen = tester.widget<PayDriverScreen>(
+        find.byType(PayDriverScreen),
       );
+      expect(screen.previewProfile, isNull);
+      expect(screen.recipient.type, QrPaymentRecipientType.paymentCode);
+      expect(screen.recipient.value, 'a1b2c');
     },
   );
 
@@ -326,6 +326,7 @@ void main() {
     expect(scanner.scanCount, 1);
     expect(paymentService.resolveCount, 1);
     expect(paymentService.lastResolvedEntry, 'uniride://pay/code/a1b2c');
+    expect(paymentService.fetchCount, 0);
     expect(find.text('Pay Driver'), findsOneWidget);
   });
 

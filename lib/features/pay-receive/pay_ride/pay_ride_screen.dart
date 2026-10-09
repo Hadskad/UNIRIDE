@@ -344,29 +344,23 @@ class _PayRideScreenState extends State<PayRideScreen> {
     if (_resolvingDriverPayment || normalizedEntry.isEmpty) return;
 
     final paymentService = context.read<StudentQrPaymentService>();
-    setState(() {
-      _resolvingDriverPayment = true;
-      _entryErrorMessage = null;
-    });
-
     try {
-      final profile = await paymentService.resolveDriverProfileEntry(
+      final recipient = paymentService.parsePaymentRecipientEntry(
         normalizedEntry,
       );
       if (!mounted) return;
 
-      await _openPaymentWithProfile(profile);
+      setState(() => _entryErrorMessage = null);
+      await _openPayment(recipient: recipient);
     } on StudentQrPaymentException catch (error) {
       if (!mounted) return;
       setState(() {
-        _resolvingDriverPayment = false;
         _entryErrorMessage = error.message;
       });
     } catch (_) {
       if (!mounted) return;
       setState(() {
-        _resolvingDriverPayment = false;
-        _entryErrorMessage = 'Unable to load driver profile.';
+        _entryErrorMessage = 'Invalid driver QR or payment code.';
       });
     }
   }
@@ -391,8 +385,9 @@ class _PayRideScreenState extends State<PayRideScreen> {
       );
       if (!mounted) return;
 
-      await _openPaymentWithProfile(
-        profile,
+      await _openPayment(
+        recipient: QrPaymentRecipient.driverId(profile.driverId),
+        previewProfile: profile,
         initialAmountNaira: initialAmountNaira,
       );
     } on StudentQrPaymentException catch (error) {
@@ -415,15 +410,19 @@ class _PayRideScreenState extends State<PayRideScreen> {
     }
   }
 
-  Future<void> _openPaymentWithProfile(
-    DriverPaymentProfile profile, {
+  Future<void> _openPayment({
+    required QrPaymentRecipient recipient,
+    DriverPaymentProfile? previewProfile,
     int? initialAmountNaira,
   }) async {
-    setState(() => _resolvingDriverPayment = false);
+    if (_resolvingDriverPayment) {
+      setState(() => _resolvingDriverPayment = false);
+    }
     await Navigator.of(context).push<void>(
       MaterialPageRoute(
         builder: (_) => PayDriverScreen(
-          driverProfile: profile,
+          recipient: recipient,
+          previewProfile: previewProfile,
           initialAmountNaira: initialAmountNaira,
           onTopUp: () {
             Navigator.of(
@@ -560,9 +559,7 @@ class _PayRideHeader extends StatelessWidget {
 }
 
 class _PaymentLoadCard extends StatelessWidget {
-  const _PaymentLoadCard({
-    this.message = 'Loading driver payment details...',
-  });
+  const _PaymentLoadCard({this.message = 'Loading driver payment details...'});
 
   final String message;
 

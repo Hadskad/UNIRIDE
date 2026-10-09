@@ -163,19 +163,26 @@ void main() {
       wallet.activity.add(_activity([_transaction('old', 100)]));
       await tester.pump();
       await tester.pump();
-      expect(find.text('Latest transactions'), findsNothing);
+      expect(
+        find.byKey(const ValueKey('driver-wallet-activity-popup')),
+        findsNothing,
+      );
 
       wallet.activity.add(
         _activity([_transaction('new_1', 200), _transaction('old', 100)]),
       );
       await tester.pump();
       await tester.pump();
-      expect(find.text('Latest transactions'), findsNothing);
+      expect(
+        find.byKey(const ValueKey('driver-wallet-activity-popup')),
+        findsNothing,
+      );
 
       await tester.tap(find.byIcon(Icons.home_outlined));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 300));
-      expect(find.text('Latest transactions'), findsOneWidget);
+      expect(find.text('1 Payment Received'), findsOneWidget);
+      expect(find.text('₦200 total'), findsOneWidget);
       expect(
         find.descendant(
           of: find.byType(AlertDialog),
@@ -200,13 +207,18 @@ void main() {
         ),
         findsNWidgets(2),
       );
+      expect(find.text('2 Payments Received'), findsOneWidget);
+      expect(find.text('₦500 total'), findsOneWidget);
 
       await tester.tap(find.widgetWithText(TextButton, 'OK'));
       // Avoid pumpAndSettle here: the mounted Home tree may contain legitimate
       // long-lived animations/timers that are unrelated to dialog dismissal.
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 500));
-      expect(find.text('Latest transactions'), findsNothing);
+      expect(
+        find.byKey(const ValueKey('driver-wallet-activity-popup')),
+        findsNothing,
+      );
 
       await tester.tap(find.byIcon(Icons.call_received_rounded));
       await tester.pump();
@@ -214,7 +226,10 @@ void main() {
       await tester.tap(find.byIcon(Icons.home_outlined));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 500));
-      expect(find.text('Latest transactions'), findsNothing);
+      expect(
+        find.byKey(const ValueKey('driver-wallet-activity-popup')),
+        findsNothing,
+      );
 
       wallet.activity.add(
         _activity([
@@ -225,7 +240,10 @@ void main() {
       );
       await tester.pump();
       await tester.pump();
-      expect(find.text('Latest transactions'), findsNothing);
+      expect(
+        find.byKey(const ValueKey('driver-wallet-activity-popup')),
+        findsNothing,
+      );
     },
   );
 }

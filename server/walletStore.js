@@ -193,6 +193,10 @@ function buildIdempotentWalletPaymentResult(record, { schemaVersion = 1 } = {}) 
   return {
     idempotent: true,
     txId: data.transactionId,
+    driverId: asNonEmptyString(data.driverId),
+    driverDisplayName:
+      asNonEmptyString(data.driverDisplayName) ??
+      asNonEmptyString(data.toUserName),
     amount: Number(data.amount),
     driverAmount: Number(data.driverAmount ?? data.amount),
     commissionAmount: Number(data.commissionAmount ?? 0),
@@ -2546,13 +2550,11 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
     return profile;
   }
 
-  async function findDriverPaymentProfileByPaymentCode(paymentCode) {
+  async function resolveDriverIdByPaymentCode(paymentCode) {
     const normalizedPaymentCode = normalizePaymentCode(paymentCode);
     const indexSnapshot = await driverPaymentCodeIndexRef(normalizedPaymentCode).get();
     if (!indexSnapshot.exists) return null;
-    const finalDriverId = asNonEmptyString(indexSnapshot.data()?.driverId);
-    if (finalDriverId == null) return null;
-    return getDriverPaymentProfile(finalDriverId);
+    return asNonEmptyString(indexSnapshot.data()?.driverId);
   }
 
   async function ensureDriverPaymentProfile({
@@ -5976,6 +5978,8 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
       return {
         idempotent: false,
         txId: normalizedTxId,
+        driverId: normalizedDriverId,
+        driverDisplayName: normalizedDriverDisplayName,
         amount: normalizedAmount,
         driverAmount,
         commissionAmount: normalizedCommissionAmount,
@@ -6388,6 +6392,9 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
       clientRequestId: normalizedClientRequestId,
       amount: Number(idempotency.amount),
       driverId: idempotency.driverId,
+      driverDisplayName:
+        asNonEmptyString(idempotency.driverDisplayName) ??
+        asNonEmptyString(idempotency.toUserName),
       driverAmount: Number(idempotency.driverAmount ?? idempotency.amount),
       commissionAmount: Number(idempotency.commissionAmount ?? 0),
       serviceChargeAmount: Number(idempotency.serviceChargeAmount ?? 0),
@@ -6480,7 +6487,7 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
     creditVerifiedDeposit,
     getUserProfile,
     getDriverPaymentProfile,
-    findDriverPaymentProfileByPaymentCode,
+    resolveDriverIdByPaymentCode,
     ensureDriverPaymentProfile,
     createDriverBankAccount,
     updateDriverBankAccount,

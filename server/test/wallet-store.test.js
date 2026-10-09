@@ -1275,41 +1275,22 @@ test("ensureDriverPaymentProfile preserves disabled eligibility on existing prof
   assert.equal(document.canReceivePayment, false);
 });
 
-test("findDriverPaymentProfileByPaymentCode resolves the mapped driver profile", async () => {
+test("resolveDriverIdByPaymentCode performs one code-index read only", async () => {
   const firestore = createFakeFirestore();
   const store = createWalletStore({ firestore });
 
-  firestore.documents.set("driver_payment_profiles/driver_1", {
-    driverId: "driver_1",
-    paymentCode: "a1b2c",
-    qrPayload: "uniride://pay/code/a1b2c",
-    displayName: "Ada Driver",
-    vehicleLabel: "Toyota Corolla",
-    plateNumberLast4: "1234",
-    isActive: true,
-    canReceivePayment: true,
-  });
-  await store.startWalletPaymentAttempt({
-    studentId: "student_1",
-    driverId: "driver_1",
-    amount: 300,
-    clientRequestId: "qrpay_student_123",
-    commissionAmount: 20,
-  });
-  await store.markWalletPaymentAttemptAuthorized({
-    studentId: "student_1",
-    clientRequestId: "qrpay_student_123",
-  });
   firestore.documents.set("driver_payment_code_index/a1b2c", {
     driverId: "driver_1",
     paymentCode: "a1b2c",
   });
 
-  const profile = await store.findDriverPaymentProfileByPaymentCode("A1B2C");
+  const driverId = await store.resolveDriverIdByPaymentCode("A1B2C");
 
-  assert.equal(profile.driverId, "driver_1");
-  assert.equal(profile.paymentCode, "a1b2c");
-  assert.equal(profile.qrPayload, "uniride://pay/code/a1b2c");
+  assert.equal(driverId, "driver_1");
+  assert.deepEqual(firestore.operationCounts, {
+    documentReads: 1,
+    documentWrites: 0,
+  });
 });
 
 test("wallet PIN security tracks failures, lockout, and reset state", async () => {
@@ -1575,6 +1556,7 @@ test("payDriverWithWallet resolves schema-v2 retries from one operation without 
     attemptId: "student_1_qrpay_student_123",
     studentId: "student_1",
     driverId: "driver_1",
+    driverDisplayName: "Ada Driver",
     clientRequestId: "qrpay_student_123",
     amount: 300,
     driverAmount: 280,
@@ -1800,6 +1782,7 @@ test("payDriverWithWallet returns prior QR payment for idempotent retry", async 
     clientRequestId: "qrpay_student_123",
     transactionId: "wtx_qr_existing",
     driverId: "driver_1",
+    driverDisplayName: "Ada Driver",
     amount: 300,
     driverAmount: 280,
     commissionAmount: 20,
@@ -1840,6 +1823,7 @@ test("getPayDriverPaymentStatus returns successful idempotent QR payment status"
     clientRequestId: "qrpay_student_123",
     transactionId: "wtx_qr_existing",
     driverId: "driver_1",
+    driverDisplayName: "Ada Driver",
     amount: 300,
     driverAmount: 280,
     commissionAmount: 20,
@@ -1859,6 +1843,7 @@ test("getPayDriverPaymentStatus returns successful idempotent QR payment status"
     clientRequestId: "qrpay_student_123",
     amount: 300,
     driverId: "driver_1",
+    driverDisplayName: "Ada Driver",
     driverAmount: 280,
     commissionAmount: 20,
     serviceChargeAmount: 0,
@@ -1927,6 +1912,19 @@ test("getPayDriverPaymentStatus returns not_found for unknown client request", a
 test("payDriverWithWallet rejects disabled drivers and insufficient balance", async () => {
   const firestore = createFakeFirestore();
   const store = createWalletStore({ firestore });
+
+  await assert.rejects(
+    () =>
+      store.payDriverWithWallet({
+        txId: "wtx_qr_self",
+        studentId: "student_1",
+        driverId: "student_1",
+        amount: 50,
+        clientRequestId: "qrpay_self",
+      }),
+    (error) => error.code === "wallet/self-payment"
+  );
+  assert.equal(firestore.documents.size, 0);
 
   firestore.documents.set("wallets/student_1", {
     ...buildWalletDocument({ userId: "student_1", role: "student" }),

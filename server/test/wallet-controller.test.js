@@ -338,45 +338,44 @@ test("getDriverPaymentProfile returns safe profile fields for scanned QR", async
   });
 });
 
-test("getDriverPaymentProfileByCode returns safe profile fields for manual entry", async () => {
-  const handler = walletController.getDriverPaymentProfileByCode({
-    wallets: {
-      async findDriverPaymentProfileByPaymentCode(paymentCode) {
-        assert.equal(paymentCode, "a1b2c");
-        return {
-          driverId: "driver_1",
-          paymentCode: "a1b2c",
-          qrPayload: "uniride://pay/code/a1b2c",
-          displayName: "Ada Driver",
-          vehicleLabel: "Toyota Corolla",
-          plateNumberLast4: "1234",
-          photoUrl: null,
-          isActive: true,
-          canReceivePayment: true,
-        };
-      },
-    },
-    logger: createTestLogger(),
-  });
-  const res = createJsonResponseCapture();
+test("parsePayDriverBody enforces one normalized recipient locator", () => {
+  const common = {
+    amount: 300,
+    clientRequestId: "qrpay_student_123",
+    pin: "1234",
+  };
 
-  await handler(
-    { auth: { uid: "student_1" }, params: { paymentCode: "A1B2C" } },
-    res
-  );
-
-  assert.equal(res.statusCode, 200);
-  assert.deepEqual(res.body, {
-    profile: {
-      driverId: "driver_1",
-      displayName: "Ada Driver",
+  assert.deepEqual(
+    walletController.parsePayDriverBody({ ...common, paymentCode: " A1B2C " }),
+    {
+      ok: true,
+      driverId: null,
       paymentCode: "a1b2c",
-      photoUrl: null,
-      vehicleLabel: "Toyota Corolla",
-      plateNumberLast4: "1234",
-      canReceivePayment: true,
-    },
-  });
+      amount: 300,
+      clientRequestId: "qrpay_student_123",
+      pin: "1234",
+    }
+  );
+  assert.equal(
+    walletController.parsePayDriverBody(common).ok,
+    false
+  );
+  assert.equal(
+    walletController.parsePayDriverBody({
+      ...common,
+      driverId: "driver_1",
+      paymentCode: "a1b2c",
+    }).ok,
+    false
+  );
+  assert.equal(
+    walletController.parsePayDriverBody({
+      ...common,
+      paymentCode: "a1b2c",
+      recipient: "driver_1",
+    }).ok,
+    false
+  );
 });
 
 test("wallet PIN setup stores a hash and payDriver verifies PIN before charging", async () => {
@@ -428,6 +427,8 @@ test("wallet PIN setup stores a hash and payDriver verifies PIN before charging"
         return {
           idempotent: false,
           txId: input.txId,
+          driverId: input.driverId,
+          driverDisplayName: "Ada Driver",
           amount: input.amount,
           driverAmount: input.amount,
           commissionAmount: 0,
@@ -463,6 +464,8 @@ test("wallet PIN setup stores a hash and payDriver verifies PIN before charging"
 
   assert.equal(payRes.statusCode, 200);
   assert.equal(payRes.body.success, true);
+  assert.equal(payRes.body.driverId, "driver_1");
+  assert.equal(payRes.body.driverDisplayName, "Ada Driver");
   assert.equal(paymentInput.studentId, "student_1");
   assert.equal(paymentInput.driverId, "driver_1");
   assert.equal(paymentInput.amount, 300);
@@ -472,6 +475,151 @@ test("wallet PIN setup stores a hash and payDriver verifies PIN before charging"
   assert.equal("serviceChargeAmount" in paymentInput, false);
   assert.equal("walletDebitAmount" in paymentInput, false);
   assert.equal(paymentInput.pinFailureStateToClear, null);
+});
+
+test("payDriver resolves a payment code once and returns authoritative identity", async () => {
+  const security = await walletController.createWalletPinHash("1234");
+  const logger = createCapturingLogger();
+  let resolutionCount = 0;
+  let paymentInput = null;
+  const handler = walletController.payDriver({
+    wallets: withPaymentAttemptTracking({
+      async getWalletSecurity() {
+        return security;
+      },
+      async resolveDriverIdByPaymentCode(paymentCode) {
+        resolutionCount += 1;
+        assert.equal(paymentCode, "a1b2c");
+        return "driver_1";
+      },
+      async getDriverPaymentProfile() {
+        throw new Error("controller must not load a driver profile");
+      },
+      async recordWalletPinFailure() {
+        throw new Error("correct PIN should not record a failure");
+      },
+      async payDriverWithWallet(input) {
+        paymentInput = input;
+        return {
+          idempotent: false,
+          txId: input.txId,
+          driverId: input.driverId,
+          driverDisplayName: "Ada Driver",
+          amount: input.amount,
+          driverAmount: input.amount,
+          commissionAmount: 0,
+          serviceChargeAmount: 10,
+          walletDebitAmount: input.amount + 10,
+          totalPlatformFeeAmount: 10,
+          walletBalance: 1200,
+        };
+      },
+    }),
+    logger,
+    now: () => 123456789,
+    randomToken: () => "abcdef12",
+  });
+  const res = createJsonResponseCapture();
+
+  await handler(
+    {
+      auth: { uid: "student_1", appRole: "student" },
+      body: {
+        paymentCode: "A1B2C",
+        amount: 300,
+        clientRequestId: "qrpay_student_code_123",
+        pin: "1234",
+      },
+    },
+    res
+  );
+
+  assert.equal(res.statusCode, 200);
+  assert.equal(resolutionCount, 1);
+  assert.equal(paymentInput.driverId, "driver_1");
+  assert.equal(res.body.driverId, "driver_1");
+  assert.equal(res.body.driverDisplayName, "Ada Driver");
+  assert.equal(JSON.stringify(logger.entries).includes("a1b2c"), false);
+});
+
+test("payDriver preserves PIN errors when payment-code resolution finds nothing", async () => {
+  const security = await walletController.createWalletPinHash("1234");
+  let transferCalled = false;
+  const handler = walletController.payDriver({
+    wallets: withPaymentAttemptTracking({
+      async getWalletSecurity() {
+        return security;
+      },
+      async resolveDriverIdByPaymentCode() {
+        return null;
+      },
+      async recordWalletPinFailure() {
+        return { ...security, pinFailedAttempts: 1 };
+      },
+      async payDriverWithWallet() {
+        transferCalled = true;
+      },
+    }),
+    logger: createTestLogger(),
+  });
+  const res = createJsonResponseCapture();
+
+  await handler(
+    {
+      auth: { uid: "student_1", appRole: "student" },
+      body: {
+        paymentCode: "a1b2c",
+        amount: 300,
+        clientRequestId: "qrpay_student_code_456",
+        pin: "9999",
+      },
+    },
+    res
+  );
+
+  assert.equal(res.statusCode, 403);
+  assert.equal(res.body.code, "INVALID_WALLET_PIN");
+  assert.equal(transferCalled, false);
+});
+
+test("payDriver rejects an unknown payment code after PIN authorization", async () => {
+  const security = await walletController.createWalletPinHash("1234");
+  let transferCalled = false;
+  const handler = walletController.payDriver({
+    wallets: withPaymentAttemptTracking({
+      async getWalletSecurity() {
+        return security;
+      },
+      async resolveDriverIdByPaymentCode() {
+        return null;
+      },
+      async recordWalletPinFailure() {
+        throw new Error("correct PIN should not record a failure");
+      },
+      async payDriverWithWallet() {
+        transferCalled = true;
+      },
+    }),
+    logger: createTestLogger(),
+  });
+  const res = createJsonResponseCapture();
+
+  await handler(
+    {
+      auth: { uid: "student_1", appRole: "student" },
+      body: {
+        paymentCode: "a1b2c",
+        amount: 300,
+        clientRequestId: "qrpay_student_code_789",
+        pin: "1234",
+      },
+    },
+    res
+  );
+
+  assert.equal(res.statusCode, 404);
+  assert.equal(res.body.code, "DRIVER_PROFILE_NOT_FOUND");
+  assert.equal(transferCalled, false);
 });
 
 test("payDriver delegates dirty PIN-state cleanup to the payment transaction", async () => {
@@ -497,6 +645,7 @@ test("payDriver delegates dirty PIN-state cleanup to the payment transaction", a
           idempotent: false,
           txId: input.txId,
           ...input,
+          driverDisplayName: "Ada Driver",
           walletBalance: 1200,
         };
       },
@@ -547,6 +696,8 @@ test("tokenless payments use server-authoritative fixed pricing", async () => {
         return {
           idempotent: false,
           txId: input.txId,
+          driverId: input.driverId,
+          driverDisplayName: "Ada Driver",
           amount: input.amount,
           driverAmount: input.amount,
           commissionAmount: 0,
@@ -692,6 +843,7 @@ test("getPayDriverStatus returns an idempotent successful QR payment", async () 
           txId: "wtx_qr_123",
           clientRequestId: "qrpay_student_123",
           driverId: "driver_1",
+          driverDisplayName: "Ada Driver",
           amount: 300,
           driverAmount: 280,
           commissionAmount: 20,
@@ -719,6 +871,7 @@ test("getPayDriverStatus returns an idempotent successful QR payment", async () 
     txId: "wtx_qr_123",
     clientRequestId: "qrpay_student_123",
     driverId: "driver_1",
+    driverDisplayName: "Ada Driver",
     amount: 300,
     driverAmount: 280,
     commissionAmount: 20,

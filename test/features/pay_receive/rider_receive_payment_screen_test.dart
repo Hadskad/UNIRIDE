@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:provider/provider.dart';
+import 'package:qr_flutter/qr_flutter.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:uniride/features/pay-receive/receive_payment/rider_receive_payment_screen.dart';
 import 'package:uniride/services/driver_payment_qr_service.dart';
@@ -119,5 +120,9 @@ void main() {
 
     expect(find.text('Payment code'), findsOneWidget);
     expect(find.text('a1b2c'), findsOneWidget);
+    final qr = tester.widget<QrImageView>(find.byType(QrImageView));
+    expect(qr.version, QrVersions.auto);
+    expect(qr.errorCorrectionLevel, QrErrorCorrectLevel.M);
+    expect(qr.errorStateBuilder, isNotNull);
   });
 }

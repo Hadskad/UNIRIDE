@@ -1,107 +1,115 @@
-# Unified Driver Wallet Activity Architecture
+# One-Request QR/Code Payment Flow
 
 ## Summary
 
-The proposal is feasible and production-sensible with one correction: one query listener still reads every returned document. It reduces listener setup, round trips, and initial documents; it does not turn six transaction documents into one read. Firestore listeners can render cached results immediately and then reconcile with the server. [Realtime listener behavior](https://firebase.google.com/docs/firestore/query-data/listen) [listener billing](https://firebase.google.com/docs/firestore/pricing)
+- Eliminate the driver-profile GET for scanned QR codes and manually entered payment codes.
+- Keep the existing compact `uniride://pay/code/<5-character-code>` QR payload. Do not add the driver ID or name.
+- Parse the QR locally, open the payment screen immediately, and resolve/validate the recipient during `POST /wallet/pay-driver`.
+- Return the server-authoritative driver name after successful payment for the success dialog.
+- "One request" means one payment API request on the normal path when a wallet PIN already exists. Wallet synchronization, PIN setup, and interrupted-payment recovery remain separate network operations.
 
-Today, the driver eventually opens three six-item activity queries—payments, deposits, and withdrawals—then merges them locally. The new cold path will be:
+## API and Data Contracts
 
-1. Start the wallet-document listener.
-2. Immediately start one unified six-item transaction listener without awaiting the first listener.
-3. Render either source independently as cache/server snapshots arrive.
-4. Use that same transaction stream for Home, Receive receipts, the popup, and the first history page.
+- Accept exactly one top-level recipient locator: `paymentCode` for QR/manual-code payments or `driverId` for assigned-driver payments. QR/manual-code requests use:
 
-This reduces the potential initial activity result set from 18 documents to 6 and the driver’s persistent Firestore listeners to two. It should materially improve complete Home loading under poor connectivity. Latest-payment confirmation should improve modestly rather than dramatically because its current critical query already returns six payments.
+```json
+{
+  "paymentCode": "a1b2c",
+  "amount": 500,
+  "clientRequestId": "qrpay_...",
+  "pin": "1234"
+}
+```
 
-## Backend and Firestore Changes
+- Assigned-driver requests retain the existing locator:
 
-- Normalize existing `wallet_transactions` with:
-  - `activityOwnerId`: driver UID for received QR payments and wallet owner UID for deposits.
-  - `activitySchemaVersion: 1`.
-  - Existing `createdAt`, `updatedAt`, type, direction, status, amount, fee, counterparty, and currency fields remain compatible.
-- QR payment and deposit writes add these fields to their existing document write; no extra payment document or synchronous payment-path write is introduced.
-- Represent withdrawals with deterministic projection documents such as `withdrawal_activity_<withdrawalId>` inside `wallet_transactions`, containing only safe presentation fields and `activityOwnerId`.
-- Keep `withdrawals` and the accounting ledgers authoritative. Activity projections must never authorize withdrawals, move money, or drive reconciliation balances.
-- Create/update the withdrawal projection within the same server transaction as every authoritative withdrawal state change. Centralize this in a shared projection helper used by ordinary and manual withdrawal paths.
-- Add a scheduled idempotent reconciler to repair missing or stale withdrawal projections. Projection versions and source `updatedAt` prevent older state from replacing newer state.
-- Add the composite index:
-  - `activityOwnerId ASC`
-  - `createdAt DESC`
-  - document ID as the stable pagination tie-breaker.
-- Exempt `wallet_transactions.createdAt` from automatic single-field indexing while retaining the required composite indexes. This reduces global sequential-index fan-out; Firestore identifies index fan-out as a primary write-latency factor. [Firestore best practices](https://firebase.google.com/docs/firestore/best-practices)
-- Update rules so the new query is permitted only when `activityOwnerId == request.auth.uid`; preserve legacy ownership rules for old clients and deny all client writes. Emulator tests must prove the query itself guarantees ownership because Firestore rules are not result filters. [Secure Firestore queries](https://firebase.google.com/docs/firestore/security/rules-query)
+```json
+{
+  "driverId": "firebase-driver-id",
+  "amount": 500,
+  "clientRequestId": "qrpay_...",
+  "pin": "1234"
+}
+```
 
-## Client, History, and Popup
+- Reject requests containing both locators, neither locator, or any unknown fields.
+- Add the authoritative resolved driver identity to successful payment and recovery responses using flat fields:
 
-- Replace payment/deposit/withdrawal streams with:
-  - `watchDriverBalance(driverId)`.
-  - `watchDriverActivity(driverId, limit: 6)`.
-- Start both listeners back-to-back during the existing early driver bootstrap. Neither waits for the other’s server response.
-- Replace coordinator source state with `balance` and `activity`, each carrying cache/server freshness, pending-write metadata, and independent errors.
-- Add listener epochs and awaited replacement cancellation so refresh, reconnection, logout, and user switching cannot leave duplicate listeners or accept stale callbacks.
-- Derive from the unified six-item activity snapshot:
-  - Home’s transaction list.
-  - QR receipts for Receive.
-  - The transaction popup.
-  - Payment freshness from activity freshness.
-- Receive shows only QR payments present within the shared latest six. It may therefore show fewer than six receipts when newer deposits or withdrawals occupy the window.
-- Full history becomes one cursor-paginated query over `activityOwnerId`, `createdAt`, and document ID. It remains a bounded one-shot pagination flow, not an unbounded live listener.
-- Remove reliance on a withdrawal collection listener:
-  - Extend the wallet balance model with `activeWithdrawalId` and `activeWithdrawalStartedAt`.
-  - Disable new withdrawals whenever the authoritative wallet has an active pointer, pending withdrawal balance, or recovery uncertainty.
-  - Trigger existing pending-withdrawal HTTP recovery from fresh wallet revisions, connectivity return, and resume.
-  - Treat withdrawal activity rows as presentation only.
+```json
+{
+  "driverId": "firebase-uid",
+  "driverDisplayName": "Ada Driver"
+}
+```
 
-### Unread popup
+- Normalize either wire shape to a resolved `driverId` before invoking the existing wallet transaction. Keep payment-operation schema v2 and its current `studentId`/`clientRequestId` key plus resolved `driverId` and amount conflict checks; do not persist the original locator.
+- Change pending mobile attempts to a typed recipient instead of mandatory `driverId`. Read and migrate existing v1 attempts as `driverId` attempts so uncertain historical payments remain recoverable.
+- Remove the payment-code profile lookup endpoint and client method. Retain driver-ID profile lookup because the assigned-ride path remains outside this optimization.
 
-- Add a user-scoped local acknowledgement store containing:
-  - schema version;
-  - first-use baseline flag;
-  - a bounded set of acknowledged transaction IDs.
-- On first rollout/use, silently baseline the first server-confirmed latest-six snapshot. Existing historical transactions do not generate surprise popups.
-- On later sessions, trusted cached unread transactions may open the popup immediately, clearly labelled as previously loaded/offline. Server-confirmed updates reconcile through the same stream.
-- Popup eligibility occurs:
-  - whenever Home becomes visible, including tab returns and foreground resume;
-  - whenever a genuinely new transaction ID arrives while Home remains visible.
-- Only one popup may exist at once. It is non-dismissible except through `OK`.
-- While open, append newly arriving unread transaction IDs to the same scrollable popup, deduplicated. Retain overflow in an in-memory queue without another Firestore read.
-- `OK` acknowledges exactly the transaction IDs displayed at press time. Status changes to an already acknowledged ID do not make it unread again.
-- Update acknowledgement state in memory immediately, persist asynchronously, and retry failed local persistence. Logout clears in-memory state but retains the UID-scoped local acknowledgement record.
-- If no unread items exist, no popup appears. Items older than the shared latest-six window remain available in full history but do not generate popup reads.
+## Implementation Changes
 
-## Migration and Rollout
+- QR/manual entry:
 
-1. Deploy additive writer fields, withdrawal projections, rules, and indexes while existing clients continue unchanged.
-2. Run resumable, checkpointed backfills:
-   - deposits: `activityOwnerId = userId`;
-   - received QR payments: `activityOwnerId = toUserId`;
-   - withdrawals: create deterministic projections.
-3. Validate malformed/missing timestamps separately; do not fabricate financial events.
-4. Shadow-compare unified latest-six results against the current merged queries for sampled users and verify ordering, amounts, statuses, and completeness.
-5. Release the new client path behind a default-off Remote Config flag, then ramp through internal, small production, and full cohorts.
-6. Retain old query code, indexes, and rules for at least one supported-client rollback window.
-7. After parity and rollback gates pass, remove the three driver activity listeners and their obsolete composite indexes.
+  - Replace asynchronous profile resolution with a pure parser returning a typed internal recipient.
+  - Accept the existing payment-code URI, bare five-character code, and legacy driver-ID QR URI.
+  - Open `PayDriverScreen` without a profile request and show a generic recipient icon/header.
 
-Monitor P50/P95/P99 cache render, server-confirmed activity latency, listener errors/reconnects, active listener count, initial documents returned, withdrawal projection lag, and popup acknowledgement failures without logging IDs or personal data.
 
-## Test and Acceptance Criteria
+- Payment screen and result:
 
-- Exactly two persistent Firestore listeners exist per authenticated driver session.
-- Cold startup returns at most one wallet document plus six activity documents for the priority surface.
-- Cache, server confirmation, offline/error-with-cache, reconnect, refresh, logout, and driver-switch transitions remain correct.
-- New QR payments appear directly from their committed transaction document without waiting for an asynchronous projection.
-- Deposits and every withdrawal status render correctly in unified order.
-- Withdrawal authorization and recovery remain safe when projections are delayed or missing.
-- Receive uses no additional payment listener and correctly filters the shared six-item feed.
-- Popup tests cover first-use baseline, trusted cache, tab returns, resume, live arrivals, arrivals while open, duplicate snapshots, status-only updates, persistence failure, logout, and rapid navigation.
-- Security-rule tests cover owner queries, cross-user denial, signed-out denial, old-client queries, and client-write denial.
-- Backfill tests cover restart, duplicate execution, malformed records, partial failure, and parity reporting.
-- Load testing must validate the unified composite index and listener at projected peak—not daily average—before full rollout.
+  - Accept a required internal recipient target and an optional preview profile.
+  - QR/manual flows have no preview profile; assigned-driver flows keep their existing profile fetch.
+  - Never trust QR-carried display information.
+  - Show `driverDisplayName` from the successful server response, including status-recovery success, rather than from the preview profile.
 
-## Assumptions
+- Server processing:
 
-- The unified live window remains six transactions.
-- Local read state intentionally does not sync across devices and resets after app-data removal.
-- Home activation and live arrivals both trigger the popup when unread items exist.
-- Cached popup rows are never labelled as newly server-confirmed.
-- Student wallet architecture remains unchanged in this migration.
+  - Strictly enforce an exclusive-or rule for top-level `paymentCode` and `driverId`, and reject extra, missing, or mixed recipient fields.
+  - Resolve `paymentCode` with exactly one read of the existing code-index document. Start that read alongside the controller's existing wallet-security and student-profile reads, but preserve PIN-error precedence so code-resolution results are never disclosed when PIN authorization fails.
+  - Pass the resolved `driverId` into the existing `payDriverWithWallet` path. Do not re-read the code index or add another driver-profile lookup: the current Firestore transaction already validates self-payment, the driver profile and payment eligibility, balance, server pricing, idempotency, ledgers, and wallet mutations atomically.
+  - Add `driverId` and `driverDisplayName` to fresh, idempotent, and status-recovery responses using values already loaded by the transaction and already stored in the successful payment-operation record; perform no additional read.
+  - Preserve the current payment logging and redaction behavior. Do not add a second logging path or log the PIN, request body, payment code, or QR payload.
+
+- QR generation:
+
+  - Preserve the current 24-byte payload; a typical UID payload would be about 49 bytes and visibly denser.
+  - Change the renderer from fixed Version 2 to `QrVersions.auto` with error rendering, while retaining error correction level M. The current payload should remain the same physical version, while future payload mistakes fail safely. This follows [qr_flutter's automatic version guidance](https://pub.dev/documentation/qr_flutter/latest/) and DENSO WAVE's [capacity/version guidance](https://www.qrcode.com/en/about/version.html/versionPage/index.html).
+  - Keep payment codes immutable and permanently non-reusable; they are public locators, not authentication credentials.
+
+## Test and Acceptance Plan
+
+- Mobile tests:
+
+  - QR and manual-code parsing performs no HTTP request.
+  - A normal QR/code payment performs exactly one REST request: `POST /wallet/pay-driver`.
+  - Assigned-driver payment retains its current profile GET.
+  - Generic pre-payment UI works without a driver profile or network image.
+  - Confirmation shows amount, ₦10 charge, total debit, and payment code.
+  - Success and recovered success show the server-returned name.
+  - Pending-attempt retry reuses the same request ID and recipient.
+  - v1 pending-attempt migration preserves recovery.
+  - Invalid QR/code input is rejected locally.
+
+- Server tests:
+
+  - Strict top-level `paymentCode`/`driverId` exclusive-or validation and normalization.
+  - The payment-code path performs one code-index read and no additional driver-profile read outside the existing payment transaction.
+  - PIN errors take precedence over code-resolution errors; unknown, disabled, and self recipients move no money.
+  - The existing transaction continues to validate the resolved driver profile and payment eligibility.
+  - The same request ID, resolved driver ID, and amount is idempotent; a changed resolved driver or amount produces `IDEMPOTENCY_CONFLICT`.
+  - Successful POST and status recovery return identical resolved driver identity.
+  - QR generation remains scannable with the current payload and automatic version selection.
+
+- Acceptance criteria:
+
+  - Network inspection shows no driver-profile GET after a QR scan or manual code entry.
+  - Happy-path payment has one payment API request.
+  - Existing wallet accounting, ₦10 service charge, PIN lockout, and recovery invariants remain unchanged.
+  - Run targeted Flutter payment/QR tests and the complete server `npm test` suite before cutover.
+
+## Rollout and Explicit Assumptions
+
+- Treat this as a pre-production coordinated breaking cutover: update the server and mobile client together, with no legacy production-client compatibility window.
+- Validate in staging with successful, insufficient-balance, disabled-driver, wrong-PIN, timeout-after-commit, and idempotent-retry scenarios before promotion.
+- Firestore wallet listeners are not counted as payment API calls.
+- PIN setup and uncertain-payment recovery are exceptional multi-call paths.

@@ -671,12 +671,6 @@ async function main() {
     walletController.getWithdrawal({ wallets: walletStore, logger })
   );
   app.get(
-    "/payments/driver-profile/code/:paymentCode",
-    authReadLimiter,
-    requireStudent,
-    walletController.getDriverPaymentProfileByCode({ wallets: walletStore, logger })
-  );
-  app.get(
     "/payments/driver-profile/:driverId",
     authReadLimiter,
     requireStudent,

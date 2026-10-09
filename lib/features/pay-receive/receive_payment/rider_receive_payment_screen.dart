@@ -622,9 +622,18 @@ class _DriverQrCard extends StatelessWidget {
           ),
           child: QrImageView(
             data: qr.qrPayload,
-            version: 2,
+            version: QrVersions.auto,
             errorCorrectionLevel: QrErrorCorrectLevel.M,
             backgroundColor: Colors.white,
+            errorStateBuilder: (context, error) => const Center(
+              child: Padding(
+                padding: EdgeInsets.all(16),
+                child: Text(
+                  'Unable to display this payment QR code.',
+                  textAlign: TextAlign.center,
+                ),
+              ),
+            ),
           ),
         ),
       ),

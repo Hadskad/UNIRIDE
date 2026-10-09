@@ -298,25 +298,43 @@ function parsePayDriverBody(body) {
     return { ok: false, error: "Request body must be a JSON object." };
   }
 
-  const allowed = ["driverId", "amount", "clientRequestId", "pin"];
+  const allowed = ["driverId", "paymentCode", "amount", "clientRequestId", "pin"];
+  const required = ["amount", "clientRequestId", "pin"];
   const keys = Object.keys(payload);
   if (
-    allowed.some((key) => !keys.includes(key)) ||
+    required.some((key) => !keys.includes(key)) ||
     keys.some((key) => !allowed.includes(key))
   ) {
     return {
       ok: false,
-      error: "Only driverId, amount, clientRequestId, and pin are accepted.",
+      error:
+        "Exactly one of driverId or paymentCode, plus amount, clientRequestId, and pin, is required.",
+    };
+  }
+
+  const hasDriverId = Object.hasOwn(payload, "driverId");
+  const hasPaymentCode = Object.hasOwn(payload, "paymentCode");
+  if (hasDriverId === hasPaymentCode) {
+    return {
+      ok: false,
+      error: "Exactly one of driverId or paymentCode is required.",
     };
   }
 
   const driverId = payload.driverId?.toString().trim();
+  const paymentCode = payload.paymentCode?.toString().trim().toLowerCase();
   const clientRequestId = payload.clientRequestId?.toString().trim();
   const pin = payload.pin?.toString().trim();
   const amount = Number(payload.amount);
 
-  if (!driverId) {
+  if (hasDriverId && !driverId) {
     return { ok: false, error: "driverId is required." };
+  }
+  if (hasPaymentCode && !/^[a-z0-9]{5}$/.test(paymentCode ?? "")) {
+    return {
+      ok: false,
+      error: "paymentCode must be exactly 5 letters or digits.",
+    };
   }
   if (!/^[A-Za-z0-9_-]{8,128}$/.test(clientRequestId ?? "")) {
     return {
@@ -340,7 +358,8 @@ function parsePayDriverBody(body) {
 
   return {
     ok: true,
-    driverId,
+    driverId: driverId ?? null,
+    paymentCode: paymentCode ?? null,
     clientRequestId,
     pin,
     amount,
@@ -1071,59 +1090,6 @@ function getDriverPaymentProfile({ wallets, logger }) {
   };
 }
 
-function getDriverPaymentProfileByCode({ wallets, logger }) {
-  return async (req, res) => {
-    const userId = req.auth?.uid;
-    const paymentCode = req.params?.paymentCode?.toString().trim().toLowerCase();
-    if (!userId) {
-      return res.status(401).json({ error: "Authentication required." });
-    }
-    if (!/^[a-z0-9]{5}$/.test(paymentCode ?? "")) {
-      return res.status(400).json({
-        error: "paymentCode must be exactly 5 lowercase letters or digits.",
-        code: "INVALID_PAYMENT_CODE",
-      });
-    }
-
-    if (!wallets?.findDriverPaymentProfileByPaymentCode) {
-      logger?.error?.({
-        event: "driver_payment_code_lookup_store_missing",
-        userId,
-        paymentCode,
-      });
-      return res.status(503).json({ error: "Driver payment profile service is unavailable." });
-    }
-
-    try {
-      const profile = await wallets.findDriverPaymentProfileByPaymentCode(paymentCode);
-      if (!profile) {
-        return res.status(404).json({
-          error: "Driver payment profile not found.",
-          code: "DRIVER_PROFILE_NOT_FOUND",
-        });
-      }
-      if (profile.isActive !== true || profile.canReceivePayment !== true) {
-        return res.status(403).json({
-          error: "Driver payment receiving is disabled.",
-          code: "DRIVER_PAYMENT_DISABLED",
-        });
-      }
-
-      return res.status(200).json({
-        profile: toPublicDriverPaymentProfileResponse(profile),
-      });
-    } catch (error) {
-      logger?.error?.({
-        event: "driver_payment_profile_code_get_failed",
-        userId,
-        paymentCode,
-        err: String(error),
-      });
-      return res.status(500).json({ error: "Unable to load driver payment profile." });
-    }
-  };
-}
-
 async function createWalletPinHash(pin) {
   const salt = crypto.randomBytes(16).toString("hex");
   const derivedKey = await scryptAsync(pin, salt);
@@ -1350,12 +1316,18 @@ function payDriver({
     if (!userId) {
       return res.status(401).json({ error: "Authentication required." });
     }
+    const parsed = parsePayDriverBody(req.body);
+    if (!parsed.ok) {
+      return res.status(400).json({ error: parsed.error });
+    }
+
     if (
       !wallets?.getWalletSecurity ||
       !wallets?.getUserProfile ||
       !wallets?.recordWalletPinFailure ||
       !wallets?.markWalletPaymentAttemptFailed ||
-      !wallets?.payDriverWithWallet
+      !wallets?.payDriverWithWallet ||
+      (parsed.paymentCode != null && !wallets?.resolveDriverIdByPaymentCode)
     ) {
       logger?.error?.({
         event: "wallet_pay_driver_store_missing",
@@ -1364,24 +1336,20 @@ function payDriver({
       return res.status(503).json({ error: "Wallet payment service is unavailable." });
     }
 
-    const parsed = parsePayDriverBody(req.body);
-    if (!parsed.ok) {
-      return res.status(400).json({ error: parsed.error });
-    }
-
     let pricing = null;
     let studentDisplayName = null;
     let paymentSecurity = null;
     let pinAuthorized = false;
+    let resolvedDriverId = parsed.driverId;
     const markAttemptFailed = async ({ code, message, reviewRequired = false }) => {
       // PIN failures belong to wallet-security auditing. A payment operation is
       // only created after authorization, and is written once with its terminal
       // outcome instead of progressing through received/authorized states.
-      if (!pinAuthorized || pricing == null) return;
+      if (!pinAuthorized || pricing == null || resolvedDriverId == null) return;
       try {
         await wallets.markWalletPaymentAttemptFailed({
           studentId: userId,
-          driverId: parsed.driverId,
+          driverId: resolvedDriverId,
           amount: parsed.amount,
           clientRequestId: parsed.clientRequestId,
           ...pricing,
@@ -1405,9 +1373,16 @@ function payDriver({
     try {
       const nowMs = now();
       pricing = buildQrPaymentPricing({ amount: parsed.amount });
-      const [security, studentProfile] = await Promise.all([
+      const recipientResolutionPromise = parsed.paymentCode == null
+        ? Promise.resolve({ driverId: parsed.driverId, error: null })
+        : wallets
+            .resolveDriverIdByPaymentCode(parsed.paymentCode)
+            .then((driverId) => ({ driverId, error: null }))
+            .catch((error) => ({ driverId: null, error }));
+      const [security, studentProfile, recipientResolution] = await Promise.all([
         wallets.getWalletSecurity(userId),
         wallets.getUserProfile(userId),
+        recipientResolutionPromise,
       ]);
       studentDisplayName = studentProfile?.name ?? null;
       paymentSecurity = security;
@@ -1454,6 +1429,16 @@ function payDriver({
       }
       pinAuthorized = true;
 
+      if (recipientResolution.error != null) {
+        throw recipientResolution.error;
+      }
+      resolvedDriverId = recipientResolution.driverId;
+      if (resolvedDriverId == null) {
+        const error = new Error("Driver payment profile not found.");
+        error.code = "wallet/driver-not-found";
+        throw error;
+      }
+
       const txId = createWalletPaymentReference({
         userId,
         nowMs,
@@ -1462,7 +1447,7 @@ function payDriver({
       const result = await wallets.payDriverWithWallet({
         txId,
         studentId: userId,
-        driverId: parsed.driverId,
+        driverId: resolvedDriverId,
         amount: parsed.amount,
         clientRequestId: parsed.clientRequestId,
         studentDisplayName,
@@ -1474,7 +1459,7 @@ function payDriver({
       logger?.info?.({
         event: result.idempotent ? "wallet_pay_driver_idempotent" : "wallet_pay_driver_success",
         userId,
-        driverId: parsed.driverId,
+        driverId: resolvedDriverId,
         txId: result.txId,
         amount: result.amount,
         walletDebitAmount: result.walletDebitAmount ?? pricing.walletDebitAmount,
@@ -1491,6 +1476,8 @@ function payDriver({
         success: true,
         idempotent: result.idempotent === true,
         txId: result.txId,
+        driverId: result.driverId,
+        driverDisplayName: result.driverDisplayName,
         amount: result.amount,
         driverAmount: result.driverAmount,
         commissionAmount: result.commissionAmount,
@@ -1517,7 +1504,7 @@ function payDriver({
       logger?.error?.({
         event: "wallet_pay_driver_failed",
         userId,
-        driverId: parsed.driverId,
+        driverId: resolvedDriverId,
         code,
         err: String(error),
       });
@@ -4325,7 +4312,6 @@ module.exports = {
   getWithdrawalStatus,
   getDriverQrProfile,
   getDriverPaymentProfile,
-  getDriverPaymentProfileByCode,
   getPayDriverStatus,
   getAdminWithdrawal,
   getAdminWithdrawalHealth,

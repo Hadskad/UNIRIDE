@@ -253,19 +253,18 @@ test("fund movement routes require revocation-checked Firebase auth", () => {
   }
 });
 
-test("driver profile resolution is student-only and the pricing quote route is removed", () => {
+test("driver-id profile resolution is student-only and obsolete payment routes are removed", () => {
   const source = fs.readFileSync(
     path.join(__dirname, "..", "server.js"),
     "utf8"
   );
 
-  for (const marker of [
-    '"/payments/driver-profile/code/:paymentCode"',
-    '"/payments/driver-profile/:driverId"',
-  ]) {
-    const route = extractRouteRegistration(source, marker);
-    assert.match(route, /\brequireStudent\b/);
-  }
+  const route = extractRouteRegistration(
+    source,
+    '"/payments/driver-profile/:driverId"'
+  );
+  assert.match(route, /\brequireStudent\b/);
+  assert.doesNotMatch(source, /\/payments\/driver-profile\/code\//);
   assert.doesNotMatch(source, /\/wallet\/pay-driver\/quote/);
 });
 
@@ -331,7 +330,6 @@ test("non-fund wallet routes keep normal token verification", () => {
     '"/wallet/withdrawals"',
     '"/wallet/withdrawals/quote"',
     '"/wallet/withdrawals/:id"',
-    '"/payments/driver-profile/code/:paymentCode"',
     '"/payments/driver-profile/:driverId"',
     '"/wallet/pin/status"',
     '"/wallet/pay-driver/status/:clientRequestId"',
