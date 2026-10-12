@@ -192,8 +192,7 @@ class _PayDriverScreenState extends State<PayDriverScreen> {
         message:
             'Payment: ${formatNaira(paymentAmount)}\n'
             'Service charge: ${formatNaira(kQrPaymentServiceChargeNaira)}\n'
-            'Total wallet debit: ${formatNaira(totalWalletDebit)}'
-            '${widget.recipient.isPaymentCode ? '\nPayment code: ${widget.recipient.value.toUpperCase()}' : ''}\n\n',
+            'Total wallet debit: ${formatNaira(totalWalletDebit)}',
       );
       if (confirmedPin == null) return;
 
