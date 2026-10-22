@@ -12,4 +12,24 @@ class StagingFirebaseOptions {
   );
 
   static bool get hasConfiguredAndroidValues => true;
+
+  static const FirebaseOptions ios = FirebaseOptions(
+    apiKey: String.fromEnvironment('UNIRIDE_IOS_FIREBASE_API_KEY'),
+    appId: String.fromEnvironment('UNIRIDE_IOS_FIREBASE_APP_ID'),
+    messagingSenderId: String.fromEnvironment(
+      'UNIRIDE_IOS_FIREBASE_MESSAGING_SENDER_ID',
+    ),
+    projectId: String.fromEnvironment('UNIRIDE_IOS_FIREBASE_PROJECT_ID'),
+    storageBucket: String.fromEnvironment(
+      'UNIRIDE_IOS_FIREBASE_STORAGE_BUCKET',
+    ),
+    iosBundleId: String.fromEnvironment('UNIRIDE_IOS_FIREBASE_BUNDLE_ID'),
+  );
+
+  static bool get hasConfiguredIosValues =>
+      ios.apiKey.isNotEmpty &&
+      ios.appId.isNotEmpty &&
+      ios.messagingSenderId.isNotEmpty &&
+      ios.projectId.isNotEmpty &&
+      (ios.iosBundleId?.isNotEmpty ?? false);
 }

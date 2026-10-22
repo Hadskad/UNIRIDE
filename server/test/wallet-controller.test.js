@@ -438,11 +438,6 @@ test("wallet PIN setup stores a hash and payDriver verifies PIN before charging"
         };
       },
     }),
-    rides: {
-      async getActiveRidePaymentContextByStudentAndDriver() {
-        throw new Error("fixed QR payment pricing must not read ride context");
-      },
-    },
     logger: createTestLogger(),
     now: () => 123456789,
     randomToken: () => "abcdef12",
@@ -704,17 +699,11 @@ test("tokenless payments use server-authoritative fixed pricing", async () => {
           serviceChargeAmount: 10,
           walletDebitAmount: input.amount + 10,
           totalPlatformFeeAmount: 10,
-          hasActiveRide: false,
           pricingPolicyVersion: "qr_payment_v4",
           walletBalance: 1195,
         };
       },
     }),
-    rides: {
-      async getActiveRidePaymentContextByStudentAndDriver() {
-        throw new Error("fixed QR payment pricing must not read ride context");
-      },
-    },
     logger: createTestLogger(),
     now: () => 123456789,
     randomToken: () => "abcdef12",
@@ -799,11 +788,6 @@ test("payDriver rejects wrong wallet PIN before moving money", async () => {
         throw new Error("should not move money with wrong PIN");
       },
     }),
-    rides: {
-      async getActiveRidePaymentContextByStudentAndDriver() {
-        throw new Error("fixed QR payment pricing must not read ride context");
-      },
-    },
     logger: createTestLogger(),
   });
   const res = createJsonResponseCapture();
@@ -992,11 +976,6 @@ test("payDriver locks wallet PIN after repeated failed attempts", async () => {
         throw new Error("should not move money with wrong PIN");
       },
     }),
-    rides: {
-      async getActiveRidePaymentContextByStudentAndDriver() {
-        throw new Error("fixed QR payment pricing must not read ride context");
-      },
-    },
     logger: createTestLogger(),
     now: () => 123456789,
   });
@@ -1427,6 +1406,41 @@ test("initiateDeposit rejects checkout creation when payment provider is not con
 
   assert.equal(res.statusCode, 503);
   assert.deepEqual(res.body, { error: "Payment provider is not configured." });
+});
+
+test("initiateDeposit returns a stable conflict after account deletion starts", async () => {
+  const handler = walletController.initiateDeposit({
+    wallets: {
+      async createPendingDeposit() {
+        const error = new Error("Account deletion is in progress.");
+        error.code = "wallet/account-deletion-pending";
+        throw error;
+      },
+    },
+    flutterwave: {
+      async initializeWalletDepositPayment() {
+        throw new Error("should not be called");
+      },
+    },
+    logger: createTestLogger(),
+    redirectUrl: "https://api.uniride.app/payments/flutterwave/redirect",
+  });
+  const res = createJsonResponseCapture();
+
+  await handler(
+    {
+      auth: { uid: "student_1", appRole: "student" },
+      user: { email: "student@example.com" },
+      body: { amount: 1000 },
+    },
+    res
+  );
+
+  assert.equal(res.statusCode, 409);
+  assert.deepEqual(res.body, {
+    error: "Account deletion is in progress.",
+    code: "ACCOUNT_DELETION_PENDING",
+  });
 });
 
 test("verifyDeposit confirms the authenticated user's deposit and returns wallet balance", async () => {

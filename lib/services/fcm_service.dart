@@ -19,8 +19,6 @@ class FcmDiagnostics {
     this.hasInitialMessage = false,
     this.lastForegroundMessage,
     this.lastOpenedMessage,
-    this.lastFirestoreRegistrationStatus = 'idle',
-    this.lastFirestoreRegistrationDetail,
     this.lastBackendRegistrationStatus = 'idle',
     this.lastBackendRegistrationDetail,
     this.lastRegistrationUid,
@@ -47,8 +45,6 @@ class FcmDiagnostics {
   final bool hasInitialMessage;
   final String? lastForegroundMessage;
   final String? lastOpenedMessage;
-  final String lastFirestoreRegistrationStatus;
-  final String? lastFirestoreRegistrationDetail;
   final String lastBackendRegistrationStatus;
   final String? lastBackendRegistrationDetail;
   final String? lastRegistrationUid;
@@ -65,8 +61,6 @@ class FcmDiagnostics {
     bool? hasInitialMessage,
     Object? lastForegroundMessage = _fcmUnset,
     Object? lastOpenedMessage = _fcmUnset,
-    String? lastFirestoreRegistrationStatus,
-    Object? lastFirestoreRegistrationDetail = _fcmUnset,
     String? lastBackendRegistrationStatus,
     Object? lastBackendRegistrationDetail = _fcmUnset,
     Object? lastRegistrationUid = _fcmUnset,
@@ -91,13 +85,6 @@ class FcmDiagnostics {
       lastOpenedMessage: identical(lastOpenedMessage, _fcmUnset)
           ? this.lastOpenedMessage
           : lastOpenedMessage as String?,
-      lastFirestoreRegistrationStatus:
-          lastFirestoreRegistrationStatus ??
-          this.lastFirestoreRegistrationStatus,
-      lastFirestoreRegistrationDetail:
-          identical(lastFirestoreRegistrationDetail, _fcmUnset)
-          ? this.lastFirestoreRegistrationDetail
-          : lastFirestoreRegistrationDetail as String?,
       lastBackendRegistrationStatus:
           lastBackendRegistrationStatus ?? this.lastBackendRegistrationStatus,
       lastBackendRegistrationDetail:
@@ -284,30 +271,6 @@ class FcmService {
     return _detectPlatformLabel();
   }
 
-  void recordFirestoreRegistration({
-    required bool success,
-    required String uid,
-    String? detail,
-  }) {
-    _updateDiagnostics(
-      (current) => current.copyWith(
-        lastFirestoreRegistrationStatus: success ? 'success' : 'failed',
-        lastFirestoreRegistrationDetail: detail,
-        lastRegistrationUid: uid,
-      ),
-    );
-  }
-
-  void markFirestoreRegistrationPending({required String uid}) {
-    _updateDiagnostics(
-      (current) => current.copyWith(
-        lastFirestoreRegistrationStatus: 'pending',
-        lastFirestoreRegistrationDetail: 'Saving token to Firestore.',
-        lastRegistrationUid: uid,
-      ),
-    );
-  }
-
   void recordBackendRegistration({
     required bool configured,
     bool? success,
@@ -348,8 +311,6 @@ class FcmService {
   void clearRegistrationDiagnostics() {
     _updateDiagnostics(
       (current) => current.copyWith(
-        lastFirestoreRegistrationStatus: 'idle',
-        lastFirestoreRegistrationDetail: null,
         lastBackendRegistrationStatus: current.backendConfigured
             ? 'idle'
             : 'not_configured',
@@ -489,10 +450,8 @@ class FcmService {
     final n = message.notification;
     final title = n?.title?.trim();
     final type = (message.data['type'] ?? '').toString().trim();
-    final rideId = (message.data['rideId'] ?? '').toString().trim();
     final parts = <String>[
       if (type.isNotEmpty) 'type=$type',
-      if (rideId.isNotEmpty) 'rideId=$rideId',
       if (title != null && title.isNotEmpty) 'title=$title',
     ];
     return parts.isEmpty ? 'no-data' : parts.join(', ');

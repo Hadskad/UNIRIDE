@@ -573,7 +573,7 @@ class _TransactionIcon extends StatelessWidget {
             size: compact ? 28 : 32,
           ),
           WalletTransactionKind.qrPaymentSent ||
-          WalletTransactionKind.qrPaymentReceived => _RidePaymentIcon(
+          WalletTransactionKind.qrPaymentReceived => _QrPaymentIcon(
             compact: compact,
           ),
         },
@@ -582,8 +582,8 @@ class _TransactionIcon extends StatelessWidget {
   }
 }
 
-class _RidePaymentIcon extends StatelessWidget {
-  const _RidePaymentIcon({required this.compact});
+class _QrPaymentIcon extends StatelessWidget {
+  const _QrPaymentIcon({required this.compact});
 
   final bool compact;
 

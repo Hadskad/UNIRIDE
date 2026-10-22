@@ -3,7 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:provider/provider.dart';
-import 'package:uniride/features/pay-receive/pay_ride/pay_driver_screen.dart';
+import 'package:uniride/features/pay-receive/scan_to_pay/pay_driver_screen.dart';
 import 'package:uniride/services/student_qr_payment_service.dart';
 import 'package:uniride/services/wallet_read_model_service.dart';
 
@@ -74,7 +74,6 @@ class _FakeStudentQrPaymentService extends StudentQrPaymentService {
       idempotent: false,
       driverId: 'driver_1',
       driverDisplayName: 'Server Ada',
-      hasActiveRide: false,
       pricingPolicyVersion: 'qr_payment_v4',
     );
   }
@@ -152,9 +151,7 @@ void main() {
         find.text(
           'Payment: ${formatNaira(300)}\n'
           'Service charge: ${formatNaira(10)}\n'
-          'Total wallet debit: ${formatNaira(310)}\n'
-          'Payment code: A1B2C\n\n'
-          '',
+          'Total wallet debit: ${formatNaira(310)}',
         ),
         findsOneWidget,
       );

@@ -135,9 +135,6 @@ class QrPaymentResult {
     this.serviceChargeAmountNaira = 0,
     int? walletDebitAmountNaira,
     int? totalPlatformFeeAmountNaira,
-    this.hasActiveRide,
-    this.activeRideId,
-    this.activeRideStatus,
     this.pricingPolicyVersion,
   }) : walletDebitAmountNaira = walletDebitAmountNaira ?? amountNaira,
        totalPlatformFeeAmountNaira =
@@ -156,9 +153,6 @@ class QrPaymentResult {
   final int serviceChargeAmountNaira;
   final int walletDebitAmountNaira;
   final int totalPlatformFeeAmountNaira;
-  final bool? hasActiveRide;
-  final String? activeRideId;
-  final String? activeRideStatus;
   final String? pricingPolicyVersion;
 
   static QrPaymentResult? fromJson(Map<String, dynamic> json) {
@@ -193,11 +187,6 @@ class QrPaymentResult {
       serviceChargeAmountNaira: _readInt(json['serviceChargeAmount']) ?? 0,
       walletDebitAmountNaira: _readInt(json['walletDebitAmount']),
       totalPlatformFeeAmountNaira: _readInt(json['totalPlatformFeeAmount']),
-      hasActiveRide: json['hasActiveRide'] is bool
-          ? json['hasActiveRide'] as bool
-          : null,
-      activeRideId: _readString(json['activeRideId']),
-      activeRideStatus: _readString(json['activeRideStatus']),
       pricingPolicyVersion: _readString(json['pricingPolicyVersion']),
     );
   }

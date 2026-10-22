@@ -553,8 +553,8 @@ class AuthService {
     if (currentUser == null) return null;
 
     final result = await currentUser.getIdTokenResult(forceRefresh);
-    final supabaseRole = (result.claims?['role'] ?? '').toString();
-    if (supabaseRole != 'authenticated') {
+    final firebaseRole = (result.claims?['role'] ?? '').toString();
+    if (firebaseRole != 'authenticated') {
       return null;
     }
 
@@ -588,22 +588,6 @@ class AuthService {
         if (!hasCreatedAt) 'createdAt': now,
       }, SetOptions(merge: true));
     });
-  }
-
-  Future<void> addFcmToken({
-    required String uid,
-    required String token,
-    required String platform,
-  }) async {
-    final trimmed = token.trim();
-    if (trimmed.isEmpty) return;
-
-    final ref = _firestore.collection('users').doc(uid);
-    await ref.set(<String, Object?>{
-      'fcmTokens': FieldValue.arrayUnion([trimmed]),
-      'fcmPlatform': platform.trim(),
-      'fcmUpdatedAt': FieldValue.serverTimestamp(),
-    }, SetOptions(merge: true));
   }
 
   bool get canUsePhoneOtp {

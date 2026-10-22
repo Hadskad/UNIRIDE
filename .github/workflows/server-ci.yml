@@ -36,5 +36,61 @@ jobs:
           node --check server.js
           node --check worker.js
 
+      - name: Enforce wallet-only repository boundary
+        run: npm run check:wallet-only
+
+      - name: Audit production dependencies
+        run: npm audit --omit=dev --audit-level=high
+
       - name: Run server tests
+        run: npm test
+
+      - name: Setup Java for Firestore emulator
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - name: Install pinned Firebase CLI
+        run: npm install --global firebase-tools@15.34.0
+
+      - name: Run Firestore rules tests
+        run: npm run test:wallet-activity-rules
+
+  firebase-functions:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: functions
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+      - name: Setup Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: functions/package-lock.json
+      - name: Install dependencies
+        run: npm ci
+      - name: Run Functions tests
+        run: npm test
+
+  payout-gateway:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: payout-gateway
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+      - name: Setup Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: payout-gateway/package-lock.json
+      - name: Install dependencies
+        run: npm ci
+      - name: Run payout-gateway tests
         run: npm test

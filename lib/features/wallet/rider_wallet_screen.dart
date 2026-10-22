@@ -449,7 +449,7 @@ class _RiderBalanceCard extends StatelessWidget {
   const _RiderBalanceCard({
     required this.balanceKobo,
     required this.statusMessage,
-    required this.onTopUp,
+    required this.onTopUp, 
     required this.onWithdraw,
     required this.withdrawalBusy,
     this.onRetry,

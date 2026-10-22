@@ -31,6 +31,8 @@ class FcmRegistrationService {
   final FirebaseAuth? _auth;
   static const String _pendingRegistrationKey =
       'notifications.fcm_registration_pending_v1';
+  static const String _registeredTokenKeyPrefix =
+      'notifications.fcm_registered_token_v2.';
 
   bool get isConfigured => _apiBaseUri != null;
 
@@ -54,6 +56,10 @@ class FcmRegistrationService {
       );
     }
     await _storage.setString(_pendingRegistrationKey, 'true');
+    final uid = _auth?.currentUser?.uid;
+    final previousToken = uid == null
+        ? null
+        : _storage.getString('$_registeredTokenKeyPrefix$uid');
 
     final endpoint = _fcmTokensEndpoint(base);
     final client = HttpClient();
@@ -65,7 +71,14 @@ class FcmRegistrationService {
       await _attachAuth(request);
       request.add(
         utf8.encode(
-          jsonEncode({'token': trimmedToken, 'platform': platform.trim()}),
+          jsonEncode({
+            'token': trimmedToken,
+            'platform': platform.trim(),
+            if (previousToken != null &&
+                previousToken.trim().isNotEmpty &&
+                previousToken.trim() != trimmedToken)
+              'previousToken': previousToken.trim(),
+          }),
         ),
       );
 
@@ -76,6 +89,12 @@ class FcmRegistrationService {
       final statusCode = response.statusCode;
       if (statusCode >= 200 && statusCode < 300) {
         await _storage.remove(_pendingRegistrationKey);
+        if (uid != null) {
+          await _storage.setString(
+            '$_registeredTokenKeyPrefix$uid',
+            trimmedToken,
+          );
+        }
         return FcmRegistrationResult(
           ok: true,
           detail: 'Backend token registration succeeded.',
@@ -129,6 +148,12 @@ class FcmRegistrationService {
       );
       await response.drain<void>();
       if (response.statusCode >= 200 && response.statusCode < 300) {
+        final uid = _auth?.currentUser?.uid;
+        if (uid != null &&
+            _storage.getString('$_registeredTokenKeyPrefix$uid') ==
+                trimmedToken) {
+          await _storage.remove('$_registeredTokenKeyPrefix$uid');
+        }
         return FcmRegistrationResult(
           ok: true,
           detail: 'Backend token unregister succeeded.',

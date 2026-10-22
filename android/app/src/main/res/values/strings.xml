@@ -1,3 +1,4 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="default_notification_channel_id">ride_requests_v2</string></resources>
+    <string name="default_notification_channel_id">wallet_updates_v1</string>
+</resources>

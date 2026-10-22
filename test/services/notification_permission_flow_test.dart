@@ -55,16 +55,11 @@ void main() {
     },
   );
 
-  test('home prompt explains before requesting notification permission', () {
-    final source = File(
-      'lib/widgets/notification_permission_prompt_gate.dart',
-    ).readAsStringSync();
+  test('app startup never requests notification permission', () {
+    final source = File('lib/app/uniride_root.dart').readAsStringSync();
 
-    expect(source, contains('NotificationPermissionPromptGate'));
-    expect(source, contains('Stay updated on your rides'));
-    expect(source, contains('showDialog<bool>'));
-    expect(source, contains('requestNotificationPermission'));
-    expect(source, contains('Open Settings'));
+    expect(source, contains('_notificationPermissionAllowsRegistration'));
+    expect(source, isNot(contains('requestNotificationPermission()')));
   });
 
   test('iOS notification settings bridge is available', () {

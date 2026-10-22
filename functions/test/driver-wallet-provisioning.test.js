@@ -69,6 +69,7 @@ test("rejects unsafe existing wallet ownership, money, and schema", () => {
     validWallet({ totalDeposited: 1.5 }),
     validWallet({ withdrawalConcurrencyVersion: 1 }),
     validWallet({ activeWithdrawalId: null }),
+    validWallet({ accountDeletionPending: true }),
   ]) {
     assert.throws(
       () => assertValidExistingDriverWallet({ uid: "rider_1", data: wallet }),

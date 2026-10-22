@@ -16,9 +16,6 @@ test("QR payment pricing adds the fixed service charge on the server", () => {
     driverAmount: 300,
     commissionAmount: 0,
     totalPlatformFeeAmount: 10,
-    hasActiveRide: false,
-    activeRideId: null,
-    activeRideStatus: null,
     pricingPolicyVersion: QR_PAYMENT_PRICING_POLICY_VERSION,
   });
 });

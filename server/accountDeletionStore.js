@@ -1,0 +1,329 @@
+const { FieldValue } = require("firebase-admin/firestore");
+
+const ACCOUNT_DELETION_REQUESTS_COLLECTION = "account_deletion_requests";
+const ACTIVE_DELETION_STATUSES = new Set(["processing", "retry_scheduled"]);
+
+class WalletAccountNotEmptyError extends Error {
+  constructor(details) {
+    super("Wallet funds or an active withdrawal must be resolved before account deletion.");
+    this.name = "WalletAccountNotEmptyError";
+    this.code = "WALLET_ACCOUNT_NOT_EMPTY";
+    this.details = details;
+  }
+}
+
+function requireNonEmptyString(value, field) {
+  if (typeof value !== "string" || value.trim().length === 0) {
+    throw new Error(`${field} must be a non-empty string.`);
+  }
+  return value.trim();
+}
+
+function asNonEmptyString(value) {
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : null;
+}
+
+function moneyValue(data, field) {
+  const value = Number(data?.[field] ?? 0);
+  if (!Number.isSafeInteger(value) || value < 0) {
+    const error = new Error(`Wallet ${field} is invalid.`);
+    error.code = "WALLET_STATE_INVALID";
+    throw error;
+  }
+  return value;
+}
+
+function toMillis(value) {
+  if (value == null) return null;
+  if (typeof value.toMillis === "function") return value.toMillis();
+  if (value instanceof Date) return value.getTime();
+  const parsed = Number(value);
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
+function serializeRequest(snapshot) {
+  if (!snapshot?.exists) return null;
+  const data = snapshot.data() ?? {};
+  return {
+    uid: data.uid ?? snapshot.id,
+    status: data.status ?? null,
+    step: data.step ?? null,
+    attemptCount: Number(data.attemptCount ?? 0),
+    nextAttemptAt: data.nextAttemptAt ?? null,
+    requestedAt: data.requestedAt ?? null,
+    updatedAt: data.updatedAt ?? null,
+    completedAt: data.completedAt ?? null,
+    lastErrorCode: data.lastErrorCode ?? null,
+    lastErrorMessage: data.lastErrorMessage ?? null,
+  };
+}
+
+function createAccountDeletionStore({ firestore } = {}) {
+  if (!firestore) throw new Error("firestore is required.");
+  const requests = firestore.collection(ACCOUNT_DELETION_REQUESTS_COLLECTION);
+  const wallets = firestore.collection("wallets");
+  const walletTransactions = firestore.collection("wallet_transactions");
+  const paymentProfiles = firestore.collection("driver_payment_profiles");
+  const bankAccounts = firestore.collection("driver_bank_accounts");
+  const walletSecurity = firestore.collection("wallet_security");
+  const users = firestore.collection("users");
+
+  function requestRef(uid) {
+    return requests.doc(requireNonEmptyString(uid, "uid"));
+  }
+
+  async function begin(uid) {
+    const normalizedUid = requireNonEmptyString(uid, "uid");
+    const result = await firestore.runTransaction(async (transaction) => {
+      const ref = requestRef(normalizedUid);
+      const walletRef = wallets.doc(normalizedUid);
+      const profileRef = paymentProfiles.doc(normalizedUid);
+      const pendingDepositsQuery = walletTransactions
+        .where("userId", "==", normalizedUid)
+        .where("type", "==", "deposit")
+        .where("status", "==", "pending")
+        .limit(1);
+      const [
+        requestSnapshot,
+        walletSnapshot,
+        profileSnapshot,
+        pendingDepositsSnapshot,
+      ] = await Promise.all([
+        transaction.get(ref),
+        transaction.get(walletRef),
+        transaction.get(profileRef),
+        transaction.get(pendingDepositsQuery),
+      ]);
+
+      const existing = serializeRequest(requestSnapshot);
+      if (existing?.status === "completed") return existing;
+      if (ACTIVE_DELETION_STATUSES.has(existing?.status)) return existing;
+
+      if (!walletSnapshot.exists) {
+        const error = new Error("Wallet is missing and must be reviewed before deletion.");
+        error.code = "WALLET_STATE_INVALID";
+        throw error;
+      }
+      const wallet = walletSnapshot.data() ?? {};
+      const details = {
+        availableBalance: moneyValue(wallet, "availableBalance"),
+        pendingBalance: moneyValue(wallet, "pendingBalance"),
+        pendingWithdrawalBalance: moneyValue(wallet, "pendingWithdrawalBalance"),
+        activeWithdrawalId: asNonEmptyString(wallet.activeWithdrawalId),
+        pendingDepositId: pendingDepositsSnapshot.empty
+          ? null
+          : pendingDepositsSnapshot.docs[0].id,
+      };
+      if (
+        details.availableBalance !== 0 ||
+        details.pendingBalance !== 0 ||
+        details.pendingWithdrawalBalance !== 0 ||
+        details.activeWithdrawalId != null ||
+        details.pendingDepositId != null
+      ) {
+        throw new WalletAccountNotEmptyError(details);
+      }
+
+      const now = FieldValue.serverTimestamp();
+      transaction.set(
+        ref,
+        {
+          uid: normalizedUid,
+          status: "processing",
+          step: "eligibility_confirmed",
+          attemptCount: 0,
+          nextAttemptAt: null,
+          lastErrorCode: null,
+          lastErrorMessage: null,
+          requestedAt: requestSnapshot.data()?.requestedAt ?? now,
+          updatedAt: now,
+        },
+        { merge: false }
+      );
+      // All wallet mutation transactions already read this document. The
+      // deletion fence prevents a deposit, payment, or withdrawal from racing
+      // account removal after the zero-balance eligibility check commits.
+      transaction.set(
+        walletRef,
+        {
+          accountDeletionPending: true,
+          accountDeletionRequestedAt: now,
+          updatedAt: now,
+        },
+        { merge: true }
+      );
+      if (profileSnapshot.exists) {
+        transaction.set(
+          profileRef,
+          {
+            isActive: false,
+            canReceivePayment: false,
+            disabledReason: "account_deletion",
+            displayName: "Deleted Account",
+            vehicleLabel: FieldValue.delete(),
+            plateNumberLast4: FieldValue.delete(),
+            photoUrl: FieldValue.delete(),
+            updatedAt: now,
+          },
+          { merge: true }
+        );
+      }
+      return { uid: normalizedUid, status: "processing", step: "eligibility_confirmed" };
+    });
+    return result;
+  }
+
+  async function get(uid) {
+    return serializeRequest(await requestRef(uid).get());
+  }
+
+  async function markStep(uid, step) {
+    await requestRef(uid).set(
+      {
+        status: "processing",
+        step: requireNonEmptyString(step, "step"),
+        nextAttemptAt: null,
+        lastErrorCode: null,
+        lastErrorMessage: null,
+        updatedAt: FieldValue.serverTimestamp(),
+      },
+      { merge: true }
+    );
+  }
+
+  async function disablePaymentProfile(uid) {
+    const ref = paymentProfiles.doc(requireNonEmptyString(uid, "uid"));
+    const snapshot = await ref.get();
+    if (!snapshot.exists) return;
+    await ref.set(
+      {
+        isActive: false,
+        canReceivePayment: false,
+        disabledReason: "account_deletion",
+        displayName: "Deleted Account",
+        vehicleLabel: FieldValue.delete(),
+        plateNumberLast4: FieldValue.delete(),
+        photoUrl: FieldValue.delete(),
+        updatedAt: FieldValue.serverTimestamp(),
+      },
+      { merge: true }
+    );
+  }
+
+  async function deleteBankAccounts(uid, { batchSize = 100 } = {}) {
+    const normalizedUid = requireNonEmptyString(uid, "uid");
+    const safeBatchSize = Math.max(1, Math.min(500, Number(batchSize) || 100));
+    let deletedCount = 0;
+    while (true) {
+      const snapshot = await bankAccounts
+        .where("userId", "==", normalizedUid)
+        .limit(safeBatchSize)
+        .get();
+      if (snapshot.empty) break;
+      const batch = firestore.batch();
+      for (const doc of snapshot.docs) batch.delete(doc.ref);
+      await batch.commit();
+      deletedCount += snapshot.size;
+      if (snapshot.size < safeBatchSize) break;
+    }
+    return { deletedCount };
+  }
+
+  async function deleteWalletSecurity(uid) {
+    await walletSecurity.doc(requireNonEmptyString(uid, "uid")).delete();
+  }
+
+  async function anonymizeUser(uid) {
+    const normalizedUid = requireNonEmptyString(uid, "uid");
+    const ref = users.doc(normalizedUid);
+    const snapshot = await ref.get();
+    if (!snapshot.exists) return;
+    await ref.set(
+      {
+        name: "Deleted Account",
+        phone: FieldValue.delete(),
+        plateNumber: FieldValue.delete(),
+        fcmTokens: FieldValue.delete(),
+        fcmPlatform: FieldValue.delete(),
+        fcmUpdatedAt: FieldValue.delete(),
+        deleted: true,
+        deletedAt: FieldValue.serverTimestamp(),
+        updatedAt: FieldValue.serverTimestamp(),
+      },
+      { merge: true }
+    );
+  }
+
+  async function markCompleted(uid) {
+    await requestRef(uid).set(
+      {
+        status: "completed",
+        step: "completed",
+        nextAttemptAt: null,
+        lastErrorCode: null,
+        lastErrorMessage: null,
+        completedAt: FieldValue.serverTimestamp(),
+        updatedAt: FieldValue.serverTimestamp(),
+      },
+      { merge: true }
+    );
+  }
+
+  async function scheduleRetry(uid, { attemptCount, nextAttemptAt, error } = {}) {
+    const safeMessage = `${error?.message ?? error ?? "Unknown error"}`.slice(0, 300);
+    const safeCode = asNonEmptyString(error?.code)?.slice(0, 100) ?? "ACCOUNT_DELETION_FAILED";
+    await requestRef(uid).set(
+      {
+        status: "retry_scheduled",
+        attemptCount: Math.max(1, Number(attemptCount) || 1),
+        nextAttemptAt: new Date(nextAttemptAt),
+        lastErrorCode: safeCode,
+        lastErrorMessage: safeMessage,
+        updatedAt: FieldValue.serverTimestamp(),
+      },
+      { merge: true }
+    );
+  }
+
+  async function listDue({ nowMs = Date.now(), limit = 25 } = {}) {
+    const safeLimit = Math.max(1, Math.min(100, Number(limit) || 25));
+    const [processing, retrying] = await Promise.all([
+      requests.where("status", "==", "processing").limit(safeLimit).get(),
+      requests
+        .where("status", "==", "retry_scheduled")
+        .where("nextAttemptAt", "<=", new Date(nowMs))
+        .limit(safeLimit)
+        .get(),
+    ]);
+    const byUid = new Map();
+    for (const doc of [...processing.docs, ...retrying.docs]) {
+      const request = serializeRequest(doc);
+      if (request != null) byUid.set(request.uid, request);
+      if (byUid.size >= safeLimit) break;
+    }
+    return [...byUid.values()];
+  }
+
+  return {
+    begin,
+    get,
+    markStep,
+    disablePaymentProfile,
+    deleteBankAccounts,
+    deleteWalletSecurity,
+    anonymizeUser,
+    markCompleted,
+    scheduleRetry,
+    listDue,
+  };
+}
+
+module.exports = {
+  ACCOUNT_DELETION_REQUESTS_COLLECTION,
+  WalletAccountNotEmptyError,
+  createAccountDeletionStore,
+  serializeRequest,
+  toMillis,
+};

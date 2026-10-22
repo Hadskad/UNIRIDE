@@ -4,10 +4,11 @@ function asNonEmptyString(value) {
   return trimmed.length === 0 ? null : trimmed;
 }
 
-function registerFcmToken({ fcmTokens, notificationAttempts, logger }) {
+function registerFcmToken({ fcmTokens, logger }) {
   return async (req, res) => {
     const body = req.body ?? {};
     const token = asNonEmptyString(body.token);
+    const previousToken = asNonEmptyString(body.previousToken);
     const platform = asNonEmptyString(body.platform);
 
     if (token == null) {
@@ -23,20 +24,29 @@ function registerFcmToken({ fcmTokens, notificationAttempts, logger }) {
     try {
       const appRole = (req.auth?.appRole ?? "").toString().trim();
       const audience = appRole === "student" || appRole === "rider" ? appRole : null;
-      await fcmTokens.upsertToken({ uid, token, platform, updatedAt: now, audience });
-      const reactivation =
-        typeof notificationAttempts?.reactivateRecipient === 'function'
-          ? await notificationAttempts.reactivateRecipient({
-              recipientId: uid,
-              now,
-            })
-          : null;
+      const result = await fcmTokens.upsertToken({
+        uid,
+        token,
+        previousToken,
+        platform,
+        updatedAt: now,
+        audience,
+      });
       logger?.info?.({ event: "fcm_token_registered", uid, platform: platform ?? null });
       return res.status(200).json({
         ok: true,
-        reactivatedCount: Number(reactivation?.reactivatedCount ?? 0),
+        replacedPreviousToken: result?.replacedPreviousToken === true,
       });
     } catch (e) {
+      if (e?.code === "INVALID_FCM_TOKEN_INPUT") {
+        return res.status(400).json({ error: "Invalid notification token data." });
+      }
+      if (e?.code === "ACCOUNT_DELETION_PENDING") {
+        return res.status(409).json({
+          error: "Account deletion is in progress.",
+          code: "ACCOUNT_DELETION_PENDING",
+        });
+      }
       logger?.error?.({ event: "fcm_token_register_failed", uid, err: String(e) });
       return res.status(500).json({ error: "Failed to register token." });
     }
@@ -54,6 +64,9 @@ function unregisterFcmToken({ fcmTokens, logger }) {
       logger?.info?.({ event: 'fcm_token_unregistered', uid });
       return res.status(200).json({ ok: true });
     } catch (error) {
+      if (error?.code === "INVALID_FCM_TOKEN_INPUT") {
+        return res.status(400).json({ error: "Invalid notification token data." });
+      }
       logger?.error?.({
         event: 'fcm_token_unregister_failed',
         uid,

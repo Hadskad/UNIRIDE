@@ -1667,20 +1667,19 @@ test("fixed QR payment pricing debits the service charge and remains immutable",
     studentId: "student_1",
     driverId: "driver_1",
     amount: 300,
-    clientRequestId: "qrpay_no_ride_123",
+    clientRequestId: "qrpay_fixed_pricing_123",
     commissionAmount: 0,
     serviceChargeAmount: 10,
     walletDebitAmount: 310,
     totalPlatformFeeAmount: 10,
-    hasActiveRide: false,
     pricingPolicyVersion: "qr_payment_v4",
   });
   const result = await store.payDriverWithWallet({
-    txId: "wtx_qr_no_ride",
+    txId: "wtx_qr_fixed_pricing",
     studentId: "student_1",
     driverId: "driver_1",
     amount: 300,
-    clientRequestId: "qrpay_no_ride_123",
+    clientRequestId: "qrpay_fixed_pricing_123",
     studentDisplayName: "Ada Student",
     driverDisplayName: "Ada Driver",
     driverEligibilityAuthorized: true,
@@ -1688,7 +1687,6 @@ test("fixed QR payment pricing debits the service charge and remains immutable",
     serviceChargeAmount: 0,
     walletDebitAmount: 300,
     totalPlatformFeeAmount: 20,
-    hasActiveRide: true,
     pricingPolicyVersion: "qr_payment_v2",
   });
 
@@ -1700,11 +1698,11 @@ test("fixed QR payment pricing debits the service charge and remains immutable",
   assert.equal(firestore.documents.get("wallets/student_1").totalSpent, 310);
   assert.equal(firestore.documents.get("wallets/driver_1").availableBalance, 800);
   assert.equal(
-    firestore.documents.get("wallet_transactions/wtx_qr_no_ride").walletDebitAmount,
+    firestore.documents.get("wallet_transactions/wtx_qr_fixed_pricing").walletDebitAmount,
     310
   );
   assert.equal(
-    firestore.documents.get("wallet_ledger/ledger_wtx_qr_no_ride_student").amount,
+    firestore.documents.get("wallet_ledger/ledger_wtx_qr_fixed_pricing_student").amount,
     310
   );
 });
@@ -1849,9 +1847,6 @@ test("getPayDriverPaymentStatus returns successful idempotent QR payment status"
     serviceChargeAmount: 0,
     walletDebitAmount: 300,
     totalPlatformFeeAmount: 20,
-    hasActiveRide: null,
-    activeRideId: null,
-    activeRideStatus: null,
     pricingPolicyVersion: "qr_payment_v1",
     walletBalance: 1200,
     currency: "NGN",
@@ -3643,5 +3638,110 @@ test("getAdminWalletFinancialSummary rejects totals outside safe integer range",
   await assert.rejects(
     store.getAdminWalletFinancialSummary(),
     (error) => error.code === "wallet/summary-data-invalid"
+  );
+});
+
+test("account deletion fence blocks bank-account and PIN mutations", async () => {
+  const firestore = createFakeFirestore();
+  const store = createWalletStore({ firestore });
+  firestore.documents.set("wallets/driver_deleting", {
+    userId: "driver_deleting",
+    accountDeletionPending: true,
+  });
+  firestore.documents.set("driver_bank_accounts/ba_existing", {
+    bankAccountId: "ba_existing",
+    userId: "driver_deleting",
+    bankName: "Old Bank",
+    bankCode: "044",
+    encryptedAccountNumber: "old-ciphertext",
+    accountNumberLast4: "1234",
+    accountName: "DRIVER DELETING",
+    isVerified: true,
+    isDefault: true,
+    isDeleted: false,
+  });
+  firestore.documents.set("wallet_security/driver_deleting", {
+    userId: "driver_deleting",
+    walletPinHash: "hash",
+    walletPinSalt: "salt",
+    walletPinAlgorithm: "scrypt-v1",
+    pinFailedAttempts: 0,
+  });
+  const isDeletionFence = (error) =>
+    error?.code === "wallet/account-deletion-pending";
+
+  await assert.rejects(
+    store.createDriverBankAccount({
+      bankAccountId: "ba_new",
+      driverId: "driver_deleting",
+      bankName: "New Bank",
+      bankCode: "058",
+      encryptedAccountNumber: "ciphertext",
+      accountNumberLast4: "6789",
+      accountName: "DRIVER DELETING",
+    }),
+    isDeletionFence
+  );
+  await assert.rejects(
+    store.updateDriverBankAccount({
+      bankAccountId: "ba_existing",
+      driverId: "driver_deleting",
+      bankName: "New Bank",
+      bankCode: "058",
+      encryptedAccountNumber: "new-ciphertext",
+      accountNumberLast4: "6789",
+      accountName: "DRIVER DELETING",
+    }),
+    isDeletionFence
+  );
+  await assert.rejects(
+    store.deleteDriverBankAccount({
+      driverId: "driver_deleting",
+      bankAccountId: "ba_existing",
+    }),
+    isDeletionFence
+  );
+  await assert.rejects(
+    store.setWalletPin({
+      userId: "driver_deleting",
+      walletPinHash: "new-hash",
+      walletPinSalt: "new-salt",
+      walletPinAlgorithm: "scrypt-v1",
+    }),
+    isDeletionFence
+  );
+  await assert.rejects(
+    store.recordWalletPinFailure({
+      userId: "driver_deleting",
+      maxAttempts: 5,
+      lockDurationMs: 60_000,
+    }),
+    isDeletionFence
+  );
+  await assert.rejects(
+    store.resetWalletPinFailures("driver_deleting"),
+    isDeletionFence
+  );
+  await assert.rejects(
+    store.ensureDriverPaymentProfile({
+      driverId: "driver_deleting",
+      displayName: "Driver Deleting",
+      plateNumber: "ABC-1234",
+    }),
+    isDeletionFence
+  );
+
+  assert.equal(firestore.documents.has("driver_bank_accounts/ba_new"), false);
+  assert.equal(
+    firestore.documents.has("driver_payment_profiles/driver_deleting"),
+    false
+  );
+  assert.equal(
+    firestore.documents.get("driver_bank_accounts/ba_existing").bankName,
+    "Old Bank"
+  );
+  assert.equal(
+    firestore.documents.get("wallet_security/driver_deleting").walletPinHash,
+    "hash"
   );
 });

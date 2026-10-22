@@ -491,10 +491,8 @@ void main() {
       await tester.enterText(find.byType(TextFormField).at(0), '1000');
       await tester.pump(const Duration(milliseconds: 350));
       await tester.enterText(find.byType(TextFormField).at(1), '1234');
-      expect(find.text('Wallet debit'), findsOneWidget);
       expect(find.text('Service charge'), findsOneWidget);
       expect(find.text('Bank receives'), findsOneWidget);
-      expect(find.text('₦1000'), findsOneWidget);
       expect(find.text('₦10'), findsOneWidget);
       expect(find.text('₦990'), findsOneWidget);
       await tester.tap(find.text('Request withdrawal'));
@@ -508,7 +506,10 @@ void main() {
       );
       await tester.pump();
 
-      expect(find.text('Checking withdrawal status...'), findsOneWidget);
+      expect(
+        find.text('Waiting to recheck your pending withdrawal securely...'),
+        findsOneWidget,
+      );
       expect(readModel.refreshRequests, 1);
 
       await tester.tap(find.text('Withdrawal'));

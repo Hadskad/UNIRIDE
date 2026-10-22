@@ -111,6 +111,9 @@ service cloud.firestore {
         "createdAt",
         "updatedAt",
         "claimsSync",
+        "fcmTokens",
+        "fcmPlatform",
+        "fcmUpdatedAt",
       ]);
     }
 
@@ -125,6 +128,10 @@ service cloud.firestore {
         serverManagedUserFieldsUnchanged();
 
       allow delete: if false;
+    }
+
+    match /users/{userId}/notification_tokens/{tokenId} {
+      allow read, write: if false;
     }
 
     match /driver_account_creation_requests/{userId} {
@@ -205,6 +212,14 @@ service cloud.firestore {
     }
 
     match /withdrawal_runtime/{runtimeId} {
+      allow read, write: if false;
+    }
+
+    match /wallet_worker_runtime/{runtimeId} {
+      allow read, write: if false;
+    }
+
+    match /account_deletion_requests/{userId} {
       allow read, write: if false;
     }
 

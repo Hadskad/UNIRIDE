@@ -7,8 +7,6 @@
   "scripts": {
     "start": "node server.js",
     "worker": "node worker.js",
-    "campaign-worker": "node campaignWorker.js",
-    "test:campaign-fcm": "node scripts/send-direct-campaign-fcm-test.js",
     "test": "node --test \"test/*.test.js\"",
     "test:wallet-activity-rules": "node scripts/run-wallet-activity-rules-tests.js",
     "backfill:wallet-operations": "node scripts/backfill-wallet-operation-buckets.js",
@@ -17,24 +15,9 @@
     "backfill:wallet-activity": "node scripts/backfill-wallet-activity.js",
     "audit:wallet-summary": "node scripts/audit-wallet-summary.js",
     "audit:wallet-activity": "node scripts/audit-wallet-activity-parity.js",
-    "backfill:driver-efficiency": "node scripts/backfill-driver-efficiency.js",
-    "test:supabase-concurrency": "node scripts/supabase-shared-route-concurrency.js",
-    "test:shared-pool-race": "node scripts/create-shared-pool-race-test1.js",
-    "test:shared-pool-race:api": "node scripts/create-shared-pool-race-api.js",
-    "test:shared-pool-mixed-seats:api": "node scripts/create-shared-pool-mixed-seats-api.js",
-    "test:shared-route-busy-pressure:api": "node scripts/shared-route-busy-pressure-api.js",
-    "test:shared-not-full-one-seat:api": "node scripts/shared-not-full-one-seat-api.js",
-    "test:shared-fill-existing-one-seat-pool:api": "node scripts/shared-fill-existing-one-seat-pool-api.js",
-    "soak:ride-lifecycle": "node scripts/ride-lifecycle-soak.js",
-    "soak:accept-race": "node scripts/accept-race-soak.js",
-    "soak:shared-lifecycle-churn": "node scripts/shared-lifecycle-churn-soak.js",
-    "soak:shared-join-grouping": "node scripts/shared-join-grouping-soak.js",
-    "soak:realtime-fallback-convergence": "node scripts/realtime-fallback-convergence-soak.js",
-    "soak:create-accept-contract": "node scripts/create-accept-contract-soak.js"
+    "check:wallet-only": "node scripts/check-wallet-only-references.js"
   },
   "dependencies": {
-    "@supabase/supabase-js": "^2.99.0",
-    "better-sqlite3": "^12.6.2",
     "express": "^4.21.2",
     "express-rate-limit": "^8.3.1",
     "firebase-admin": "^13.7.0",
@@ -42,10 +25,12 @@
   },
   "devDependencies": {
     "@firebase/rules-unit-testing": "^5.0.2",
-    "firebase": "^12.19.0",
-    "pg": "^8.20.0"
+    "firebase": "^12.19.0"
   },
   "overrides": {
+    "@fastify/busboy": "3.2.2",
+    "@grpc/grpc-js": "1.14.6",
+    "proxy-addr": "2.0.8",
     "qs": "6.16.0",
     "uuid": "11.1.1"
   }

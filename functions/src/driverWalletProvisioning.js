@@ -78,6 +78,9 @@ function assertValidExistingDriverWallet({ uid, data }) {
   if (data.currency !== WALLET_CURRENCY) {
     throw invalidExistingWallet("currency_mismatch");
   }
+  if (data.accountDeletionPending === true) {
+    throw invalidExistingWallet("account_deletion_pending");
+  }
   if (
     data.withdrawalConcurrencyVersion !== WITHDRAWAL_CONCURRENCY_VERSION
   ) {

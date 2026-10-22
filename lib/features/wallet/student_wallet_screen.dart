@@ -4,10 +4,9 @@ import 'package:provider/provider.dart';
 import '../../app/uniride_theme.dart';
 import '../../app/startup_trace.dart';
 import '../../services/wallet_read_model_service.dart';
-import '../pay-receive/pay_ride/pay_ride_screen.dart';
+import '../pay-receive/scan_to_pay/scan_to_pay_screen.dart';
 import '../settings/settings_screen.dart';
 import '../student/student_bottom_nav_bar.dart';
-import '../student/student_home.dart';
 import 'widgets/wallet_transactions_section.dart';
 import 'wallet_deposit_flow.dart';
 
@@ -44,20 +43,11 @@ class StudentWalletScreen extends StatelessWidget {
       case StudentNavDestination.home:
         Navigator.of(context).popUntil((route) => route.isFirst);
         break;
-      case StudentNavDestination.payRide:
+      case StudentNavDestination.scanToPay:
         Navigator.of(context).pushReplacement(
           MaterialPageRoute(
-            builder: (_) => PayRideScreen(
+            builder: (_) => ScanToPayScreen(
               walletBuilder: (_) => const StudentWalletScreen(),
-            ),
-          ),
-        );
-        break;
-      case StudentNavDestination.ride:
-        Navigator.of(context).pushReplacement(
-          MaterialPageRoute(
-            builder: (_) => const StudentHome(
-              initialDestination: StudentNavDestination.ride,
             ),
           ),
         );
@@ -118,7 +108,6 @@ class _StudentWalletBodyState extends State<_StudentWalletBody> {
               onHelp: () {},
               onTopUp: () => startWalletDepositFlow(context),
               onPay: _openPayWithQrFlow,
-              onScheduleRide: _openRideScreen,
               onDetails: () {},
               onViewMore: _openTransactionHistory,
             );
@@ -141,7 +130,7 @@ class _StudentWalletBodyState extends State<_StudentWalletBody> {
   void _openPayWithQrFlow() {
     Navigator.of(context).push(
       MaterialPageRoute(
-        builder: (_) => PayRideScreen(
+        builder: (_) => ScanToPayScreen(
           walletBuilder: (_) => const StudentWalletScreen(),
           launchQrScannerOnOpen: true,
         ),
@@ -149,14 +138,6 @@ class _StudentWalletBodyState extends State<_StudentWalletBody> {
     );
   }
 
-  void _openRideScreen() {
-    Navigator.of(context).pushReplacement(
-      MaterialPageRoute(
-        builder: (_) =>
-            const StudentHome(initialDestination: StudentNavDestination.ride),
-      ),
-    );
-  }
 }
 
 class _WalletView extends StatelessWidget {
@@ -167,7 +148,6 @@ class _WalletView extends StatelessWidget {
     required this.onHelp,
     required this.onTopUp,
     required this.onPay,
-    required this.onScheduleRide,
     required this.onDetails,
     required this.onViewMore,
   });
@@ -178,7 +158,6 @@ class _WalletView extends StatelessWidget {
   final VoidCallback onHelp;
   final VoidCallback onTopUp;
   final VoidCallback onPay;
-  final VoidCallback onScheduleRide;
   final VoidCallback onDetails;
   final VoidCallback onViewMore;
 
@@ -206,7 +185,7 @@ class _WalletView extends StatelessWidget {
             onDetails: onDetails,
           ),
           const SizedBox(height: 26),
-          _WalletQuickActions(onPay: onPay, onScheduleRide: onScheduleRide),
+          _WalletQuickActions(onPay: onPay),
           const SizedBox(height: 30),
           WalletTransactionsSection(
             transactions: transactions,
@@ -448,13 +427,9 @@ class _WalletActionButton extends StatelessWidget {
 }
 
 class _WalletQuickActions extends StatelessWidget {
-  const _WalletQuickActions({
-    required this.onPay,
-    required this.onScheduleRide,
-  });
+  const _WalletQuickActions({required this.onPay});
 
   final VoidCallback onPay;
-  final VoidCallback onScheduleRide;
 
   @override
   Widget build(BuildContext context) {
@@ -470,18 +445,6 @@ class _WalletQuickActions extends StatelessWidget {
             onPressed: onPay,
           ),
         ),
-        const SizedBox(width: 14),
-        Expanded(
-          child: _WalletQuickActionCard(
-            title: 'Ride',
-            subtitle: 'Schedule your lecture ride ahead',
-            icon: Icons.calendar_month_rounded,
-            accentColor: UnirideTheme.splashGold,
-            accentAlignment: Alignment.bottomLeft,
-            leadingBadgeIcon: Icons.directions_car_filled_rounded,
-            onPressed: onScheduleRide,
-          ),
-        ),
       ],
     );
   }
@@ -495,7 +458,6 @@ class _WalletQuickActionCard extends StatelessWidget {
     required this.accentColor,
     required this.accentAlignment,
     required this.onPressed,
-    this.leadingBadgeIcon,
   });
 
   final String title;
@@ -504,7 +466,6 @@ class _WalletQuickActionCard extends StatelessWidget {
   final Color accentColor;
   final Alignment accentAlignment;
   final VoidCallback onPressed;
-  final IconData? leadingBadgeIcon;
 
   @override
   Widget build(BuildContext context) {
@@ -553,31 +514,11 @@ class _WalletQuickActionCard extends StatelessWidget {
                       color: const Color(0xFFF3F7FF),
                       shape: BoxShape.circle,
                     ),
-                    child: leadingBadgeIcon == null
-                        ? Icon(
-                            icon,
-                            color: UnirideTheme.splashBlueTop,
-                            size: 30,
-                          )
-                        : Stack(
-                            alignment: Alignment.center,
-                            children: [
-                              Icon(
-                                leadingBadgeIcon,
-                                color: UnirideTheme.splashBlueTop,
-                                size: 23,
-                              ),
-                              Positioned(
-                                right: 10,
-                                top: 12,
-                                child: Icon(
-                                  icon,
-                                  color: UnirideTheme.splashBlueTop,
-                                  size: 14,
-                                ),
-                              ),
-                            ],
-                          ),
+                    child: Icon(
+                      icon,
+                      color: UnirideTheme.splashBlueTop,
+                      size: 30,
+                    ),
                   ),
                   const Spacer(),
                   Text(

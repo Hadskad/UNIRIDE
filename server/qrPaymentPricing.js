@@ -26,9 +26,6 @@ function buildQrPaymentPricing({ amount } = {}) {
     driverAmount: normalizedAmount,
     commissionAmount: 0,
     totalPlatformFeeAmount: QR_PAYMENT_SERVICE_CHARGE_NGN,
-    hasActiveRide: false,
-    activeRideId: null,
-    activeRideStatus: null,
     pricingPolicyVersion: QR_PAYMENT_PRICING_POLICY_VERSION,
   };
 }

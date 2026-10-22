@@ -6,68 +6,48 @@ import 'package:provider/provider.dart';
 
 import '../features/auth/auth_service.dart';
 import '../services/connectivity_service.dart';
+import '../services/driver_wallet_startup_coordinator.dart';
 import '../services/fcm_registration_service.dart';
 import '../services/fcm_service.dart';
-import '../services/driver_wallet_startup_coordinator.dart';
 import '../services/local_notification_service.dart';
-import '../services/ride_scheduling_runtime.dart';
-import '../services/ride_session_service.dart';
-import '../services/ride_realtime_service.dart';
-import '../services/ride_recovery_service.dart';
 import '../services/student_qr_payment_service.dart';
-import '../services/supabase_auth_bridge.dart';
-import '../models/realtime/recovery_reason.dart';
 import '../state/app_controller.dart';
-import 'startup_trace.dart';
 import 'app_startup_coordinator.dart';
+import 'startup_trace.dart';
 import 'uniride_shell.dart';
 
 class UnirideRoot extends StatefulWidget {
-  const UnirideRoot({
-    super.key,
-    required this.navigatorKey,
-    required this.supabaseAuthBridge,
-  });
-
-  final GlobalKey<NavigatorState> navigatorKey;
-  final SupabaseAuthBridge? supabaseAuthBridge;
+  const UnirideRoot({super.key});
 
   @override
   State<UnirideRoot> createState() => _UnirideRootState();
 }
 
-class _UnirideRootState extends State<UnirideRoot> with WidgetsBindingObserver {
+class _UnirideRootState extends State<UnirideRoot>
+    with WidgetsBindingObserver {
   StreamSubscription<String>? _tokenSub;
   StreamSubscription<RemoteMessage>? _foregroundSub;
-  StreamSubscription<RemoteMessage>? _openedSub;
-  StreamSubscription<NotificationRoutePayload>? _localNotificationTapSub;
   StreamSubscription? _authSub;
   ConnectivityService? _connectivity;
   DriverWalletStartupCoordinator? _driverWalletStartup;
   StudentQrPaymentService? _studentQrPaymentService;
+  AppStartupCoordinator? _startup;
 
   String? _latestFcmToken;
-  String? _lastFirestoreSyncKey;
   String? _lastBackendSyncKey;
-  bool _registeringToken = false;
-  Timer? _registrationRetryTimer;
-  AppStartupCoordinator? _startup;
-  RideSessionService? _rideSessions;
   bool _authBound = false;
-  int? _homeGeneration;
+  bool _notificationsInitialized = false;
+  bool _notificationsInitializing = false;
+  bool _registeringToken = false;
   bool _refreshingRegistration = false;
   bool _recoveringQrPayment = false;
-  NotificationRoutePayload? _pendingNotification;
-  bool _routingNotification = false;
+  int? _homeGeneration;
+  Timer? _registrationRetryTimer;
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted) return;
-      unawaited(_initFcm());
-    });
   }
 
   @override
@@ -79,31 +59,21 @@ class _UnirideRootState extends State<UnirideRoot> with WidgetsBindingObserver {
     _authBound = true;
     _startup = context.read<AppStartupCoordinator?>();
     _startup?.addListener(_handleStartupChanged);
-    _rideSessions = context.read<RideSessionService>();
-    _rideSessions?.addListener(_handleRideSessionChanged);
     final auth = context.read<AuthService?>();
     _startup?.setSession(auth?.currentUser?.uid);
     _authSub = auth?.authStateChanges().listen((user) {
       if (!mounted) return;
-      final changed = _startup?.generation;
-      final previousUid = _startup?.sessionUid;
+      final previousGeneration = _startup?.generation;
       _startup?.setSession(user?.uid);
       if (user == null ||
           (_driverWalletStartup?.state.userId != null &&
               _driverWalletStartup?.state.userId != user.uid)) {
         _driverWalletStartup?.resetSession();
       }
-      if (changed != _startup?.generation) {
-        if (previousUid != null) _pendingNotification = null;
-        context.read<RideSchedulingRuntime>().resetSession();
-        context.read<RideRealtimeService>().stop();
+      if (previousGeneration != _startup?.generation) {
+        _resetRegistrationState();
       }
-      final fcm = context.read<FcmService?>();
-      if (user == null) {
-        if (fcm != null) _resetRegistrationCache(fcm);
-        return;
-      }
-      _queueTokenRegistration();
+      if (user != null) _queueTokenRegistration();
     });
     _connectivity = context.read<ConnectivityService>();
     _connectivity?.addListener(_handleConnectivityChange);
@@ -112,17 +82,14 @@ class _UnirideRootState extends State<UnirideRoot> with WidgetsBindingObserver {
   void _handleStartupChanged() {
     final startup = _startup;
     if (!mounted || startup == null || !startup.hasHome) return;
-    if (_homeGeneration != startup.generation) {
-      _homeGeneration = startup.generation;
-      unawaited(_startHomeServices(startup));
-    }
-    if (!startup.paymentActive && _pendingNotification != null) {
-      scheduleMicrotask(_drainNotification);
-    }
+    if (_homeGeneration == startup.generation) return;
+    _homeGeneration = startup.generation;
+    unawaited(_startPostPriorityServices(startup));
   }
 
-  Future<void> _startHomeServices(AppStartupCoordinator startup) async {
-    final runtime = context.read<RideSchedulingRuntime>();
+  Future<void> _startPostPriorityServices(
+    AppStartupCoordinator startup,
+  ) async {
     final controller = context.read<AppController>();
     final generation = startup.generation;
     if (controller.userType == UserType.rider) {
@@ -133,358 +100,167 @@ class _UnirideRootState extends State<UnirideRoot> with WidgetsBindingObserver {
       }
     }
     StartupTrace.mark('post-wallet startup released');
-    unawaited(
-      _runQuietly('connectivity', () async {
-        await _connectivity!.start();
-        if (!mounted || !startup.isCurrent(generation)) return;
-        if (_connectivity!.isOnline) _refreshDriverQrIfNeeded();
-      }),
-    );
-    _queueTokenRegistration();
+    await _runQuietly('connectivity', () async {
+      await _connectivity?.start();
+      if (!mounted || !startup.isCurrent(generation)) return;
+      if (_connectivity?.isOnline == true) _refreshDriverQrIfNeeded();
+    });
+    if (!mounted || !startup.isCurrent(generation)) return;
+
     if (controller.userType == UserType.student) {
       unawaited(_recoverPendingQrPaymentQuietly());
-      startup.enqueueOptional(
-        'ride local preparation',
-        () => runtime.ensureLocalReady(beforeStep: startup.waitForIdle),
-        delay: startup.idleDelay,
-      );
-      startup.enqueueOptional('ride data refresh', runtime.refreshOptionalData);
-      await _runQuietly('ride session cache', runtime.ensureSessionReady);
-      if (mounted && startup.isCurrent(generation)) _handleRideSessionChanged();
     }
-  }
-
-  void _handleRideSessionChanged() {
-    if (!mounted ||
-        _startup?.hasHome != true ||
-        _rideSessions?.hasRecoverableStudentRide != true) {
-      return;
-    }
-    // Student active-ride fallback recovery must not depend on Supabase authentication.
-    context.read<RideRealtimeService>().start();
-    unawaited(
-      _runQuietly(
-        'active ride dependencies',
-        context.read<RideSchedulingRuntime>().ensureRealtimeReady,
-      ),
+    startup.enqueueOptional(
+      'notification registration',
+      _initializeNotificationsIfAllowed,
+      delay: startup.idleDelay,
     );
   }
 
-  Future<void> _runQuietly(String task, Future<void> Function() run) async {
+  Future<void> _runQuietly(
+    String task,
+    Future<void> Function() operation,
+  ) async {
     try {
-      await run();
+      await operation();
     } catch (error) {
       debugPrint('[Startup] $task failed: ${error.runtimeType}');
     }
   }
 
-  void _queueTokenRegistration() {
+  Future<void> _initializeNotificationsIfAllowed() async {
     if (!mounted) return;
-    _startup?.enqueueOptional(
-      'notification registration',
-      _refreshTokenAndRegister,
-    );
-  }
-
-  Future<void> _initFcm() async {
-    StartupTrace.mark('FCM init start');
+    if (_notificationsInitialized) {
+      _queueTokenRegistration();
+      return;
+    }
+    if (_notificationsInitializing) return;
     final fcm = context.read<FcmService?>();
-    if (fcm == null) {
-      StartupTrace.mark('FCM skipped', key: 'fcm-ready');
-      return;
-    }
-    final localNotifications = context.read<LocalNotificationService>();
-
-    _latestFcmToken = fcm.currentToken?.trim();
-
-    _tokenSub?.cancel();
-    _tokenSub = fcm.tokenStream.listen((token) {
-      _latestFcmToken = token.trim();
-      _queueTokenRegistration();
-    });
-
-    _foregroundSub?.cancel();
-    _foregroundSub = fcm.foregroundMessages.listen(_onForegroundMessage);
-
-    _openedSub?.cancel();
-    _openedSub = fcm.openedAppMessages.listen(_onOpenedFromNotification);
-
-    _localNotificationTapSub?.cancel();
-    _localNotificationTapSub = localNotifications.tapStream.listen(
-      _onLocalNotificationTapped,
-    );
-
-    await Future.wait<void>([
-      _runQuietly('local notifications', localNotifications.init),
-      _runQuietly('notification listeners', fcm.startListening),
-    ]);
-    if (!mounted) return;
-    StartupTrace.mark('FCM listeners ready');
-
-    final initial = fcm.takeInitialMessage();
-    if (initial != null) {
-      _onOpenedFromNotification(initial);
-    }
-
-    final localLaunchPayload = localNotifications.takeLaunchPayload();
-    if (localLaunchPayload != null) {
-      _onLocalNotificationTapped(localLaunchPayload);
-    }
-
-    _queueTokenRegistration();
-  }
-
-  @override
-  void didChangeAppLifecycleState(AppLifecycleState state) {
-    _startup?.setForeground(state == AppLifecycleState.resumed);
-    if (state == AppLifecycleState.resumed) {
-      _queueTokenRegistration();
-      final controller = context.read<AppController>();
-      if (controller.userType == UserType.rider) {
-        _refreshDriverQrIfNeeded();
-        if (_driverWalletStartup?.state.gateReleased != true) return;
-      }
-      _handleRideSessionChanged();
-      unawaited(context.read<RideRealtimeService>().handleAppResumed());
-      if (controller.userType == UserType.student) {
-        unawaited(_recoverPendingQrPaymentQuietly());
-      }
-    }
-  }
-
-  Future<void> _recoverPendingQrPaymentQuietly() async {
-    if (context.read<AppController>().userType != UserType.student) return;
-    final service = _studentQrPaymentService;
-    if (service == null || _recoveringQrPayment) return;
-    _recoveringQrPayment = true;
-    final generation = _startup?.generation;
-    final releasePaymentActivity = _startup?.acquirePaymentActivity();
+    if (fcm == null) return;
+    _notificationsInitializing = true;
     try {
-      final recovery = await service.recoverPendingQrPayment();
-      if (_startup?.generation != generation) return;
-      if (!mounted || recovery == null || !recovery.isSuccessful) return;
-      final messenger = ScaffoldMessenger.maybeOf(context);
-      messenger?.showSnackBar(
-        const SnackBar(content: Text('A previous QR payment was confirmed.')),
-      );
-    } catch (_) {
-      // Payment recovery is opportunistic; the Pay Driver screen can retry safely.
+      await fcm.startListening();
+      if (!mounted) return;
+      _tokenSub = fcm.tokenStream.listen((token) {
+        _latestFcmToken = token.trim();
+        _queueTokenRegistration();
+      });
+      _foregroundSub = fcm.foregroundMessages.listen((message) {
+        unawaited(
+          _runQuietly('foreground notification', () async {
+            await context
+                .read<LocalNotificationService>()
+                .showForegroundNotification(message);
+          }),
+        );
+      });
+      _notificationsInitialized = true;
+
+      await fcm.refreshPermissionState();
+      if (!mounted || !_notificationPermissionAllowsRegistration(fcm)) return;
+      await fcm.refreshToken();
+      _latestFcmToken = fcm.currentToken?.trim();
+      await _registerTokenIfPossible();
     } finally {
-      _recoveringQrPayment = false;
-      releasePaymentActivity?.call();
+      _notificationsInitializing = false;
     }
   }
 
-  void _onForegroundMessage(RemoteMessage message) {
-    final data = message.data;
-    final rideId = (data['rideId'] ?? '').toString().trim();
-    final type = (data['type'] ?? '').toString().trim();
-
-    if (rideId.isNotEmpty && type.isNotEmpty && type != 'new_ride_request') {
-      _refreshRideStatus(rideId);
-    }
-
-    if (type == 'ride_accepted') {
-      return;
-    }
-
-    if (type == 'new_ride_request') {
-      return;
-    }
-
-    if (type == 'scheduled_ride_status') {
-      unawaited(_showScheduledRideStatusNotification(message));
-      return;
-    }
-
-    if (type == 'student_daily_campaign') {
-      unawaited(_showStudentCampaignNotification(message));
-      return;
-    }
-
-    final notification = message.notification;
-    final title = notification?.title?.trim();
-    final body = notification?.body?.trim();
-    if ((title == null || title.isEmpty) && (body == null || body.isEmpty)) {
-      return;
-    }
-
-    final context = widget.navigatorKey.currentContext;
-    if (context == null) return;
-
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text(
-          [
-            if (title != null && title.isNotEmpty) title,
-            if (body != null && body.isNotEmpty) body,
-          ].join('\n'),
-        ),
-      ),
-    );
+  bool _notificationPermissionAllowsRegistration(FcmService fcm) {
+    final status = fcm.diagnostics.permissionStatus;
+    return status == AuthorizationStatus.authorized.name ||
+        status == AuthorizationStatus.provisional.name;
   }
 
-  Future<void> _showScheduledRideStatusNotification(
-    RemoteMessage message,
-  ) async {
-    final navContext = widget.navigatorKey.currentContext;
-    if (navContext == null) return;
-
-    final controller = navContext.read<AppController>();
-    if (controller.userType != UserType.student) return;
-
-    final localNotifications = navContext.read<LocalNotificationService>();
-    final messenger = ScaffoldMessenger.maybeOf(navContext);
-    final shown = await localNotifications
-        .showForegroundScheduledRideNotification(message);
-    if (shown) return;
-
-    final notification = message.notification;
-    final title = notification?.title?.trim();
-    final body = notification?.body?.trim();
-    if ((title == null || title.isEmpty) && (body == null || body.isEmpty)) {
-      return;
-    }
-
-    if (!mounted || messenger == null) return;
-
-    messenger.showSnackBar(
-      SnackBar(
-        content: Text(
-          [
-            if (title != null && title.isNotEmpty) title,
-            if (body != null && body.isNotEmpty) body,
-          ].join('\n'),
-        ),
-      ),
-    );
+  void _queueTokenRegistration() {
+    scheduleMicrotask(() {
+      if (mounted) unawaited(_refreshTokenAndRegister());
+    });
   }
 
-  Future<void> _showStudentCampaignNotification(RemoteMessage message) async {
-    final navContext = widget.navigatorKey.currentContext;
-    if (navContext == null) return;
-
-    final controller = navContext.read<AppController>();
-    if (controller.userType != UserType.student) return;
-
-    final localNotifications = navContext.read<LocalNotificationService>();
-    final messenger = ScaffoldMessenger.maybeOf(navContext);
-    final shown = await localNotifications
-        .showForegroundStudentCampaignNotification(message);
-    if (shown) return;
-
-    final notification = message.notification;
-    final title = notification?.title?.trim();
-    final body = notification?.body?.trim();
-    if ((title == null || title.isEmpty) && (body == null || body.isEmpty)) {
-      return;
+  Future<void> _refreshTokenAndRegister() async {
+    if (!mounted || _refreshingRegistration) return;
+    final fcm = context.read<FcmService?>();
+    if (fcm == null || !_notificationsInitialized) return;
+    _refreshingRegistration = true;
+    try {
+      await fcm.refreshPermissionState();
+      if (!mounted || !_notificationPermissionAllowsRegistration(fcm)) return;
+      if ((fcm.currentToken ?? '').trim().isEmpty) await fcm.refreshToken();
+      if (!mounted) return;
+      _latestFcmToken = fcm.currentToken?.trim();
+      await _registerTokenIfPossible();
+    } finally {
+      _refreshingRegistration = false;
     }
-
-    if (!mounted || messenger == null) return;
-
-    messenger.showSnackBar(
-      SnackBar(
-        content: Text(
-          [
-            if (title != null && title.isNotEmpty) title,
-            if (body != null && body.isNotEmpty) body,
-          ].join('\n'),
-        ),
-      ),
-    );
   }
 
-  void _onOpenedFromNotification(RemoteMessage message) {
-    _driverWalletStartup?.releaseForUserIntent();
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      final payload = NotificationRoutePayload(
-        rideId: (message.data['rideId'] ?? '').toString().trim(),
-        type: (message.data['type'] ?? '').toString().trim(),
-        offerId: _optionalMessageData(message, 'offerId'),
-        driverId: _optionalMessageData(message, 'driverId'),
-        eventId: _optionalMessageData(message, 'eventId'),
-        notificationIdentity: _optionalMessageData(
-          message,
-          'notificationIdentity',
-        ),
-        createdAt: _optionalMessageData(message, 'createdAt'),
+  Future<void> _registerTokenIfPossible() async {
+    if (_registeringToken || _connectivity?.isOnline == false) return;
+    final fcm = context.read<FcmService?>();
+    final token = (_latestFcmToken ?? fcm?.currentToken)?.trim();
+    if (token == null || token.isEmpty || fcm == null) return;
+    final auth = context.read<AuthService?>();
+    final user = auth?.currentUser;
+    if (user == null) return;
+    final platform = fcm.platformLabel();
+    final syncKey = '${user.uid}|$platform|$token';
+    if (_lastBackendSyncKey == syncKey) return;
+    final registration = context.read<FcmRegistrationService>();
+    if (!registration.isConfigured) {
+      fcm.recordBackendRegistration(
+        configured: false,
+        uid: user.uid,
+        detail: 'UNIRIDE_API_BASE_URL is not configured.',
       );
-      _pendingNotification = payload;
-      _drainNotification();
+      return;
+    }
+
+    _registeringToken = true;
+    try {
+      fcm.markBackendRegistrationPending(configured: true, uid: user.uid);
+      final result = await registration.registerToken(
+        token: token,
+        platform: platform,
+      );
+      if (!mounted || auth?.currentUser?.uid != user.uid) return;
+      if (result.ok) {
+        _lastBackendSyncKey = syncKey;
+        _registrationRetryTimer?.cancel();
+        _registrationRetryTimer = null;
+      } else {
+        _scheduleRegistrationRetry();
+      }
+      fcm.recordBackendRegistration(
+        configured: true,
+        success: result.ok,
+        uid: user.uid,
+        detail: result.detail,
+      );
+    } finally {
+      _registeringToken = false;
+    }
+  }
+
+  void _scheduleRegistrationRetry() {
+    _registrationRetryTimer?.cancel();
+    _registrationRetryTimer = Timer(const Duration(seconds: 30), () {
+      if (mounted) _queueTokenRegistration();
     });
   }
 
-  void _onLocalNotificationTapped(NotificationRoutePayload payload) {
-    _driverWalletStartup?.releaseForUserIntent();
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      _pendingNotification = payload;
-      _drainNotification();
-    });
-  }
-
-  Future<void> _routeFromNotificationPayload(
-    NotificationRoutePayload payload,
-  ) async {
-    final rideId = payload.rideId.trim();
-    final type = payload.type.trim();
-    if (rideId.isEmpty || type.isEmpty) return;
-    if (_startup?.hasHome != true || _startup?.paymentActive == true) {
-      _pendingNotification = payload;
-      return;
-    }
-    final generation = _startup!.generation;
-    await context.read<RideSchedulingRuntime>().ensureLocalReady();
-    if (!mounted || !_startup!.isCurrent(generation)) return;
-    if (_startup!.paymentActive) {
-      _pendingNotification = payload;
-      return;
-    }
-    unawaited(
-      _runQuietly(
-        'notification ride realtime',
-        context.read<RideSchedulingRuntime>().ensureRealtimeReady,
-      ),
-    );
-
-    final navContext = widget.navigatorKey.currentContext;
-    if (navContext == null || !navContext.mounted) return;
-
-    final controller = navContext.read<AppController>();
-
-    if (controller.userType == UserType.rider || type == 'new_ride_request') {
-      return;
-    }
-
-    await navContext.read<RideRecoveryService>().recoverFromNotification(
-      navContext,
-      rideId: rideId,
-    );
-    if (!mounted || !_startup!.isCurrent(generation)) return;
-    if (_startup!.paymentActive) {
-      _pendingNotification ??= payload;
-      return;
-    }
-    final latestContext = widget.navigatorKey.currentContext;
-    if (latestContext == null) return;
-    if (!latestContext.mounted) return;
-    await latestContext.read<RideRealtimeService>().recoverNow(
-      reason: RecoveryReason.notification,
-      rideIdOverride: rideId,
-    );
+  void _resetRegistrationState() {
+    _latestFcmToken = null;
+    _lastBackendSyncKey = null;
+    _registrationRetryTimer?.cancel();
+    _registrationRetryTimer = null;
+    context.read<FcmService?>()?.clearRegistrationDiagnostics();
   }
 
   void _handleConnectivityChange() {
-    final connectivity = _connectivity;
-    if (!mounted || connectivity == null || !connectivity.isOnline) return;
+    if (_connectivity?.isOnline != true) return;
+    _refreshDriverQrIfNeeded();
     _queueTokenRegistration();
-    final userType = context.read<AppController>().userType;
-    if (userType == UserType.rider) {
-      _refreshDriverQrIfNeeded();
-    } else if (userType == UserType.student) {
-      unawaited(_recoverPendingQrPaymentQuietly());
-    }
-    _handleRideSessionChanged();
-    _drainNotification();
   }
 
   void _refreshDriverQrIfNeeded() {
@@ -500,146 +276,39 @@ class _UnirideRootState extends State<UnirideRoot> with WidgetsBindingObserver {
     walletStartup.refreshQr();
   }
 
-  void _drainNotification() {
+  Future<void> _recoverPendingQrPaymentQuietly() async {
     if (!mounted ||
-        _routingNotification ||
-        _startup?.hasHome != true ||
-        _startup?.paymentActive == true) {
+        context.read<AppController>().userType != UserType.student) {
       return;
     }
-    final payload = _pendingNotification;
-    if (payload == null) return;
-    _pendingNotification = null;
-    _routingNotification = true;
-    final generation = _startup!.generation;
-    var failed = false;
-    unawaited(
-      _runQuietly('notification navigation', () async {
-        try {
-          await _routeFromNotificationPayload(payload);
-        } catch (_) {
-          failed = true;
-          if (mounted && _startup!.isCurrent(generation)) {
-            _pendingNotification ??= payload;
-          }
-          rethrow;
-        }
-      }).whenComplete(() {
-        _routingNotification = false;
-        // A failed intent is retried on interaction, reconnect or resume.
-        if (!failed) _drainNotification();
-      }),
-    );
-  }
-
-  void _refreshRideStatus(String rideId) {
-    final navContext = widget.navigatorKey.currentContext;
-    if (navContext == null) return;
-    unawaited(
-      navContext.read<RideRealtimeService>().recoverNow(
-        reason: RecoveryReason.notification,
-        rideIdOverride: rideId,
-      ),
-    );
-  }
-
-  String? _optionalMessageData(RemoteMessage message, String key) {
-    final trimmed = (message.data[key] ?? '').toString().trim();
-    return trimmed.isEmpty ? null : trimmed;
-  }
-
-  Future<void> _refreshTokenAndRegister() async {
-    if (!mounted || _refreshingRegistration) return;
-    final fcm = context.read<FcmService?>();
-    if (fcm == null) return;
+    final service = _studentQrPaymentService;
+    if (service == null || _recoveringQrPayment) return;
+    _recoveringQrPayment = true;
     final generation = _startup?.generation;
-    _refreshingRegistration = true;
+    final releasePaymentActivity = _startup?.acquirePaymentActivity();
     try {
-      await fcm.init();
-      if (!mounted) return;
-      if (_startup?.generation != generation) return;
-
-      final currentToken = fcm.currentToken?.trim();
-      if (currentToken != null && currentToken.isNotEmpty) {
-        _latestFcmToken = currentToken;
-      }
-      await _registerTokenIfPossible();
+      final recovery = await service.recoverPendingQrPayment();
+      if (!mounted || _startup?.generation != generation) return;
+      if (recovery == null || !recovery.isSuccessful) return;
+      ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+        const SnackBar(content: Text('A previous QR payment was confirmed.')),
+      );
+    } catch (_) {
+      // Recovery remains available from Scan to Pay and is safe to retry.
     } finally {
-      _refreshingRegistration = false;
+      _recoveringQrPayment = false;
+      releasePaymentActivity?.call();
     }
   }
 
-  void _resetRegistrationCache(FcmService fcm) {
-    _lastFirestoreSyncKey = null;
-    _lastBackendSyncKey = null;
-    fcm.clearRegistrationDiagnostics();
-    _registrationRetryTimer?.cancel();
-    _registrationRetryTimer = null;
-  }
-
-  Future<void> _registerTokenIfPossible() async {
-    if (_registeringToken) return;
-
-    final fcm = context.read<FcmService?>();
-    final token = (_latestFcmToken ?? fcm?.currentToken)?.trim();
-    if (token == null || token.isEmpty) return;
-
-    final auth = context.read<AuthService?>();
-    final user = auth?.currentUser;
-    if (auth == null || user == null) return;
-
-    final platform = fcm?.platformLabel() ?? 'unknown';
-    final registration = context.read<FcmRegistrationService>();
-    final syncKey = '${user.uid}|$platform|$token';
-
-    _registeringToken = true;
-    try {
-      if (_lastFirestoreSyncKey != syncKey && fcm != null) {
-        _lastFirestoreSyncKey = syncKey;
-        fcm.recordFirestoreRegistration(
-          success: true,
-          uid: user.uid,
-          detail:
-              'Skipped client Firestore mirror. Backend token registration is authoritative.',
-        );
-      }
-
-      if (!registration.isConfigured) {
-        fcm?.recordBackendRegistration(
-          configured: false,
-          uid: user.uid,
-          detail: 'UNIRIDE_API_BASE_URL is not configured.',
-        );
-        return;
-      }
-
-      if (_lastBackendSyncKey == syncKey || fcm == null) return;
-
-      fcm.markBackendRegistrationPending(configured: true, uid: user.uid);
-      final result = await registration.registerToken(
-        token: token,
-        platform: platform,
-      );
-      if (!mounted || auth.currentUser?.uid != user.uid) return;
-      if (result.ok) {
-        _lastBackendSyncKey = syncKey;
-        _registrationRetryTimer?.cancel();
-        _registrationRetryTimer = null;
-      } else {
-        _registrationRetryTimer?.cancel();
-        _registrationRetryTimer = Timer(const Duration(seconds: 30), () {
-          if (!mounted) return;
-          _queueTokenRegistration();
-        });
-      }
-      fcm.recordBackendRegistration(
-        configured: true,
-        success: result.ok,
-        uid: user.uid,
-        detail: result.detail,
-      );
-    } finally {
-      _registeringToken = false;
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    _startup?.setForeground(state == AppLifecycleState.resumed);
+    if (state != AppLifecycleState.resumed || !mounted) return;
+    _refreshDriverQrIfNeeded();
+    _queueTokenRegistration();
+    if (context.read<AppController>().userType == UserType.student) {
+      unawaited(_recoverPendingQrPaymentQuietly());
     }
   }
 
@@ -647,19 +316,14 @@ class _UnirideRootState extends State<UnirideRoot> with WidgetsBindingObserver {
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _startup?.removeListener(_handleStartupChanged);
-    _rideSessions?.removeListener(_handleRideSessionChanged);
     _connectivity?.removeListener(_handleConnectivityChange);
     _tokenSub?.cancel();
     _foregroundSub?.cancel();
-    _openedSub?.cancel();
-    _localNotificationTapSub?.cancel();
     _authSub?.cancel();
     _registrationRetryTimer?.cancel();
     super.dispose();
   }
 
   @override
-  Widget build(BuildContext context) {
-    return const UnirideShell();
-  }
+  Widget build(BuildContext context) => const UnirideShell();
 }

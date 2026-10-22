@@ -1,4 +1,5 @@
-const firebase = require("./firebase");
+const { WalletAccountNotEmptyError } = require("./accountDeletionStore");
+const { toErrorLogFields } = require("./errorUtils");
 
 function asNonEmptyString(value) {
   if (typeof value !== "string") return null;
@@ -6,33 +7,8 @@ function asNonEmptyString(value) {
   return trimmed.length === 0 ? null : trimmed;
 }
 
-async function deleteTokensForUid(fcmTokens, uid) {
-  const tokens = await fcmTokens.tokensForUid(uid);
-  await Promise.all(tokens.map((token) => fcmTokens.deleteToken(token)));
-}
-
-async function softDeleteUserDoc(uid) {
-  const firestore = firebase.firestore();
-  const ref = firestore.collection("users").doc(uid);
-  const snap = await ref.get();
-  if (!snap.exists) return;
-
-  await ref.set(
-    {
-      deleted: true,
-      deletedAt: Date.now(),
-      name: "Deleted Account",
-      phone: "",
-      plateNumber: null,
-      fcmTokens: [],
-      fcmPlatform: null,
-      fcmUpdatedAt: null,
-    },
-    { merge: true }
-  );
-}
-
-function deleteAccount({ fcmTokens, driverLocations, subscriptions, flutterwave, logger }) {
+function deleteAccount({ accountDeletionService, logger }) {
+  if (!accountDeletionService) throw new Error("accountDeletionService is required.");
   return async (req, res) => {
     const uid = asNonEmptyString(req.user?.uid);
     if (uid == null) {
@@ -40,32 +16,39 @@ function deleteAccount({ fcmTokens, driverLocations, subscriptions, flutterwave,
     }
 
     try {
-      const subscription = await subscriptions?.getByUserId?.(uid);
-      if ((subscription?.status ?? "").toString().toLowerCase() === "active") {
-        if (subscription.flutterwaveSubscriptionId != null && flutterwave) {
-          try {
-            await flutterwave.cancelSubscription(subscription.flutterwaveSubscriptionId);
-          } catch (e) {
-            logger?.warn?.({ event: "account_delete_subscription_cancel_failed", uid, err: String(e) });
-          }
-        }
-        await subscriptions.markCancelled({
-          userId: uid,
-          updatedAt: Date.now(),
-          cancelledAt: Date.now(),
+      const result = await accountDeletionService.beginAndRun(uid);
+      return res.status(200).json({ ok: true, status: result.status });
+    } catch (error) {
+      if (
+        error instanceof WalletAccountNotEmptyError ||
+        error?.code === "WALLET_ACCOUNT_NOT_EMPTY"
+      ) {
+        return res.status(409).json({
+          error: error.message,
+          code: "WALLET_ACCOUNT_NOT_EMPTY",
+          wallet: error.details ?? null,
         });
       }
-
-      await deleteTokensForUid(fcmTokens, uid);
-      await driverLocations?.deleteByDriverId?.(uid);
-      await softDeleteUserDoc(uid);
-      await firebase.auth().deleteUser(uid);
-
-      logger?.info?.({ event: "account_deleted", uid });
-      return res.status(200).json({ ok: true });
-    } catch (e) {
-      logger?.error?.({ event: "account_delete_failed", uid, err: String(e) });
-      return res.status(500).json({ error: "Could not delete account right now. Please try again." });
+      if (error?.code === "WALLET_STATE_INVALID") {
+        logger?.error?.({
+          event: "account_delete_wallet_invalid",
+          uid,
+          ...toErrorLogFields(error),
+        });
+        return res.status(409).json({
+          error: "Wallet state must be reviewed before account deletion.",
+          code: "WALLET_STATE_INVALID",
+        });
+      }
+      logger?.error?.({
+        event: "account_delete_failed",
+        uid,
+        ...toErrorLogFields(error),
+      });
+      return res.status(503).json({
+        error: "Account deletion is still being processed. Please try again shortly.",
+        code: "ACCOUNT_DELETION_RETRY_SCHEDULED",
+      });
     }
   };
 }

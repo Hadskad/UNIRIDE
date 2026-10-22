@@ -793,11 +793,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
           value: diagnostics.hasInitialMessage ? 'available' : 'none',
         ),
         _DiagnosticRow(
-          label: 'Firestore sync',
-          value: diagnostics.lastFirestoreRegistrationStatus,
-          detail: diagnostics.lastFirestoreRegistrationDetail,
-        ),
-        _DiagnosticRow(
           label: 'Backend sync',
           value: diagnostics.lastBackendRegistrationStatus,
           detail: diagnostics.lastBackendRegistrationDetail,
@@ -1037,7 +1032,7 @@ class _DeleteAccountDialogState extends State<_DeleteAccountDialog> {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           const Text(
-            'This permanently removes your account access. Your profile will be deleted, renewal billing will be cancelled, and this action cannot be undone.',
+            'This permanently removes your account access. Your profile and reusable account data will be deleted, while financial records required for audit are retained. This action cannot be undone.',
           ),
           const SizedBox(height: 12),
           const Text(

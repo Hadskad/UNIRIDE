@@ -1027,6 +1027,12 @@ function generateDriverQrProfile({ wallets, logger }) {
         profile: toDriverPaymentProfileResponse(profile),
       });
     } catch (error) {
+      if (error?.code === "wallet/account-deletion-pending") {
+        return res.status(409).json({
+          error: "Account deletion is in progress.",
+          code: "ACCOUNT_DELETION_PENDING",
+        });
+      }
       logger?.error?.({
         event: "driver_qr_profile_generate_failed",
         userId,
@@ -1276,6 +1282,12 @@ function setupWalletPin({ wallets, logger }) {
       });
       return res.status(200).json({ success: true, pinSet: true });
     } catch (error) {
+      if (error?.code === "wallet/account-deletion-pending") {
+        return res.status(409).json({
+          error: "Account deletion is in progress.",
+          code: "ACCOUNT_DELETION_PENDING",
+        });
+      }
       logger?.error?.({
         event: "wallet_pin_setup_failed",
         userId,
@@ -1300,6 +1312,8 @@ function qrPaymentErrorResponse(error) {
       return [409, "INSUFFICIENT_BALANCE", "Insufficient wallet balance."];
     case "wallet/idempotency-conflict":
       return [409, "IDEMPOTENCY_CONFLICT", "Payment request conflicts with a previous request."];
+    case "wallet/account-deletion-pending":
+      return [409, "ACCOUNT_DELETION_PENDING", "Account deletion is in progress."];
     default:
       return [500, "PAY_DRIVER_FAILED", "Unable to pay driver."];
   }
@@ -1465,7 +1479,6 @@ function payDriver({
         walletDebitAmount: result.walletDebitAmount ?? pricing.walletDebitAmount,
         serviceChargeAmount:
           result.serviceChargeAmount ?? pricing.serviceChargeAmount,
-        hasActiveRide: result.hasActiveRide ?? pricing.hasActiveRide,
         pricingPolicyVersion:
           result.pricingPolicyVersion ?? pricing.pricingPolicyVersion,
         paymentOperationSchemaVersion:
@@ -1486,9 +1499,6 @@ function payDriver({
         walletDebitAmount: result.walletDebitAmount ?? pricing.walletDebitAmount,
         totalPlatformFeeAmount:
           result.totalPlatformFeeAmount ?? pricing.totalPlatformFeeAmount,
-        hasActiveRide: result.hasActiveRide ?? pricing.hasActiveRide,
-        activeRideId: result.activeRideId ?? pricing.activeRideId,
-        activeRideStatus: result.activeRideStatus ?? pricing.activeRideStatus,
         pricingPolicyVersion:
           result.pricingPolicyVersion ?? pricing.pricingPolicyVersion,
         currency: "NGN",
@@ -1643,6 +1653,12 @@ function createDriverBankAccount({ wallets, flutterwave, logger, randomToken = c
       });
       return res.status(201).json({ account });
     } catch (error) {
+      if (error?.code === "wallet/account-deletion-pending") {
+        return res.status(409).json({
+          error: "Account deletion is in progress.",
+          code: "ACCOUNT_DELETION_PENDING",
+        });
+      }
       if (error?.code === "wallet/manual-payout-active") {
         return res.status(409).json({ error: error.message });
       }
@@ -1755,9 +1771,15 @@ function saveAdminDriverBankAccount({
         "wallet/manual-payout-active",
         "wallet/bank-account-not-found",
         "wallet/bank-account-exists",
+        "wallet/account-deletion-pending",
       ]);
       if (conflictCodes.has(error?.code)) {
-        return res.status(409).json({ error: error.message });
+        return res.status(409).json({
+          error: error.message,
+          ...(error?.code === "wallet/account-deletion-pending"
+            ? { code: "ACCOUNT_DELETION_PENDING" }
+            : {}),
+        });
       }
       logger?.error?.({
         event: "wallet_admin_bank_save_failed",
@@ -1810,6 +1832,12 @@ function deleteDriverBankAccount({ wallets, logger } = {}) {
       if (error?.code === "wallet/active-withdrawal-exists") {
         return res.status(409).json({ error: error.message });
       }
+      if (error?.code === "wallet/account-deletion-pending") {
+        return res.status(409).json({
+          error: "Account deletion is in progress.",
+          code: "ACCOUNT_DELETION_PENDING",
+        });
+      }
       return res.status(404).json({ error: "Bank account not found." });
     }
   };
@@ -1851,6 +1879,8 @@ function withdrawalErrorResponse(error) {
       return [500, "WITHDRAWAL_STATUS_INCONSISTENT", "Withdrawal state requires review."];
     case "wallet/manual-payout-active":
       return [409, "MANUAL_PAYOUT_ACTIVE", "A manual payout is already in progress."];
+    case "wallet/account-deletion-pending":
+      return [409, "ACCOUNT_DELETION_PENDING", "Account deletion is in progress."];
     default:
       return [500, "WITHDRAWAL_FAILED", "Unable to request withdrawal."];
   }
@@ -2576,6 +2606,12 @@ function initiateDeposit({
         currency: deposit.currency,
       });
     } catch (error) {
+      if (error?.code === "wallet/account-deletion-pending") {
+        return res.status(409).json({
+          error: "Account deletion is in progress.",
+          code: "ACCOUNT_DELETION_PENDING",
+        });
+      }
       logger?.error?.({
         event: "wallet_deposit_initiate_failed",
         userId,

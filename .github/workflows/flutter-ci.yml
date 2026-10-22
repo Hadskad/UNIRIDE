@@ -32,3 +32,21 @@ jobs:
 
       - name: Run tests
         run: flutter test
+
+      - name: Build Android staging APK
+        run: flutter build apk --debug --flavor staging --dart-define=APP_ENV=staging
+
+  ios-build:
+    runs-on: macos-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+      - name: Install dependencies
+        run: flutter pub get
+      - name: Build iOS staging artifact
+        run: flutter build ios --release --no-codesign --dart-define=APP_ENV=staging

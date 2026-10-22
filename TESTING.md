@@ -1,178 +1,112 @@
-# Testing Checklist (Production Readiness)
+# Wallet Test Guide
 
-This document defines the **bad-case scenarios** to test before launch for UniRide’s offline-first ride flow.
+Automated tests are necessary but do not replace staging checks against real Firebase, Flutterwave test-mode, notification, camera, and weak-network behavior.
 
-## Prerequisites
+## Automated gate
 
-- Two Android devices/emulators (to simulate two riders accepting the same request).
-- Optional iPhone device/simulator (if shipping iOS).
-- Local backend server runnable (see `server/`).
-- App build variants:
-  - Debug build (for logs)
-  - Release build (performance sanity)
+Run these checks for every pull request:
 
-## What to Capture for Every Test
+```powershell
+flutter analyze
+flutter test
 
-- Device model + OS version
-- App version/build
-- Network state (offline/weak/online)
-- Steps performed
-- Expected result vs actual result
-- Screenshots/video if UI misbehaves
-- Logs:
-  - Flutter: `flutter run -v`
-  - Android: `adb logcat`
-  - Server: terminal output (request/status logs)
+Set-Location server
+npm ci
+npm run check:wallet-only
+npm audit --omit=dev --audit-level=high
+npm test
 
-## Test Scenarios
+Set-Location ../functions
+npm ci
+npm test
 
-### 1) No Internet (Offline-First Core)
+Set-Location ../payout-gateway
+npm ci
+npm test
+```
 
-**Setup**
-- Enable Airplane Mode (or disable Wi‑Fi + mobile data).
+Run Firestore rules tests with the emulator before deploying rules:
 
-**Steps**
-1. Open student flow and attempt to request a ride.
-2. Observe waiting/request screens.
-3. Close and reopen the app.
-4. Turn internet back on.
+```powershell
+Set-Location server
+npm run test:wallet-activity-rules
+```
 
-**Expected**
-- App does not crash.
-- Ride request is queued locally and UI remains responsive.
-- When internet returns, queued items sync automatically and UI reflects updated status if a rider accepts.
-- Map works offline; user dot can still appear if GPS is available.
+## Staging test identities
 
-### 2) Weak / Flaky Internet
+Use dedicated staging accounts and test funds only:
 
-**Setup (Android)**
-- Use emulator network throttling, or a router/throttling tool:
-  - High latency (e.g., 1000–2000ms)
-  - Low bandwidth (e.g., 100–300kbps)
-  - Intermittent drops
+- one approved driver with a QR profile and payout account;
+- one student with a provisioned wallet;
+- one unapproved/disabled driver;
+- one account with a locked or near-lockout PIN state;
+- an operator identity for wallet administration.
 
-**Steps**
-1. Request a ride from student side.
-2. Open rider requests list and refresh repeatedly.
-3. Accept a ride while connection is poor.
+Never reuse production credentials, Firebase service accounts, provider secrets, or real customer records.
 
-**Expected**
-- No infinite spinners; timeouts fail gracefully (snackbars/messages, not crashes).
-- Background polling does not freeze UI.
-- Retry is possible without restarting the app.
+## Required wallet scenarios
 
-### 3) Backend Offline
+### Authentication and provisioning
 
-**Setup**
-- Ensure the app is “online” (Wi‑Fi enabled) but stop the backend server process.
+1. Sign in as a new student and verify the wallet is provisioned once.
+2. Sign in as a driver before and after approval; verify payment/withdrawal access follows server eligibility.
+3. Sign out and switch accounts; verify cached wallet, activity, QR, and popup acknowledgement state never crosses users.
 
-**Steps**
-1. Rider opens requests list.
-2. Student submits a ride request.
-3. Restore backend server.
+### Deposit
 
-**Expected**
-- Rider requests list shows a friendly empty/error state, not a crash.
-- Student request remains queued/unsynced until backend returns.
-- When backend returns, sync resumes automatically.
+1. Start a test-mode deposit and complete the provider flow.
+2. Confirm one wallet credit, one ledger/journal result, and one activity item.
+3. Repeat the redirect/webhook and verify the balance is not credited twice.
+4. Close the app during provider checkout, reopen it, and verify recovery reaches the authoritative result.
+5. Exercise provider failure and pending/unknown results; the UI must never claim success before server confirmation.
 
-### 4) Rider Accepts an Already Accepted Ride (Race Condition)
+### Scan-to-pay
 
-**Setup**
-- Two rider devices/emulators (Rider A + Rider B).
-- One student device/emulator.
+1. Load a valid QR profile and verify driver name and plate suffix.
+2. Pay the minimum, normal, and maximum allowed amount; verify the server-authoritative ₦10 service charge.
+3. Enter a wrong PIN until lockout, then test expiry/reset behavior.
+4. Interrupt the response after submission and retry with the same payment intent ID; confirm exactly one debit/credit and the stored receipt is returned.
+5. Attempt self-payment, disabled-driver payment, invalid QR/payment code, insufficient funds, and out-of-range amounts.
+6. Confirm both student and driver activity views show the correct counterparty snapshot, amount, time, and transaction ID.
 
-**Steps**
-1. Student submits a ride request.
-2. Both riders open “View Requests” and see the same request.
-3. Both tap **Accept Ride** at nearly the same time.
+### Driver confirmation and activity
 
-**Expected**
-- Exactly one rider succeeds and proceeds to Active Ride.
-- The other rider gets a clean failure message (e.g., “already accepted / no longer available”) and the request disappears after refresh.
-- No duplicate “accepted” state across both riders.
+1. Cold-open the driver app after a payment and verify the shared balance and unified activity listeners start immediately.
+2. Confirm cached values render as non-authoritative until the first server-confirmed snapshot.
+3. Confirm the latest-transaction popup uses the same activity stream as history.
+4. Dismiss the popup, remount Home, and verify acknowledged rows do not reappear while newer rows do.
+5. Add a payment during dismissal and verify it remains unread for the next popup.
+6. Disable/re-enable connectivity and verify listeners converge without duplicate subscriptions.
 
-### 5) App Restarted During Waiting (Persistence)
+### Withdrawal
 
-**Steps**
-1. Student requests a ride and enters “waiting/searching” screen.
-2. Force close the app (swipe away).
-3. Reopen the app.
-4. Accept the ride from rider side after restart.
+1. Create/update the encrypted payout account and request a valid withdrawal.
+2. Verify wallet locking, asynchronous dispatch, provider callback, terminal state, balance, and activity projection.
+3. Interrupt each stage and verify pending-withdrawal recovery retries with bounded backoff and only one in-flight recovery.
+4. Repeat a request with the same idempotency key and verify no duplicate debit or provider transfer.
+5. Test insufficient balance, daily limits, disabled withdrawals, gateway unavailability, provider rejection, and funds return.
 
-**Expected**
-- Student app restores/continues the pending request state correctly.
-- When rider accepts, student transitions to Ride Matched (pushReplacement behavior).
+### Account deletion and FCM
 
-### 6) Duplicate Ride Requests (Double Tap / Retry Storm)
+1. Verify deletion returns `WALLET_ACCOUNT_NOT_EMPTY` while any balance, active withdrawal, or pending deposit checkout exists.
+2. With an empty wallet, verify the QR profile is disabled, reusable payout details, notification tokens, and wallet PIN credentials are removed, Auth is deleted, and immutable financial records remain.
+3. Interrupt the deletion saga and verify the worker resumes it idempotently.
+4. Register the same FCM token repeatedly, rotate it, exceed the device limit, and delete it; verify no raw token is used as a document ID.
+5. Deny notification permission and confirm login, cold start, scanning, payment, and withdrawal still work.
 
-**Steps**
-1. On student side, tap Request Ride repeatedly/quickly.
-2. Do the same while toggling connectivity on/off.
-3. Repeat after app resumes from background.
+## Weak-network and lifecycle tests
 
-**Expected**
-- Only one request is created per user intent (or duplicates are clearly surfaced and cancellable).
-- App remains stable and does not “lock” into a bad state.
-- Backend doesn’t end up with many duplicate rides from a single user action.
+Repeat deposit recovery, QR payment, driver confirmation, and withdrawal recovery under high latency, packet loss, offline/online transitions, app background/resume, and process restart. Verify:
 
-### 7) Location Permission Denied
+- no double money movement;
+- no false success screen;
+- committed HTTP receipts update the UI immediately;
+- cache is clearly reconciled by server-confirmed listeners;
+- retries are bounded and do not create request storms;
+- only one balance listener and one activity listener exist per signed-in user.
 
-**Steps**
-1. Launch a map screen for the first time.
-2. Deny location permission.
-3. Press “Locate Me”.
-4. On Android, also test “Don’t ask again” / deny-forever path if available.
+## Load and promotion gate
 
-**Expected**
-- Map still works.
-- Banner shows: `Location permission required to show your position on the map.`
-- “Locate Me” retries permission request when possible.
-- No crashes; user dot stays hidden when permission is denied.
+Run payment and driver-confirmation load tests against staging with production-like indexes and service sizing. Measure at least p50, p95, p99, error rate, Firestore contention/retries, API saturation, worker lag, and provider-gateway errors. Include a burst profile, not only a daily average.
 
-### 8) Very Old Phone Performance
-
-**Setup**
-- Low-end Android device (or emulator with constrained resources).
-
-**Steps**
-1. Pan/zoom the offline map repeatedly.
-2. Keep location stream running (user dot updating).
-3. Open/close bottom sheets and request screens multiple times.
-
-**Expected**
-- No stutters that make the app unusable.
-- No memory leaks (watch for gradual slowdown).
-- Battery usage is reasonable (location updates not overly aggressive).
-
-## Regression Checklist (Quick)
-
-- Student request -> waiting -> matched works.
-- Rider: online/offline toggle works; OFFLINE does not fetch requests.
-- Map zoom does not go blank beyond MBTiles max zoom.
-- Custom long-press pickups still create and render correctly.
-- Pickup/Destination dropdown uses only explicit hubs list.
-
-
-
-
-
-
-
-
-
-
-
-$body = @{
-  email = $env:FIREBASE_TEST_EMAIL
-  password = $env:FIREBASE_TEST_PASSWORD
-  returnSecureToken = $true
-} | ConvertTo-Json
-
-$response = Invoke-RestMethod `
-  -Method Post `
-  -Uri "https://identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key=$env:FIREBASE_WEB_API_KEY" `
-  -ContentType "application/json" `
-  -Body $body
-
-$response.idToken
+Do not promote if any financial invariant fails, an idempotency mismatch occurs, the worker heartbeat is stale, the deep health endpoint is degraded, or agreed latency/error targets are missed.

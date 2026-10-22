@@ -1,40 +1,86 @@
-                                     UniRide
-                                     
-                        
-                   Digitalizing Campus Transportation In Sha Allah
+# DigiCamp Wallet
 
-What is UniRide? 
-UniRide is a mobile app aiming to move campus transportation from the traditional "Stand by the road side, and hail a ride" style to a more coordinated, more organized, easy, and stress-free app-based system where users can schedule, or request rides on-demand.
+DigiCamp Wallet is a Flutter wallet and QR scan-to-pay application backed by Firebase and a Node.js API. Students can fund a wallet and pay an approved driver by scanning a QR code. Drivers can receive payments, inspect their balance and unified activity feed, manage a payout account, and request withdrawals.
 
-The UniRide Goal?
-UniRide aims to control, and digitalize campus transportation across Nigerian Universities, starting with UniMaid. Solving transportation painpoints and making movements within campus easier.
+This repository intentionally contains no ride booking, matching, maps, location tracking, scheduling, Supabase, campaign worker, or student web application.
 
-What problems does UniRide solve?
-1. Early morning lecture rush: Students tend to miss 7am lectures due to the unorganized nature of movement. One gets stranded at the Park waiting and looking for a napep to take him to his lecture venue. 
+## Runtime components
 
-How can UniRide solve this issue: With the Shared Scheduled ride feature that allows users to schedule rides against their lecture time, while still maintaining price efficiency by grouping users going the same route, at the same time.
-For example, if 150 students need to arrive before a 7:00am lecture, and only 10 tricycles are available at a time with a combined capacity of 50 passengers, The system can divide the movement into optimized time batches such as:
+- `lib/`: Flutter app for students and drivers.
+- `server/`: Firestore-backed wallet API and wallet reconciliation worker (Node.js 22).
+- `functions/`: Firebase Functions for account claims, profiles, driver approval, and wallet provisioning (Node.js 22).
+- `payout-gateway/`: isolated withdrawal-provider gateway and durable dispatch journal (Node.js 24+).
+- `money-movement-admin/`: retained wallet operations tooling.
+- `firestore.rules` and `firestore.indexes.json`: client authorization and query/index configuration.
+- `render.staging.yaml` and `render.production.yaml`: API and wallet-worker deployment blueprints.
 
-6:00am departure batch
-6:20am departure batch
-6:40am departure batch
+The immutable financial records and wallet balances in Firestore remain authoritative. The per-user wallet activity collection is a derived read model for fast UI loading and is repaired by the worker when necessary.
 
-Each batch carries a portion of the students while ensuring that everyone arrives before the lecture begins. This reduces last-minute rush, improves vehicle usage, minimizes idle time, and makes campus transportation more reliable for both students and drivers.
+## Environments
 
-2. Evening tricycle scarcity leaving school: It's 6pm, the last lecture of the day just concluded. Tricycles have faded, drivers are resting at park, students are at Complex hoping for one more tricycle to come pass by. Some resort to trekking, others resort to waiting.
-One can simply open his phone, request a ride from where he is, to where he's going. Split the bill between colleagues, drivers receive ride request notification, accept, and get on the move.
-No stress, no trekking, just swift organization and coordination or demand and supply.
+Firebase aliases are defined in `.firebaserc`:
 
-3. Going and coming from Areas like Quarters, Gate5, Gate1: Although demand from these areas are unpredictable, hence drivers don't tend to stay at these areas.
-Unpredictable demand doesn't mean no demand, and this is where UniRide comes in. Allowing users to request ride on-demand, or simply schedule for later, to and fro these areas.
+- `staging` → `uniride-staging`
+- `production` → `uniride-142c3`
 
-   
+Non-release Flutter builds require an explicit environment. Release builds default to production, but production release commands should still pass the environment explicitly for clarity.
 
+```powershell
+flutter run --flavor staging --dart-define=APP_ENV=staging --dart-define=UNIRIDE_API_BASE_URL=https://<staging-api>
+```
 
+Never point a staging mobile build at production Firebase, API, Flutterwave, or payout-gateway resources.
 
+## Local verification
 
+Install dependencies in each component, then run:
 
+```powershell
+flutter pub get
+flutter analyze
+flutter test
 
-I believe campus transportation can be predictable and organized in the sense that 150+ people could have the same lecture, at the same time(say 7am). But 150 people might not get transportation at the same time. 
-UniRide could organize their movement in such a way that these 150 people can schedule their ride a night before, and get grouped across different times. In a scenario where there are only 10 tricycles that can carry 50 people at once, the app could break down the time into 3 places and assign 50 people to each specific time.
-Say 6am, 6:20, 6:40. This way, everybody gets to class before the time.
+Set-Location server
+npm ci
+npm run check:wallet-only
+npm audit --omit=dev --audit-level=high
+npm test
+
+Set-Location ../functions
+npm ci
+npm test
+
+Set-Location ../payout-gateway
+npm ci
+npm test
+```
+
+The Firestore rules test additionally needs the Firebase emulator tooling:
+
+```powershell
+Set-Location server
+npm run test:wallet-activity-rules
+```
+
+Build the staging Android artifact with:
+
+```powershell
+flutter build apk --debug --flavor staging --dart-define=APP_ENV=staging --dart-define=UNIRIDE_API_BASE_URL=https://<staging-api>
+```
+
+iOS builds require macOS and are verified by CI with a no-codesign staging build.
+
+## Financial safety boundaries
+
+- Clients never write balances, ledger entries, payment results, withdrawal state, worker runtime state, or account-deletion state directly.
+- The API authenticates Firebase ID tokens and performs financial changes in Firestore transactions.
+- Payment and withdrawal requests are idempotent and support recovery after an uncertain network response.
+- A QR payment uses stable account IDs; payer/payee names stored in the receipt are presentation snapshots.
+- Account deletion is rejected while funds, an active withdrawal, or a deposit that can still settle remains; it fences wallet mutations, disables the QR profile, removes reusable credentials, and preserves immutable audit records.
+- FCM registration is optional and outside the payment-critical startup path. Tokens are stored only in a server-managed subcollection.
+
+## Deployment
+
+The required testing-to-production sequence, environment checks, rollback rules, and promotion evidence are defined in [`To-Dos/repo-cleanup.md`](To-Dos/repo-cleanup.md). Operational wallet details are in `docs/` and `lib/features/wallet/docs/`.
+
+Production is promoted only from a commit already verified in staging. Do not rebuild from a different commit between staging approval and production deployment.

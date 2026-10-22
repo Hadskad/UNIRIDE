@@ -1,9 +1,3 @@
-const fs = require("fs");
-const os = require("os");
-const path = require("path");
-
-const { createSqliteStores } = require("../storage/sqliteStores");
-
 function createJsonResponseCapture() {
   return {
     statusCode: 200,
@@ -56,51 +50,7 @@ function createTestLogger() {
   };
 }
 
-function createTestNotificationService() {
-  return {
-    async notifyNearbyRidersNewRequest() {},
-    async sweepWaitingRideNotifications() {},
-    startRideRequestNotificationSweep() {
-      return () => {};
-    },
-    async notifyDriverAvailabilityCatchUp() {},
-    async notifyStudentRideAccepted() {},
-    async notifyStudentGraceWindowStarted() {},
-    async notifyStudentRideStatus() {},
-    async notifyStudentScheduledRideEvent() {},
-  };
-}
-
-function createTempSqliteStores() {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "uniride-server-test-"));
-  const dbPath = path.join(dir, "uniride.db");
-  const previousDbPath = process.env.UNIRIDE_DB_PATH;
-  process.env.UNIRIDE_DB_PATH = dbPath;
-  const stores = createSqliteStores({ logger: createTestLogger() });
-
-  return {
-    stores,
-    dbPath,
-    dir,
-    cleanup() {
-      try {
-        stores.close();
-      } catch (_) {}
-      if (previousDbPath == null) {
-        delete process.env.UNIRIDE_DB_PATH;
-      } else {
-        process.env.UNIRIDE_DB_PATH = previousDbPath;
-      }
-      try {
-        fs.rmSync(dir, { recursive: true, force: true });
-      } catch (_) {}
-    },
-  };
-}
-
 module.exports = {
-  createTempSqliteStores,
   createTestLogger,
-  createTestNotificationService,
   invokeHandler,
 };

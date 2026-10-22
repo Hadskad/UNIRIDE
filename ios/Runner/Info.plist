@@ -43,17 +43,12 @@
 			</array>
 		</dict>
 	</array>
-	<key>NSLocationWhenInUseUsageDescription</key>
-	<string>DigiCamp needs your location to show you your position on the map</string>
-	<key>NSLocationAlwaysAndWhenInUseUsageDescription</key>
-	<string>DigiCamp uses your location only to show your position on the map.</string>
 	<key>NSCameraUsageDescription</key>
-	<string>DigiCamp needs camera access to scan ride payment QR codes.</string>
+	<string>DigiCamp needs camera access to scan payment QR codes.</string>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
 	<key>UIBackgroundModes</key>
 	<array>
-		<string>fetch</string>
 		<string>remote-notification</string>
 	</array>
 	<key>UILaunchStoryboardName</key>

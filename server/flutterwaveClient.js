@@ -152,52 +152,6 @@ function createFlutterwaveClient({
     return token;
   }
 
-  async function initializeSubscriptionPayment({
-    txRef,
-    amountNaira,
-    billingEmail,
-    paymentPlanId,
-    redirectUrl,
-    customerName,
-    customerPhone,
-    meta,
-  }) {
-    const response = await request({
-      method: "POST",
-      url: `${apiBaseUrl}/payments`,
-      headers: {
-        Authorization: `Bearer ${requireSecretKey()}`,
-      },
-      body: {
-        tx_ref: txRef,
-        amount: amountNaira,
-        currency: "NGN",
-        redirect_url: redirectUrl,
-        payment_plan: paymentPlanId,
-        customer: {
-          email: billingEmail,
-          name: customerName,
-          phone_number: customerPhone ?? undefined,
-        },
-        customizations: {
-          title: "Uniride Pro",
-          description: "Monthly Uniride Pro subscription",
-        },
-        meta: meta ?? undefined,
-      },
-    });
-
-    const checkoutUrl = asNonEmptyString(response.body?.data?.link);
-    if (checkoutUrl == null) {
-      throw new Error("Flutterwave did not return a checkout link.");
-    }
-
-    return {
-      checkoutUrl,
-      raw: response.body,
-    };
-  }
-
   async function initializeWalletDepositPayment({
     txRef,
     amountNaira,
@@ -423,39 +377,9 @@ function createFlutterwaveClient({
     return response.body?.data ?? response.body ?? null;
   }
 
-  async function listSubscriptions() {
-    const response = await request({
-      method: "GET",
-      url: `${apiBaseUrl}/subscriptions`,
-      headers: {
-        Authorization: `Bearer ${requireSecretKey()}`,
-      },
-    });
-
-    return Array.isArray(response.body?.data) ? response.body.data : [];
-  }
-
-  async function cancelSubscription(subscriptionId) {
-    const id = asNumber(subscriptionId);
-    if (id == null || id <= 0) {
-      throw new Error("Invalid Flutterwave subscription id.");
-    }
-
-    const response = await request({
-      method: "PUT",
-      url: `${apiBaseUrl}/subscriptions/${id}/cancel`,
-      headers: {
-        Authorization: `Bearer ${requireSecretKey()}`,
-      },
-    });
-
-    return response.body?.data ?? null;
-  }
-
   logger?.info?.({ event: "flutterwave_client_ready" });
 
   return {
-    initializeSubscriptionPayment,
     initializeWalletDepositPayment,
     verifyTransactionById,
     verifyTransactionByReference,
@@ -464,8 +388,6 @@ function createFlutterwaveClient({
     getTransferAccessToken,
     createDirectBankTransfer,
     retrieveTransfer,
-    listSubscriptions,
-    cancelSubscription,
   };
 }
 

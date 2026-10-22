@@ -64,11 +64,27 @@ FirebaseOptions? _firebaseOptionsForCurrentPlatform() {
     case TargetPlatform.android:
       return _androidOptionsForEnvironment();
     case TargetPlatform.iOS:
+      return _iosOptionsForEnvironment();
     case TargetPlatform.macOS:
     case TargetPlatform.windows:
     case TargetPlatform.linux:
     case TargetPlatform.fuchsia:
       return null;
+  }
+}
+
+FirebaseOptions? _iosOptionsForEnvironment() {
+  switch (currentAppEnvironment) {
+    case AppEnvironment.production:
+      return null;
+    case AppEnvironment.staging:
+      if (!StagingFirebaseOptions.hasConfiguredIosValues) {
+        throw StateError(
+          'iOS staging Firebase is selected, but the required '
+          'UNIRIDE_IOS_FIREBASE_* dart-defines are not configured.',
+        );
+      }
+      return StagingFirebaseOptions.ios;
   }
 }
 

@@ -1,14 +1,12 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:uniride/app/uniride_shell.dart';
-import 'package:uniride/map/offline_map_view.dart';
-import 'package:uniride/screens/ride_matched_screen.dart';
-import 'package:uniride/screens/waiting_for_driver_screen.dart';
+import 'package:uniride/features/pay-receive/scan_to_pay/scan_to_pay_screen.dart';
+import 'package:uniride/features/wallet/student_wallet_screen.dart';
 
 void main() {
-  test('manual retry surfaces compile', () {
+  test('wallet retry surfaces compile', () {
     expect(UnirideShell, isNotNull);
-    expect(OfflineMapView, isNotNull);
-    expect(RideMatchedScreen, isNotNull);
-    expect(WaitingForDriverScreen, isNotNull);
+    expect(StudentWalletScreen, isNotNull);
+    expect(ScanToPayScreen, isNotNull);
   });
 }

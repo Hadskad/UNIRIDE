@@ -44,7 +44,7 @@
 
 - Normalize either wire shape to a resolved `driverId` before invoking the existing wallet transaction. Keep payment-operation schema v2 and its current `studentId`/`clientRequestId` key plus resolved `driverId` and amount conflict checks; do not persist the original locator.
 - Change pending mobile attempts to a typed recipient instead of mandatory `driverId`. Read and migrate existing v1 attempts as `driverId` attempts so uncertain historical payments remain recoverable.
-- Remove the payment-code profile lookup endpoint and client method. Retain driver-ID profile lookup because the assigned-ride path remains outside this optimization.
+- Remove the payment-code profile lookup endpoint and client method. Retain driver-ID profile lookup for trusted flows that already know the recipient account ID.
 
 ## Implementation Changes
 
@@ -58,7 +58,7 @@
 - Payment screen and result:
 
   - Accept a required internal recipient target and an optional preview profile.
-  - QR/manual flows have no preview profile; assigned-driver flows keep their existing profile fetch.
+  - QR/manual flows have no preview profile; trusted driver-ID flows keep their existing profile fetch.
   - Never trust QR-carried display information.
   - Show `driverDisplayName` from the successful server response, including status-recovery success, rather than from the preview profile.
 

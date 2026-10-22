@@ -110,7 +110,7 @@ For information you are 100% sure you have up to date information on, you may ig
 
 ### Database Operations:
 - Verify query syntax for specific database version
-- Check for required method chains (e.g., Supabase `.select()`)
+- Check for required method chains (for example, Firestore query filters and ordering)
 - Validate data types and constraints
 - Consider transaction requirements
 

@@ -95,6 +95,13 @@ function asNonEmptyString(value) {
   return trimmed.length === 0 ? null : trimmed;
 }
 
+function assertWalletMutationsAllowed(wallet) {
+  if (wallet?.accountDeletionPending !== true) return;
+  const error = new Error("Account deletion is in progress.");
+  error.code = "wallet/account-deletion-pending";
+  throw error;
+}
+
 function requireNonEmptyString(value, fieldName) {
   const normalized = asNonEmptyString(value);
   if (normalized == null) {
@@ -132,9 +139,6 @@ function normalizeQrPaymentPricing({
   serviceChargeAmount = 0,
   walletDebitAmount = null,
   totalPlatformFeeAmount = null,
-  hasActiveRide = null,
-  activeRideId = null,
-  activeRideStatus = null,
   pricingPolicyVersion = "qr_payment_v1",
 } = {}) {
   const normalizedAmount = normalizeMoneyAmount(amount);
@@ -179,10 +183,6 @@ function normalizeQrPaymentPricing({
     serviceChargeAmount: normalizedServiceChargeAmount,
     walletDebitAmount: expectedWalletDebitAmount,
     totalPlatformFeeAmount: expectedTotalPlatformFeeAmount,
-    hasActiveRide:
-      hasActiveRide === true ? true : hasActiveRide === false ? false : null,
-    activeRideId: asNonEmptyString(activeRideId),
-    activeRideStatus: asNonEmptyString(activeRideStatus),
     pricingPolicyVersion:
       asNonEmptyString(pricingPolicyVersion) ?? "qr_payment_v1",
   };
@@ -207,14 +207,6 @@ function buildIdempotentWalletPaymentResult(record, { schemaVersion = 1 } = {}) 
         Number(data.commissionAmount ?? 0) +
           Number(data.serviceChargeAmount ?? 0)
     ),
-    hasActiveRide:
-      data.hasActiveRide === true
-        ? true
-        : data.hasActiveRide === false
-          ? false
-          : null,
-    activeRideId: data.activeRideId ?? null,
-    activeRideStatus: data.activeRideStatus ?? null,
     pricingPolicyVersion: data.pricingPolicyVersion ?? "qr_payment_v1",
     walletBalance: Number(data.walletBalanceAfter),
     paymentOperationSchemaVersion: schemaVersion,
@@ -780,10 +772,6 @@ function serializeWalletPaymentAttempt(snapshot) {
       data.totalPlatformFeeAmount ??
         Number(data.commissionAmount ?? 0) + Number(data.serviceChargeAmount ?? 0)
     ),
-    hasActiveRide:
-      data.hasActiveRide === true ? true : data.hasActiveRide === false ? false : null,
-    activeRideId: data.activeRideId ?? null,
-    activeRideStatus: data.activeRideStatus ?? null,
     pricingPolicyVersion: data.pricingPolicyVersion ?? "qr_payment_v1",
     currency: data.currency ?? WALLET_CURRENCY,
     status: data.status ?? "received",
@@ -835,10 +823,6 @@ function serializeQrPayment(snapshot) {
       data.totalPlatformFeeAmount ??
         Number(data.commissionAmount ?? 0) + Number(data.serviceChargeAmount ?? 0)
     ),
-    hasActiveRide:
-      data.hasActiveRide === true ? true : data.hasActiveRide === false ? false : null,
-    activeRideId: data.activeRideId ?? null,
-    activeRideStatus: data.activeRideStatus ?? null,
     pricingPolicyVersion: data.pricingPolicyVersion ?? "qr_payment_v1",
     currency: data.currency ?? WALLET_CURRENCY,
     clientRequestId: data.clientRequestId ?? null,
@@ -2020,6 +2004,7 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
           buildWalletDocument({ userId: normalizedUserId, role })
         );
       } else {
+        assertWalletMutationsAllowed(walletSnapshot.data() ?? {});
         const nextRole = normalizeUserRole(role);
         if (nextRole != null && walletSnapshot.data()?.role !== nextRole) {
           transaction.set(
@@ -2441,6 +2426,7 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
       }
 
       const walletData = walletSnapshot.exists ? walletSnapshot.data() ?? {} : {};
+      assertWalletMutationsAllowed(walletData);
       const balanceBefore = Number(walletData.availableBalance ?? 0);
       const totalDepositedBefore = Number(walletData.totalDeposited ?? 0);
       const totalDepositFeesBefore = Number(walletData.totalDepositFees ?? 0);
@@ -2567,9 +2553,14 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
     const normalizedDriverId = requireNonEmptyString(driverId, "driverId");
     const normalizedDisplayName = requireNonEmptyString(displayName, "displayName");
     const ref = driverPaymentProfileRef(normalizedDriverId);
+    const walletDocumentRef = walletRef(normalizedDriverId);
 
     await firestore.runTransaction(async (transaction) => {
-      const snapshot = await transaction.get(ref);
+      const [snapshot, walletSnapshot] = await Promise.all([
+        transaction.get(ref),
+        transaction.get(walletDocumentRef),
+      ]);
+      assertWalletMutationsAllowed(walletSnapshot.data() ?? {});
       const now = FieldValue.serverTimestamp();
       const paymentCodePlan = await resolveDriverPaymentCodePlanForProfileTransaction({
         transaction,
@@ -2683,12 +2674,15 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
     const manualPayoutLockDocumentRef = firestore
       .collection(MANUAL_PAYOUT_LOCKS_COLLECTION)
       .doc(normalizedDriverId);
+    const walletDocumentRef = walletRef(normalizedDriverId);
 
     await firestore.runTransaction(async (transaction) => {
-      const [existing, manualPayoutLockSnapshot] = await Promise.all([
+      const [existing, manualPayoutLockSnapshot, walletSnapshot] = await Promise.all([
         transaction.get(ref),
         transaction.get(manualPayoutLockDocumentRef),
+        transaction.get(walletDocumentRef),
       ]);
+      assertWalletMutationsAllowed(walletSnapshot.data() ?? {});
       if (
         manualPayoutLockSnapshot.exists &&
         manualPayoutLockSnapshot.data()?.active === true
@@ -2760,6 +2754,7 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
         transaction.get(manualPayoutLockDocumentRef),
         transaction.get(walletDocumentRef),
       ]);
+      assertWalletMutationsAllowed(walletSnapshot.data() ?? {});
       if (
         manualPayoutLockSnapshot.exists &&
         manualPayoutLockSnapshot.data()?.active === true
@@ -2850,6 +2845,7 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
         transaction.get(manualPayoutLockDocumentRef),
         transaction.get(walletDocumentRef),
       ]);
+      assertWalletMutationsAllowed(walletSnapshot.data() ?? {});
       if (
         manualPayoutLockSnapshot.exists &&
         manualPayoutLockSnapshot.data()?.active === true
@@ -3206,6 +3202,7 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
       }
 
       const walletData = walletSnapshot.data() ?? {};
+      assertWalletMutationsAllowed(walletData);
       if (
         Number(walletData.withdrawalConcurrencyVersion) !==
         WITHDRAWAL_CONCURRENCY_VERSION
@@ -5231,9 +5228,14 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
       "walletPinAlgorithm"
     );
     const ref = walletSecurityRef(normalizedUserId);
+    const walletDocumentRef = walletRef(normalizedUserId);
 
     await firestore.runTransaction(async (transaction) => {
-      const snapshot = await transaction.get(ref);
+      const [snapshot, walletSnapshot] = await Promise.all([
+        transaction.get(ref),
+        transaction.get(walletDocumentRef),
+      ]);
+      assertWalletMutationsAllowed(walletSnapshot.data() ?? {});
       const now = FieldValue.serverTimestamp();
       transaction.set(
         ref,
@@ -5276,9 +5278,14 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
     }
 
     const ref = walletSecurityRef(normalizedUserId);
+    const walletDocumentRef = walletRef(normalizedUserId);
     let nextSecurity = null;
     await firestore.runTransaction(async (transaction) => {
-      const snapshot = await transaction.get(ref);
+      const [snapshot, walletSnapshot] = await Promise.all([
+        transaction.get(ref),
+        transaction.get(walletDocumentRef),
+      ]);
+      assertWalletMutationsAllowed(walletSnapshot.data() ?? {});
       if (!snapshot.exists) {
         const error = new Error("Wallet PIN security record not found.");
         error.code = "wallet/security-not-found";
@@ -5313,8 +5320,13 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
   async function resetWalletPinFailures(userId) {
     const normalizedUserId = requireNonEmptyString(userId, "userId");
     const ref = walletSecurityRef(normalizedUserId);
+    const walletDocumentRef = walletRef(normalizedUserId);
     await firestore.runTransaction(async (transaction) => {
-      const snapshot = await transaction.get(ref);
+      const [snapshot, walletSnapshot] = await Promise.all([
+        transaction.get(ref),
+        transaction.get(walletDocumentRef),
+      ]);
+      assertWalletMutationsAllowed(walletSnapshot.data() ?? {});
       if (!snapshot.exists) return;
       transaction.set(
         ref,
@@ -5342,9 +5354,6 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
     serviceChargeAmount = 0,
     walletDebitAmount = null,
     totalPlatformFeeAmount = null,
-    hasActiveRide = null,
-    activeRideId = null,
-    activeRideStatus = null,
     pricingPolicyVersion = "qr_payment_v1",
   } = {}) {
     const normalizedStudentId = requireNonEmptyString(studentId, "studentId");
@@ -5356,9 +5365,6 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
       serviceChargeAmount,
       walletDebitAmount,
       totalPlatformFeeAmount,
-      hasActiveRide,
-      activeRideId,
-      activeRideStatus,
       pricingPolicyVersion,
     });
     const normalizedAmount = proposedPricing.amount;
@@ -5394,9 +5400,6 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
             walletDebitAmount:
               existing.walletDebitAmount ?? existing.amount,
             totalPlatformFeeAmount: existing.totalPlatformFeeAmount,
-            hasActiveRide: existing.hasActiveRide,
-            activeRideId: existing.activeRideId,
-            activeRideStatus: existing.activeRideStatus,
             pricingPolicyVersion: existing.pricingPolicyVersion,
           })
         : proposedPricing;
@@ -5411,9 +5414,6 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
         serviceChargeAmount: pricing.serviceChargeAmount,
         walletDebitAmount: pricing.walletDebitAmount,
         totalPlatformFeeAmount: pricing.totalPlatformFeeAmount,
-        hasActiveRide: pricing.hasActiveRide,
-        activeRideId: pricing.activeRideId,
-        activeRideStatus: pricing.activeRideStatus,
         pricingPolicyVersion: pricing.pricingPolicyVersion,
         currency: WALLET_CURRENCY,
         status: alreadySuccessful ? "successful" : "received",
@@ -5484,9 +5484,6 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
     serviceChargeAmount = 0,
     walletDebitAmount = null,
     totalPlatformFeeAmount = null,
-    hasActiveRide = null,
-    activeRideId = null,
-    activeRideStatus = null,
     pricingPolicyVersion = "qr_payment_v1",
     authorizationCredentialUpdatedAt = null,
     failureCode,
@@ -5508,9 +5505,6 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
             serviceChargeAmount,
             walletDebitAmount,
             totalPlatformFeeAmount,
-            hasActiveRide,
-            activeRideId,
-            activeRideStatus,
             pricingPolicyVersion,
           });
     const ref = walletPaymentAttemptRef({
@@ -5565,9 +5559,6 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
                 walletDebitAmount: proposedPricing.walletDebitAmount,
                 totalPlatformFeeAmount:
                   proposedPricing.totalPlatformFeeAmount,
-                hasActiveRide: proposedPricing.hasActiveRide,
-                activeRideId: proposedPricing.activeRideId,
-                activeRideStatus: proposedPricing.activeRideStatus,
                 pricingPolicyVersion: proposedPricing.pricingPolicyVersion,
                 currency: WALLET_CURRENCY,
                 authorizationMethod: "wallet_pin",
@@ -5764,6 +5755,7 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
       );
 
       const studentWallet = studentWalletSnapshot.data() ?? {};
+      assertWalletMutationsAllowed(studentWallet);
       const studentBalanceBefore = Number(studentWallet.availableBalance ?? 0);
       if (
         !Number.isFinite(studentBalanceBefore) ||
@@ -5823,9 +5815,6 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
         currency: WALLET_CURRENCY,
         commissionAmount: normalizedCommissionAmount,
         driverAmount,
-        hasActiveRide: pricing.hasActiveRide,
-        activeRideId: pricing.activeRideId,
-        activeRideStatus: pricing.activeRideStatus,
         pricingPolicyVersion: pricing.pricingPolicyVersion,
         status: "successful",
         source: "driver_permanent_qr",
@@ -5927,9 +5916,6 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
           driverAmount,
           commissionAmount: normalizedCommissionAmount,
           totalPlatformFeeAmount: normalizedTotalPlatformFeeAmount,
-          hasActiveRide: pricing.hasActiveRide,
-          activeRideId: pricing.activeRideId,
-          activeRideStatus: pricing.activeRideStatus,
           pricingPolicyVersion: pricing.pricingPolicyVersion,
           currency: WALLET_CURRENCY,
           status: "successful",
@@ -5986,9 +5972,6 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
         serviceChargeAmount: normalizedServiceChargeAmount,
         walletDebitAmount: normalizedWalletDebitAmount,
         totalPlatformFeeAmount: normalizedTotalPlatformFeeAmount,
-        hasActiveRide: pricing.hasActiveRide,
-        activeRideId: pricing.activeRideId,
-        activeRideStatus: pricing.activeRideStatus,
         pricingPolicyVersion: pricing.pricingPolicyVersion,
         walletBalance: studentBalanceAfter,
         paymentOperationSchemaVersion:
@@ -6406,14 +6389,6 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
           Number(idempotency.commissionAmount ?? 0) +
             Number(idempotency.serviceChargeAmount ?? 0)
       ),
-      hasActiveRide:
-        idempotency.hasActiveRide === true
-          ? true
-          : idempotency.hasActiveRide === false
-            ? false
-            : null,
-      activeRideId: idempotency.activeRideId ?? null,
-      activeRideStatus: idempotency.activeRideStatus ?? null,
       pricingPolicyVersion:
         idempotency.pricingPolicyVersion ?? "qr_payment_v1",
       walletBalance: Number(idempotency.walletBalanceAfter ?? 0),

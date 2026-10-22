@@ -60,15 +60,15 @@ test("initializeWalletDepositPayment sends Flutterwave Standard checkout payload
         amount: 1500,
         currency: "NGN",
         redirect_url: "https://api.uniride.app/payments/flutterwave/redirect",
-        payment_options: " banktransfer, card, ussd",
+        payment_options: "banktransfer, card, ussd",
         customer: {
           email: "student@example.com",
           name: "Student One",
           phonenumber: "+2348012345678",
         },
         customizations: {
-          title: "UniRide Wallet Deposit",
-          description: "Fund your UniRide wallet",
+          title: "DigiCamp Wallet Deposit",
+          description: "Fund your DigiCamp wallet",
         },
         meta: {
           userId: "student_1",

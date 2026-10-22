@@ -214,7 +214,6 @@ So Render continues to handle:
 Authentication
 Users
 Drivers
-Rides
 Wallets
 Balances
 Scan-to-Pay
