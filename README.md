@@ -8,7 +8,7 @@ This repository intentionally contains no ride booking, matching, maps, location
 
 - `lib/`: Flutter app for students and drivers.
 - `server/`: Firestore-backed wallet API and wallet reconciliation worker (Node.js 22).
-- `functions/`: Firebase Functions for account claims, profiles, driver approval, and wallet provisioning (Node.js 22).
+- `functions/`: Firebase Functions for account claims, profiles, immediate Driver registration, uniqueness reservations, and wallet provisioning (Node.js 22).
 - `payout-gateway/`: isolated withdrawal-provider gateway and durable dispatch journal (Node.js 24+).
 - `money-movement-admin/`: retained wallet operations tooling.
 - `firestore.rules` and `firestore.indexes.json`: client authorization and query/index configuration.

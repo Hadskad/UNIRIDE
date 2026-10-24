@@ -5,11 +5,6 @@ const { HttpsError, onCall } = require("firebase-functions/v2/https");
 const logger = require("firebase-functions/logger");
 
 const { normalizeCompleteUserProfileInput } = require("./profileInput");
-const {
-  assertNoDriverRequest,
-  createDriverAccountCreationRequest,
-  isCompleteRiderProfile,
-} = require("./driverAccountCreationRequests");
 const { completeProfileAndClaimsForUid } = require("./profileCompletion");
 const {
   CLAIMS_SYNC_STATES,
@@ -40,32 +35,11 @@ async function handleCompleteUserProfile(request) {
 
   try {
     if (profile.appRole === "rider") {
-      const existingSnapshot = await firestore
-        .collection("users")
-        .doc(authContext.uid)
-        .get();
-      const existingRiderIsComplete =
-        existingSnapshot.exists &&
-        isCompleteRiderProfile(authContext.uid, existingSnapshot.data());
-
-      if (!existingRiderIsComplete) {
-        const pending = await createDriverAccountCreationRequest({
-          uid: authContext.uid,
-          profile,
-          auth,
-          firestore,
-        });
-        return {
-          ok: true,
-          status: "pending",
-          appRole: null,
-          claimsUpdated: false,
-          request: pending.request,
-          idempotent: pending.idempotent,
-        };
-      }
-    } else {
-      await assertNoDriverRequest({ uid: authContext.uid, firestore });
+      throw new HttpsError(
+        "failed-precondition",
+        "Update the app to create a Driver account.",
+        { reason: "DRIVER_APP_UPDATE_REQUIRED", minimumVersion: "1.0.6+118" },
+      );
     }
 
     profileCompletionStarted = true;

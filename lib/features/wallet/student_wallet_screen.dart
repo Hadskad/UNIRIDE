@@ -505,7 +505,7 @@ class _WalletQuickActionCard extends StatelessWidget {
                 ),
               ),
               Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
+                crossAxisAlignment: CrossAxisAlignment.center,
                 children: [
                   Container(
                     width: 56,
@@ -523,6 +523,7 @@ class _WalletQuickActionCard extends StatelessWidget {
                   const Spacer(),
                   Text(
                     title,
+                    textAlign: TextAlign.center,
                     style: Theme.of(context).textTheme.titleLarge?.copyWith(
                       color: const Color(0xFF101828),
                       fontWeight: FontWeight.w800,
@@ -531,6 +532,7 @@ class _WalletQuickActionCard extends StatelessWidget {
                   const SizedBox(height: 4),
                   Text(
                     subtitle,
+                    textAlign: TextAlign.center,
                     maxLines: 2,
                     overflow: TextOverflow.ellipsis,
                     style: Theme.of(context).textTheme.bodyMedium?.copyWith(

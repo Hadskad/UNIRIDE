@@ -9,7 +9,10 @@ const {
   persistClaimsSyncState,
   syncClaimsForExistingProfile,
 } = require("./userProfileClaims");
-const { assertNoDriverRequest } = require("./driverAccountCreationRequests");
+const {
+  finalizeDriverRegistrationAfterClaims,
+  recordRegistrationFailure,
+} = require("./driverRegistration");
 
 if (getApps().length === 0) {
   initializeApp();
@@ -24,14 +27,21 @@ async function handleSyncUserClaims(request) {
   const auth = getAuth();
   const firestore = getFirestore();
   let claimsSyncStarted = false;
+  let driverRegistrationFinalizationStarted = false;
   try {
-    await assertNoDriverRequest({ uid: authContext.uid, firestore });
     claimsSyncStarted = true;
     const result = await syncClaimsForExistingProfile({
       uid: authContext.uid,
       auth,
       firestore,
     });
+    if (result.appRole === "rider") {
+      driverRegistrationFinalizationStarted = true;
+      await finalizeDriverRegistrationAfterClaims({
+        uid: authContext.uid,
+        firestore,
+      });
+    }
 
     return {
       ok: true,
@@ -39,12 +49,20 @@ async function handleSyncUserClaims(request) {
       claimsUpdated: result.claimsUpdated,
     };
   } catch (error) {
+    if (driverRegistrationFinalizationStarted) {
+      await recordRegistrationFailure({
+        uid: authContext.uid,
+        stage: "recovery_finalize",
+        error,
+        firestore,
+      });
+    }
     if (claimsSyncStarted) {
       try {
         await persistClaimsSyncState({
           uid: authContext.uid,
           state: CLAIMS_SYNC_STATES.failed,
-          errorMessage: error instanceof Error ? error.message : String(error),
+          errorMessage: "Role synchronization failed.",
           firestore,
         });
       } catch (persistError) {
@@ -59,7 +77,7 @@ async function handleSyncUserClaims(request) {
     }
     logger.error("sync_user_claims_failed", {
       uid: authContext.uid,
-      message: error instanceof Error ? error.message : String(error),
+      code: typeof error?.code === "string" ? error.code : "internal",
     });
     if (error instanceof HttpsError) {
       throw error;

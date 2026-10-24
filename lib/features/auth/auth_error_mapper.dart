@@ -10,7 +10,7 @@ String friendlyAuthError(Object error) {
       'resource-exhausted' => 'Too many attempts. Try again later.',
       'unavailable' || 'deadline-exceeded' =>
         'The service is temporarily unavailable. Please try again.',
-      _ => error.message ?? 'The account request could not be completed.',
+      _ => error.message ?? 'The account could not be completed.',
     };
   }
   if (error is FirebaseAuthException) {

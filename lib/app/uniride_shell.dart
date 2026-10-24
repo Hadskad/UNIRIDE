@@ -8,7 +8,6 @@ import 'startup_trace.dart';
 import 'app_startup_coordinator.dart';
 import 'uniride_theme.dart';
 import '../features/auth/auth_service.dart';
-import '../features/auth/driver_account_request_status_screen.dart';
 import '../features/auth/login_screen.dart';
 import '../features/auth/role_selection_screen.dart';
 import '../models/user_profile.dart';
@@ -76,7 +75,7 @@ class UnirideShell extends StatelessWidget {
                   return const _AuthLoading();
                 case UserProfileStatus.missing:
                 case UserProfileStatus.incomplete:
-                  return _ProfileSetupGate(
+                  return RoleSelectionScreen(
                     authService: authService,
                     user: user,
                     existingDoc: profileState.doc,
@@ -109,86 +108,6 @@ class UnirideShell extends StatelessWidget {
     }
 
     return const _AuthUnavailable();
-  }
-}
-
-class _ProfileSetupGate extends StatefulWidget {
-  const _ProfileSetupGate({
-    required this.authService,
-    required this.user,
-    required this.existingDoc,
-  });
-
-  final AuthService authService;
-  final User user;
-  final UserDoc? existingDoc;
-
-  @override
-  State<_ProfileSetupGate> createState() => _ProfileSetupGateState();
-}
-
-class _ProfileSetupGateState extends State<_ProfileSetupGate> {
-  late Future<DriverAccountCreationRequest?> _request;
-
-  @override
-  void initState() {
-    super.initState();
-    _request = _loadRequest();
-  }
-
-  @override
-  void didUpdateWidget(covariant _ProfileSetupGate oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (oldWidget.user.uid != widget.user.uid) {
-      _request = _loadRequest();
-    }
-  }
-
-  Future<DriverAccountCreationRequest?> _loadRequest() {
-    return widget.authService.fetchDriverAccountCreationRequest(
-      widget.user.uid,
-    );
-  }
-
-  void _retry() {
-    setState(() => _request = _loadRequest());
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return FutureBuilder<DriverAccountCreationRequest?>(
-      future: _request,
-      builder: (context, snapshot) {
-        if (snapshot.connectionState != ConnectionState.done) {
-          return const _AuthLoading(message: 'Checking account status');
-        }
-        if (snapshot.hasError) {
-          return _ClaimSyncError(
-            title: 'Could not verify account status',
-            message:
-                'We could not safely determine whether this account has a pending Driver request. Check your connection and try again.',
-            retryLabel: 'Try again',
-            onRetry: _retry,
-            onSignOut: widget.authService.signOut,
-          );
-        }
-
-        final request = snapshot.data;
-        if (request != null) {
-          return DriverAccountRequestStatusScreen(
-            authService: widget.authService,
-            user: widget.user,
-            initialRequest: request,
-          );
-        }
-
-        return RoleSelectionScreen(
-          authService: widget.authService,
-          user: widget.user,
-          existingDoc: widget.existingDoc,
-        );
-      },
-    );
   }
 }
 

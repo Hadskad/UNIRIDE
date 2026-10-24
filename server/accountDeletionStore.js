@@ -1,7 +1,11 @@
+const { createHash } = require("crypto");
+
 const { FieldValue } = require("firebase-admin/firestore");
 
 const ACCOUNT_DELETION_REQUESTS_COLLECTION = "account_deletion_requests";
 const ACTIVE_DELETION_STATUSES = new Set(["processing", "retry_scheduled"]);
+const DRIVER_REGISTRATION_OPERATIONS_COLLECTION = "driver_registration_operations";
+const DRIVER_IDENTITY_RESERVATIONS_COLLECTION = "driver_identity_reservations";
 
 class WalletAccountNotEmptyError extends Error {
   constructor(details) {
@@ -43,6 +47,12 @@ function toMillis(value) {
   return Number.isFinite(parsed) ? parsed : null;
 }
 
+function driverIdentityReservationId(type, value) {
+  const normalized = asNonEmptyString(value);
+  if (normalized == null) return null;
+  return `${type}:${createHash("sha256").update(normalized, "utf8").digest("hex")}`;
+}
+
 function serializeRequest(snapshot) {
   if (!snapshot?.exists) return null;
   const data = snapshot.data() ?? {};
@@ -69,6 +79,12 @@ function createAccountDeletionStore({ firestore } = {}) {
   const bankAccounts = firestore.collection("driver_bank_accounts");
   const walletSecurity = firestore.collection("wallet_security");
   const users = firestore.collection("users");
+  const driverRegistrationOperations = firestore.collection(
+    DRIVER_REGISTRATION_OPERATIONS_COLLECTION
+  );
+  const driverIdentityReservations = firestore.collection(
+    DRIVER_IDENTITY_RESERVATIONS_COLLECTION
+  );
 
   function requestRef(uid) {
     return requests.doc(requireNonEmptyString(uid, "uid"));
@@ -256,6 +272,52 @@ function createAccountDeletionStore({ firestore } = {}) {
     );
   }
 
+  async function releaseDriverIdentityReservations(uid) {
+    const normalizedUid = requireNonEmptyString(uid, "uid");
+    const userRef = users.doc(normalizedUid);
+    const operationRef = driverRegistrationOperations.doc(normalizedUid);
+    await firestore.runTransaction(async (transaction) => {
+      const [userSnapshot, operationSnapshot] = await Promise.all([
+        transaction.get(userRef),
+        transaction.get(operationRef),
+      ]);
+      const user = userSnapshot.data() ?? {};
+      const operation = operationSnapshot.data() ?? {};
+      const reservationIds = new Set(
+        [
+          asNonEmptyString(operation.phoneReservationId),
+          asNonEmptyString(operation.plateReservationId),
+          driverIdentityReservationId("phone", user.phone),
+          driverIdentityReservationId("plate", user.plateNumber),
+        ].filter(Boolean)
+      );
+      const reservationRefs = [...reservationIds].map((id) =>
+        driverIdentityReservations.doc(id)
+      );
+      const reservationSnapshots = await Promise.all(
+        reservationRefs.map((ref) => transaction.get(ref))
+      );
+
+      for (let index = 0; index < reservationRefs.length; index += 1) {
+        const snapshot = reservationSnapshots[index];
+        if (snapshot.exists && snapshot.data()?.ownerUid === normalizedUid) {
+          transaction.delete(reservationRefs[index]);
+        }
+      }
+      if (operationSnapshot.exists) {
+        transaction.set(
+          operationRef,
+          {
+            status: "deleted",
+            deletedAt: FieldValue.serverTimestamp(),
+            updatedAt: FieldValue.serverTimestamp(),
+          },
+          { merge: true }
+        );
+      }
+    });
+  }
+
   async function markCompleted(uid) {
     await requestRef(uid).set(
       {
@@ -313,6 +375,7 @@ function createAccountDeletionStore({ firestore } = {}) {
     disablePaymentProfile,
     deleteBankAccounts,
     deleteWalletSecurity,
+    releaseDriverIdentityReservations,
     anonymizeUser,
     markCompleted,
     scheduleRetry,

@@ -16,6 +16,7 @@ const {
   orderBy,
   query,
   setDoc,
+  updateDoc,
   where,
 } = require("firebase/firestore");
 
@@ -138,6 +139,68 @@ test(
         type: "deposit",
         createdAt: new Date(),
       })
+    );
+  }
+);
+
+test(
+  "driver registration internals are server-only while identity profile edits remain allowed",
+  { skip: !emulatorAvailable },
+  async (context) => {
+    const rules = fs.readFileSync(
+      path.join(__dirname, "..", "..", "firestore.rules"),
+      "utf8"
+    );
+    const environment = await initializeTestEnvironment({
+      projectId: process.env.GCLOUD_PROJECT ?? "demo-uniride-driver-registration",
+      firestore: { rules },
+    });
+    context.after(() => environment.cleanup());
+
+    await environment.withSecurityRulesDisabled(async (adminContext) => {
+      const firestore = adminContext.firestore();
+      await Promise.all([
+        setDoc(doc(firestore, "users", "driver_1"), {
+          name: "Driver One",
+          phone: "+2348000000000",
+          role: "rider",
+          plateNumber: "abc-123",
+          deleted: false,
+          createdAt: new Date(),
+        }),
+        setDoc(doc(firestore, "driver_identity_reservations", "phone:test"), {
+          type: "phone",
+          ownerUid: "driver_1",
+          active: true,
+        }),
+        setDoc(doc(firestore, "driver_registration_operations", "driver_1"), {
+          uid: "driver_1",
+          status: "active",
+        }),
+      ]);
+    });
+
+    const driver = environment.authenticatedContext("driver_1", {
+      app_role: "rider",
+    }).firestore();
+    await assertSucceeds(
+      updateDoc(doc(driver, "users", "driver_1"), {
+        phone: "+2348111111111",
+        plateNumber: "new-Plate-9",
+      })
+    );
+    await assertFails(
+      getDoc(doc(driver, "driver_identity_reservations", "phone:test"))
+    );
+    await assertFails(
+      setDoc(doc(driver, "driver_identity_reservations", "phone:other"), {
+        type: "phone",
+        ownerUid: "driver_1",
+        active: true,
+      })
+    );
+    await assertFails(
+      getDoc(doc(driver, "driver_registration_operations", "driver_1"))
     );
   }
 );

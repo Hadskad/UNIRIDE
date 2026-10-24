@@ -12,6 +12,7 @@ const {
   retryDelayMs,
 } = require("../services/accountDeletionService");
 const { invokeHandler } = require("../test-support/helpers");
+const { createHash } = require("crypto");
 
 test("account deletion saga completes every idempotent cleanup step in order", async () => {
   const steps = [];
@@ -21,6 +22,7 @@ test("account deletion saga completes every idempotent cleanup step in order", a
     markStep: async (_uid, step) => steps.push(step),
     deleteBankAccounts: async () => steps.push("banks"),
     deleteWalletSecurity: async () => steps.push("security"),
+    releaseDriverIdentityReservations: async () => steps.push("identities"),
     anonymizeUser: async () => steps.push("profile_anonymized"),
     markCompleted: async () => steps.push("completed"),
     scheduleRetry: async () => { throw new Error("unexpected retry"); },
@@ -42,6 +44,8 @@ test("account deletion saga completes every idempotent cleanup step in order", a
     "wallet_security_deleted",
     "auth",
     "authentication_deleted",
+    "identities",
+    "driver_identity_released",
     "profile_anonymized",
     "completed",
   ]);
@@ -54,6 +58,7 @@ test("missing Auth user is treated as successful deletion recovery", async () =>
     markStep: async () => {},
     deleteBankAccounts: async () => {},
     deleteWalletSecurity: async () => {},
+    releaseDriverIdentityReservations: async () => {},
     anonymizeUser: async () => {},
     markCompleted: async () => {},
     scheduleRetry: async () => {},
@@ -65,6 +70,47 @@ test("missing Auth user is treated as successful deletion recovery", async () =>
   });
   assert.equal((await service.run("user_1")).status, "completed");
   assert.equal(isAuthUserMissing({ code: "auth/user-not-found" }), true);
+});
+
+test("account deletion releases only reservations owned by the deleted Driver", async () => {
+  const hashId = (type, value) =>
+    `${type}:${createHash("sha256").update(value, "utf8").digest("hex")}`;
+  const phoneId = hashId("phone", "+2348000000000");
+  const plateId = hashId("plate", "abc-123");
+  const foreignId = hashId("plate", "foreign");
+  const documents = new Map([
+    ["users/driver_1", { phone: "+2348000000000", plateNumber: "abc-123" }],
+    ["driver_registration_operations/driver_1", {
+      uid: "driver_1", status: "active", phoneReservationId: phoneId, plateReservationId: foreignId,
+    }],
+    [`driver_identity_reservations/${phoneId}`, { ownerUid: "driver_1", active: true }],
+    [`driver_identity_reservations/${plateId}`, { ownerUid: "driver_1", active: true }],
+    [`driver_identity_reservations/${foreignId}`, { ownerUid: "driver_2", active: true }],
+  ]);
+  const firestore = {
+    collection(name) {
+      return { doc(id) { return { id, path: `${name}/${id}` }; } };
+    },
+    async runTransaction(callback) {
+      return callback({
+        async get(ref) {
+          const value = documents.get(ref.path);
+          return { exists: value != null, data: () => value };
+        },
+        delete(ref) { documents.delete(ref.path); },
+        set(ref, value, options) {
+          documents.set(ref.path, options?.merge ? { ...(documents.get(ref.path) ?? {}), ...value } : value);
+        },
+      });
+    },
+  };
+  const store = createAccountDeletionStore({ firestore });
+  await store.releaseDriverIdentityReservations("driver_1");
+
+  assert.equal(documents.has(`driver_identity_reservations/${phoneId}`), false);
+  assert.equal(documents.has(`driver_identity_reservations/${plateId}`), false);
+  assert.equal(documents.has(`driver_identity_reservations/${foreignId}`), true);
+  assert.equal(documents.get("driver_registration_operations/driver_1").status, "deleted");
 });
 
 test("transient deletion failure is persisted for bounded worker retry", async () => {

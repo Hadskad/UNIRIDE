@@ -1,3 +1,4 @@
+import 'package:cloud_functions/cloud_functions.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
@@ -35,6 +36,8 @@ class _RoleSelectionScreenState extends State<RoleSelectionScreen> {
 
   bool _saving = false;
   String? _error;
+  String? _phoneError;
+  String? _plateNumberError;
   bool _syncedAuthedPhone = false;
 
   @override
@@ -109,8 +112,14 @@ class _RoleSelectionScreenState extends State<RoleSelectionScreen> {
                 labelText: 'Name',
                 prefixIcon: Icon(Icons.badge),
               ),
-              validator: (v) =>
-                  (v == null || v.trim().isEmpty) ? 'Enter your name.' : null,
+              validator: (v) {
+                final value = v?.trim() ?? '';
+                if (value.isEmpty) return 'Enter your name.';
+                if (value.length > 120) {
+                  return 'Name must be 120 characters or fewer.';
+                }
+                return null;
+              },
             ),
             const SizedBox(height: 12),
             TextFormField(
@@ -123,12 +132,16 @@ class _RoleSelectionScreenState extends State<RoleSelectionScreen> {
               keyboardType: TextInputType.phone,
               enabled: !phoneLocked,
               validator: (v) {
+                if (_phoneError != null) return _phoneError;
                 final raw = normalizeNigeriaPhoneNumber(v ?? '');
                 if (raw.isEmpty) return 'Enter your phone number.';
                 if (!isE164PhoneNumber(raw)) {
                   return 'Enter a valid Nigerian phone number.';
                 }
                 return null;
+              },
+              onChanged: (_) {
+                if (_phoneError != null) setState(() => _phoneError = null);
               },
             ),
             const SizedBox(height: 16),
@@ -173,12 +186,21 @@ class _RoleSelectionScreenState extends State<RoleSelectionScreen> {
                   hintText: 'e.g. ABC-123DE',
                   prefixIcon: Icon(Icons.confirmation_number_outlined),
                 ),
-                textCapitalization: TextCapitalization.characters,
+                textCapitalization: TextCapitalization.none,
                 validator: (v) {
                   if (_role != AppRole.rider) return null;
+                  if (_plateNumberError != null) return _plateNumberError;
                   final raw = (v ?? '').trim();
                   if (raw.isEmpty) return 'Enter your plate number.';
+                  if (raw.length > 32) {
+                    return 'Plate number must be 32 characters or fewer.';
+                  }
                   return null;
+                },
+                onChanged: (_) {
+                  if (_plateNumberError != null) {
+                    setState(() => _plateNumberError = null);
+                  }
                 },
               ),
               const SizedBox(height: 16),
@@ -213,6 +235,8 @@ class _RoleSelectionScreenState extends State<RoleSelectionScreen> {
     setState(() {
       _saving = true;
       _error = null;
+      _phoneError = null;
+      _plateNumberError = null;
     });
 
     final name = _name.text.trim();
@@ -223,35 +247,23 @@ class _RoleSelectionScreenState extends State<RoleSelectionScreen> {
 
     try {
       if (role == AppRole.rider) {
-        await widget.authService.submitDriverAccountCreationRequest(
+        await widget.authService.completeDriverRegistration(
           name: name,
           phone: phone,
           plateNumber: plateNumber,
         );
 
         if (!mounted) return;
-        await showDialog<void>(
-          context: context,
-          barrierDismissible: false,
-          builder: (dialogContext) => PopScope(
-            canPop: false,
-            child: AlertDialog(
-              icon: const Icon(Icons.hourglass_top),
-              title: const Text('Processing your Driver account creation.'),
-              content: const Text(
-                'Your request has been sent for administrator approval. You can sign in later to check its status.',
-              ),
-              actions: [
-                FilledButton(
-                  onPressed: () => Navigator.of(dialogContext).pop(),
-                  child: const Text('OK'),
-                ),
-              ],
-            ),
+        final controller = context.read<AppController>();
+        await controller.hydrateFromRemote(
+          type: UserType.rider,
+          profile: UserProfile(
+            id: widget.user.uid,
+            name: name,
+            phone: phone,
+            plateNumber: plateNumber,
           ),
         );
-        if (!mounted) return;
-        await widget.authService.signOut();
         return;
       }
 
@@ -273,8 +285,25 @@ class _RoleSelectionScreenState extends State<RoleSelectionScreen> {
           plateNumber: null,
         ),
       );
+    } on FirebaseFunctionsException catch (e) {
+      if (!mounted) return;
+      final details = e.details;
+      final fields = details is Map ? details['fields'] : null;
+      final conflicts = fields is Iterable
+          ? fields.map((field) => field.toString()).toSet()
+          : const <String>{};
+      setState(() {
+        if (conflicts.contains('phone')) {
+          _phoneError = 'This phone number is already used by a Driver.';
+        }
+        if (conflicts.contains('plateNumber')) {
+          _plateNumberError = 'This plate number is already used by a Driver.';
+        }
+        _error = conflicts.isEmpty ? friendlyAuthError(e) : null;
+      });
+      if (conflicts.isNotEmpty) _formKey.currentState?.validate();
     } catch (e) {
-      setState(() => _error = friendlyAuthError(e));
+      if (mounted) setState(() => _error = friendlyAuthError(e));
     } finally {
       if (mounted) setState(() => _saving = false);
     }

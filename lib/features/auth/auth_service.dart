@@ -8,63 +8,6 @@ import 'package:google_sign_in/google_sign_in.dart';
 
 enum AppRole { student, rider }
 
-enum DriverAccountCreationRequestStatus { pending, approved }
-
-class DriverAccountCreationRequest {
-  const DriverAccountCreationRequest({
-    required this.uid,
-    required this.status,
-    required this.createdAt,
-    required this.updatedAt,
-    required this.approvedAt,
-  });
-
-  final String uid;
-  final DriverAccountCreationRequestStatus status;
-  final DateTime? createdAt;
-  final DateTime? updatedAt;
-  final DateTime? approvedAt;
-
-  static DriverAccountCreationRequest? tryFromSnapshot(
-    DocumentSnapshot<Map<String, dynamic>> snapshot,
-  ) {
-    return fromFirestoreData(
-      uid: snapshot.id,
-      exists: snapshot.exists,
-      data: snapshot.data(),
-    );
-  }
-
-  static DriverAccountCreationRequest? fromFirestoreData({
-    required String uid,
-    required bool exists,
-    required Map<String, dynamic>? data,
-  }) {
-    if (!exists) return null;
-    if (data == null) return null;
-    final status = switch ((data['status'] ?? '').toString()) {
-      'pending' => DriverAccountCreationRequestStatus.pending,
-      'approved' => DriverAccountCreationRequestStatus.approved,
-      _ => null,
-    };
-    if (status == null) {
-      throw StateError('Driver account request status is invalid.');
-    }
-    DateTime? timestamp(Object? value) => switch (value) {
-      Timestamp timestamp => timestamp.toDate(),
-      _ => null,
-    };
-
-    return DriverAccountCreationRequest(
-      uid: uid,
-      status: status,
-      createdAt: timestamp(data['createdAt']),
-      updatedAt: timestamp(data['updatedAt']),
-      approvedAt: timestamp(data['approvedAt']),
-    );
-  }
-}
-
 class AuthCancelled implements Exception {
   const AuthCancelled();
 }
@@ -330,26 +273,6 @@ class AuthService {
     return UserDoc.tryFromFirestore(uid: uid, data: doc.data());
   }
 
-  Future<DriverAccountCreationRequest?> fetchDriverAccountCreationRequest(
-    String uid,
-  ) async {
-    final snapshot = await _firestore
-        .collection('driver_account_creation_requests')
-        .doc(uid)
-        .get(const GetOptions(source: Source.server));
-    return DriverAccountCreationRequest.tryFromSnapshot(snapshot);
-  }
-
-  Stream<DriverAccountCreationRequest?> watchDriverAccountCreationRequest(
-    String uid,
-  ) {
-    return _firestore
-        .collection('driver_account_creation_requests')
-        .doc(uid)
-        .snapshots(includeMetadataChanges: true)
-        .map(DriverAccountCreationRequest.tryFromSnapshot);
-  }
-
   Future<void> signInWithGoogle() async {
     if (kIsWeb) {
       await _auth.signInWithPopup(GoogleAuthProvider());
@@ -500,19 +423,18 @@ class AuthService {
     await ensureClaimRole(role);
   }
 
-  Future<void> submitDriverAccountCreationRequest({
+  Future<void> completeDriverRegistration({
     required String name,
     required String phone,
     required String plateNumber,
   }) async {
-    final callable = _functions.httpsCallable(
-      'submitDriverAccountCreationRequest',
-    );
+    final callable = _functions.httpsCallable('completeDriverRegistration');
     await callable.call(<String, Object?>{
       'name': name.trim(),
       'phone': phone.trim(),
       'plateNumber': plateNumber.trim(),
     });
+    await ensureClaimRole(AppRole.rider);
   }
 
   Future<void> syncUserClaims() async {
@@ -559,35 +481,6 @@ class AuthService {
     }
 
     return _appRoleFromClaimValue(result.claims?['app_role']);
-  }
-
-  Future<void> upsertUserDoc({
-    required String uid,
-    required String name,
-    required String phone,
-    required AppRole role,
-    String? plateNumber,
-  }) async {
-    final ref = _firestore.collection('users').doc(uid);
-    final now = FieldValue.serverTimestamp();
-    final trimmedPlate = plateNumber?.trim();
-    final plateToStore = trimmedPlate == null || trimmedPlate.isEmpty
-        ? null
-        : trimmedPlate;
-
-    await _firestore.runTransaction((tx) async {
-      final snap = await tx.get(ref);
-      final data = snap.data();
-      final hasCreatedAt = data != null && data['createdAt'] != null;
-
-      tx.set(ref, <String, Object?>{
-        'name': name.trim(),
-        'phone': phone.trim(),
-        'role': role.name,
-        'plateNumber': role == AppRole.rider ? plateToStore : null,
-        if (!hasCreatedAt) 'createdAt': now,
-      }, SetOptions(merge: true));
-    });
   }
 
   bool get canUsePhoneOtp {

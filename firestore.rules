@@ -139,6 +139,14 @@ service cloud.firestore {
       allow list, create, update, delete: if false;
     }
 
+    match /driver_registration_operations/{userId} {
+      allow read, write: if false;
+    }
+
+    match /driver_identity_reservations/{reservationId} {
+      allow read, write: if false;
+    }
+
     match /wallets/{userId} {
       allow read: if isOwner(userId);
       allow write: if false;

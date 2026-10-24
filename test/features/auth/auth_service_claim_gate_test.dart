@@ -16,35 +16,34 @@ void main() {
   );
 
   test(
-    'driver sign-up submits a review request instead of completing a profile',
+    'driver sign-up completes registration and enters the rider experience',
     () {
       final source = File(
         'lib/features/auth/role_selection_screen.dart',
       ).readAsStringSync();
 
       final riderBranchIndex = source.indexOf('if (role == AppRole.rider)');
-      final submitIndex = source.indexOf(
-        'await widget.authService.submitDriverAccountCreationRequest(',
+      final registrationIndex = source.indexOf(
+        'await widget.authService.completeDriverRegistration(',
       );
       final studentCompleteIndex = source.indexOf(
         'await widget.authService.completeUserProfile(',
       );
 
       expect(riderBranchIndex, greaterThanOrEqualTo(0));
-      expect(submitIndex, greaterThan(riderBranchIndex));
-      expect(studentCompleteIndex, greaterThan(submitIndex));
-      expect(source, contains('Processing your Driver account creation.'));
-      expect(source, contains('await widget.authService.signOut();'));
+      expect(registrationIndex, greaterThan(riderBranchIndex));
+      expect(studentCompleteIndex, greaterThan(registrationIndex));
+      expect(source, contains('type: UserType.rider,'));
+      expect(source, isNot(contains('administrator approval')));
     },
   );
 
-  test('missing profiles fail closed through the Driver request gate', () {
+  test('missing profiles go directly to role selection', () {
     final source = File('lib/app/uniride_shell.dart').readAsStringSync();
 
-    expect(source, contains('return _ProfileSetupGate('));
-    expect(source, contains('fetchDriverAccountCreationRequest('));
-    expect(source, contains('Could not verify account status'));
-    expect(source, contains('DriverAccountRequestStatusScreen('));
+    expect(source, contains('return RoleSelectionScreen('));
+    expect(source, isNot(contains('fetchDriverAccountCreationRequest(')));
+    expect(source, isNot(contains('DriverAccountRequestStatusScreen(')));
   });
 
   test(

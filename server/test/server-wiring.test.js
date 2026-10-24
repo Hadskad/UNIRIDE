@@ -109,7 +109,12 @@ test("deployment manifests contain only API and wallet-worker services", () => {
 
 test("new orchestration collections are backend-only", () => {
   const rules = fs.readFileSync(path.join(__dirname, "..", "..", "firestore.rules"), "utf8");
-  for (const collection of ["wallet_worker_runtime", "account_deletion_requests"]) {
+  for (const collection of [
+    "wallet_worker_runtime",
+    "account_deletion_requests",
+    "driver_identity_reservations",
+    "driver_registration_operations",
+  ]) {
     const expression = new RegExp(
       `match /${collection}/\\{[^}]+\\} \\{\\s*allow read, write: if false;\\s*\\}`,
       "m"

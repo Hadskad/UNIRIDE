@@ -45,6 +45,9 @@ function createAccountDeletionService({
       }
       await accountDeletions.markStep(uid, "authentication_deleted");
 
+      await accountDeletions.releaseDriverIdentityReservations(uid);
+      await accountDeletions.markStep(uid, "driver_identity_released");
+
       await accountDeletions.anonymizeUser(uid);
       await accountDeletions.markCompleted(uid);
       logger?.info?.({ event: "account_deletion_completed", uid });

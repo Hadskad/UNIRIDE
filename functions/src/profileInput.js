@@ -8,11 +8,13 @@ function normalizePhone(value) {
 }
 
 function normalizeName(value) {
-  return asNonEmptyString(value);
+  const normalized = asNonEmptyString(value);
+  return normalized != null && normalized.length <= 120 ? normalized : null;
 }
 
 function normalizePlateNumber(value) {
-  return asNonEmptyString(value)?.toUpperCase() ?? null;
+  const normalized = asNonEmptyString(value);
+  return normalized != null && normalized.length <= 32 ? normalized : null;
 }
 
 function normalizeCompleteUserProfileInput(data, authToken) {
@@ -48,6 +50,8 @@ function normalizeCompleteUserProfileInput(data, authToken) {
 }
 
 module.exports = {
+  normalizeName,
+  normalizePlateNumber,
   normalizePhone,
   normalizeCompleteUserProfileInput,
 };

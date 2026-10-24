@@ -49,7 +49,7 @@ Never reuse production credentials, Firebase service accounts, provider secrets,
 ### Authentication and provisioning
 
 1. Sign in as a new student and verify the wallet is provisioned once.
-2. Sign in as a driver before and after approval; verify payment/withdrawal access follows server eligibility.
+2. Create a Driver account in the mobile app; verify the rider claim, wallet, payment receipt, and withdrawal access are available immediately after registration returns.
 3. Sign out and switch accounts; verify cached wallet, activity, QR, and popup acknowledgement state never crosses users.
 
 ### Deposit
