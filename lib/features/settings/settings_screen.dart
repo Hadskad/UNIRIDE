@@ -115,10 +115,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   trailing: const Icon(Icons.chevron_right),
                   onTap: _busy
                       ? null
-                      : () => _sendPasswordReset(
-                          authService: authService,
-                          email: firebaseUser.email,
-                        ),
+                      : () => authService.isPhonePasswordDriver(firebaseUser)
+                            ? _changePhoneAccountPassword(authService)
+                            : _sendPasswordReset(
+                                authService: authService,
+                                email: firebaseUser.email,
+                              ),
                 ),
               ],
               const SizedBox(height: 10),
@@ -242,7 +244,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
               ),
               const SizedBox(height: 10),
               Text(
-                'v 1.0.0',
+                'v 1.0.7',
                 textAlign: TextAlign.center,
                 style: Theme.of(context).textTheme.labelSmall?.copyWith(
                   color: Colors.black.withValues(alpha: 0.55),
@@ -287,6 +289,36 @@ class _SettingsScreenState extends State<SettingsScreen> {
         const SnackBar(
           content: Text(
             'Could not send password reset email. Please try again.',
+          ),
+        ),
+      );
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _changePhoneAccountPassword(AuthService authService) async {
+    final passwords = await showDialog<({String current, String next})>(
+      context: context,
+      builder: (_) => const _ChangePasswordDialog(),
+    );
+    if (passwords == null || !mounted) return;
+    setState(() => _busy = true);
+    try {
+      await authService.changePassword(
+        currentPassword: passwords.current,
+        newPassword: passwords.next,
+      );
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Password changed successfully.')),
+      );
+    } catch (_) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+            'Could not change password. Check your current password and try again.',
           ),
         ),
       );
@@ -496,7 +528,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
     required String? localPhone,
   }) {
     final email = firebaseUser?.email?.trim();
-    if (email != null && email.isNotEmpty) return email;
+    if (email != null &&
+        email.isNotEmpty &&
+        !AuthService.isDriverAliasEmail(email)) {
+      return email;
+    }
 
     final phone = firebaseUser?.phoneNumber?.trim();
     if (phone != null && phone.isNotEmpty) return phone;
@@ -967,6 +1003,94 @@ class _DeleteAccountDialog extends StatefulWidget {
 
   @override
   State<_DeleteAccountDialog> createState() => _DeleteAccountDialogState();
+}
+
+class _ChangePasswordDialog extends StatefulWidget {
+  const _ChangePasswordDialog();
+
+  @override
+  State<_ChangePasswordDialog> createState() => _ChangePasswordDialogState();
+}
+
+class _ChangePasswordDialogState extends State<_ChangePasswordDialog> {
+  final _formKey = GlobalKey<FormState>();
+  final _current = TextEditingController();
+  final _next = TextEditingController();
+  final _confirmation = TextEditingController();
+
+  @override
+  void dispose() {
+    _current.dispose();
+    _next.dispose();
+    _confirmation.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: const Text('Change password'),
+      content: Form(
+        key: _formKey,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            TextFormField(
+              controller: _current,
+              obscureText: true,
+              autofillHints: const [AutofillHints.password],
+              decoration: const InputDecoration(labelText: 'Current password'),
+              validator: (value) =>
+                  (value ?? '').isEmpty ? 'Enter your current password.' : null,
+            ),
+            const SizedBox(height: 12),
+            TextFormField(
+              controller: _next,
+              obscureText: true,
+              autofillHints: const [AutofillHints.newPassword],
+              decoration: const InputDecoration(labelText: 'New password'),
+              validator: _validateNewPassword,
+            ),
+            const SizedBox(height: 12),
+            TextFormField(
+              controller: _confirmation,
+              obscureText: true,
+              autofillHints: const [AutofillHints.newPassword],
+              decoration: const InputDecoration(
+                labelText: 'Confirm new password',
+              ),
+              validator: (value) {
+                if (value != _next.text) return 'Passwords do not match.';
+                return _validateNewPassword(value);
+              },
+            ),
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text('Cancel'),
+        ),
+        FilledButton(
+          onPressed: () {
+            if (!_formKey.currentState!.validate()) return;
+            Navigator.of(
+              context,
+            ).pop((current: _current.text, next: _next.text));
+          },
+          child: const Text('Change password'),
+        ),
+      ],
+    );
+  }
+
+  String? _validateNewPassword(String? value) {
+    final password = value ?? '';
+    if (password.length < 6) return 'Use at least 6 characters.';
+    if (password.length > 128) return 'Use 128 characters or fewer.';
+    return null;
+  }
 }
 
 class _LogoutConfirmDialog extends StatelessWidget {

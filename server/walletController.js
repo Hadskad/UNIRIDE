@@ -219,8 +219,8 @@ function parseDepositAmount(body) {
   }
 
   const keys = Object.keys(payload);
-  if (keys.length !== 1 || keys[0] !== "amount") {
-    return { ok: false, error: "Only amount is accepted." };
+  if (keys.some((key) => !["amount", "receiptEmail"].includes(key)) || !keys.includes("amount")) {
+    return { ok: false, error: "Only amount and receiptEmail are accepted." };
   }
 
   const amount = payload.amount;
@@ -228,7 +228,15 @@ function parseDepositAmount(body) {
     return { ok: false, error: "Deposit amount must be a whole number." };
   }
 
-  return { ok: true, amount };
+  const receiptEmail = asOptionalString(payload.receiptEmail);
+  if (
+    payload.receiptEmail != null &&
+    (receiptEmail == null || receiptEmail.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(receiptEmail))
+  ) {
+    return { ok: false, error: "Enter a valid receipt email." };
+  }
+
+  return { ok: true, amount, receiptEmail };
 }
 
 function parseDepositVerificationBody(body) {
@@ -2533,11 +2541,19 @@ function initiateDeposit({
       return res.status(503).json({ error: "Payment provider is not configured." });
     }
 
-    const customerEmail =
+    const authenticationEmail =
       req.user?.email?.toString().trim() || req.auth?.email?.toString().trim() || null;
+    const isInternalDriverAlias =
+      authenticationEmail != null &&
+      /^driver-v\d+-[a-z0-9_-]+@.+\.firebaseapp\.com$/i.test(authenticationEmail);
+    const customerEmail = isInternalDriverAlias
+      ? parsed.receiptEmail
+      : authenticationEmail;
     if (!customerEmail) {
       return res.status(400).json({
-        error: "A customer email is required to start a Flutterwave checkout.",
+        error: isInternalDriverAlias
+          ? "A receipt email is required to start a Flutterwave checkout."
+          : "A customer email is required to start a Flutterwave checkout.",
       });
     }
 

@@ -38,7 +38,7 @@ async function handleCompleteUserProfile(request) {
       throw new HttpsError(
         "failed-precondition",
         "Update the app to create a Driver account.",
-        { reason: "DRIVER_APP_UPDATE_REQUIRED", minimumVersion: "1.0.6+118" },
+        { reason: "DRIVER_APP_UPDATE_REQUIRED", minimumVersion: "1.0.7+119" },
       );
     }
 

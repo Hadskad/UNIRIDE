@@ -83,6 +83,9 @@ test("account deletion releases only reservations owned by the deleted Driver", 
     ["driver_registration_operations/driver_1", {
       uid: "driver_1", status: "active", phoneReservationId: phoneId, plateReservationId: foreignId,
     }],
+    ["driver_auth_identities/driver_1", {
+      uid: "driver_1", identityType: "phone", primaryPhoneE164: "+2348000000000",
+    }],
     [`driver_identity_reservations/${phoneId}`, { ownerUid: "driver_1", active: true }],
     [`driver_identity_reservations/${plateId}`, { ownerUid: "driver_1", active: true }],
     [`driver_identity_reservations/${foreignId}`, { ownerUid: "driver_2", active: true }],
@@ -110,6 +113,7 @@ test("account deletion releases only reservations owned by the deleted Driver", 
   assert.equal(documents.has(`driver_identity_reservations/${phoneId}`), false);
   assert.equal(documents.has(`driver_identity_reservations/${plateId}`), false);
   assert.equal(documents.has(`driver_identity_reservations/${foreignId}`), true);
+  assert.equal(documents.has("driver_auth_identities/driver_1"), false);
   assert.equal(documents.get("driver_registration_operations/driver_1").status, "deleted");
 });
 

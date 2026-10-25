@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import 'auth_scaffold.dart';
 import 'auth_service.dart';
+import 'driver_phone_auth_screen.dart';
 import 'email_password_auth_screen.dart';
 
 class LoginScreen extends StatefulWidget {
@@ -22,6 +23,20 @@ class _LoginScreenState extends State<LoginScreen> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
+          SizedBox(
+            height: 48,
+            child: FilledButton.icon(
+              onPressed: () => Navigator.of(context).push(
+                MaterialPageRoute(
+                  builder: (_) =>
+                      DriverPhoneAuthScreen(authService: widget.authService),
+                ),
+              ),
+              icon: const Icon(Icons.phone_android),
+              label: const Text('Continue with Phone'),
+            ),
+          ),
+          const SizedBox(height: 12),
           SizedBox(
             height: 48,
             child: FilledButton.icon(

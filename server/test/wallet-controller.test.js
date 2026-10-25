@@ -1292,7 +1292,85 @@ test("initiateDeposit rejects extra request fields", async () => {
   );
 
   assert.equal(res.statusCode, 400);
-  assert.deepEqual(res.body, { error: "Only amount is accepted." });
+  assert.deepEqual(res.body, { error: "Only amount and receiptEmail are accepted." });
+});
+
+test("initiateDeposit uses a separate receipt email for phone-password Drivers", async () => {
+  const flutterwaveCalls = [];
+  const handler = walletController.initiateDeposit({
+    wallets: {
+      async createPendingDeposit(input) {
+        return {
+          txId: input.txId,
+          txRef: input.txRef,
+          amount: input.amount,
+          currency: "NGN",
+          status: "pending",
+          credited: false,
+        };
+      },
+      async getUserProfile() {
+        return { name: "Driver One", phone: "+2348012345678" };
+      },
+      async setDepositPaymentLink() {},
+    },
+    flutterwave: {
+      async initializeWalletDepositPayment(input) {
+        flutterwaveCalls.push(input);
+        return { paymentLink: "https://checkout.flutterwave.com/phone-driver" };
+      },
+    },
+    logger: createTestLogger(),
+    redirectUrl: "https://api.uniride.app/payments/flutterwave/redirect",
+    now: () => 1770000000000,
+    randomToken: () => "phone123",
+  });
+  const res = createJsonResponseCapture();
+
+  await handler({
+    auth: { uid: "driver_1", appRole: "rider" },
+    user: {
+      email: "driver-v1-secretalias@uniride-production.firebaseapp.com",
+    },
+    body: { amount: 1000, receiptEmail: "driver.receipts@example.com" },
+  }, res);
+
+  assert.equal(res.statusCode, 201);
+  assert.equal(flutterwaveCalls.length, 1);
+  assert.equal(flutterwaveCalls[0].customerEmail, "driver.receipts@example.com");
+  assert.equal(
+    JSON.stringify(flutterwaveCalls[0]).includes("driver-v1-secretalias"),
+    false,
+  );
+});
+
+test("initiateDeposit requires a valid receipt email for phone-password Drivers", async () => {
+  const handler = walletController.initiateDeposit({
+    wallets: {},
+    flutterwave: {
+      async initializeWalletDepositPayment() {
+        throw new Error("should not be called");
+      },
+    },
+    logger: createTestLogger(),
+    redirectUrl: "https://api.uniride.app/payments/flutterwave/redirect",
+  });
+
+  for (const body of [
+    { amount: 1000 },
+    { amount: 1000, receiptEmail: "not-an-email" },
+  ]) {
+    const res = createJsonResponseCapture();
+    await handler({
+      auth: { uid: "driver_1", appRole: "rider" },
+      user: {
+        email: "driver-v1-secretalias@uniride-production.firebaseapp.com",
+      },
+      body,
+    }, res);
+    assert.equal(res.statusCode, 400);
+    assert.match(res.body.error, /receipt email/i);
+  }
 });
 
 test("initiateDeposit enforces configured deposit limits", async () => {

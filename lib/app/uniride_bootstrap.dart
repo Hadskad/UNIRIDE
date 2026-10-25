@@ -2,8 +2,10 @@ import 'dart:async';
 
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
+import 'package:firebase_app_check/firebase_app_check.dart';
 import 'package:firebase_core/firebase_core.dart';
 import 'package:firebase_remote_config/firebase_remote_config.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
@@ -75,7 +77,11 @@ class _UnirideBootstrapState extends State<UnirideBootstrap> {
     );
     final authService = firebase == null
         ? null
-        : AuthService(auth: firebase.auth, firestore: firebase.firestore);
+        : AuthService(
+            auth: firebase.auth,
+            firestore: firebase.firestore,
+            storage: storage,
+          );
     final apiBase = const String.fromEnvironment('UNIRIDE_API_BASE_URL');
     final apiBaseUri = apiBase.trim().isEmpty
         ? null
@@ -126,10 +132,9 @@ class _UnirideBootstrapState extends State<UnirideBootstrap> {
       await fcmRegistrationService.unregisterToken(token: token);
     });
     final notificationSettingsService = NotificationSettingsService();
-    final notificationPermissionCoordinator =
-        NotificationPermissionCoordinator(
-          notificationSettings: notificationSettingsService,
-        );
+    final notificationPermissionCoordinator = NotificationPermissionCoordinator(
+      notificationSettings: notificationSettingsService,
+    );
     final controller = AppController(
       storage: storage,
       connectivity: connectivity,
@@ -214,6 +219,7 @@ class _UnirideBootstrapState extends State<UnirideBootstrap> {
       if (Firebase.apps.isEmpty) {
         await initializeFirebaseForCurrentEnvironment();
       }
+      await _activateAppCheckMonitoring();
       return FirebaseServices(
         auth: FirebaseAuth.instance,
         firestore: FirebaseFirestore.instance,
@@ -230,6 +236,27 @@ class _UnirideBootstrapState extends State<UnirideBootstrap> {
     } catch (error) {
       debugPrint('[Firebase] initializeApp failed: $error');
       return null;
+    }
+  }
+
+  Future<void> _activateAppCheckMonitoring() async {
+    if (kIsWeb) return;
+    try {
+      await FirebaseAppCheck.instance.activate(
+        providerAndroid: kReleaseMode
+            ? const AndroidPlayIntegrityProvider()
+            : const AndroidDebugProvider(),
+        providerApple: kReleaseMode
+            ? const AppleAppAttestWithDeviceCheckFallbackProvider()
+            : const AppleDebugProvider(),
+      );
+      await FirebaseAppCheck.instance.setTokenAutoRefreshEnabled(true);
+    } catch (error) {
+      // App Check is intentionally monitor-only during this rollout. Firebase
+      // Auth and Functions remain available while registration is observed.
+      debugPrint(
+        '[Firebase] App Check monitoring initialization failed: $error',
+      );
     }
   }
 
@@ -259,9 +286,7 @@ class _UnirideBootstrapState extends State<UnirideBootstrap> {
             ChangeNotifierProvider<ConnectivityService>.value(
               value: boot.connectivity,
             ),
-            ChangeNotifierProvider<AppController>.value(
-              value: boot.controller,
-            ),
+            ChangeNotifierProvider<AppController>.value(value: boot.controller),
             Provider<AccountService>.value(value: boot.accountService),
             Provider<AppUpdateService>.value(value: boot.appUpdateService),
             Provider<WalletDepositService>.value(

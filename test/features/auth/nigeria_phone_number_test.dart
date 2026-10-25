@@ -1,4 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
+import 'package:uniride/features/auth/auth_service.dart';
 import 'package:uniride/features/auth/nigeria_phone_number.dart';
 
 void main() {
@@ -13,5 +14,28 @@ void main() {
     expect(isValidNigeriaPhoneNumber('09167193299'), isTrue);
     expect(isValidNigeriaPhoneNumber('+2349167193299'), isTrue);
     expect(isValidNigeriaPhoneNumber('12345'), isFalse);
+  });
+
+  test(
+    'Driver validation accepts only Nigerian mobile prefixes and length',
+    () {
+      expect(isValidNigeriaMobilePhoneNumber('08012345678'), isTrue);
+      expect(isValidNigeriaMobilePhoneNumber('+2349167193299'), isTrue);
+      expect(isValidNigeriaMobilePhoneNumber('+2346012345678'), isFalse);
+      expect(isValidNigeriaMobilePhoneNumber('+234801234567'), isFalse);
+      expect(isValidNigeriaMobilePhoneNumber('+15551234567'), isFalse);
+    },
+  );
+
+  test('recognizes only reserved opaque Driver aliases', () {
+    expect(
+      AuthService.isDriverAliasEmail(
+        'driver-v1-AbC_123@uniride-142c3.firebaseapp.com',
+      ),
+      isTrue,
+    );
+    expect(AuthService.isDriverAliasEmail('driver@example.com'), isFalse);
+    expect(AuthService.isDriverAliasEmail('+2349167193299'), isFalse);
+    expect(AuthService.isDriverAliasEmail(null), isFalse);
   });
 }

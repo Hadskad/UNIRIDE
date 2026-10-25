@@ -115,9 +115,9 @@ If claim assignment fails:
 
 This explicitly handles the non-atomic boundary between Firestore and Firebase Auth.
 
-### Identity immutability and deletion
+### Identity edits and deletion
 
-Keep the existing Firestore permission for an active driver to edit `phone` and `plateNumber`. A server-side update trigger transactionally moves reservations for a valid available identity and reverts invalid or conflicting identity edits. Because Firestore triggers run after a committed client write, this is eventual reconciliation rather than a pre-commit lock; registration itself remains strictly transactional.
+Keep the existing Firestore permission for an active driver to edit `phone` and `plateNumber`. Do not add a Firestore update trigger. Identity reservations enforce uniqueness during account registration only and are not changed by later direct profile edits.
 
 Extend account deletion to:
 
@@ -200,7 +200,7 @@ Replace Account Creation Requests with a read-only Driver Registrations view:
 - Test that existing valid wallets retain balances, totals, timestamps, and withdrawal state.
 - Test custom-claim preservation, claim failure recovery, operation finalization, and forced token refresh.
 - Test that active registration retries cannot change phone or plate.
-- Test Firestore rules preventing direct reservation, operation, role, and wallet mutations; test the server trigger moving or reverting phone/plate reservations.
+- Test Firestore rules preventing direct reservation, operation, role, and wallet mutations while continuing to permit direct phone/plate profile edits.
 - Test account deletion retains reservations while processing and releases only the deleting UID’s reservations after Auth deletion.
 - Test legacy driver callables return update-required while student profile completion remains unchanged.
 - Test mobile success, validation conflicts, network timeout, app restart during claims sync, retry, and direct navigation to Rider Home.
@@ -210,10 +210,10 @@ Replace Account Creation Requests with a read-only Driver Registrations view:
 
 ## Explicit Assumptions
 
-- Uniqueness applies only among nondeleted driver accounts; student phone numbers do not participate.
+- Registration-time uniqueness applies only among nondeleted driver accounts; student phone numbers do not participate.
 - Phone uniqueness uses canonical E.164.
 - Plate uniqueness uses trim only; case, punctuation, and internal spacing remain significant.
-- Driver phone and plate remain client-editable, with reservation changes reconciled server-side and conflicts reverted.
+- Driver phone and plate remain client-editable. Later direct edits are not reconciled with reservations, so continuous post-registration uniqueness is intentionally out of scope.
 - No verified email, phone ownership, App Check enforcement, or additional anti-abuse system is included in this release by product decision.
 - Consequently, identifier squatting and fraudulent self-registration remain accepted risks until the future verification phase.
 - Immediate financial access means the existing financial prerequisites still apply; it does not bypass bank verification, wallet PIN, available balance, withdrawal limits, or account-deletion fences.

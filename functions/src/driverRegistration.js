@@ -7,7 +7,6 @@ const {
   Timestamp,
   getFirestore,
 } = require("firebase-admin/firestore");
-const { onDocumentUpdated } = require("firebase-functions/v2/firestore");
 const { HttpsError, onCall } = require("firebase-functions/v2/https");
 const logger = require("firebase-functions/logger");
 
@@ -16,7 +15,21 @@ const {
   assertValidExistingDriverWallet,
   buildDriverWalletDocument,
 } = require("./driverWalletProvisioning");
-const { normalizeCompleteUserProfileInput, normalizePhone, normalizePlateNumber } = require("./profileInput");
+const {
+  DRIVER_PAYMENT_PROFILES_COLLECTION,
+  assertValidExistingDriverPaymentProfile,
+  buildInitialDriverPaymentProfile,
+} = require("./driverPaymentProvisioning");
+const {
+  AUTH_CANCELLATIONS_COLLECTION,
+  AUTH_IDENTITIES_COLLECTION,
+  DRIVER_PHONE_ALIAS_HMAC_KEY,
+  SIGNUP_ATTEMPTS_COLLECTION,
+  assertValidSignupAttempt,
+  buildSignupCredentialContext,
+  projectIdFromEnvironment,
+} = require("./driverPhoneAuth");
+const { normalizeCompleteUserProfileInput } = require("./profileInput");
 const { buildUserProfileUpdate } = require("./profileUpdate");
 const {
   CLAIMS_SYNC_STATES,
@@ -113,10 +126,27 @@ function conflictError(fields) {
   );
 }
 
-async function provisionDriverRegistration({ uid, profile, firestore = getFirestore() }) {
+async function provisionDriverRegistration({
+  uid,
+  profile,
+  signupCredential = null,
+  requirePhoneCredential = false,
+  firestore = getFirestore(),
+  nowMs = Date.now(),
+}) {
   const userRef = firestore.collection("users").doc(uid);
   const walletRef = firestore.collection(WALLET_COLLECTION).doc(uid);
+  const paymentProfileRef = firestore
+    .collection(DRIVER_PAYMENT_PROFILES_COLLECTION)
+    .doc(uid);
   const operationRef = firestore.collection(OPERATIONS_COLLECTION).doc(uid);
+  const authIdentityRef = firestore.collection(AUTH_IDENTITIES_COLLECTION).doc(uid);
+  const cancellationRef = firestore.collection(AUTH_CANCELLATIONS_COLLECTION).doc(uid);
+  const signupAttemptRef = signupCredential == null
+    ? null
+    : firestore
+        .collection(SIGNUP_ATTEMPTS_COLLECTION)
+        .doc(signupCredential.signupAttemptId);
   const reservationIds = reservationIdsForProfile(profile);
   const phoneRef = firestore
     .collection(RESERVATIONS_COLLECTION)
@@ -126,13 +156,27 @@ async function provisionDriverRegistration({ uid, profile, firestore = getFirest
     .doc(reservationIds.plateReservationId);
 
   return firestore.runTransaction(async (transaction) => {
-    const [operationSnapshot, userSnapshot, walletSnapshot, phoneSnapshot, plateSnapshot] =
+    const [
+      operationSnapshot,
+      userSnapshot,
+      walletSnapshot,
+      paymentProfileSnapshot,
+      authIdentitySnapshot,
+      cancellationSnapshot,
+      phoneSnapshot,
+      plateSnapshot,
+      signupAttemptSnapshot,
+    ] =
       await Promise.all([
         transaction.get(operationRef),
         transaction.get(userRef),
         transaction.get(walletRef),
+        transaction.get(paymentProfileRef),
+        transaction.get(authIdentityRef),
+        transaction.get(cancellationRef),
         transaction.get(phoneRef),
         transaction.get(plateRef),
+        signupAttemptRef == null ? Promise.resolve(null) : transaction.get(signupAttemptRef),
       ]);
     const operation = operationSnapshot.data() ?? {};
     if (
@@ -146,6 +190,31 @@ async function provisionDriverRegistration({ uid, profile, firestore = getFirest
     }
     if (operation.status === "deleted") {
       throw new HttpsError("failed-precondition", "This Driver account was deleted.");
+    }
+    const newOperation = !operationSnapshot.exists;
+    if (newOperation && cancellationSnapshot.exists) {
+      throw new HttpsError("failed-precondition", "This Driver signup was cancelled.");
+    }
+    if (newOperation && requirePhoneCredential) {
+      if (signupCredential == null || signupAttemptSnapshot == null) {
+        throw new HttpsError(
+          "failed-precondition",
+          "Update the app to create a Driver account.",
+          { reason: "DRIVER_APP_UPDATE_REQUIRED", minimumVersion: "1.0.7+119" },
+        );
+      }
+      if (signupCredential.phone !== profile.phone) {
+        throw new HttpsError("permission-denied", "Driver signup identity does not match.");
+      }
+      assertValidSignupAttempt({
+        snapshot: signupAttemptSnapshot,
+        credential: signupCredential,
+        uid,
+        nowMs,
+      });
+      if (authIdentitySnapshot.exists) {
+        throw new HttpsError("failed-precondition", "Driver authentication identity already exists.");
+      }
     }
     if (
       operationSnapshot.exists &&
@@ -183,6 +252,18 @@ async function provisionDriverRegistration({ uid, profile, firestore = getFirest
       );
     }
 
+    if (paymentProfileSnapshot.exists) {
+      assertValidExistingDriverPaymentProfile({
+        uid,
+        data: paymentProfileSnapshot.data(),
+      });
+    } else {
+      transaction.create(
+        paymentProfileRef,
+        buildInitialDriverPaymentProfile({ uid, profile, timestamp: now }),
+      );
+    }
+
     const reservationDocument = (type, snapshot) => ({
       type,
       ownerUid: uid,
@@ -192,6 +273,33 @@ async function provisionDriverRegistration({ uid, profile, firestore = getFirest
     });
     transaction.set(phoneRef, reservationDocument("phone", phoneSnapshot), { merge: false });
     transaction.set(plateRef, reservationDocument("plate", plateSnapshot), { merge: false });
+    if (newOperation && requirePhoneCredential) {
+      transaction.create(authIdentityRef, {
+        schemaVersion: 1,
+        uid,
+        identityType: "phone",
+        primaryPhoneE164: profile.phone,
+        phoneReservationId: reservationIds.phoneReservationId,
+        verification: {
+          status: "unverified",
+          verifiedAt: null,
+          method: null,
+        },
+        credential: {
+          strategy: "firebase_password_alias",
+          alias: signupCredential.alias,
+          aliasVersion: signupCredential.aliasVersion,
+        },
+        createdAt: now,
+        updatedAt: now,
+      });
+      transaction.update(signupAttemptRef, {
+        state: "consumed",
+        ownerUid: uid,
+        consumedAt: now,
+        updatedAt: now,
+      });
+    }
     transaction.set(
       userRef,
       {
@@ -209,7 +317,9 @@ async function provisionDriverRegistration({ uid, profile, firestore = getFirest
       {
         uid,
         status: "claims_pending",
-        source: "mobile_self_service",
+        source: newOperation && requirePhoneCredential
+          ? "phone_password_mobile"
+          : (operation.source ?? "mobile_self_service"),
         attemptCount:
           (Number.isSafeInteger(operation.attemptCount) ? operation.attemptCount : 0) + 1,
         phoneReservationId: reservationIds.phoneReservationId,
@@ -226,6 +336,7 @@ async function provisionDriverRegistration({ uid, profile, firestore = getFirest
     return {
       idempotent: operation.status === "active",
       walletProvisioningResult: walletSnapshot.exists ? "existing" : "created",
+      paymentProfileProvisioningResult: paymentProfileSnapshot.exists ? "existing" : "created",
       ...reservationIds,
     };
   });
@@ -238,6 +349,9 @@ async function finalizeDriverRegistrationAfterClaims({
 }) {
   const userRef = firestore.collection("users").doc(uid);
   const walletRef = firestore.collection(WALLET_COLLECTION).doc(uid);
+  const paymentProfileRef = firestore
+    .collection(DRIVER_PAYMENT_PROFILES_COLLECTION)
+    .doc(uid);
   const operationRef = firestore.collection(OPERATIONS_COLLECTION).doc(uid);
 
   return firestore.runTransaction(async (transaction) => {
@@ -257,9 +371,16 @@ async function finalizeDriverRegistrationAfterClaims({
     }
     const phoneRef = firestore.collection(RESERVATIONS_COLLECTION).doc(phoneId);
     const plateRef = firestore.collection(RESERVATIONS_COLLECTION).doc(plateId);
-    const [userSnapshot, walletSnapshot, phoneSnapshot, plateSnapshot] = await Promise.all([
+    const [
+      userSnapshot,
+      walletSnapshot,
+      paymentProfileSnapshot,
+      phoneSnapshot,
+      plateSnapshot,
+    ] = await Promise.all([
       transaction.get(userRef),
       transaction.get(walletRef),
+      transaction.get(paymentProfileRef),
       transaction.get(phoneRef),
       transaction.get(plateRef),
     ]);
@@ -270,6 +391,13 @@ async function finalizeDriverRegistrationAfterClaims({
       throw new HttpsError("failed-precondition", "Driver wallet is missing.");
     }
     assertValidExistingDriverWallet({ uid, data: walletSnapshot.data() });
+    if (!paymentProfileSnapshot.exists) {
+      throw new HttpsError("failed-precondition", "Driver payment profile is missing.");
+    }
+    assertValidExistingDriverPaymentProfile({
+      uid,
+      data: paymentProfileSnapshot.data(),
+    });
     assertOwnedActiveReservation(phoneSnapshot, uid, "phone");
     assertOwnedActiveReservation(plateSnapshot, uid, "plate");
 
@@ -322,6 +450,8 @@ async function recordRegistrationFailure({ uid, stage, error, firestore = getFir
 async function completeDriverRegistrationCore({
   uid,
   profile,
+  signupCredential = null,
+  requirePhoneCredential = false,
   auth = getAuth(),
   firestore = getFirestore(),
 }) {
@@ -330,7 +460,13 @@ async function completeDriverRegistrationCore({
     throw new HttpsError("permission-denied", "This account is disabled.");
   }
 
-  const provisioning = await provisionDriverRegistration({ uid, profile, firestore });
+  const provisioning = await provisionDriverRegistration({
+    uid,
+    profile,
+    signupCredential,
+    requirePhoneCredential,
+    firestore,
+  });
   let stage = "claims";
   try {
     const claims = await syncClaimsForExistingProfile({ uid, auth, firestore });
@@ -340,6 +476,7 @@ async function completeDriverRegistrationCore({
       uid,
       idempotent: provisioning.idempotent,
       walletProvisioningResult: provisioning.walletProvisioningResult,
+      paymentProfileProvisioningResult: provisioning.paymentProfileProvisioningResult,
     });
     return {
       ok: true,
@@ -377,7 +514,27 @@ async function handleCompleteDriverRegistration(request) {
   } catch (error) {
     throw new HttpsError("invalid-argument", error.message);
   }
-  return completeDriverRegistrationCore({ uid, profile });
+  const auth = getAuth();
+  const firestore = getFirestore();
+  const operationSnapshot = await firestore.collection(OPERATIONS_COLLECTION).doc(uid).get();
+  let signupCredential = null;
+  if (!operationSnapshot.exists) {
+    const authUser = await auth.getUser(uid);
+    signupCredential = buildSignupCredentialContext({
+      data: request.data,
+      authUser,
+      secretValue: DRIVER_PHONE_ALIAS_HMAC_KEY.value(),
+      projectId: projectIdFromEnvironment(),
+    });
+  }
+  return completeDriverRegistrationCore({
+    uid,
+    profile,
+    signupCredential,
+    requirePhoneCredential: true,
+    auth,
+    firestore,
+  });
 }
 
 function timestampMillis(value) {
@@ -474,128 +631,15 @@ async function handleListDriverRegistrations(request) {
   return listDriverRegistrationsCore({ data: request.data });
 }
 
-function sameIdentityValues(data, expected) {
-  return data?.phone === expected.phone && data?.plateNumber === expected.plateNumber;
-}
-
-async function reconcileDriverIdentityUpdate({ uid, before, after, firestore = getFirestore() }) {
-  if (after?.role !== "rider" || after?.deleted === true) return { action: "ignored" };
-  if (before?.phone === after?.phone && before?.plateNumber === after?.plateNumber) {
-    return { action: "ignored" };
-  }
-
-  const oldPhone = normalizePhone(before?.phone);
-  const oldPlate = normalizePlateNumber(before?.plateNumber);
-  const newPhone = normalizePhone(after?.phone);
-  const newPlate = normalizePlateNumber(after?.plateNumber);
-  const userRef = firestore.collection("users").doc(uid);
-  const operationRef = firestore.collection(OPERATIONS_COLLECTION).doc(uid);
-
-  if (oldPhone == null || oldPlate == null) {
-    logger.error("driver_identity_reconciliation_invalid_previous_identity", { uid });
-    return { action: "ignored" };
-  }
-  if (newPhone == null || newPlate == null) {
-    await userRef.set({ phone: oldPhone, plateNumber: oldPlate }, { merge: true });
-    return { action: "reverted", reason: "invalid" };
-  }
-
-  const oldIds = {
-    phone: identityReservationId("phone", oldPhone),
-    plate: identityReservationId("plate", oldPlate),
-  };
-  const newIds = {
-    phone: identityReservationId("phone", newPhone),
-    plate: identityReservationId("plate", newPlate),
-  };
-  const refs = {
-    oldPhone: firestore.collection(RESERVATIONS_COLLECTION).doc(oldIds.phone),
-    oldPlate: firestore.collection(RESERVATIONS_COLLECTION).doc(oldIds.plate),
-    newPhone: firestore.collection(RESERVATIONS_COLLECTION).doc(newIds.phone),
-    newPlate: firestore.collection(RESERVATIONS_COLLECTION).doc(newIds.plate),
-  };
-
-  return firestore.runTransaction(async (transaction) => {
-    const [currentUser, operation, oldPhoneSnapshot, oldPlateSnapshot, newPhoneSnapshot, newPlateSnapshot] =
-      await Promise.all([
-        transaction.get(userRef),
-        transaction.get(operationRef),
-        transaction.get(refs.oldPhone),
-        transaction.get(refs.oldPlate),
-        transaction.get(refs.newPhone),
-        transaction.get(refs.newPlate),
-      ]);
-    if (!currentUser.exists || !sameIdentityValues(currentUser.data(), after)) {
-      return { action: "stale" };
-    }
-    if (!operation.exists || operation.data()?.status === "deleted") {
-      return { action: "ignored" };
-    }
-    const conflicts = [];
-    assertReservationAvailable(newPhoneSnapshot, uid, "phone", conflicts);
-    assertReservationAvailable(newPlateSnapshot, uid, "plateNumber", conflicts);
-    if (conflicts.length > 0) {
-      transaction.set(
-        userRef,
-        { phone: oldPhone, plateNumber: oldPlate },
-        { merge: true },
-      );
-      return { action: "reverted", reason: "conflict", fields: conflicts };
-    }
-
-    const now = FieldValue.serverTimestamp();
-    const setReservation = (ref, snapshot, type) => {
-      transaction.set(
-        ref,
-        {
-          type,
-          ownerUid: uid,
-          active: true,
-          createdAt: snapshot.data()?.createdAt ?? now,
-          updatedAt: now,
-        },
-        { merge: false },
-      );
-    };
-    setReservation(refs.newPhone, newPhoneSnapshot, "phone");
-    setReservation(refs.newPlate, newPlateSnapshot, "plate");
-    if (oldIds.phone !== newIds.phone && oldPhoneSnapshot.data()?.ownerUid === uid) {
-      transaction.delete(refs.oldPhone);
-    }
-    if (oldIds.plate !== newIds.plate && oldPlateSnapshot.data()?.ownerUid === uid) {
-      transaction.delete(refs.oldPlate);
-    }
-    transaction.update(operationRef, {
-      phoneReservationId: newIds.phone,
-      plateReservationId: newIds.plate,
-      updatedAt: now,
-    });
-    if (after.phone !== newPhone || after.plateNumber !== newPlate) {
-      transaction.set(userRef, { phone: newPhone, plateNumber: newPlate }, { merge: true });
-    }
-    return { action: "updated" };
-  });
-}
-
-async function handleDriverIdentityUpdate(event) {
-  const before = event.data?.before?.data();
-  const after = event.data?.after?.data();
-  if (!before || !after) return;
-  const uid = event.params?.uid;
-  if (!asNonEmptyString(uid)) return;
-  const result = await reconcileDriverIdentityUpdate({ uid, before, after });
-  if (result.action === "reverted") {
-    logger.warn("driver_identity_update_reverted", {
-      uid,
-      reason: result.reason,
-      fields: result.fields ?? [],
-    });
-  }
-}
-
-const completeDriverRegistration = onCall(handleCompleteDriverRegistration);
+const completeDriverRegistration = onCall(
+  {
+    secrets: [DRIVER_PHONE_ALIAS_HMAC_KEY],
+    maxInstances: 20,
+    enforceAppCheck: false,
+  },
+  handleCompleteDriverRegistration,
+);
 const listDriverRegistrations = onCall(handleListDriverRegistrations);
-const reconcileDriverIdentity = onDocumentUpdated("users/{uid}", handleDriverIdentityUpdate);
 
 module.exports = {
   OPERATIONS_COLLECTION,
@@ -604,7 +648,6 @@ module.exports = {
   completeDriverRegistrationCore,
   finalizeDriverRegistrationAfterClaims,
   handleCompleteDriverRegistration,
-  handleDriverIdentityUpdate,
   handleListDriverRegistrations,
   identityReservationId,
   listDriverRegistrations,
@@ -612,7 +655,5 @@ module.exports = {
   normalizeDriverRegistrationInput,
   provisionDriverRegistration,
   recordRegistrationFailure,
-  reconcileDriverIdentity,
-  reconcileDriverIdentityUpdate,
   reservationIdsForProfile,
 };

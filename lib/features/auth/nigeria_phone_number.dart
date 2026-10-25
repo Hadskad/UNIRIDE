@@ -1,4 +1,5 @@
 final RegExp _e164PhonePattern = RegExp(r'^\+[1-9]\d{7,14}$');
+final RegExp _nigeriaMobilePhonePattern = RegExp(r'^\+234[789]\d{9}$');
 final RegExp _phoneSeparatorPattern = RegExp(r'[\s\-\(\)\.]');
 
 String normalizeNigeriaPhoneNumber(String input) {
@@ -37,4 +38,10 @@ bool isE164PhoneNumber(String input) {
 bool isValidNigeriaPhoneNumber(String input) {
   final normalized = normalizeNigeriaPhoneNumber(input);
   return normalized.isNotEmpty && isE164PhoneNumber(normalized);
+}
+
+bool isValidNigeriaMobilePhoneNumber(String input) {
+  return _nigeriaMobilePhonePattern.hasMatch(
+    normalizeNigeriaPhoneNumber(input),
+  );
 }

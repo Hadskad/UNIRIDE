@@ -9,6 +9,7 @@ import 'app_startup_coordinator.dart';
 import 'uniride_theme.dart';
 import '../features/auth/auth_service.dart';
 import '../features/auth/login_screen.dart';
+import '../features/auth/driver_phone_setup_recovery_screen.dart';
 import '../features/auth/role_selection_screen.dart';
 import '../models/user_profile.dart';
 import '../ui/manual_retry_throttle.dart';
@@ -75,6 +76,12 @@ class UnirideShell extends StatelessWidget {
                   return const _AuthLoading();
                 case UserProfileStatus.missing:
                 case UserProfileStatus.incomplete:
+                  if (authService.isPhonePasswordDriver(user)) {
+                    return DriverPhoneSetupRecoveryScreen(
+                      authService: authService,
+                      user: user,
+                    );
+                  }
                   return RoleSelectionScreen(
                     authService: authService,
                     user: user,

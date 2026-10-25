@@ -9,8 +9,12 @@ const {
   identityReservationId,
   normalizeDriverRegistrationInput,
   provisionDriverRegistration,
-  reconcileDriverIdentityUpdate,
 } = require("../src/driverRegistration");
+const {
+  buildSignupCredentialContext,
+  decodeHmacSecret,
+  deriveDriverAlias,
+} = require("../src/driverPhoneAuth");
 
 function materializeValue(value) {
   if (value?.constructor?.name === "ServerTimestampTransform") return Timestamp.now();
@@ -153,6 +157,19 @@ test("registration atomically creates profile, wallet and identity reservations"
   assert.equal(result.appRole, "rider");
   assert.equal(firestore.documents.get("users/driver_1").plateNumber, "abc-123De");
   assert.equal(firestore.documents.get("wallets/driver_1").availableBalance, 0);
+  assert.equal(
+    firestore.documents.get("wallets/driver_1").withdrawalConcurrencyVersion,
+    2,
+  );
+  assert.equal(firestore.documents.get("driver_payment_profiles/driver_1").isActive, true);
+  assert.equal(
+    firestore.documents.get("driver_payment_profiles/driver_1").canReceivePayment,
+    true,
+  );
+  assert.equal(
+    firestore.documents.get("driver_payment_profiles/driver_1").qrPayload,
+    "uniride://pay/driver/driver_1",
+  );
   assert.equal(firestore.documents.get("driver_registration_operations/driver_1").status, "active");
   assert.equal(auth.claimWrites.length, 1);
   assert.deepEqual(auth.claimWrites[0].claims, {
@@ -170,6 +187,82 @@ test("registration atomically creates profile, wallet and identity reservations"
     firestore.documents.get(`driver_identity_reservations/${plateId}`).ownerUid,
     "driver_1",
   );
+});
+
+test("phone-password registration consumes its bound attempt and stores auth identity atomically", async () => {
+  const secretValue = Buffer.alloc(32, 9).toString("base64");
+  const signupAttemptToken = "one-time-attempt-token";
+  const alias = deriveDriverAlias({
+    phone: profile.phone,
+    secret: decodeHmacSecret(secretValue),
+    projectId: "demo-uniride",
+  });
+  const credential = buildSignupCredentialContext({
+    data: {
+      phone: profile.phone,
+      signupAttemptId: "attempt_1",
+      signupAttemptToken,
+    },
+    authUser: {
+      email: alias,
+      disabled: false,
+      providerData: [{ providerId: "password" }],
+    },
+    secretValue,
+    projectId: "demo-uniride",
+  });
+  const firestore = new FakeFirestore({
+    "driver_auth_signup_attempts/attempt_1": {
+      schemaVersion: 1,
+      state: "prepared",
+      ownerUid: null,
+      aliasVersion: credential.aliasVersion,
+      phoneFingerprint: credential.phoneFingerprint,
+      aliasFingerprint: credential.aliasFingerprint,
+      tokenHash: credential.signupAttemptTokenHash,
+      expiresAt: Timestamp.fromMillis(Date.now() + 60_000),
+    },
+  });
+
+  const result = await completeDriverRegistrationCore({
+    uid: "driver_phone_1",
+    profile,
+    signupCredential: credential,
+    requirePhoneCredential: true,
+    auth: successfulAuth(),
+    firestore,
+  });
+
+  assert.equal(result.status, "active");
+  const identity = firestore.documents.get("driver_auth_identities/driver_phone_1");
+  assert.equal(identity.primaryPhoneE164, profile.phone);
+  assert.equal(identity.credential.alias, credential.alias);
+  assert.equal(identity.verification.status, "unverified");
+  const attempt = firestore.documents.get("driver_auth_signup_attempts/attempt_1");
+  assert.equal(attempt.state, "consumed");
+  assert.equal(attempt.ownerUid, "driver_phone_1");
+  assert.equal(
+    firestore.documents.get("driver_registration_operations/driver_phone_1").source,
+    "phone_password_mobile",
+  );
+});
+
+test("new production registration rejects missing phone signup credentials", async () => {
+  const firestore = new FakeFirestore();
+  await assert.rejects(
+    completeDriverRegistrationCore({
+      uid: "driver_1",
+      profile,
+      requirePhoneCredential: true,
+      auth: successfulAuth(),
+      firestore,
+    }),
+    (error) =>
+      error instanceof HttpsError &&
+      error.code === "failed-precondition" &&
+      error.details.reason === "DRIVER_APP_UPDATE_REQUIRED",
+  );
+  assert.equal(firestore.documents.has("users/driver_1"), false);
 });
 
 test("registration reports every conflicting field without partial writes", async () => {
@@ -236,48 +329,4 @@ test("claim failure is recoverable without duplicating account resources", async
   });
   assert.equal(retry.status, "active");
   assert.equal(firestore.documents.get("driver_registration_operations/driver_1").status, "active");
-});
-
-test("post-registration identity edits move reservations without changing plate case", async () => {
-  const before = { role: "rider", phone: profile.phone, plateNumber: profile.plateNumber };
-  const after = { role: "rider", phone: "+2348111111111", plateNumber: "new-Plate-9" };
-  const oldPhoneId = identityReservationId("phone", before.phone);
-  const oldPlateId = identityReservationId("plate", before.plateNumber);
-  const firestore = new FakeFirestore({
-    "users/driver_1": after,
-    "driver_registration_operations/driver_1": {
-      uid: "driver_1", status: "active", phoneReservationId: oldPhoneId, plateReservationId: oldPlateId,
-    },
-    [`driver_identity_reservations/${oldPhoneId}`]: { type: "phone", ownerUid: "driver_1", active: true },
-    [`driver_identity_reservations/${oldPlateId}`]: { type: "plate", ownerUid: "driver_1", active: true },
-  });
-  const result = await reconcileDriverIdentityUpdate({ uid: "driver_1", before, after, firestore });
-  assert.equal(result.action, "updated");
-  const newPlateId = identityReservationId("plate", after.plateNumber);
-  assert.equal(firestore.documents.has(`driver_identity_reservations/${oldPlateId}`), false);
-  assert.equal(firestore.documents.get(`driver_identity_reservations/${newPlateId}`).ownerUid, "driver_1");
-  assert.equal(firestore.documents.get("users/driver_1").plateNumber, "new-Plate-9");
-});
-
-test("post-registration conflicting edits are reverted", async () => {
-  const before = { role: "rider", phone: profile.phone, plateNumber: profile.plateNumber };
-  const after = { role: "rider", phone: "+2348222222222", plateNumber: "taken-plate" };
-  const oldPhoneId = identityReservationId("phone", before.phone);
-  const oldPlateId = identityReservationId("plate", before.plateNumber);
-  const takenPlateId = identityReservationId("plate", after.plateNumber);
-  const firestore = new FakeFirestore({
-    "users/driver_1": after,
-    "driver_registration_operations/driver_1": {
-      uid: "driver_1", status: "active", phoneReservationId: oldPhoneId, plateReservationId: oldPlateId,
-    },
-    [`driver_identity_reservations/${oldPhoneId}`]: { type: "phone", ownerUid: "driver_1", active: true },
-    [`driver_identity_reservations/${oldPlateId}`]: { type: "plate", ownerUid: "driver_1", active: true },
-    [`driver_identity_reservations/${takenPlateId}`]: { type: "plate", ownerUid: "other", active: true },
-  });
-  const result = await reconcileDriverIdentityUpdate({ uid: "driver_1", before, after, firestore });
-  assert.equal(result.action, "reverted");
-  assert.deepEqual(
-    firestore.documents.get("users/driver_1"),
-    before,
-  );
 });

@@ -57,8 +57,17 @@ class WalletDepositService {
 
   bool get isConfigured => _apiBaseUri != null;
 
+  bool get requiresReceiptEmail {
+    final email = _auth?.currentUser?.email?.trim() ?? '';
+    return RegExp(
+      r'^driver-v\d+-[a-z0-9_-]+@.+\.firebaseapp\.com$',
+      caseSensitive: false,
+    ).hasMatch(email);
+  }
+
   Future<WalletDepositCheckout> initiateDeposit({
     required int amountNaira,
+    String? receiptEmail,
   }) async {
     final base = _apiBaseUri;
     if (base == null) {
@@ -79,7 +88,15 @@ class WalletDepositService {
           .timeout(const Duration(seconds: 8));
       request.headers.contentType = ContentType.json;
       await _attachAuth(request);
-      request.add(utf8.encode(jsonEncode({'amount': amountNaira})));
+      request.add(
+        utf8.encode(
+          jsonEncode({
+            'amount': amountNaira,
+            if (receiptEmail?.trim().isNotEmpty == true)
+              'receiptEmail': receiptEmail!.trim(),
+          }),
+        ),
+      );
 
       final response = await request.close().timeout(
         const Duration(seconds: 20),

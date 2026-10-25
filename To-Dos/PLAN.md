@@ -1,115 +1,154 @@
-# One-Request QR/Code Payment Flow
+# Phone-Based Driver Authentication Plan
 
 ## Summary
 
-- Eliminate the driver-profile GET for scanned QR codes and manually entered payment codes.
-- Keep the existing compact `uniride://pay/code/<5-character-code>` QR payload. Do not add the driver ID or name.
-- Parse the QR locally, open the payment screen immediately, and resolve/validate the recipient during `POST /wallet/pay-driver`.
-- Return the server-authoritative driver name after successful payment for the success dialog.
-- "One request" means one payment API request on the normal path when a wallet PIN already exists. Wallet synchronization, PIN setup, and interrupted-payment recovery remain separate network operations.
+Move new driver authentication to phone number + password on Android and iOS while retaining Firebase Authentication as the credential and session authority.
 
-## API and Data Contracts
+Firebase has no native phone-and-password provider; native phone authentication requires SMS verification. Therefore, use an opaque internal email alias backed by Firebase Email/Password. Later, link an OTP-created phone credential to the same Firebase user, preserving the UID, wallet, profile, and financial history. [Firebase phone authentication](https://firebase.google.com/docs/auth/flutter/phone-auth), [provider linking](https://firebase.google.com/docs/auth/flutter/account-linking).
 
-- Accept exactly one top-level recipient locator: `paymentCode` for QR/manual-code payments or `driverId` for assigned-driver payments. QR/manual-code requests use:
+Locked decisions:
 
-```json
-{
-  "paymentCode": "a1b2c",
-  "amount": 500,
-  "clientRequestId": "qrpay_...",
-  "pin": "1234"
-}
+- Applies only to new drivers.
+- Existing email/Google drivers keep their current login and UID.
+- Students continue using email authentication.
+- Driver login is Nigerian phone number + password.
+- Driver phone becomes immutable.
+- Password policy remains Firebase’s six-character minimum, capped at 128 characters in the new UI.
+- No SMS verification or self-service password recovery yet.
+- App Check is monitored but not enforced.
+- Future OTP is a one-time ownership-verification step; normal sign-in remains phone + password.
+- Plate-number behavior remains unchanged and no reconciliation trigger is reintroduced.
+
+## Authentication and Data Design
+
+### Internal alias
+
+Add a callable `prepareDriverPhoneAuth`:
+
+```text
+Input:
+  phone: Nigerian local or +234 number
+  mode: sign_in | sign_up
+
+Output:
+  internalAlias
+  aliasVersion
+  signupAttemptId?       // sign_up only
+  signupAttemptToken?    // sign_up only
 ```
 
-- Assigned-driver requests retain the existing locator:
+Behavior:
 
-```json
-{
-  "driverId": "firebase-driver-id",
-  "amount": 500,
-  "clientRequestId": "qrpay_...",
-  "pin": "1234"
-}
+- Canonicalize the phone to `+234XXXXXXXXXX`.
+- Derive an opaque alias using versioned HMAC-SHA-256:
+  `driver-v1-<base64url digest>@<project>.firebaseapp.com`.
+- Store the HMAC key separately for staging and production in Secret Manager.
+- Never return whether the phone already has an account.
+- Never log the phone, alias, password, or fingerprint.
+- Keep alias creation behind the callable so the algorithm can be replaced without changing permanent identities.
+- Use Firebase’s standard `createUserWithEmailAndPassword` and `signInWithEmailAndPassword`; passwords never pass through UniRide Functions. Firebase retains password hashing, throttling, refresh tokens, and revocation. [Firebase password authentication](https://firebase.google.com/docs/auth/flutter/password-auth).
+
+### Server-only records
+
+Create `driver_auth_identities/{uid}`:
+
+```text
+schemaVersion: 1
+uid
+identityType: "phone"
+primaryPhoneE164
+phoneReservationId
+verification:
+  status: "unverified"
+  verifiedAt: null
+  method: null
+credential:
+  strategy: "firebase_password_alias"
+  alias
+  aliasVersion: 1
+createdAt
+updatedAt
 ```
 
-- Reject requests containing both locators, neither locator, or any unknown fields.
-- Add the authoritative resolved driver identity to successful payment and recovery responses using flat fields:
+Create short-lived `driver_auth_signup_attempts/{attemptId}` containing the phone fingerprint, alias fingerprint, token hash, state, timestamps, and expiry. Raw passwords are never stored. Firestore rules must deny all client access to both collections.
 
-```json
-{
-  "driverId": "firebase-uid",
-  "driverDisplayName": "Ada Driver"
-}
-```
+The Firebase UID remains the permanent account identifier. Profiles, wallets, ledgers, withdrawals, and registration operations must never use the phone or alias as their primary key.
 
-- Normalize either wire shape to a resolved `driverId` before invoking the existing wallet transaction. Keep payment-operation schema v2 and its current `studentId`/`clientRequestId` key plus resolved `driverId` and amount conflict checks; do not persist the original locator.
-- Change pending mobile attempts to a typed recipient instead of mandatory `driverId`. Read and migrate existing v1 attempts as `driverId` attempts so uncertain historical payments remain recoverable.
-- Remove the payment-code profile lookup endpoint and client method. Retain driver-ID profile lookup for trusted flows that already know the recipient account ID.
+### Registration contract
 
-## Implementation Changes
+Extend `completeDriverRegistration` with `signupAttemptId` and `signupAttemptToken`.
 
-- QR/manual entry:
+For a new operation, the callable must:
 
-  - Replace asynchronous profile resolution with a pure parser returning a typed internal recipient.
-  - Accept the existing payment-code URI, bare five-character code, and legacy driver-ID QR URI.
-  - Open `PayDriverScreen` without a profile request and show a generic recipient icon/header.
+- Validate the signup attempt and authenticated UID.
+- Confirm the Auth user is a password user whose email equals the expected internal alias.
+- Confirm the submitted phone matches the alias-bound phone.
+- Create the auth-identity document in the same Firestore transaction as the profile, wallet, phone/plate reservations, and registration operation.
+- Consume the signup attempt transactionally.
+- Continue using the existing recoverable custom-claims phase.
 
+Retries for existing registration operations remain idempotent. Pre-existing legacy operations can retry without an alias attempt, but a new ordinary email/Google user cannot start a driver registration.
 
-- Payment screen and result:
+Add:
 
-  - Accept a required internal recipient target and an optional preview profile.
-  - QR/manual flows have no preview profile; trusted driver-ID flows keep their existing profile fetch.
-  - Never trust QR-carried display information.
-  - Show `driverDisplayName` from the successful server response, including status-recovery success, rather than from the preview profile.
+- `resumeDriverPhoneSignup({phone})`: authenticated; issues a fresh signup attempt only when the signed-in alias account matches that phone.
+- `cancelUnprovisionedDriverSignup()`: authenticated; deletes the Firebase user only after confirming that no profile, wallet, reservation, registration operation, or financial record exists. Once provisioning has written resources, use the normal account-deletion saga.
 
-- Server processing:
+### Immutable phone
 
-  - Strictly enforce an exclusive-or rule for top-level `paymentCode` and `driverId`, and reject extra, missing, or mixed recipient fields.
-  - Resolve `paymentCode` with exactly one read of the existing code-index document. Start that read alongside the controller's existing wallet-security and student-profile reads, but preserve PIN-error precedence so code-resolution results are never disclosed when PIN authorization fails.
-  - Pass the resolved `driverId` into the existing `payDriverWithWallet` path. Do not re-read the code index or add another driver-profile lookup: the current Firestore transaction already validates self-payment, the driver profile and payment eligibility, balance, server pricing, idempotency, ledgers, and wallet mutations atomically.
-  - Add `driverId` and `driverDisplayName` to fresh, idempotent, and status-recovery responses using values already loaded by the transaction and already stored in the successful payment-operation record; perform no additional read.
-  - Preserve the current payment logging and redaction behavior. Do not add a second logging path or log the PIN, request body, payment code, or QR payload.
+Update Firestore rules so an active rider cannot directly change `phone`; student behavior remains unchanged. Plate editing remains as currently implemented.
 
-- QR generation:
+A future change-phone operation must be a server-authoritative flow that verifies the new phone and atomically moves the phone reservation and identity record.
 
-  - Preserve the current 24-byte payload; a typical UID payload would be about 49 bytes and visibly denser.
-  - Change the renderer from fixed Version 2 to `QrVersions.auto` with error rendering, while retaining error correction level M. The current payload should remain the same physical version, while future payload mistakes fail safely. This follows [qr_flutter's automatic version guidance](https://pub.dev/documentation/qr_flutter/latest/) and DENSO WAVE's [capacity/version guidance](https://www.qrcode.com/en/about/version.html/versionPage/index.html).
-  - Keep payment codes immutable and permanently non-reusable; they are public locators, not authentication credentials.
+## Mobile Experience
 
-## Test and Acceptance Plan
+- Replace the single entry point with:
+  - `Continue with Phone` for new/current phone-password drivers.
+  - `Continue with Email` for students and existing legacy drivers.
+- The phone flow has Sign in and Create account modes.
+- Signup collects name, Nigerian phone, plate, password, and confirmation before starting.
+- Normalize Nigerian formats locally and validate again on the server.
+- Ordinary email/Google onboarding exposes only the Student role.
+- Backend enforcement—not UI visibility—prevents new email-based driver creation.
+- On ambiguous registration failure or application restart, detect the internal alias account and route it to driver-setup recovery rather than general role selection.
+- Phone conflicts require cancellation or the correct existing login; plate conflicts allow correcting the plate and retrying.
+- Settings must display the real phone, never the alias.
+- Replace reset-email behavior for phone accounts with an authenticated change-password screen requiring the current password and recent reauthentication.
+- If a logged-out driver forgets the password, show that recovery is unavailable; do not expose a fake email-reset path.
+- Retire the unused OTP screen and phone methods that call `signInWithCredential`, because that could later create a second UID. Future verification must use `currentUser.linkWithCredential`.
+- Require mobile `1.0.7+119`; older builds receive an update-required response when attempting new driver creation.
 
-- Mobile tests:
+## Security, Operations, and Future Verification
 
-  - QR and manual-code parsing performs no HTTP request.
-  - A normal QR/code payment performs exactly one REST request: `POST /wallet/pay-driver`.
-  - Assigned-driver payment retains its current profile GET.
-  - Generic pre-payment UI works without a driver profile or network image.
-  - Confirmation shows amount, ₦10 charge, total debit, and payment code.
-  - Success and recovered success show the server-returned name.
-  - Pending-attempt retry reuses the same request ID and recipient.
-  - v1 pending-attempt migration preserves recovery.
-  - Invalid QR/code input is rejected locally.
+- Enable Firebase email-enumeration protection and map all phone/password failures to the same generic login error. [Enumeration protection](https://cloud.google.com/identity-platform/docs/admin/email-enumeration-protection)
+- Accept 6–128-character passwords without custom composition rules, reflecting the selected Firebase-minimum policy. [Firebase password policies](https://cloud.google.com/identity-platform/docs/password-policy)
+- Add App Check to Android using Play Integrity and iOS using App Attest with DeviceCheck fallback. Collect Authentication and Functions metrics without enforcement. [Flutter App Check](https://firebase.google.com/docs/app-check/flutter/default-providers)
+- Apply cost/abuse controls to `prepareDriverPhoneAuth`: bounded instances, generic errors, server-side TTL counters, 20 signup preparations per hashed IP per hour, five per phone fingerprint per hour, and 120 sign-in alias resolutions per hashed IP per hour. Firebase continues enforcing actual password-attempt throttling.
+- Do not use phone-based rate limits for failed passwords, avoiding attacker-induced account lockout.
+- Add `DRIVER_PHONE_SIGNUP_ENABLED`; disabling it blocks new signup preparation while leaving sign-in and authenticated signup resumption available.
+- Monitor alias resolution volume, signup funnel failures, incomplete registrations, rate-limit events, and alias/profile mismatches without recording raw identifiers.
 
-- Server tests:
+Future verification will:
 
-  - Strict top-level `paymentCode`/`driverId` exclusive-or validation and normalization.
-  - The payment-code path performs one code-index read and no additional driver-profile read outside the existing payment transaction.
-  - PIN errors take precedence over code-resolution errors; unknown, disabled, and self recipients move no money.
-  - The existing transaction continues to validate the resolved driver profile and payment eligibility.
-  - The same request ID, resolved driver ID, and amount is idempotent; a changed resolved driver or amount produces `IDEMPOTENCY_CONFLICT`.
-  - Successful POST and status recovery return identical resolved driver identity.
-  - QR generation remains scannable with the current payload and automatic version selection.
+1. Authenticate the existing password account.
+2. Send OTP through Firebase Phone Auth.
+3. Link the resulting `PhoneAuthCredential` to the current user.
+4. Verify the linked Firebase phone equals `primaryPhoneE164`.
+5. Mark the identity verified without creating another UID.
 
-- Acceptance criteria:
+Additional providers, MFA, recovery methods, or removal of the alias provider must always be linked to the existing UID. The alias may be retired only after another recoverable provider is active.
 
-  - Network inspection shows no driver-profile GET after a QR scan or manual code entry.
-  - Happy-path payment has one payment API request.
-  - Existing wallet accounting, ₦10 service charge, PIN lockout, and recovery invariants remain unchanged.
-  - Run targeted Flutter payment/QR tests and the complete server `npm test` suite before cutover.
+## Migration, Testing, and Rollout
 
-## Rollout and Explicit Assumptions
+- Audit existing Auth users, driver profiles, phone reservations, and wallets before rollout.
+- Verify no existing Auth email uses the reserved alias namespace and no duplicate normalized driver phones exist.
+- Do not rewrite existing UIDs, Auth providers, wallets, claims, or registration records.
+- Add a dry-run audit for stale alias-only Auth users; deletion requires an explicit apply mode and proof that no application or financial resources exist.
+- Deploy rules, private collections, indexes/TTL configuration, Functions, and secrets to staging with signup disabled.
+- Register App Check providers and validate monitoring metrics.
+- Run emulator/unit tests for normalization, HMAC determinism, alias/version handling, attempt expiry/consumption, enumeration-safe errors, registration idempotency, rules, cancellation safety, and account deletion.
+- Run Android and iOS integration tests for signup, sign-in, restart recovery, duplicate phone/plate handling, password change, lost-password messaging, payment receipt, withdrawal, logout, and legacy email-driver login.
+- Enable signup in staging, then production after verification.
+- Rollback disables new signup only; alias sign-in, partial-signup resumption, and existing accounts remain operational.
 
-- Treat this as a pre-production coordinated breaking cutover: update the server and mobile client together, with no legacy production-client compatibility window.
-- Validate in staging with successful, insufficient-balance, disabled-driver, wrong-PIN, timeout-after-commit, and idempotent-retry scenarios before promotion.
-- Firestore wallet listeners are not counted as payment API calls.
-- PIN setup and uncertain-payment recovery are exceptional multi-call paths.
+Accepted risk: until OTP verification launches, anyone can claim an unregistered phone number, and a driver who forgets their password has no self-service recovery. These are explicit consequences of the selected no-verification and no-recovery policies.

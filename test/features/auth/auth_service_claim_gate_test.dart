@@ -16,25 +16,35 @@ void main() {
   );
 
   test(
-    'driver sign-up completes registration and enters the rider experience',
+    'phone driver sign-up completes registration and email onboarding stays student-only',
     () {
-      final source = File(
+      final authSource = File(
+        'lib/features/auth/auth_service.dart',
+      ).readAsStringSync();
+      final roleSource = File(
         'lib/features/auth/role_selection_screen.dart',
       ).readAsStringSync();
 
-      final riderBranchIndex = source.indexOf('if (role == AppRole.rider)');
-      final registrationIndex = source.indexOf(
+      final createUserIndex = authSource.indexOf(
+        'await _auth.createUserWithEmailAndPassword(',
+      );
+      final registrationIndex = authSource.indexOf(
         'await widget.authService.completeDriverRegistration(',
       );
-      final studentCompleteIndex = source.indexOf(
+      final serviceRegistrationIndex = authSource.indexOf(
+        'await completeDriverRegistration(',
+        createUserIndex,
+      );
+      final studentCompleteIndex = roleSource.indexOf(
         'await widget.authService.completeUserProfile(',
       );
 
-      expect(riderBranchIndex, greaterThanOrEqualTo(0));
-      expect(registrationIndex, greaterThan(riderBranchIndex));
-      expect(studentCompleteIndex, greaterThan(registrationIndex));
-      expect(source, contains('type: UserType.rider,'));
-      expect(source, isNot(contains('administrator approval')));
+      expect(createUserIndex, greaterThanOrEqualTo(0));
+      expect(serviceRegistrationIndex, greaterThan(createUserIndex));
+      expect(registrationIndex, -1);
+      expect(studentCompleteIndex, greaterThanOrEqualTo(0));
+      expect(roleSource, isNot(contains('AppRole.rider')));
+      expect(roleSource, isNot(contains('administrator approval')));
     },
   );
 

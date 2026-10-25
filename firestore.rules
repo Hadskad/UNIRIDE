@@ -95,7 +95,7 @@ service cloud.firestore {
         validName(value.name) &&
         validPhone(value.phone) &&
         allowedRole(value.role) &&
-        validPlateNumber(value.plateNumber) &&
+        (!("plateNumber" in value) || validPlateNumber(value.plateNumber)) &&
         validDeleted(value) &&
         validCreatedAt(value) &&
         validUpdatedAt(value) &&
@@ -117,6 +117,11 @@ service cloud.firestore {
       ]);
     }
 
+    function riderPhoneUnchanged() {
+      return resource.data.role != "rider" ||
+        request.resource.data.phone == resource.data.phone;
+    }
+
     match /users/{userId} {
       allow read: if isOwner(userId);
 
@@ -125,6 +130,7 @@ service cloud.firestore {
       allow update: if isOwner(userId) &&
         hasStoredRoleClaim(resource.data) &&
         validUserShape(request.resource.data) &&
+        riderPhoneUnchanged() &&
         serverManagedUserFieldsUnchanged();
 
       allow delete: if false;
@@ -144,6 +150,22 @@ service cloud.firestore {
     }
 
     match /driver_identity_reservations/{reservationId} {
+      allow read, write: if false;
+    }
+
+    match /driver_auth_identities/{userId} {
+      allow read, write: if false;
+    }
+
+    match /driver_auth_signup_attempts/{attemptId} {
+      allow read, write: if false;
+    }
+
+    match /driver_auth_rate_limits/{limitId} {
+      allow read, write: if false;
+    }
+
+    match /driver_auth_cancellations/{userId} {
       allow read, write: if false;
     }
 

@@ -6,6 +6,7 @@ const ACCOUNT_DELETION_REQUESTS_COLLECTION = "account_deletion_requests";
 const ACTIVE_DELETION_STATUSES = new Set(["processing", "retry_scheduled"]);
 const DRIVER_REGISTRATION_OPERATIONS_COLLECTION = "driver_registration_operations";
 const DRIVER_IDENTITY_RESERVATIONS_COLLECTION = "driver_identity_reservations";
+const DRIVER_AUTH_IDENTITIES_COLLECTION = "driver_auth_identities";
 
 class WalletAccountNotEmptyError extends Error {
   constructor(details) {
@@ -85,6 +86,7 @@ function createAccountDeletionStore({ firestore } = {}) {
   const driverIdentityReservations = firestore.collection(
     DRIVER_IDENTITY_RESERVATIONS_COLLECTION
   );
+  const driverAuthIdentities = firestore.collection(DRIVER_AUTH_IDENTITIES_COLLECTION);
 
   function requestRef(uid) {
     return requests.doc(requireNonEmptyString(uid, "uid"));
@@ -276,10 +278,12 @@ function createAccountDeletionStore({ firestore } = {}) {
     const normalizedUid = requireNonEmptyString(uid, "uid");
     const userRef = users.doc(normalizedUid);
     const operationRef = driverRegistrationOperations.doc(normalizedUid);
+    const authIdentityRef = driverAuthIdentities.doc(normalizedUid);
     await firestore.runTransaction(async (transaction) => {
-      const [userSnapshot, operationSnapshot] = await Promise.all([
+      const [userSnapshot, operationSnapshot, authIdentitySnapshot] = await Promise.all([
         transaction.get(userRef),
         transaction.get(operationRef),
+        transaction.get(authIdentityRef),
       ]);
       const user = userSnapshot.data() ?? {};
       const operation = operationSnapshot.data() ?? {};
@@ -304,6 +308,7 @@ function createAccountDeletionStore({ firestore } = {}) {
           transaction.delete(reservationRefs[index]);
         }
       }
+      if (authIdentitySnapshot.exists) transaction.delete(authIdentityRef);
       if (operationSnapshot.exists) {
         transaction.set(
           operationRef,

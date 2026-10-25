@@ -144,7 +144,7 @@ test(
 );
 
 test(
-  "driver registration internals are server-only while identity profile edits remain allowed",
+  "driver auth internals are server-only, rider phone is immutable, and plate edits remain allowed",
   { skip: !emulatorAvailable },
   async (context) => {
     const rules = fs.readFileSync(
@@ -168,6 +168,13 @@ test(
           deleted: false,
           createdAt: new Date(),
         }),
+        setDoc(doc(firestore, "users", "student_1"), {
+          name: "Student One",
+          phone: "+2348111111111",
+          role: "student",
+          deleted: false,
+          createdAt: new Date(),
+        }),
         setDoc(doc(firestore, "driver_identity_reservations", "phone:test"), {
           type: "phone",
           ownerUid: "driver_1",
@@ -177,16 +184,41 @@ test(
           uid: "driver_1",
           status: "active",
         }),
+        setDoc(doc(firestore, "driver_auth_identities", "driver_1"), {
+          uid: "driver_1",
+          identityType: "phone",
+        }),
+        setDoc(doc(firestore, "driver_auth_signup_attempts", "attempt_1"), {
+          state: "prepared",
+        }),
+        setDoc(doc(firestore, "driver_auth_rate_limits", "limit_1"), {
+          count: 1,
+        }),
+        setDoc(doc(firestore, "driver_auth_cancellations", "driver_1"), {
+          state: "deletion_pending",
+        }),
       ]);
     });
 
     const driver = environment.authenticatedContext("driver_1", {
       app_role: "rider",
     }).firestore();
-    await assertSucceeds(
+    const student = environment.authenticatedContext("student_1", {
+      app_role: "student",
+    }).firestore();
+    await assertFails(
       updateDoc(doc(driver, "users", "driver_1"), {
         phone: "+2348111111111",
+      })
+    );
+    await assertSucceeds(
+      updateDoc(doc(driver, "users", "driver_1"), {
         plateNumber: "new-Plate-9",
+      })
+    );
+    await assertSucceeds(
+      updateDoc(doc(student, "users", "student_1"), {
+        phone: "+2348222222222",
       })
     );
     await assertFails(
@@ -202,5 +234,16 @@ test(
     await assertFails(
       getDoc(doc(driver, "driver_registration_operations", "driver_1"))
     );
+    for (const [collectionName, documentId] of [
+      ["driver_auth_identities", "driver_1"],
+      ["driver_auth_signup_attempts", "attempt_1"],
+      ["driver_auth_rate_limits", "limit_1"],
+      ["driver_auth_cancellations", "driver_1"],
+    ]) {
+      await assertFails(getDoc(doc(driver, collectionName, documentId)));
+      await assertFails(
+        setDoc(doc(driver, collectionName, `${documentId}_write`), { test: true })
+      );
+    }
   }
 );

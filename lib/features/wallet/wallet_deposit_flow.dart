@@ -40,8 +40,15 @@ Future<void> startWalletDepositFlow(
     createCheckout = initiateDeposit;
   } else {
     final walletService = service ?? context.read<WalletDepositService>();
-    createCheckout = (amountNaira) =>
-        walletService.initiateDeposit(amountNaira: amountNaira);
+    String? receiptEmail;
+    if (walletService.requiresReceiptEmail) {
+      receiptEmail = await _requestReceiptEmail(context);
+      if (receiptEmail == null || !context.mounted) return;
+    }
+    createCheckout = (amountNaira) => walletService.initiateDeposit(
+      amountNaira: amountNaira,
+      receiptEmail: receiptEmail,
+    );
   }
   final openCheckout = launcher ?? _launchCheckoutExternally;
 
@@ -87,6 +94,70 @@ Future<void> startWalletDepositFlow(
       context,
       WalletDepositUiState.failed,
       'Unable to start wallet deposit.',
+    );
+  }
+}
+
+Future<String?> _requestReceiptEmail(BuildContext context) async {
+  return showDialog<String>(
+    context: context,
+    builder: (_) => const _ReceiptEmailDialog(),
+  );
+}
+
+class _ReceiptEmailDialog extends StatefulWidget {
+  const _ReceiptEmailDialog();
+
+  @override
+  State<_ReceiptEmailDialog> createState() => _ReceiptEmailDialogState();
+}
+
+class _ReceiptEmailDialogState extends State<_ReceiptEmailDialog> {
+  final _controller = TextEditingController();
+  final _formKey = GlobalKey<FormState>();
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: const Text('Payment receipt email'),
+      content: Form(
+        key: _formKey,
+        child: TextFormField(
+          controller: _controller,
+          keyboardType: TextInputType.emailAddress,
+          autofillHints: const [AutofillHints.email],
+          decoration: const InputDecoration(
+            labelText: 'Email',
+            hintText: 'name@example.com',
+          ),
+          validator: (value) {
+            final email = value?.trim() ?? '';
+            if (!RegExp(r'^[^\s@]+@[^\s@]+\.[^\s@]+$').hasMatch(email)) {
+              return 'Enter a valid email.';
+            }
+            return null;
+          },
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text('Cancel'),
+        ),
+        FilledButton(
+          onPressed: () {
+            if (!_formKey.currentState!.validate()) return;
+            Navigator.of(context).pop(_controller.text.trim());
+          },
+          child: const Text('Continue'),
+        ),
+      ],
     );
   }
 }
