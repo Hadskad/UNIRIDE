@@ -23,7 +23,7 @@ class _DriverPhoneAuthScreenState extends State<DriverPhoneAuthScreen> {
   final _password = TextEditingController();
   final _confirmation = TextEditingController();
 
-  bool _signUp = false;
+  bool _signUp = true;
   bool _busy = false;
   bool _obscurePassword = true;
   bool _obscureConfirmation = true;

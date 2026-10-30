@@ -370,6 +370,61 @@ test("confirmDeposit marks amount mismatches as review_required", async () => {
   assert.equal(wallets.updates[0].failureReason, "Amount mismatch.");
 });
 
+test("direct funding credits the verified principal even when it differs from requested", async () => {
+  const deposit = createDeposit({
+    fundingIntentId: "fund_123",
+    requestedAmount: 1500,
+  });
+  const wallets = createWallets(deposit);
+
+  const result = await confirmDeposit({
+    wallets,
+    flutterwave: {
+      async verifyTransactionById() {
+        return {
+          id: 987654321,
+          status: "successful",
+          tx_ref: deposit.txRef,
+          amount: 1400,
+          charged_amount: 1450,
+          currency: "NGN",
+        };
+      },
+      async verifyTransactionByReference() {
+        throw new Error("should not be called");
+      },
+    },
+    txRef: deposit.txRef,
+    transactionId: "987654321",
+  });
+
+  assert.equal(result.status, "successful");
+  assert.equal(result.paidAmount, 1400);
+  assert.deepEqual(wallets.credits, [
+    {
+      txId: deposit.txId,
+      flutterwaveTransactionId: 987654321,
+      creditedPrincipalAmount: 1400,
+      fundingIntentId: "fund_123",
+    },
+  ]);
+});
+
+test("direct funding requires a durable numeric provider transaction identity", () => {
+  const result = validateSuccessfulFlutterwaveTransaction({
+    deposit: createDeposit({ fundingIntentId: "fund_123" }),
+    transaction: {
+      status: "successful",
+      tx_ref: "UNIRIDE_DEP_student_1_123",
+      amount: 1500,
+      currency: "NGN",
+    },
+  });
+
+  assert.equal(result.ok, false);
+  assert.equal(result.status, "review_required");
+});
+
 test("confirmDeposit marks failed provider statuses as failed", async () => {
   const deposit = createDeposit();
   const wallets = createWallets(deposit);

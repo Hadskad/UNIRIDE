@@ -29,6 +29,7 @@ import '../services/onboarding_service.dart';
 import '../services/student_qr_payment_service.dart';
 import '../services/wallet_deposit_deep_link_service.dart';
 import '../services/wallet_deposit_service.dart';
+import '../services/wallet_funding_service.dart';
 import '../services/wallet_read_model_service.dart';
 import '../services/wallet_withdrawal_service.dart';
 import '../state/app_controller.dart';
@@ -94,6 +95,11 @@ class _UnirideBootstrapState extends State<UnirideBootstrap> {
       apiBaseUri: apiBaseUri,
       auth: firebase?.auth,
     );
+    final walletFundingService = WalletFundingService(
+      apiBaseUri: apiBaseUri,
+      auth: firebase?.auth,
+      storage: storage,
+    );
     final walletReadModelService = WalletReadModelService(
       auth: firebase?.auth,
       firestore: firebase?.firestore,
@@ -127,9 +133,14 @@ class _UnirideBootstrapState extends State<UnirideBootstrap> {
     );
     final fcmService = firebase == null ? null : FcmService();
     authService?.setBeforeSignOut(() async {
-      final token = fcmService?.currentToken?.trim();
-      if (token == null || token.isEmpty) return;
-      await fcmRegistrationService.unregisterToken(token: token);
+      try {
+        final token = fcmService?.currentToken?.trim();
+        if (token != null && token.isNotEmpty) {
+          await fcmRegistrationService.unregisterToken(token: token);
+        }
+      } finally {
+        await walletFundingService.clearCurrentUserCache();
+      }
     });
     final notificationSettingsService = NotificationSettingsService();
     final notificationPermissionCoordinator = NotificationPermissionCoordinator(
@@ -168,6 +179,7 @@ class _UnirideBootstrapState extends State<UnirideBootstrap> {
       accountService: accountService,
       appUpdateService: AppUpdateService(),
       walletDepositService: walletDepositService,
+      walletFundingService: walletFundingService,
       walletReadModelService: walletReadModelService,
       walletWithdrawalService: walletWithdrawalService,
       driverPaymentQrService: driverPaymentQrService,
@@ -292,6 +304,9 @@ class _UnirideBootstrapState extends State<UnirideBootstrap> {
             Provider<WalletDepositService>.value(
               value: boot.walletDepositService,
             ),
+            Provider<WalletFundingService>.value(
+              value: boot.walletFundingService,
+            ),
             Provider<WalletReadModelService>.value(
               value: boot.walletReadModelService,
             ),
@@ -383,6 +398,7 @@ class _Bootstrapped {
     required this.accountService,
     required this.appUpdateService,
     required this.walletDepositService,
+    required this.walletFundingService,
     required this.walletReadModelService,
     required this.walletWithdrawalService,
     required this.driverPaymentQrService,
@@ -406,6 +422,7 @@ class _Bootstrapped {
   final AccountService accountService;
   final AppUpdateService appUpdateService;
   final WalletDepositService walletDepositService;
+  final WalletFundingService walletFundingService;
   final WalletReadModelService walletReadModelService;
   final WalletWithdrawalService walletWithdrawalService;
   final DriverPaymentQrService driverPaymentQrService;
@@ -421,6 +438,7 @@ class _Bootstrapped {
     startup.dispose();
     driverWalletStartupCoordinator.dispose();
     studentQrPaymentService.dispose();
+    walletFundingService.dispose();
     controller.dispose();
     connectivity.dispose();
     unawaited(fcmService?.dispose());

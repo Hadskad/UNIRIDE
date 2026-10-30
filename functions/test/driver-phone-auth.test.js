@@ -175,7 +175,7 @@ test("signup preparation is feature-gated and rate-limited without account looku
     projectId: "demo-uniride",
   };
   try {
-    process.env.DRIVER_PHONE_SIGNUP_ENABLED = "true";
+    process.env.DRIVER_PHONE_SIGNUP_ENABLED = "false";
     await assert.rejects(
       prepareDriverPhoneAuthCore(input),
       (error) =>

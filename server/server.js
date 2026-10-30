@@ -3,6 +3,7 @@ const { rateLimit } = require("express-rate-limit");
 
 const accountController = require("./accountController");
 const walletController = require("./walletController");
+const fundingController = require("./fundingController");
 const manualPayoutController = require("./manualPayoutController");
 const fcmTokenController = require("./fcmTokenController");
 const firebase = require("./firebase");
@@ -20,6 +21,7 @@ const { createHealthHandler, createProcessHealthHandler } = require("./healthSer
 const { toErrorLogFields } = require("./errorUtils");
 const logger = require("./logger");
 const { createWalletStore } = require("./walletStore");
+const { createFundingStore } = require("./fundingStore");
 const { createManualPayoutStore } = require("./manualPayoutStore");
 const { createFcmTokenStore } = require("./fcmTokenStore");
 const { createAccountDeletionStore } = require("./accountDeletionStore");
@@ -88,6 +90,7 @@ function createApp({
   env = process.env,
 } = {}) {
   const walletStore = createWalletStore({ firestore });
+  const fundingStore = createFundingStore({ firestore });
   const manualPayoutStore = createManualPayoutStore({ firestore });
   const driverDirectory = createFirestoreDriverDirectory({ firestore });
   const fcmTokenStore = createFcmTokenStore({
@@ -163,6 +166,7 @@ function createApp({
     "/webhooks/flutterwave",
     walletController.handleFlutterwaveDepositWebhook({
       wallets: walletStore,
+      funding: fundingStore,
       flutterwave,
       logger: targetLogger,
     })
@@ -194,7 +198,12 @@ function createApp({
     requireRevocationCheckedToken,
     authWriteLimiter,
     requireAdmin,
-    walletController.reverifyAdminDeposit({ wallets: walletStore, flutterwave, logger: targetLogger })
+    walletController.reverifyAdminDeposit({
+      wallets: walletStore,
+      funding: fundingStore,
+      flutterwave,
+      logger: targetLogger,
+    })
   );
   app.get(
     "/admin/payments",
@@ -355,6 +364,38 @@ function createApp({
     authReadLimiter,
     requireAuthenticated,
     walletController.getWallet({ wallets: walletStore, logger: targetLogger })
+  );
+  app.post(
+    "/wallet/funding/intents",
+    depositInitiateLimiter,
+    requireRevocationCheckedToken,
+    requireStudent,
+    fundingController.initiateFunding({
+      funding: fundingStore,
+      wallets: walletStore,
+      flutterwave,
+      logger: targetLogger,
+      env,
+    })
+  );
+  app.get(
+    "/wallet/funding/intents",
+    authReadLimiter,
+    requireStudent,
+    fundingController.listFundingIntents({ funding: fundingStore, logger: targetLogger })
+  );
+  app.get(
+    "/wallet/funding/intents/:intentId",
+    authReadLimiter,
+    requireStudent,
+    fundingController.getFundingIntent({ funding: fundingStore, logger: targetLogger })
+  );
+  app.post(
+    "/wallet/funding/intents/:intentId/check",
+    depositVerifyLimiter,
+    requireRevocationCheckedToken,
+    requireStudent,
+    fundingController.checkFundingIntent({ funding: fundingStore, logger: targetLogger })
   );
   app.post(
     "/wallet/deposit/initiate",

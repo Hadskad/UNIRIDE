@@ -8,6 +8,7 @@
     "start": "node server.js",
     "worker": "node worker.js",
     "test": "node --test \"test/*.test.js\"",
+    "test:firestore-emulator": "node scripts/run-firestore-emulator-tests.js",
     "test:wallet-activity-rules": "node scripts/run-wallet-activity-rules-tests.js",
     "backfill:wallet-operations": "node scripts/backfill-wallet-operation-buckets.js",
     "backfill:withdrawal-active-pointers": "node scripts/backfill-withdrawal-active-pointers.js",
@@ -18,8 +19,8 @@
     "check:wallet-only": "node scripts/check-wallet-only-references.js"
   },
   "dependencies": {
-    "express": "^4.21.2",
-    "express-rate-limit": "^8.3.1",
+    "express": "^4.22.3",
+    "express-rate-limit": "^8.7.2",
     "firebase-admin": "^13.7.0",
     "pino": "^10.3.1"
   },
@@ -30,8 +31,11 @@
   "overrides": {
     "@fastify/busboy": "3.2.2",
     "@grpc/grpc-js": "1.14.6",
+    "body-parser": "1.20.9",
+    "ip-address": "10.7.5",
     "proxy-addr": "2.0.8",
-    "qs": "6.16.0",
+    "qs": "6.17.1",
+    "re2js": "2.9.1",
     "uuid": "11.1.1"
   }
 }

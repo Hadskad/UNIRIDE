@@ -1,0 +1,270 @@
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:uniride/services/local_storage.dart';
+import 'package:uniride/services/wallet_funding_service.dart';
+
+void main() {
+  test('funding intent parses cached instructions and terminal states', () {
+    final intent = FundingIntent.fromJson({
+      'intentId': 'fund_123',
+      'depositId': 'deposit_123',
+      'clientRequestId': 'request_123',
+      'status': 'AWAITING_PAYMENT',
+      'initiationState': 'COMPLETE',
+      'requestedAmount': 1500,
+      'payableAmount': 1500,
+      'currency': 'NGN',
+      'expiresAt': DateTime.now()
+          .toUtc()
+          .add(const Duration(minutes: 30))
+          .toIso8601String(),
+      'paymentInstructions': {
+        'bankName': 'Wema Bank',
+        'accountNumber': '1234567890',
+      },
+    });
+
+    expect(intent.hasUsableInstructions, isTrue);
+    expect(intent.isTerminal, isFalse);
+    expect(intent.instructions?.accountNumber, '1234567890');
+  });
+
+  test(
+    'successful initiation caches instructions per authenticated user',
+    () async {
+      SharedPreferences.setMockInitialValues({});
+      final storage = await LocalStorage.create();
+      final server = await _startServer((request, body) async {
+        expect(request.method, 'POST');
+        expect(request.uri.path, '/wallet/funding/intents');
+        expect(
+          request.headers.value(HttpHeaders.authorizationHeader),
+          'Bearer token_1',
+        );
+        expect(body['amount'], 1500);
+        return _intentEnvelope(
+          clientRequestId: body['clientRequestId']! as String,
+        );
+      });
+      addTearDown(() => server.close(force: true));
+      final service = WalletFundingService(
+        apiBaseUri: Uri.parse('http://127.0.0.1:${server.port}'),
+        storage: storage,
+        currentUidProvider: () => 'student_1',
+        idTokenProvider: () async => 'token_1',
+      );
+      addTearDown(service.dispose);
+
+      final intent = await service.initiateBankTransfer(amountNaira: 1500);
+
+      expect(intent.status, FundingStatus.awaitingPayment);
+      expect(service.readCachedIntent()?.intentId, 'fund_123');
+      expect(service.readPendingInitiationAmount(), isNull);
+    },
+  );
+
+  test(
+    'ambiguous transport retry reuses the same client request identity',
+    () async {
+      SharedPreferences.setMockInitialValues({});
+      final storage = await LocalStorage.create();
+      final requestIds = <String>[];
+      var attempts = 0;
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      server.listen((request) async {
+        final body =
+            jsonDecode(await utf8.decoder.bind(request).join())
+                as Map<String, dynamic>;
+        requestIds.add(body['clientRequestId']! as String);
+        attempts += 1;
+        if (attempts == 1) {
+          final socket = await request.response.detachSocket();
+          socket.destroy();
+          return;
+        }
+        request.response.headers.contentType = ContentType.json;
+        request.response.write(
+          jsonEncode(
+            _intentEnvelope(
+              clientRequestId: body['clientRequestId']! as String,
+            ),
+          ),
+        );
+        await request.response.close();
+      });
+      addTearDown(() => server.close(force: true));
+      final service = WalletFundingService(
+        apiBaseUri: Uri.parse('http://127.0.0.1:${server.port}'),
+        storage: storage,
+        currentUidProvider: () => 'student_1',
+        idTokenProvider: () async => 'token_1',
+      );
+      addTearDown(service.dispose);
+
+      await expectLater(
+        service.initiateBankTransfer(amountNaira: 1500),
+        throwsA(
+          isA<WalletFundingException>().having(
+            (error) => error.outcomeUnknown,
+            'outcomeUnknown',
+            isTrue,
+          ),
+        ),
+      );
+      expect(service.readPendingInitiationAmount(), 1500);
+
+      final recovered = await service.initiateBankTransfer(amountNaira: 1500);
+
+      expect(recovered.status, FundingStatus.awaitingPayment);
+      expect(requestIds, hasLength(2));
+      expect(requestIds[1], requestIds[0]);
+    },
+  );
+
+  test(
+    'a provider terminal envelope is retained even with a non-2xx status',
+    () async {
+      SharedPreferences.setMockInitialValues({});
+      final storage = await LocalStorage.create();
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      server.listen((request) async {
+        final body =
+            jsonDecode(await utf8.decoder.bind(request).join())
+                as Map<String, dynamic>;
+        request.response.statusCode = HttpStatus.unprocessableEntity;
+        request.response.headers.contentType = ContentType.json;
+        request.response.write(
+          jsonEncode(
+            _intentEnvelope(
+              clientRequestId: body['clientRequestId']! as String,
+              status: 'FAILED',
+            ),
+          ),
+        );
+        await request.response.close();
+      });
+      addTearDown(() => server.close(force: true));
+      final service = WalletFundingService(
+        apiBaseUri: Uri.parse('http://127.0.0.1:${server.port}'),
+        storage: storage,
+        currentUidProvider: () => 'student_1',
+      );
+      addTearDown(service.dispose);
+
+      final intent = await service.initiateBankTransfer(amountNaira: 1500);
+
+      expect(intent.status, FundingStatus.failed);
+      expect(service.readCachedIntent()?.status, FundingStatus.failed);
+    },
+  );
+
+  test(
+    'a deterministic server rejection clears the local initiation draft',
+    () async {
+      SharedPreferences.setMockInitialValues({});
+      final storage = await LocalStorage.create();
+      var attempts = 0;
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      server.listen((request) async {
+        final body =
+            jsonDecode(await utf8.decoder.bind(request).join())
+                as Map<String, dynamic>;
+        attempts += 1;
+        request.response.headers.contentType = ContentType.json;
+        if (attempts == 1) {
+          request.response.statusCode = HttpStatus.serviceUnavailable;
+          request.response.write(
+            jsonEncode({
+              'error': 'Bank-transfer funding is temporarily unavailable.',
+              'code': 'FUNDING_METHOD_UNAVAILABLE',
+            }),
+          );
+        } else {
+          request.response.write(
+            jsonEncode(
+              _intentEnvelope(
+                clientRequestId: body['clientRequestId']! as String,
+              ),
+            ),
+          );
+        }
+        await request.response.close();
+      });
+      addTearDown(() => server.close(force: true));
+      final service = WalletFundingService(
+        apiBaseUri: Uri.parse('http://127.0.0.1:${server.port}'),
+        storage: storage,
+        currentUidProvider: () => 'student_1',
+      );
+      addTearDown(service.dispose);
+
+      await expectLater(
+        service.initiateBankTransfer(amountNaira: 1500),
+        throwsA(
+          isA<WalletFundingException>()
+              .having((error) => error.statusCode, 'statusCode', 503)
+              .having(
+                (error) => error.code,
+                'code',
+                'FUNDING_METHOD_UNAVAILABLE',
+              ),
+        ),
+      );
+      expect(service.readPendingInitiationAmount(), isNull);
+
+      final recovered = await service.initiateBankTransfer(amountNaira: 2000);
+      expect(recovered.status, FundingStatus.awaitingPayment);
+      expect(attempts, 2);
+    },
+  );
+}
+
+Map<String, Object?> _intentEnvelope({
+  required String clientRequestId,
+  String status = 'AWAITING_PAYMENT',
+}) {
+  return {
+    'intent': {
+      'intentId': 'fund_123',
+      'depositId': 'deposit_123',
+      'clientRequestId': clientRequestId,
+      'status': status,
+      'initiationState': status == 'FAILED' ? 'PROVIDER_REJECTED' : 'COMPLETE',
+      'requestedAmount': 1500,
+      'payableAmount': status == 'FAILED' ? null : 1500,
+      'currency': 'NGN',
+      'expiresAt': status == 'FAILED'
+          ? null
+          : DateTime.now()
+                .toUtc()
+                .add(const Duration(minutes: 30))
+                .toIso8601String(),
+      'paymentInstructions': status == 'FAILED'
+          ? null
+          : {'bankName': 'Wema Bank', 'accountNumber': '1234567890'},
+    },
+  };
+}
+
+Future<HttpServer> _startServer(
+  Future<Map<String, Object?>> Function(
+    HttpRequest request,
+    Map<String, dynamic> body,
+  )
+  handler,
+) async {
+  final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+  server.listen((request) async {
+    final body =
+        jsonDecode(await utf8.decoder.bind(request).join())
+            as Map<String, dynamic>;
+    final response = await handler(request, body);
+    request.response.headers.contentType = ContentType.json;
+    request.response.write(jsonEncode(response));
+    await request.response.close();
+  });
+  return server;
+}

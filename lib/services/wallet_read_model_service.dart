@@ -138,6 +138,7 @@ class WalletBalanceReadModel {
     required this.totalDepositFeesNaira,
     required this.totalSpentNaira,
     required this.totalWithdrawnNaira,
+    this.isFromCache = false,
   });
 
   factory WalletBalanceReadModel.unavailable() {
@@ -180,6 +181,7 @@ class WalletBalanceReadModel {
     required String userId,
     required bool exists,
     Map<String, Object?>? data,
+    bool isFromCache = false,
   }) {
     return WalletBalanceReadModel(
       state: WalletReadModelState.ready,
@@ -199,6 +201,7 @@ class WalletBalanceReadModel {
       totalDepositFeesNaira: _readWholeNaira(data?['totalDepositFees']),
       totalSpentNaira: _readWholeNaira(data?['totalSpent']),
       totalWithdrawnNaira: _readWholeNaira(data?['totalWithdrawn']),
+      isFromCache: isFromCache,
     );
   }
 
@@ -215,6 +218,7 @@ class WalletBalanceReadModel {
   final int totalDepositFeesNaira;
   final int totalSpentNaira;
   final int totalWithdrawnNaira;
+  final bool isFromCache;
 
   int get availableBalanceKobo => availableBalanceNaira * 100;
   int get pendingWithdrawalBalanceKobo => pendingWithdrawalBalanceNaira * 100;
@@ -984,15 +988,18 @@ class WalletReadModelService {
         );
       }
 
-      return firestore.collection('wallets').doc(user.uid).snapshots().map((
-        snapshot,
-      ) {
-        return WalletBalanceReadModel.fromMap(
-          userId: user.uid,
-          exists: snapshot.exists,
-          data: snapshot.data(),
-        );
-      });
+      return firestore
+          .collection('wallets')
+          .doc(user.uid)
+          .snapshots(includeMetadataChanges: true)
+          .map((snapshot) {
+            return WalletBalanceReadModel.fromMap(
+              userId: user.uid,
+              exists: snapshot.exists,
+              data: snapshot.data(),
+              isFromCache: snapshot.metadata.isFromCache,
+            );
+          });
     });
   }
 

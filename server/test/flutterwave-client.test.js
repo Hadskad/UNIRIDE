@@ -100,6 +100,58 @@ test("initializeWalletDepositPayment requires customer email", async () => {
   );
 });
 
+test("createBankTransferCharge sends a non-permanent NGN direct charge", async () => {
+  const requests = [];
+  const flutterwave = createFlutterwaveClient({
+    secretKey: "FLWSECK_TEST",
+    apiBaseUrl: "https://api.flutterwave.com/v3",
+    request: async (input) => {
+      requests.push(input);
+      return {
+        statusCode: 200,
+        body: {
+          status: "success",
+          meta: {
+            authorization: {
+              transfer_bank: "Wema Bank",
+              transfer_account: "1234567890",
+              transfer_amount: 1500,
+            },
+          },
+        },
+      };
+    },
+  });
+
+  const response = await flutterwave.createBankTransferCharge({
+    txRef: "DGF-test-123",
+    amountNaira: 1500,
+    customerEmail: "student@example.com",
+    customerName: "Student One",
+    customerPhone: "+2348012345678",
+    meta: { fundingIntentId: "fund_123" },
+  });
+
+  assert.equal(response.status, "success");
+  assert.deepEqual(requests, [
+    {
+      method: "POST",
+      url: "https://api.flutterwave.com/v3/charges?type=bank_transfer",
+      headers: { Authorization: "Bearer FLWSECK_TEST" },
+      body: {
+        tx_ref: "DGF-test-123",
+        amount: 1500,
+        currency: "NGN",
+        email: "student@example.com",
+        is_permanent: false,
+        meta: { fundingIntentId: "fund_123" },
+        fullname: "Student One",
+        phone_number: "+2348012345678",
+      },
+    },
+  ]);
+});
+
 test("createDirectBankTransfer uses access token and current direct-transfer payload", async () => {
   const requests = [];
   const flutterwave = createFlutterwaveClient({

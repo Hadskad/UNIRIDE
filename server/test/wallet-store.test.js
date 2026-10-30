@@ -665,6 +665,7 @@ test("listPendingDepositsForReconciliation returns only stale pending Flutterwav
       userId: "student_1",
       amount: 1000,
       txRef: "UNIRIDE_DEP_student_1_stale",
+      source: "wallet_screen",
       timestamp: staleCreatedAt,
     })
   );
@@ -675,6 +676,7 @@ test("listPendingDepositsForReconciliation returns only stale pending Flutterwav
       userId: "student_1",
       amount: 1000,
       txRef: "UNIRIDE_DEP_student_1_fresh",
+      source: "wallet_screen",
       timestamp: freshCreatedAt,
     })
   );
@@ -684,6 +686,7 @@ test("listPendingDepositsForReconciliation returns only stale pending Flutterwav
       userId: "student_1",
       amount: 1000,
       txRef: "UNIRIDE_DEP_student_1_successful",
+      source: "wallet_screen",
       timestamp: staleCreatedAt,
     }),
     status: "successful",
@@ -694,9 +697,21 @@ test("listPendingDepositsForReconciliation returns only stale pending Flutterwav
       userId: "student_1",
       amount: 1000,
       txRef: "UNIRIDE_DEP_student_1_credited",
+      source: "wallet_screen",
       timestamp: staleCreatedAt,
     }),
     credited: true,
+  });
+  firestore.documents.set("wallet_transactions/native_funding", {
+    ...buildPendingDepositTransaction({
+      txId: "native_funding",
+      userId: "student_1",
+      amount: 1000,
+      txRef: "DGF-native-funding",
+      source: "native_bank_transfer",
+      timestamp: staleCreatedAt,
+    }),
+    fundingIntentId: "fund_123",
   });
 
   const deposits = await store.listPendingDepositsForReconciliation({
@@ -967,6 +982,76 @@ test("creditVerifiedDeposit is idempotent for duplicate confirmation calls", asy
   assert.equal(wallet.totalDeposited, 1000);
   assert.equal(wallet.totalDepositFees, 0);
   assert.deepEqual(ledgerRows, ["wallet_ledger/ledger_dep_123"]);
+});
+
+test("direct funding credits verified principal and retains the requested amount", async () => {
+  const firestore = createFakeFirestore();
+  const store = createWalletStore({ firestore });
+  await store.createPendingDeposit({
+    txId: "dep_direct",
+    userId: "student_1",
+    role: "student",
+    amount: 1500,
+    txRef: "DGF-direct-123",
+    source: "native_bank_transfer",
+  });
+  firestore.documents.set("wallet_transactions/dep_direct", {
+    ...firestore.documents.get("wallet_transactions/dep_direct"),
+    fundingIntentId: "fund_123",
+    requestedAmount: 1500,
+  });
+
+  await store.creditVerifiedDeposit({
+    txId: "dep_direct",
+    flutterwaveTransactionId: 987654321,
+    creditedPrincipalAmount: 1400,
+    fundingIntentId: "fund_123",
+  });
+
+  const wallet = firestore.documents.get("wallets/student_1");
+  const deposit = firestore.documents.get("wallet_transactions/dep_direct");
+  assert.equal(wallet.availableBalance, 1400);
+  assert.equal(deposit.requestedAmount, 1500);
+  assert.equal(deposit.amount, 1400);
+  assert.equal(deposit.creditedAmount, 1400);
+  assert.equal(
+    firestore.documents.get(
+      "deposit_provider_transaction_claims/flutterwave_987654321"
+    ).walletTransactionId,
+    "dep_direct"
+  );
+});
+
+test("one provider transaction cannot credit two deposits", async () => {
+  const firestore = createFakeFirestore();
+  const store = createWalletStore({ firestore });
+  for (const txId of ["dep_first", "dep_second"]) {
+    await store.createPendingDeposit({
+      txId,
+      userId: "student_1",
+      role: "student",
+      amount: 1000,
+      txRef: `DGF-${txId}`,
+      source: "native_bank_transfer",
+    });
+  }
+  await store.creditVerifiedDeposit({
+    txId: "dep_first",
+    flutterwaveTransactionId: 123456789,
+  });
+
+  await assert.rejects(
+    () =>
+      store.creditVerifiedDeposit({
+        txId: "dep_second",
+        flutterwaveTransactionId: 123456789,
+      }),
+    (error) => error?.code === "wallet/provider-transaction-conflict"
+  );
+  assert.equal(
+    firestore.documents.get("wallets/student_1").availableBalance,
+    1000
+  );
 });
 
 test("creditVerifiedDeposit credits legacy pending deposits without retroactive commission", async () => {

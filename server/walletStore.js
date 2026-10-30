@@ -37,6 +37,8 @@ const ACCOUNTING_JOURNALS_COLLECTION = "accounting_journals";
 const ACCOUNTING_ENTRIES_COLLECTION = "accounting_entries";
 const ACCOUNTING_OPENING_BALANCES_COLLECTION = "accounting_opening_balances";
 const PROVIDER_SETTLEMENTS_COLLECTION = "provider_settlements";
+const DEPOSIT_PROVIDER_TRANSACTION_CLAIMS_COLLECTION =
+  "deposit_provider_transaction_claims";
 const WALLET_CURRENCY = "NGN";
 const WALLET_PROVIDER_FLUTTERWAVE = "flutterwave";
 const DEPOSIT_COMMISSION_RATE_BPS = 0;
@@ -730,6 +732,14 @@ function serializeDeposit(snapshot) {
     credited: data.credited === true,
     provider: data.provider,
     txRef: data.txRef,
+    fundingIntentId: data.fundingIntentId ?? null,
+    fundingMethod: data.fundingMethod ?? null,
+    fundingStatus: data.fundingStatus ?? null,
+    requestedAmount:
+      data.requestedAmount == null ? null : Number(data.requestedAmount),
+    payableAmount:
+      data.payableAmount == null ? null : Number(data.payableAmount),
+    fundingExpiresAt: data.fundingExpiresAt ?? null,
     flutterwaveTransactionId: data.flutterwaveTransactionId ?? null,
     providerStatus: data.providerStatus ?? null,
     providerAmount:
@@ -1035,6 +1045,9 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
   const accountingEntries = firestore.collection(ACCOUNTING_ENTRIES_COLLECTION);
   const accountingOpeningBalances = firestore.collection(ACCOUNTING_OPENING_BALANCES_COLLECTION);
   const providerSettlements = firestore.collection(PROVIDER_SETTLEMENTS_COLLECTION);
+  const depositProviderTransactionClaims = firestore.collection(
+    DEPOSIT_PROVIDER_TRANSACTION_CLAIMS_COLLECTION
+  );
 
   function walletRef(userId) {
     return wallets.doc(requireNonEmptyString(userId, "userId"));
@@ -1046,6 +1059,14 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
 
   function ledgerRef(ledgerId) {
     return ledger.doc(requireNonEmptyString(ledgerId, "ledgerId"));
+  }
+
+  function depositProviderTransactionClaimRef(providerTransactionId) {
+    const normalized = requireNonEmptyString(
+      providerTransactionId?.toString?.(),
+      "providerTransactionId"
+    );
+    return depositProviderTransactionClaims.doc(`flutterwave_${normalized}`);
   }
 
   function driverPaymentProfileRef(driverId) {
@@ -2275,6 +2296,7 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
     const snapshot = await transactions
       .where("type", "==", "deposit")
       .where("provider", "==", WALLET_PROVIDER_FLUTTERWAVE)
+      .where("source", "==", "wallet_screen")
       .where("status", "==", "pending")
       .where("credited", "==", false)
       .where("createdAt", "<=", cutoff)
@@ -2379,7 +2401,12 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
     });
   }
 
-  async function creditVerifiedDeposit({ txId, flutterwaveTransactionId = null } = {}) {
+  async function creditVerifiedDeposit({
+    txId,
+    flutterwaveTransactionId = null,
+    creditedPrincipalAmount = null,
+    fundingIntentId = null,
+  } = {}) {
     const normalizedTxId = requireNonEmptyString(txId, "txId");
     const depositRef = transactionRef(normalizedTxId);
     const ledgerId = `ledger_${normalizedTxId}`;
@@ -2403,7 +2430,55 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
       }
 
       const userId = requireNonEmptyString(freshDeposit.userId, "deposit.userId");
-      const commission = resolveDepositCommission(freshDeposit);
+      const providerTransactionClaimRef =
+        flutterwaveTransactionId == null
+          ? null
+          : depositProviderTransactionClaimRef(flutterwaveTransactionId);
+      const providerTransactionClaimSnapshot = providerTransactionClaimRef
+        ? await transaction.get(providerTransactionClaimRef)
+        : null;
+      if (
+        providerTransactionClaimSnapshot?.exists &&
+        providerTransactionClaimSnapshot.data()?.walletTransactionId !== normalizedTxId
+      ) {
+        const error = new Error(
+          "Flutterwave transaction is already assigned to another deposit."
+        );
+        error.code = "wallet/provider-transaction-conflict";
+        throw error;
+      }
+
+      const actualPrincipal =
+        creditedPrincipalAmount == null
+          ? null
+          : Number(creditedPrincipalAmount);
+      const normalizedFundingIntentId = asNonEmptyString(fundingIntentId);
+      const storedFundingIntentId = asNonEmptyString(
+        freshDeposit.fundingIntentId
+      );
+      if (
+        actualPrincipal != null &&
+        (normalizedFundingIntentId == null ||
+          normalizedFundingIntentId !== storedFundingIntentId)
+      ) {
+        const error = new Error(
+          "Verified deposit principal is not bound to this funding intent."
+        );
+        error.code = "wallet/funding-intent-mismatch";
+        throw error;
+      }
+      if (
+        actualPrincipal != null &&
+        (!Number.isInteger(actualPrincipal) || actualPrincipal <= 0)
+      ) {
+        const error = new Error("Verified deposit principal must be positive whole NGN.");
+        error.code = "wallet/invalid-deposit-principal";
+        throw error;
+      }
+      const commission =
+        actualPrincipal == null
+          ? resolveDepositCommission(freshDeposit)
+          : calculateDepositCommission(actualPrincipal);
       const {
         grossAmount,
         commissionRateBps,
@@ -2423,6 +2498,17 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
           balanceAfter: currentBalance,
           ledgerId,
         };
+      }
+
+      if (providerTransactionClaimRef && !providerTransactionClaimSnapshot.exists) {
+        transaction.create(providerTransactionClaimRef, {
+          provider: WALLET_PROVIDER_FLUTTERWAVE,
+          providerTransactionId: flutterwaveTransactionId,
+          walletTransactionId: normalizedTxId,
+          fundingIntentId: normalizedFundingIntentId,
+          userId,
+          createdAt: FieldValue.serverTimestamp(),
+        });
       }
 
       const walletData = walletSnapshot.exists ? walletSnapshot.data() ?? {} : {};
@@ -2464,6 +2550,11 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
         commissionRateBps,
         commissionAmount,
         creditedAmount,
+        amount: grossAmount,
+        settledAmount: grossAmount,
+        requestedAmount: Number(
+          freshDeposit.requestedAmount ?? freshDeposit.amount ?? grossAmount
+        ),
         commissionCurrency,
         flutterwaveTransactionId,
         verifiedAt: now,
@@ -6419,10 +6510,13 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
       accountingEntries: ACCOUNTING_ENTRIES_COLLECTION,
       accountingOpeningBalances: ACCOUNTING_OPENING_BALANCES_COLLECTION,
       providerSettlements: PROVIDER_SETTLEMENTS_COLLECTION,
+      depositProviderTransactionClaims:
+        DEPOSIT_PROVIDER_TRANSACTION_CLAIMS_COLLECTION,
     },
     walletRef,
     transactionRef,
     ledgerRef,
+    depositProviderTransactionClaimRef,
     driverPaymentProfileRef,
     driverPaymentCodeIndexRef,
     walletSecurityRef,
@@ -6558,6 +6652,7 @@ module.exports = {
   ACCOUNTING_ENTRIES_COLLECTION,
   ACCOUNTING_OPENING_BALANCES_COLLECTION,
   PROVIDER_SETTLEMENTS_COLLECTION,
+  DEPOSIT_PROVIDER_TRANSACTION_CLAIMS_COLLECTION,
   WALLET_CURRENCY,
   WALLET_PROVIDER_FLUTTERWAVE,
   DEPOSIT_COMMISSION_RATE_BPS,

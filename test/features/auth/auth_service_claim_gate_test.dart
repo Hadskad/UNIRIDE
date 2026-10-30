@@ -48,6 +48,14 @@ void main() {
     },
   );
 
+  test('driver phone entry defaults to account creation', () {
+    final source = File(
+      'lib/features/auth/driver_phone_auth_screen.dart',
+    ).readAsStringSync();
+
+    expect(source, contains('bool _signUp = true;'));
+  });
+
   test('missing profiles go directly to role selection', () {
     final source = File('lib/app/uniride_shell.dart').readAsStringSync();
 
