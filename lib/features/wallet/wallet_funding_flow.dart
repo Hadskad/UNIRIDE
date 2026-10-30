@@ -600,6 +600,9 @@ class _InstructionCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final expired = !intent.hasUsableInstructions;
+    final payableAmount =
+        intent.payableAmountNaira ?? intent.requestedAmountNaira;
+    final payableAmountDiffers = payableAmount != intent.requestedAmountNaira;
     return Card(
       color: expired ? Colors.grey.shade100 : null,
       child: Padding(
@@ -617,12 +620,16 @@ class _InstructionCard extends StatelessWidget {
             const Divider(height: 28),
             _DetailRow(
               label: 'Exact amount',
-              value:
-                  '₦${_formatNaira(intent.payableAmountNaira ?? intent.requestedAmountNaira)}',
-              copyValue: expired
-                  ? null
-                  : '${intent.payableAmountNaira ?? intent.requestedAmountNaira}',
+              value: '₦${_formatNaira(payableAmount)}',
+              copyValue: expired ? null : '$payableAmount',
             ),
+            if (payableAmountDiffers) ...[
+              const Divider(height: 28),
+              _DetailRow(
+                label: 'Wallet top-up',
+                value: '₦${_formatNaira(intent.requestedAmountNaira)}',
+              ),
+            ],
             if (intent.expiresAt != null) ...[
               const Divider(height: 28),
               _DetailRow(
@@ -632,9 +639,10 @@ class _InstructionCard extends StatelessWidget {
             ],
             if (!expired) ...[
               const SizedBox(height: 16),
-              const _InlineMessage(
-                message:
-                    'Send one transfer of the exact amount. A different amount may need manual review.',
+              _InlineMessage(
+                message: payableAmountDiffers
+                    ? 'Send one transfer of the exact amount shown. Your wallet top-up is ₦${_formatNaira(intent.requestedAmountNaira)}; Flutterwave set the transfer total.'
+                    : 'Send one transfer of the exact amount. A different amount may need manual review.',
                 isError: false,
               ),
             ],

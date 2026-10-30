@@ -47,6 +47,42 @@ void main() {
     expect(find.text('1234567890'), findsOneWidget);
     expect(find.text('₦1,500'), findsOneWidget);
   });
+
+  testWidgets(
+    'fee-adjusted transfer total remains usable and explains wallet credit',
+    (tester) async {
+      final expiresAt = DateTime.now().toUtc().add(const Duration(minutes: 30));
+      final harness = await _harness(
+        initialValues: {
+          'wallet.funding.active:student_1':
+              '{"intentId":"fund_123","depositId":"deposit_123",'
+              '"clientRequestId":"request_123","status":"AWAITING_PAYMENT",'
+              '"initiationState":"COMPLETE","requestedAmount":1500,'
+              '"payableAmount":1550,"currency":"NGN",'
+              '"expiresAt":"${expiresAt.toIso8601String()}",'
+              '"paymentInstructions":{"bankName":"Wema Bank",'
+              '"accountNumber":"1234567890"}}',
+        },
+      );
+      addTearDown(harness.dispose);
+      await tester.pumpWidget(harness.widget);
+      await tester.pump();
+
+      expect(find.text('Transfer to this account'), findsOneWidget);
+      expect(find.text('Exact amount'), findsOneWidget);
+      expect(find.text('₦1,550'), findsOneWidget);
+      expect(find.text('Wallet top-up'), findsOneWidget);
+      expect(find.text('₦1,500'), findsWidgets);
+      expect(
+        find.text(
+          'Send one transfer of the exact amount shown. Your wallet top-up is '
+          '₦1,500; Flutterwave set the transfer total.',
+        ),
+        findsOneWidget,
+      );
+    },
+  );
+
   testWidgets(
     'status refresh resumes automatically after connectivity returns',
     (tester) async {

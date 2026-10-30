@@ -227,20 +227,6 @@ function initiateFunding({ funding, wallets, flutterwave, logger, env = process.
         });
         return responseForIntent(res, current, 202);
       }
-      if (normalized.payableAmount !== parsed.amount) {
-        await funding.updateIntentState({
-          intentId: reservation.intent.intentId,
-          status: "REVIEW_REQUIRED",
-          initiationState: "FEE_POLICY_MISMATCH",
-          reviewReason:
-            "Provider payable amount does not match DigiCamp's merchant-absorbed fee policy.",
-        });
-        const current = await funding.getIntentForUser({
-          intentId: reservation.intent.intentId,
-          userId,
-        });
-        return responseForIntent(res, current, 202);
-      }
       await funding.completeInstructions({
         intentId: reservation.intent.intentId,
         ...normalized,
@@ -255,7 +241,8 @@ function initiateFunding({ funding, wallets, flutterwave, logger, env = process.
         intentId: current.intentId,
         depositId: current.depositId,
         txRef: current.txRef,
-        amount: current.requestedAmount,
+        requestedAmount: current.requestedAmount,
+        payableAmount: current.payableAmount,
       });
       return responseForIntent(res, current, 201);
     } catch (error) {

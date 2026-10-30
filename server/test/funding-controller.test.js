@@ -172,14 +172,22 @@ test("initiateFunding creates and returns exact-amount native instructions", asy
   assert.equal(calls[1].paymentInstructions.accountNumber, "1234567890");
 });
 
-test("merchant fee-policy mismatch blocks instructions and requires review", async () => {
+test("provider fee-adjusted payable amount creates usable instructions", async () => {
   let stored = intent();
+  const calls = [];
   const funding = {
     async createOrLoadIntent() {
       return { intent: stored, created: true, ownsCreationLease: true };
     },
-    async updateIntentState(update) {
-      stored = intent({ ...update });
+    async completeInstructions(input) {
+      calls.push(input);
+      stored = intent({
+        status: "AWAITING_PAYMENT",
+        initiationState: "COMPLETE",
+        payableAmount: input.payableAmount,
+        paymentInstructions: input.paymentInstructions,
+        expiresAt: input.expiresAt,
+      });
     },
     async getIntentForUser() {
       return stored;
@@ -209,9 +217,13 @@ test("merchant fee-policy mismatch blocks instructions and requires review", asy
 
   await handler(request(), res);
 
-  assert.equal(res.statusCode, 202);
-  assert.equal(res.body.intent.status, "REVIEW_REQUIRED");
-  assert.equal(res.body.intent.paymentInstructions, null);
+  assert.equal(res.statusCode, 201);
+  assert.equal(res.body.intent.status, "AWAITING_PAYMENT");
+  assert.equal(res.body.intent.initiationState, "COMPLETE");
+  assert.equal(res.body.intent.requestedAmount, 1500);
+  assert.equal(res.body.intent.payableAmount, 1550);
+  assert.equal(res.body.intent.paymentInstructions.accountNumber, "1234567890");
+  assert.equal(calls[0].payableAmount, 1550);
 });
 
 test("feature flag fails closed without reserving a funding intent", async () => {
