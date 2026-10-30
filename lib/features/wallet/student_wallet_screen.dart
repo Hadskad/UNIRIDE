@@ -8,7 +8,7 @@ import '../pay-receive/scan_to_pay/scan_to_pay_screen.dart';
 import '../settings/settings_screen.dart';
 import '../student/student_bottom_nav_bar.dart';
 import 'widgets/wallet_transactions_section.dart';
-import 'wallet_deposit_flow.dart';
+import 'wallet_funding_flow.dart';
 
 class StudentWalletScreen extends StatelessWidget {
   const StudentWalletScreen({super.key, this.showBottomNavigationBar = true});
@@ -106,7 +106,7 @@ class _StudentWalletBodyState extends State<_StudentWalletBody> {
               balanceStatusMessage: _walletStatusMessage(snapshot),
               transactions: transactions,
               onHelp: () {},
-              onTopUp: () => startWalletDepositFlow(context),
+              onTopUp: () => startWalletFundingFlow(context),
               onPay: _openPayWithQrFlow,
               onDetails: () {},
               onViewMore: _openTransactionHistory,
@@ -137,7 +137,6 @@ class _StudentWalletBodyState extends State<_StudentWalletBody> {
       ),
     );
   }
-
 }
 
 class _WalletView extends StatelessWidget {
@@ -592,6 +591,9 @@ String? _walletStatusMessage(AsyncSnapshot<WalletBalanceReadModel> snapshot) {
   return switch (snapshot.data!.state) {
     WalletReadModelState.unavailable => 'Unable to load wallet balance.',
     WalletReadModelState.signedOut => 'Sign in to view wallet balance.',
-    WalletReadModelState.ready => null,
+    WalletReadModelState.ready =>
+      snapshot.data!.isFromCache
+          ? 'Showing saved balance · reconnecting…'
+          : null,
   };
 }

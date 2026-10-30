@@ -23,6 +23,10 @@ function flutterwaveAmount(transaction) {
   );
 }
 
+function flutterwavePrincipalAmount(transaction) {
+  return asNumber(transaction?.amount);
+}
+
 function flutterwaveTransactionId(transaction) {
   return asNumber(transaction?.id);
 }
@@ -40,7 +44,11 @@ function reviewRequired(reason) {
   };
 }
 
-function validateSuccessfulFlutterwaveTransaction({ deposit, transaction }) {
+function validateSuccessfulFlutterwaveTransaction({
+  deposit,
+  transaction,
+  maxDirectFundingAmount = 20_000,
+}) {
   const providerTxRef = asNonEmptyString(transaction?.tx_ref);
   if (providerTxRef !== deposit.txRef) {
     return reviewRequired("Transaction reference mismatch.");
@@ -51,8 +59,29 @@ function validateSuccessfulFlutterwaveTransaction({ deposit, transaction }) {
     return reviewRequired("Currency mismatch.");
   }
 
-  const paidAmount = flutterwaveAmount(transaction);
-  if (paidAmount == null || paidAmount < Number(deposit.amount)) {
+  const isDirectFunding = asNonEmptyString(deposit.fundingIntentId) != null;
+  const safeDirectFundingMaximum =
+    Number.isInteger(Number(maxDirectFundingAmount)) && Number(maxDirectFundingAmount) > 0
+      ? Number(maxDirectFundingAmount)
+      : 20_000;
+  const paidAmount = isDirectFunding
+    ? flutterwavePrincipalAmount(transaction)
+    : flutterwaveAmount(transaction);
+  if (isDirectFunding) {
+    const providerTransactionId = flutterwaveTransactionId(transaction);
+    if (
+      paidAmount == null ||
+      !Number.isInteger(paidAmount) ||
+      paidAmount <= 0 ||
+      paidAmount > safeDirectFundingMaximum ||
+      !Number.isInteger(providerTransactionId) ||
+      providerTransactionId <= 0
+    ) {
+      return reviewRequired(
+        "Verified funding principal or provider identity is outside the automatic-credit policy."
+      );
+    }
+  } else if (paidAmount == null || paidAmount < Number(deposit.amount)) {
     return reviewRequired("Amount mismatch.");
   }
 
@@ -63,7 +92,14 @@ function validateSuccessfulFlutterwaveTransaction({ deposit, transaction }) {
   };
 }
 
-async function confirmDeposit({ wallets, flutterwave, txRef, transactionId, logger } = {}) {
+async function confirmDeposit({
+  wallets,
+  flutterwave,
+  txRef,
+  transactionId,
+  logger,
+  maxDirectFundingAmount = Number(process.env.MAX_DEPOSIT_NGN ?? 20_000),
+} = {}) {
   let cleanTxRef = asNonEmptyString(txRef);
   const cleanTransactionId = asNonEmptyString(transactionId);
   if (cleanTxRef == null && cleanTransactionId == null) {
@@ -210,6 +246,7 @@ async function confirmDeposit({ wallets, flutterwave, txRef, transactionId, logg
   const validation = validateSuccessfulFlutterwaveTransaction({
     deposit,
     transaction: flutterwaveTransaction,
+    maxDirectFundingAmount,
   });
 
   if (!validation.ok) {
@@ -241,10 +278,34 @@ async function confirmDeposit({ wallets, flutterwave, txRef, transactionId, logg
     );
   }
 
-  const creditResult = await wallets.creditVerifiedDeposit({
-    txId: deposit.txId,
-    flutterwaveTransactionId: validation.flutterwaveTransactionId,
-  });
+  let creditResult;
+  try {
+    const directFundingIntentId = asNonEmptyString(deposit.fundingIntentId);
+    creditResult = await wallets.creditVerifiedDeposit({
+      txId: deposit.txId,
+      flutterwaveTransactionId: validation.flutterwaveTransactionId,
+      ...(directFundingIntentId == null
+        ? {}
+        : {
+            creditedPrincipalAmount: validation.paidAmount,
+            fundingIntentId: directFundingIntentId,
+          }),
+    });
+  } catch (error) {
+    if (error?.code !== "wallet/provider-transaction-conflict") throw error;
+    await wallets.updateDepositConfirmationStatus?.({
+      txId: deposit.txId,
+      status: "review_required",
+      flutterwaveTransactionId: validation.flutterwaveTransactionId,
+      failureReason: error.message,
+    });
+    return {
+      status: "review_required",
+      deposit,
+      flutterwaveTransaction,
+      reason: error.message,
+    };
+  }
   if (creditResult.alreadyCredited !== true) {
     logger?.info?.({
       event: "wallet_deposit_credited",
@@ -291,4 +352,5 @@ module.exports = {
   DepositConfirmationError,
   confirmDeposit,
   validateSuccessfulFlutterwaveTransaction,
+  flutterwavePrincipalAmount,
 };

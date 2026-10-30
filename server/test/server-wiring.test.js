@@ -23,8 +23,13 @@ test("wallet-only API keeps every public and authenticated product route", () =>
     "/webhooks/flutterwave",
     "/fcm-tokens",
     "/wallet/me",
+    "/wallet/funding/intents",
+    "/wallet/funding/intents/:intentId",
+    "/wallet/funding/intents/:intentId/check",
     "/wallet/deposit/initiate",
     "/wallet/deposit/verify",
+    "/wallet/funding/intents",
+    "/wallet/funding/intents/:intentId/check",
     "/wallet/pin/status",
     "/wallet/pin/setup",
     "/wallet/pay-driver",
@@ -94,6 +99,16 @@ test("driver profile resolution remains student-only", () => {
   assert.match(routeBlock("/payments/driver-profile/:driverId"), /requireStudent/);
 });
 
+test("native funding routes remain student-only", () => {
+  for (const route of [
+    "/wallet/funding/intents",
+    "/wallet/funding/intents/:intentId",
+    "/wallet/funding/intents/:intentId/check",
+  ]) {
+    assert.match(routeBlock(route), /requireStudent/);
+  }
+});
+
 test("deployment manifests contain only API and wallet-worker services", () => {
   for (const manifest of ["render.staging.yaml", "render.production.yaml"]) {
     const source = fs.readFileSync(path.join(__dirname, "..", "..", manifest), "utf8");
@@ -103,6 +118,7 @@ test("deployment manifests contain only API and wallet-worker services", () => {
     assert.ok(services.some((name) => name.includes("wallet-worker")));
     assert.match(source, /WITHDRAWAL_PROVIDER_TRANSPORT/);
     assert.match(source, /PAYOUT_GATEWAY_HMAC_SECRET/);
+    assert.match(source, /DIRECT_BANK_TRANSFER_ENABLED[\s\S]*value: "false"/);
     assert.doesNotMatch(source, /SUPABASE_|HYBRID_|student-web|campaign-worker/);
   }
 });
@@ -114,6 +130,9 @@ test("new orchestration collections are backend-only", () => {
     "account_deletion_requests",
     "driver_identity_reservations",
     "driver_registration_operations",
+    "funding_intents",
+    "provider_webhook_events",
+    "deposit_provider_transaction_claims",
   ]) {
     const expression = new RegExp(
       `match /${collection}/\\{[^}]+\\} \\{\\s*allow read, write: if false;\\s*\\}`,

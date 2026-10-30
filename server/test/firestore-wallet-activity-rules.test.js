@@ -247,3 +247,51 @@ test(
     }
   }
 );
+
+test(
+  "funding intents, webhook inbox rows, and provider claims are server-only",
+  { skip: !emulatorAvailable },
+  async (context) => {
+    const rules = fs.readFileSync(
+      path.join(__dirname, "..", "..", "firestore.rules"),
+      "utf8"
+    );
+    const environment = await initializeTestEnvironment({
+      projectId: process.env.GCLOUD_PROJECT ?? "demo-uniride-funding-rules",
+      firestore: { rules },
+    });
+    context.after(() => environment.cleanup());
+
+    await environment.withSecurityRulesDisabled(async (adminContext) => {
+      const firestore = adminContext.firestore();
+      await Promise.all([
+        setDoc(doc(firestore, "funding_intents", "fund_1"), {
+          userId: "student_1",
+          status: "AWAITING_PAYMENT",
+        }),
+        setDoc(doc(firestore, "provider_webhook_events", "event_1"), {
+          state: "pending",
+        }),
+        setDoc(doc(firestore, "deposit_provider_transaction_claims", "991001"), {
+          userId: "student_1",
+        }),
+      ]);
+    });
+
+    const student = environment.authenticatedContext("student_1", {
+      app_role: "student",
+    }).firestore();
+    for (const [collectionName, documentId] of [
+      ["funding_intents", "fund_1"],
+      ["provider_webhook_events", "event_1"],
+      ["deposit_provider_transaction_claims", "991001"],
+    ]) {
+      await assertFails(getDoc(doc(student, collectionName, documentId)));
+      await assertFails(
+        setDoc(doc(student, collectionName, `${documentId}_client_write`), {
+          userId: "student_1",
+        })
+      );
+    }
+  }
+);

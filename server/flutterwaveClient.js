@@ -212,6 +212,47 @@ function createFlutterwaveClient({
     };
   }
 
+  async function createBankTransferCharge({
+    txRef,
+    amountNaira,
+    customerEmail,
+    customerName,
+    customerPhone,
+    meta,
+  } = {}) {
+    const reference = asNonEmptyString(txRef);
+    const email = asNonEmptyString(customerEmail);
+    const amount = asNumber(amountNaira);
+    if (reference == null) throw new Error("Invalid Flutterwave tx_ref.");
+    if (amount == null || amount <= 0 || !Number.isInteger(amount)) {
+      throw new Error("Invalid Flutterwave bank-transfer amount.");
+    }
+    if (email == null) throw new Error("Missing Flutterwave customer email.");
+
+    const body = {
+      tx_ref: reference,
+      amount,
+      currency: "NGN",
+      email,
+      is_permanent: false,
+      meta: meta ?? undefined,
+    };
+    const name = asNonEmptyString(customerName);
+    const phone = asNonEmptyString(customerPhone);
+    if (name != null) body.fullname = name;
+    if (phone != null) body.phone_number = phone;
+
+    const response = await request({
+      method: "POST",
+      url: `${apiBaseUrl}/charges?type=bank_transfer`,
+      headers: {
+        Authorization: `Bearer ${requireSecretKey()}`,
+      },
+      body,
+    });
+    return response.body;
+  }
+
   async function verifyTransactionById(transactionId) {
     const id = asNumber(transactionId);
     if (id == null || id <= 0) {
@@ -381,6 +422,7 @@ function createFlutterwaveClient({
 
   return {
     initializeWalletDepositPayment,
+    createBankTransferCharge,
     verifyTransactionById,
     verifyTransactionByReference,
     listBanks,

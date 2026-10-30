@@ -10,6 +10,9 @@ const {
 const { calculateDepositCommission } = require("./walletStore");
 const { toErrorLogFields } = require("./errorUtils");
 const {
+  applyFundingVerificationResult,
+} = require("./services/fundingReconciler");
+const {
   accountNumberLast4,
   decryptBankAccountNumber,
   encryptBankAccountNumber,
@@ -663,6 +666,14 @@ function extractFlutterwaveWebhookDepositReference(payload) {
     txRef,
     transactionId,
   };
+}
+
+function isKnownDepositReference(txRef) {
+  const reference = asOptionalString(txRef);
+  return (
+    reference?.startsWith("UNIRIDE_DEP_") === true ||
+    reference?.startsWith("DGF-") === true
+  );
 }
 
 function asOptionalString(value) {
@@ -2722,6 +2733,7 @@ function verifyDeposit({
 
 function handleFlutterwaveDepositWebhook({
   wallets,
+  funding,
   flutterwave,
   logger,
   confirmDeposit = confirmWalletDeposit,
@@ -2840,6 +2852,51 @@ function handleFlutterwaveDepositWebhook({
         ignored: true,
         reason: "missing_reference",
       });
+    }
+
+    if (txRef && !isKnownDepositReference(txRef)) {
+      logger?.info?.({
+        event: "wallet_deposit_webhook_ignored",
+        txRef,
+        transactionId,
+        reason: "unrecognized_reference",
+      });
+      return res.status(200).json({
+        success: true,
+        ignored: true,
+        reason: "unrecognized_reference",
+      });
+    }
+
+    if (funding?.recordWebhookEvent) {
+      try {
+        const receipt = await funding.recordWebhookEvent({
+          rawBody: req.rawBody,
+          body: req.body,
+          txRef,
+          transactionId,
+        });
+        logger?.info?.({
+          event: "wallet_deposit_webhook_persisted",
+          eventId: receipt.eventId,
+          txRef,
+          transactionId,
+        });
+        return res.status(200).json({
+          success: true,
+          queued: true,
+          eventId: receipt.eventId,
+          status: "verification_queued",
+        });
+      } catch (error) {
+        logger?.error?.({
+          event: "wallet_deposit_webhook_persist_failed",
+          txRef,
+          transactionId,
+          err: String(error),
+        });
+        return res.status(503).json({ error: "Unable to persist payment webhook." });
+      }
     }
 
     if (!flutterwave?.verifyTransactionById || !flutterwave?.verifyTransactionByReference) {
@@ -2978,7 +3035,10 @@ const NON_TERMINAL_PROVIDER_STATUSES = new Set([
 function classifyAdminDeposit(deposit, { ledger = undefined } = {}) {
   if (!deposit) return null;
 
-  if (deposit.status === "review_required") {
+  if (
+    deposit.status === "review_required" ||
+    deposit.fundingStatus === "REVIEW_REQUIRED"
+  ) {
     return {
       resolutionBucket: DEPOSIT_RESOLUTION_BUCKETS.UNSAFE_TO_AUTO_CREDIT,
       recommendedAction:
@@ -3201,6 +3261,7 @@ function getAdminDeposit({ wallets, logger } = {}) {
 
 function reverifyAdminDeposit({
   wallets,
+  funding,
   flutterwave,
   logger,
   confirmDeposit = confirmWalletDeposit,
@@ -3229,6 +3290,18 @@ function reverifyAdminDeposit({
             : String(deposit.flutterwaveTransactionId),
         logger,
       });
+      if (deposit.fundingIntentId && funding?.getIntentForUser) {
+        const fundingIntent = await funding.getIntentForUser({
+          intentId: deposit.fundingIntentId,
+          userId: deposit.userId,
+        });
+        await applyFundingVerificationResult({
+          funding,
+          intent: fundingIntent,
+          result: verification,
+          currentNow: Date.now(),
+        });
+      }
       const refreshed =
         (await wallets.getDepositForAdmin?.(txId)) ?? deposit;
       return res.status(200).json({
@@ -4356,6 +4429,7 @@ module.exports = {
   createWithdrawalReference,
   extractDirectTransferProviderFields,
   extractFlutterwaveWebhookDepositReference,
+  isKnownDepositReference,
   extractFlutterwaveTransferReference,
   generateDriverQrProfile,
   createDriverBankAccount,

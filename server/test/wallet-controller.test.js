@@ -1927,6 +1927,7 @@ test("getAdminDeposit flags a credited deposit with a missing ledger row", async
 
 test("reverifyAdminDeposit reuses confirmation and returns refreshed state", async () => {
   let confirmationInput;
+  let fundingUpdate;
   let readCount = 0;
   const handler = walletController.reverifyAdminDeposit({
     wallets: {
@@ -1942,6 +1943,7 @@ test("reverifyAdminDeposit reuses confirmation and returns refreshed state", asy
           amount: 1000,
           currency: "NGN",
           txRef: "ref_123",
+          fundingIntentId: "fund_123",
           flutterwaveTransactionId: 987,
           providerStatus: "successful",
         };
@@ -1960,9 +1962,28 @@ test("reverifyAdminDeposit reuses confirmation and returns refreshed state", asy
       verifyTransactionById() {},
       verifyTransactionByReference() {},
     },
+    funding: {
+      async getIntentForUser(input) {
+        assert.deepEqual(input, {
+          intentId: "fund_123",
+          userId: "student_1",
+        });
+        return {
+          intentId: "fund_123",
+          status: "REVIEW_REQUIRED",
+        };
+      },
+      async updateIntentState(input) {
+        fundingUpdate = input;
+      },
+    },
     async confirmDeposit(input) {
       confirmationInput = input;
-      return { status: "successful" };
+      return {
+        status: "successful",
+        paidAmount: 1000,
+        flutterwaveTransactionId: 987,
+      };
     },
     logger: createTestLogger(),
   });
@@ -1976,6 +1997,8 @@ test("reverifyAdminDeposit reuses confirmation and returns refreshed state", asy
   assert.equal(res.statusCode, 200);
   assert.equal(confirmationInput.txRef, "ref_123");
   assert.equal(confirmationInput.transactionId, "987");
+  assert.equal(fundingUpdate.status, "CREDITED");
+  assert.equal(fundingUpdate.creditedAmount, 1000);
   assert.equal(res.body.deposit.resolutionBucket, "healthy");
 });
 
@@ -2493,6 +2516,86 @@ test("handleFlutterwaveDepositWebhook ignores signed payloads without deposit id
     ignored: true,
     reason: "missing_reference",
   });
+});
+
+test("handleFlutterwaveDepositWebhook ignores references outside UniRide deposit namespaces", async () => {
+  let persisted = false;
+  const handler = walletController.handleFlutterwaveDepositWebhook({
+    wallets: {},
+    funding: {
+      async recordWebhookEvent() {
+        persisted = true;
+      },
+    },
+    flutterwave: {
+      async verifyTransactionById() {},
+      async verifyTransactionByReference() {},
+    },
+    logger: createTestLogger(),
+    verifyWebhookSignature: () => true,
+  });
+  const res = createJsonResponseCapture();
+
+  await handler(
+    {
+      headers: {},
+      body: {
+        event: "charge.completed",
+        data: {
+          id: 123456,
+          tx_ref: "ANOTHER_PRODUCT_123",
+          status: "successful",
+        },
+      },
+    },
+    res
+  );
+
+  assert.equal(res.statusCode, 200);
+  assert.equal(res.body.reason, "unrecognized_reference");
+  assert.equal(persisted, false);
+});
+
+test("handleFlutterwaveDepositWebhook acknowledges only after durably queuing a native deposit", async () => {
+  const persisted = [];
+  const handler = walletController.handleFlutterwaveDepositWebhook({
+    wallets: {},
+    funding: {
+      async recordWebhookEvent(input) {
+        persisted.push(input);
+        return { eventId: "flw_evt_123" };
+      },
+    },
+    flutterwave: {
+      async verifyTransactionById() {},
+      async verifyTransactionByReference() {},
+    },
+    logger: createTestLogger(),
+    verifyWebhookSignature: () => true,
+  });
+  const res = createJsonResponseCapture();
+
+  await handler(
+    {
+      headers: {},
+      rawBody: '{"event":"charge.completed"}',
+      body: {
+        event: "charge.completed",
+        data: {
+          id: 123456,
+          tx_ref: "DGF-native-123",
+          status: "successful",
+        },
+      },
+    },
+    res
+  );
+
+  assert.equal(res.statusCode, 200);
+  assert.equal(res.body.eventId, "flw_evt_123");
+  assert.equal(persisted.length, 1);
+  assert.equal(persisted[0].txRef, "DGF-native-123");
+  assert.equal(persisted[0].transactionId, "123456");
 });
 
 test("retryAdminWithdrawal is permanently non-money-moving", async () => {

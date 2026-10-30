@@ -241,6 +241,18 @@ service cloud.firestore {
       allow read, write: if false;
     }
 
+    match /funding_intents/{intentId} {
+      allow read, write: if false;
+    }
+
+    match /provider_webhook_events/{eventId} {
+      allow read, write: if false;
+    }
+
+    match /deposit_provider_transaction_claims/{claimId} {
+      allow read, write: if false;
+    }
+
     match /withdrawal_runtime/{runtimeId} {
       allow read, write: if false;
     }

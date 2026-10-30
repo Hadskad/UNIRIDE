@@ -5,12 +5,14 @@ const firebase = require("./firebase");
 const logger = require("./logger");
 const { resolveBankAccountEncryptionKey } = require("./bankAccountCrypto");
 const { createWalletStore } = require("./walletStore");
+const { createFundingStore } = require("./fundingStore");
 const { createFcmTokenStore } = require("./fcmTokenStore");
 const { createAccountDeletionStore } = require("./accountDeletionStore");
 const { createAccountDeletionService } = require("./services/accountDeletionService");
 const { createFlutterwaveClient } = require("./flutterwaveClient");
 const { configureWithdrawalProvider } = require("./withdrawalProvider");
 const { createWalletDepositReconciler } = require("./services/walletDepositReconciler");
+const { createFundingReconciler } = require("./services/fundingReconciler");
 const { createWalletPaymentReconciler } = require("./services/walletPaymentReconciler");
 const { createWalletWithdrawalReconciler } = require("./services/walletWithdrawalReconciler");
 const {
@@ -125,6 +127,7 @@ async function main() {
 
   const firestore = firebase.firestore();
   const walletStore = createWalletStore({ firestore });
+  const fundingStore = createFundingStore({ firestore });
   const fcmTokenStore = createFcmTokenStore({
     firestore,
     maxDevicesPerUser: config.fcmMaxDevicesPerUser,
@@ -143,6 +146,14 @@ async function main() {
     flutterwave,
     pendingAgeMs: config.pendingAgeMs,
     abandonAfterMs: config.abandonAfterMs,
+    batchSize: config.batchSize,
+    concurrency: config.concurrency,
+  });
+  const fundingReconciler = createFundingReconciler({
+    funding: fundingStore,
+    wallets: walletStore,
+    flutterwave,
+    workerId: config.workerId,
     batchSize: config.batchSize,
     concurrency: config.concurrency,
   });
@@ -187,6 +198,7 @@ async function main() {
     errorBackoffMs: config.errorBackoffMs,
     maxErrorBackoffMs: config.maxErrorBackoffMs,
     jobs: [
+      { name: "funding", intervalMs: config.reconcileIntervalMs, run: fundingReconciler },
       { name: "deposits", intervalMs: config.reconcileIntervalMs, run: depositReconciler },
       { name: "payments", intervalMs: config.reconcileIntervalMs, run: paymentReconciler },
       { name: "withdrawals", intervalMs: config.reconcileIntervalMs, run: withdrawalReconciler },
