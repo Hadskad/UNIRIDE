@@ -103,17 +103,29 @@ function normalizeBankTransferCharge(
     ambiguousOffsetMinutes: env.FLW_ACCOUNT_EXPIRATION_OFFSET_MINUTES,
   });
   const currentNow = typeof now === "function" ? now() : Date.now();
-  if (
-    !bankName ||
-    !/^\d{10,20}$/.test(accountNumber ?? "") ||
-    !Number.isInteger(payableAmount) ||
-    payableAmount <= 0 ||
-    !expiresAt ||
-    expiresAt.getTime() <= currentNow
-  ) {
+  const instructionProblems = [];
+  if (!bankName) instructionProblems.push("transfer_bank is missing");
+  if (!/^\d{10,20}$/.test(accountNumber ?? "")) {
+    instructionProblems.push("transfer_account is missing or invalid");
+  }
+  if (!Number.isInteger(payableAmount) || payableAmount <= 0) {
+    instructionProblems.push(
+      "transfer_amount is missing or is not a positive whole NGN amount"
+    );
+  }
+  if (!expiresAt) {
+    instructionProblems.push(
+      "account_expiration is missing, invalid, or has no configured timezone offset"
+    );
+  } else if (expiresAt.getTime() <= currentNow) {
+    instructionProblems.push("account_expiration has already passed");
+  }
+  if (instructionProblems.length > 0) {
     return {
       ok: false,
-      reason: "Flutterwave returned incomplete or ambiguous transfer instructions.",
+      reason: `Flutterwave transfer instructions cannot be used: ${instructionProblems.join(
+        "; "
+      )}.`,
     };
   }
   return {

@@ -125,6 +125,34 @@ void main() {
       expect(find.text('Wallet funded'), findsOneWidget);
     },
   );
+
+  testWidgets('review screen displays the server reason and diagnostic state', (
+    tester,
+  ) async {
+    final harness = await _harness(
+      initialValues: {
+        'wallet.funding.active:student_1':
+            '{"intentId":"fund_review_123","depositId":"deposit_123",'
+            '"clientRequestId":"request_123","status":"REVIEW_REQUIRED",'
+            '"initiationState":"PROVIDER_RESPONSE_INVALID",'
+            '"requestedAmount":1500,"currency":"NGN",'
+            '"reviewReason":"Flutterwave transfer_account is missing or invalid."}',
+      },
+    );
+    addTearDown(harness.dispose);
+    await tester.pumpWidget(harness.widget);
+    await tester.pump();
+
+    expect(find.text('Top-up needs review'), findsOneWidget);
+    expect(
+      find.text('Flutterwave transfer_account is missing or invalid.'),
+      findsOneWidget,
+    );
+    expect(
+      find.text('Diagnostic: PROVIDER_RESPONSE_INVALID • fund_review_123'),
+      findsOneWidget,
+    );
+  });
 }
 
 Future<_Harness> _harness({

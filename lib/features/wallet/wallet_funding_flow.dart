@@ -564,7 +564,8 @@ class _StatusHeader extends StatelessWidget {
         Icons.support_agent_rounded,
         Colors.orange.shade800,
         'Top-up needs review',
-        'Your request is protected and has not been lost. DigiCamp support can review it safely.',
+        intent.reviewReason ??
+            'The server did not provide a specific review reason. Your request has not been lost.',
       ),
     };
     return Column(
@@ -586,6 +587,17 @@ class _StatusHeader extends StatelessWidget {
             context,
           ).textTheme.bodyLarge?.copyWith(color: Colors.black54),
         ),
+        if (intent.status == FundingStatus.reviewRequired) ...[
+          const SizedBox(height: 10),
+          Text(
+            'Diagnostic: ${intent.initiationState} • ${intent.intentId}',
+            textAlign: TextAlign.center,
+            style: Theme.of(context).textTheme.bodySmall?.copyWith(
+              color: Colors.black54,
+              fontFamily: 'monospace',
+            ),
+          ),
+        ],
       ],
     );
   }

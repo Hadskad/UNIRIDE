@@ -82,6 +82,13 @@ test("bank-transfer response normalization rejects incomplete instructions", () 
     { FLW_ACCOUNT_EXPIRATION_OFFSET_MINUTES: "60" }
   );
   assert.equal(invalid.ok, false);
+  assert.equal(
+    invalid.reason,
+    "Flutterwave transfer instructions cannot be used: transfer_bank is missing; " +
+      "transfer_account is missing or invalid; transfer_amount is missing or is not a " +
+      "positive whole NGN amount; account_expiration is missing, invalid, or has no " +
+      "configured timezone offset."
+  );
 
   const valid = normalizeBankTransferCharge(
     {
@@ -117,6 +124,10 @@ test("bank-transfer response normalization rejects incomplete instructions", () 
     { now: () => Date.parse("2026-10-29T10:30:01.000Z") }
   );
   assert.equal(expired.ok, false);
+  assert.equal(
+    expired.reason,
+    "Flutterwave transfer instructions cannot be used: account_expiration has already passed."
+  );
 });
 
 test("initiateFunding creates and returns exact-amount native instructions", async () => {
