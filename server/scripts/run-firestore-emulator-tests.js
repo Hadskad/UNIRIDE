@@ -12,7 +12,7 @@ const firebaseArguments = [
   "demo-uniride-funding",
   "--only",
   "firestore",
-  "node --test server/test/firestore-wallet-activity-rules.test.js server/test/funding-firestore-integration.test.js",
+  "node --test --test-concurrency=1 server/test/firestore-wallet-activity-rules.test.js server/test/funding-firestore-integration.test.js",
 ];
 
 function resolveFirebaseCli() {

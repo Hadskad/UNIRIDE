@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
 import '../../services/wallet_deposit_deep_link_service.dart';
+import 'widgets/wallet_deposit_status_snackbar.dart';
 
 class WalletDepositDeepLinkHost extends StatefulWidget {
   const WalletDepositDeepLinkHost({super.key, required this.child});
@@ -42,25 +43,33 @@ class _WalletDepositDeepLinkHostState extends State<WalletDepositDeepLinkHost> {
 
     final messenger = ScaffoldMessenger.of(context);
     messenger.hideCurrentSnackBar();
+    final (title, tone) = switch (event.state) {
+      WalletDepositDeepLinkState.confirming => (
+        'Confirming payment',
+        WalletDepositStatusTone.progress,
+      ),
+      WalletDepositDeepLinkState.pending => (
+        'Payment pending',
+        WalletDepositStatusTone.info,
+      ),
+      WalletDepositDeepLinkState.reviewRequired => (
+        'Deposit needs review',
+        WalletDepositStatusTone.warning,
+      ),
+      WalletDepositDeepLinkState.failed => (
+        'Deposit not completed',
+        WalletDepositStatusTone.error,
+      ),
+      WalletDepositDeepLinkState.funded => (
+        'Wallet funded',
+        WalletDepositStatusTone.success,
+      ),
+    };
     messenger.showSnackBar(
-      SnackBar(
-        behavior: SnackBarBehavior.floating,
-        content: Row(
-          children: [
-            if (event.state == WalletDepositDeepLinkState.confirming) ...[
-              const SizedBox(
-                width: 18,
-                height: 18,
-                child: CircularProgressIndicator(
-                  strokeWidth: 2,
-                  color: Colors.white,
-                ),
-              ),
-              const SizedBox(width: 12),
-            ],
-            Expanded(child: Text(event.message)),
-          ],
-        ),
+      buildWalletDepositStatusSnackBar(
+        title: title,
+        message: event.message,
+        tone: tone,
       ),
     );
   }

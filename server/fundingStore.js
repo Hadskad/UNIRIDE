@@ -4,7 +4,9 @@ const { FieldValue } = require("firebase-admin/firestore");
 const {
   buildPendingDepositTransaction,
   buildWalletDocument,
+  DEPOSIT_PROVIDER_TRANSACTION_CLAIMS_COLLECTION,
   WALLET_CURRENCY,
+  WALLET_LEDGER_COLLECTION,
   WALLET_PROVIDER_FLUTTERWAVE,
 } = require("./walletStore");
 
@@ -12,8 +14,20 @@ const FUNDING_INTENTS_COLLECTION = "funding_intents";
 const PROVIDER_WEBHOOK_EVENTS_COLLECTION = "provider_webhook_events";
 const WALLET_TRANSACTIONS_COLLECTION = "wallet_transactions";
 const WALLET_COLLECTION = "wallets";
-const FUNDING_SCHEMA_VERSION = 1;
+const FUNDING_REVIEW_AUDIT_COLLECTION = "funding_review_audit";
+const FUNDING_NOTIFICATION_OUTBOX_COLLECTION = "funding_notification_outbox";
+const FUNDING_SCHEMA_VERSION = 2;
 const FUNDING_METHOD_BANK_TRANSFER = "bank_transfer";
+const FUNDING_REVIEW_PRESENTATION_VERSION = 1;
+const ACTIVE_FUNDING_STATUSES = new Set([
+  "INITIATING",
+  "AWAITING_PAYMENT",
+  "VERIFYING",
+]);
+const ATTENTION_FUNDING_STATUSES = new Set([
+  "EXPIRED_INSTRUCTIONS",
+  "REVIEW_REQUIRED",
+]);
 const UNRESOLVED_FUNDING_STATUSES = new Set([
   "INITIATING",
   "AWAITING_PAYMENT",
@@ -21,6 +35,36 @@ const UNRESOLVED_FUNDING_STATUSES = new Set([
   "EXPIRED_INSTRUCTIONS",
   "REVIEW_REQUIRED",
 ]);
+
+const REVIEW_CODES = Object.freeze({
+  LEGACY_REVIEW: "LEGACY_REVIEW",
+  PROVIDER_INSTRUCTIONS_INVALID: "PROVIDER_INSTRUCTIONS_INVALID",
+  INITIATION_OUTCOME_UNKNOWN: "INITIATION_OUTCOME_UNKNOWN",
+  PAYMENT_REFERENCE_MISMATCH: "PAYMENT_REFERENCE_MISMATCH",
+  PAYMENT_CURRENCY_MISMATCH: "PAYMENT_CURRENCY_MISMATCH",
+  PAYMENT_DETAILS_UNSAFE: "PAYMENT_DETAILS_UNSAFE",
+  PROVIDER_TRANSACTION_CONFLICT: "PROVIDER_TRANSACTION_CONFLICT",
+  PAYMENT_UNRESOLVED: "PAYMENT_UNRESOLVED",
+});
+
+const REVIEW_STAGES = Object.freeze({
+  PRE_INSTRUCTIONS: "PRE_INSTRUCTIONS",
+  POST_INSTRUCTIONS: "POST_INSTRUCTIONS",
+});
+
+function reviewMessageFor(intent) {
+  if (intent?.reviewStage === REVIEW_STAGES.PRE_INSTRUCTIONS) {
+    return "We couldn't prepare transfer details for this request. No account details were shown. You can start another top-up.";
+  }
+  return "We couldn't automatically confirm this top-up. Your wallet has not been credited yet. DigiCamp support can review it using the reference below.";
+}
+
+function safeFailureMessage(intent) {
+  if (intent?.reviewResolution === "NO_PAYMENT_FOUND") {
+    return "No payment was found for this top-up after review.";
+  }
+  return "This top-up was not completed. No money was added to your wallet.";
+}
 
 function nonEmptyString(value) {
   if (typeof value !== "string") return null;
@@ -109,6 +153,16 @@ function serializeIntent(snapshot) {
     providerTransactionId: data.providerTransactionId ?? null,
     providerStatus: data.providerStatus ?? null,
     reviewReason: data.reviewReason ?? null,
+    reviewCode: data.reviewCode ?? null,
+    reviewStage: data.reviewStage ?? null,
+    reviewOpenedAt: data.reviewOpenedAt ?? null,
+    reviewPresentationVersion: Number(data.reviewPresentationVersion ?? 0),
+    userAcknowledgedAt: data.userAcknowledgedAt ?? null,
+    userAcknowledgementAction: data.userAcknowledgementAction ?? null,
+    reviewResolvedAt: data.reviewResolvedAt ?? null,
+    reviewResolution: data.reviewResolution ?? null,
+    reviewResolvedBy: data.reviewResolvedBy ?? null,
+    reviewResolutionNote: data.reviewResolutionNote ?? null,
     failureReason: data.failureReason ?? null,
     createdAt: data.createdAt ?? null,
     updatedAt: data.updatedAt ?? null,
@@ -123,6 +177,10 @@ function serializeIntent(snapshot) {
 
 function publicIntent(intent) {
   if (!intent) return null;
+  const hasReview = intent.reviewOpenedAt != null || intent.status === "REVIEW_REQUIRED";
+  const isReview = intent.status === "REVIEW_REQUIRED";
+  const reviewMessage = isReview ? reviewMessageFor(intent) : null;
+  const failureMessage = intent.status === "FAILED" ? safeFailureMessage(intent) : null;
   return {
     intentId: intent.intentId,
     depositId: intent.depositId,
@@ -136,8 +194,23 @@ function publicIntent(intent) {
     creditedAmount: intent.creditedAmount,
     currency: intent.currency,
     paymentInstructions: intent.paymentInstructions,
-    reviewReason: intent.reviewReason,
-    failureReason: intent.failureReason,
+    reviewCode: hasReview ? intent.reviewCode : null,
+    reviewStage: hasReview ? intent.reviewStage : null,
+    reviewMessage,
+    // Kept temporarily for older Flutter builds. This is deliberately the
+    // safe customer message, never the internal/provider diagnostic.
+    reviewReason: reviewMessage,
+    failureReason: failureMessage,
+    supportReference: intent.txRef,
+    userAcknowledgedAt:
+      dateOrNull(intent.userAcknowledgedAt)?.toISOString() ?? null,
+    attentionEligible:
+      ATTENTION_FUNDING_STATUSES.has(intent.status) &&
+      intent.reviewPresentationVersion === FUNDING_REVIEW_PRESENTATION_VERSION &&
+      intent.userAcknowledgedAt == null,
+    reviewOpenedAt: dateOrNull(intent.reviewOpenedAt)?.toISOString() ?? null,
+    reviewResolvedAt: dateOrNull(intent.reviewResolvedAt)?.toISOString() ?? null,
+    reviewResolution: intent.reviewResolution ?? null,
     createdAt: dateOrNull(intent.createdAt)?.toISOString() ?? null,
     updatedAt: dateOrNull(intent.updatedAt)?.toISOString() ?? null,
     instructionsCreatedAt:
@@ -153,6 +226,14 @@ function createFundingStore({ firestore } = {}) {
   const events = firestore.collection(PROVIDER_WEBHOOK_EVENTS_COLLECTION);
   const walletTransactions = firestore.collection(WALLET_TRANSACTIONS_COLLECTION);
   const wallets = firestore.collection(WALLET_COLLECTION);
+  const reviewAudit = firestore.collection(FUNDING_REVIEW_AUDIT_COLLECTION);
+  const notificationOutbox = firestore.collection(
+    FUNDING_NOTIFICATION_OUTBOX_COLLECTION
+  );
+  const walletLedger = firestore.collection(WALLET_LEDGER_COLLECTION);
+  const providerClaims = firestore.collection(
+    DEPOSIT_PROVIDER_TRANSACTION_CLAIMS_COLLECTION
+  );
 
   async function createOrLoadIntent({
     userId,
@@ -202,10 +283,10 @@ function createFundingStore({ firestore } = {}) {
           const reviewReason =
             "Provider initiation did not complete before the server safety lease expired.";
           const update = {
-            status: "REVIEW_REQUIRED",
-            initiationState: "CREATION_LEASE_EXPIRED",
+            status: "INITIATING",
+            initiationState: "UNKNOWN",
             reviewReason,
-            nextVerificationAt: null,
+            nextVerificationAt: new Date(nowMs),
             creationLeaseOwner: null,
             creationLeaseExpiresAt: null,
             updatedAt: FieldValue.serverTimestamp(),
@@ -214,9 +295,9 @@ function createFundingStore({ firestore } = {}) {
           transaction.set(
             walletTransactions.doc(intent.depositId),
             {
-              fundingStatus: "REVIEW_REQUIRED",
+              fundingStatus: "INITIATING",
               status: "pending",
-              failureReason: reviewReason,
+              failureReason: null,
               updatedAt: FieldValue.serverTimestamp(),
             },
             { merge: true }
@@ -265,11 +346,21 @@ function createFundingStore({ firestore } = {}) {
         providerTransactionId: null,
         providerStatus: null,
         reviewReason: null,
+        reviewCode: null,
+        reviewStage: null,
+        reviewOpenedAt: null,
+        reviewPresentationVersion: 0,
+        userAcknowledgedAt: null,
+        userAcknowledgementAction: null,
+        reviewResolvedAt: null,
+        reviewResolution: null,
+        reviewResolvedBy: null,
+        reviewResolutionNote: null,
         failureReason: null,
         creationLeaseOwner: worker,
         creationLeaseExpiresAt: leaseExpiresAt,
         creationAttemptCount: 1,
-        nextVerificationAt: new Date(nowMs + 120_000),
+        nextVerificationAt: new Date(nowMs + 60_000),
         createdAt: timestamp,
         updatedAt: timestamp,
         instructionsCreatedAt: null,
@@ -329,8 +420,71 @@ function createFundingStore({ firestore } = {}) {
       .get();
     return snapshot.docs
       .map(serializeIntent)
-      .filter((intent) => UNRESOLVED_FUNDING_STATUSES.has(intent.status))
+      // Backward-compatible endpoint for old apps. Terminal attention states
+      // are deliberately excluded so acknowledged/legacy reviews cannot be
+      // resurrected as the next active top-up.
+      .filter((intent) => ACTIVE_FUNDING_STATUSES.has(intent.status))
       .slice(0, safeLimit);
+  }
+
+  async function getRecoveryForUser({ userId, limit = 40 } = {}) {
+    const uid = requireString(userId, "userId");
+    const safeLimit = Number.isInteger(limit) ? Math.min(Math.max(limit, 10), 80) : 40;
+    const snapshot = await intents
+      .where("userId", "==", uid)
+      .orderBy("createdAt", "desc")
+      .limit(safeLimit)
+      .get();
+    const values = snapshot.docs.map(serializeIntent).filter(Boolean);
+    const activeIntent = values.find((intent) => ACTIVE_FUNDING_STATUSES.has(intent.status)) ?? null;
+    const newestCreditedAt = values.find((intent) => intent.status === "CREDITED")?.createdAt;
+    const newestCreditedMs = dateOrNull(newestCreditedAt)?.getTime() ?? 0;
+    const attentionIntent = values.find((intent) => {
+      if (!ATTENTION_FUNDING_STATUSES.has(intent.status)) return false;
+      if (intent.userAcknowledgedAt != null) return false;
+      if (intent.reviewPresentationVersion !== FUNDING_REVIEW_PRESENTATION_VERSION) {
+        return false;
+      }
+      if (intent.status === "REVIEW_REQUIRED") {
+        const createdAtMs = dateOrNull(intent.createdAt)?.getTime() ?? 0;
+        if (newestCreditedMs > createdAtMs) return false;
+      }
+      return true;
+    }) ?? null;
+    return { activeIntent, attentionIntent };
+  }
+
+  async function acknowledgeIntent({ intentId, userId, action } = {}) {
+    const ref = intents.doc(requireString(intentId, "intentId"));
+    const uid = requireString(userId, "userId");
+    const normalizedAction = requireString(action, "action");
+    if (!["START_ANOTHER", "OTHER_PAYMENT_METHOD"].includes(normalizedAction)) {
+      const error = new Error("Unsupported funding acknowledgement action.");
+      error.code = "funding/invalid-acknowledgement-action";
+      throw error;
+    }
+    return firestore.runTransaction(async (transaction) => {
+      const snapshot = await transaction.get(ref);
+      const intent = serializeIntent(snapshot);
+      if (!intent || intent.userId !== uid) return null;
+      if (!ATTENTION_FUNDING_STATUSES.has(intent.status)) {
+        const error = new Error("Funding intent does not require acknowledgement.");
+        error.code = "funding/not-acknowledgeable";
+        throw error;
+      }
+      if (intent.userAcknowledgedAt != null) return intent;
+      const acknowledgedAt = new Date();
+      transaction.update(ref, {
+        userAcknowledgedAt: acknowledgedAt,
+        userAcknowledgementAction: normalizedAction,
+        updatedAt: FieldValue.serverTimestamp(),
+      });
+      return {
+        ...intent,
+        userAcknowledgedAt: acknowledgedAt,
+        userAcknowledgementAction: normalizedAction,
+      };
+    });
   }
 
   async function completeInstructions({
@@ -398,6 +552,12 @@ function createFundingStore({ firestore } = {}) {
     providerTransactionId,
     creditedAmount,
     reviewReason,
+    reviewCode,
+    reviewStage,
+    reviewPresentationVersion,
+    reviewResolution,
+    reviewResolvedBy,
+    reviewResolutionNote,
     failureReason,
     nextVerificationAt,
     now = Date.now,
@@ -410,6 +570,17 @@ function createFundingStore({ firestore } = {}) {
       if (!snapshot.exists) throw new Error("Funding intent not found.");
       const current = snapshot.data() ?? {};
       if (current.status === "CREDITED" && normalizedStatus !== "CREDITED") return;
+      const shouldQueueResolutionNotification =
+        ["CREDITED", "FAILED"].includes(normalizedStatus) &&
+        Number(current.reviewPresentationVersion ?? 0) ===
+          FUNDING_REVIEW_PRESENTATION_VERSION &&
+        current.reviewOpenedAt != null;
+      const outboxRef = shouldQueueResolutionNotification
+        ? notificationOutbox.doc(
+            `funding_${requireString(intentId, "intentId")}_${normalizedStatus.toLowerCase()}`
+          )
+        : null;
+      const outboxSnapshot = outboxRef ? await transaction.get(outboxRef) : null;
       const update = {
         status: normalizedStatus,
         updatedAt: FieldValue.serverTimestamp(),
@@ -424,6 +595,37 @@ function createFundingStore({ firestore } = {}) {
       }
       if (creditedAmount !== undefined) update.creditedAmount = creditedAmount;
       if (reviewReason !== undefined) update.reviewReason = reviewReason;
+      if (reviewCode !== undefined) update.reviewCode = reviewCode;
+      if (reviewStage !== undefined) update.reviewStage = reviewStage;
+      if (reviewPresentationVersion !== undefined) {
+        update.reviewPresentationVersion = reviewPresentationVersion;
+      }
+      if (
+        normalizedStatus === "REVIEW_REQUIRED" &&
+        current.status !== "REVIEW_REQUIRED"
+      ) {
+        update.reviewOpenedAt = FieldValue.serverTimestamp();
+        update.reviewPresentationVersion =
+          reviewPresentationVersion ?? FUNDING_REVIEW_PRESENTATION_VERSION;
+        update.userAcknowledgedAt = null;
+        update.userAcknowledgementAction = null;
+      }
+      if (normalizedStatus === "EXPIRED_INSTRUCTIONS") {
+        update.reviewPresentationVersion = FUNDING_REVIEW_PRESENTATION_VERSION;
+        if (current.status !== "EXPIRED_INSTRUCTIONS") {
+          update.userAcknowledgedAt = null;
+          update.userAcknowledgementAction = null;
+        }
+      }
+      if (["CREDITED", "FAILED"].includes(normalizedStatus) && current.reviewOpenedAt != null) {
+        update.reviewResolvedAt = FieldValue.serverTimestamp();
+        update.reviewResolution =
+          reviewResolution ?? (normalizedStatus === "CREDITED" ? "CREDITED" : "PROVIDER_FAILED");
+        update.reviewResolvedBy = reviewResolvedBy ?? "system";
+        if (reviewResolutionNote !== undefined) {
+          update.reviewResolutionNote = reviewResolutionNote;
+        }
+      }
       if (failureReason !== undefined) update.failureReason = failureReason;
       if (nextVerificationAt !== undefined) {
         update.nextVerificationAt = nextVerificationAt;
@@ -443,17 +645,48 @@ function createFundingStore({ firestore } = {}) {
         depositUpdate.status = "failed";
         depositUpdate.failedAt = FieldValue.serverTimestamp();
         depositUpdate.failureReason =
-          nonEmptyString(failureReason) ?? "Funding request failed.";
+          reviewResolution === "NO_PAYMENT_FOUND"
+            ? "No payment was found for this top-up after review."
+            : "This top-up was not completed.";
       } else if (normalizedStatus === "REVIEW_REQUIRED") {
         // Keep the underlying deposit pending so account deletion remains
         // fenced until operations resolves the potentially payable intent.
         depositUpdate.status = "pending";
-        depositUpdate.failureReason =
-          nonEmptyString(reviewReason) ?? "Funding request requires review.";
+        depositUpdate.reviewCode = reviewCode ?? current.reviewCode ?? null;
+        depositUpdate.reviewStage = reviewStage ?? current.reviewStage ?? null;
+        depositUpdate.reviewMessage = reviewMessageFor({
+          reviewStage: reviewStage ?? current.reviewStage,
+        });
+        depositUpdate.failureReason = null;
+      }
+      if (["CREDITED", "FAILED"].includes(normalizedStatus) && current.reviewOpenedAt != null) {
+        depositUpdate.reviewResolvedAt = FieldValue.serverTimestamp();
+        depositUpdate.reviewResolution =
+          reviewResolution ?? (normalizedStatus === "CREDITED" ? "CREDITED" : "PROVIDER_FAILED");
       }
       transaction.set(walletTransactions.doc(current.depositId), depositUpdate, {
         merge: true,
       });
+      if (outboxRef && !outboxSnapshot.exists) {
+        transaction.create(outboxRef, {
+          eventId: outboxRef.id,
+          type: "funding_review_resolution",
+          schemaVersion: 1,
+          userId: current.userId,
+          intentId: current.intentId ?? ref.id,
+          depositId: current.depositId,
+          status: normalizedStatus,
+          state: "pending",
+          attempts: 0,
+          nextAttemptAt: new Date(currentNow),
+          leaseOwner: null,
+          leaseExpiresAt: null,
+          lastError: null,
+          createdAt: FieldValue.serverTimestamp(),
+          updatedAt: FieldValue.serverTimestamp(),
+          expireAt: new Date(currentNow + 90 * 24 * 60 * 60_000),
+        });
+      }
     });
   }
 
@@ -463,8 +696,164 @@ function createFundingStore({ firestore } = {}) {
       status: "INITIATING",
       initiationState: "UNKNOWN",
       reviewReason: nonEmptyString(reason) ?? "Provider initiation outcome is unknown.",
-      nextVerificationAt: new Date((typeof now === "function" ? now() : Date.now()) + 120_000),
+      nextVerificationAt: new Date((typeof now === "function" ? now() : Date.now()) + 60_000),
       now,
+    });
+  }
+
+  async function resolveReviewNoPayment({
+    intentId,
+    adminId,
+    reason,
+    requestId,
+    providerOutcome,
+    now = Date.now,
+    coolingPeriodMs = 48 * 60 * 60_000,
+  } = {}) {
+    const normalizedIntentId = requireString(intentId, "intentId");
+    const normalizedAdminId = requireString(adminId, "adminId");
+    const normalizedReason = requireString(reason, "reason");
+    const normalizedRequestId = requireString(requestId, "requestId");
+    if (normalizedReason.length < 10 || normalizedReason.length > 500) {
+      const error = new Error("reason must be between 10 and 500 characters.");
+      error.code = "funding/invalid-resolution-reason";
+      throw error;
+    }
+    if (providerOutcome !== "not_found") {
+      const error = new Error("A fresh provider not-found result is required.");
+      error.code = "funding/provider-outcome-unsafe";
+      throw error;
+    }
+    const currentNow = typeof now === "function" ? now() : Date.now();
+    const intentRef = intents.doc(normalizedIntentId);
+    const auditId = `review_${crypto
+      .createHash("sha256")
+      .update(`${normalizedIntentId}\u0000${normalizedRequestId}`, "utf8")
+      .digest("hex")}`;
+    const auditRef = reviewAudit.doc(auditId);
+    const outboxRef = notificationOutbox.doc(
+      `funding_${normalizedIntentId}_failed`
+    );
+
+    return firestore.runTransaction(async (transaction) => {
+      const [intentSnapshot, auditSnapshot, outboxSnapshot] = await Promise.all([
+        transaction.get(intentRef),
+        transaction.get(auditRef),
+        transaction.get(outboxRef),
+      ]);
+      const intent = serializeIntent(intentSnapshot);
+      if (!intent) return null;
+      if (auditSnapshot.exists) return intent;
+      if (intent.status !== "REVIEW_REQUIRED") {
+        const error = new Error("Funding intent is no longer under review.");
+        error.code = "funding/review-not-open";
+        throw error;
+      }
+      const coolingAnchor = dateOrNull(intent.expiresAt) ?? dateOrNull(intent.createdAt);
+      if (!coolingAnchor || currentNow - coolingAnchor.getTime() < coolingPeriodMs) {
+        const error = new Error("The no-payment cooling period has not elapsed.");
+        error.code = "funding/review-cooling-period";
+        throw error;
+      }
+
+      const depositRef = walletTransactions.doc(intent.depositId);
+      const ledgerRef = walletLedger.doc(`ledger_${intent.depositId}`);
+      const [depositSnapshot, ledgerSnapshot] = await Promise.all([
+        transaction.get(depositRef),
+        transaction.get(ledgerRef),
+      ]);
+      const deposit = depositSnapshot.data() ?? {};
+      const providerTransactionId =
+        intent.providerTransactionId ??
+        deposit.flutterwaveTransactionId ??
+        deposit.providerTransactionId;
+      const claimSnapshot = providerTransactionId == null
+        ? null
+        : await transaction.get(
+            providerClaims.doc(`flutterwave_${String(providerTransactionId)}`)
+          );
+      if (
+        deposit.credited === true ||
+        deposit.status === "successful" ||
+        ledgerSnapshot.exists ||
+        claimSnapshot?.exists
+      ) {
+        const error = new Error("The deposit has financial evidence and cannot be closed.");
+        error.code = "funding/review-has-financial-evidence";
+        throw error;
+      }
+
+      const timestamp = FieldValue.serverTimestamp();
+      transaction.update(intentRef, {
+        status: "FAILED",
+        providerStatus: "not_found",
+        failureReason: "No payment was found after provider reverification.",
+        reviewResolvedAt: timestamp,
+        reviewResolution: "NO_PAYMENT_FOUND",
+        reviewResolvedBy: normalizedAdminId,
+        reviewResolutionNote: normalizedReason,
+        nextVerificationAt: null,
+        updatedAt: timestamp,
+      });
+      transaction.set(
+        depositRef,
+        {
+          status: "failed",
+          fundingStatus: "FAILED",
+          failedAt: timestamp,
+          failureReason: "No payment was found for this top-up after review.",
+          reviewResolvedAt: timestamp,
+          reviewResolution: "NO_PAYMENT_FOUND",
+          updatedAt: timestamp,
+        },
+        { merge: true }
+      );
+      transaction.create(auditRef, {
+        auditId,
+        action: "RESOLVE_NO_PAYMENT",
+        requestId: normalizedRequestId,
+        intentId: normalizedIntentId,
+        depositId: intent.depositId,
+        userId: intent.userId,
+        adminId: normalizedAdminId,
+        reason: normalizedReason,
+        providerOutcome,
+        previousStatus: intent.status,
+        createdAt: timestamp,
+      });
+      if (
+        !outboxSnapshot.exists &&
+        intent.reviewPresentationVersion === FUNDING_REVIEW_PRESENTATION_VERSION
+      ) {
+        transaction.create(outboxRef, {
+          eventId: outboxRef.id,
+          type: "funding_review_resolution",
+          schemaVersion: 1,
+          userId: intent.userId,
+          intentId: normalizedIntentId,
+          depositId: intent.depositId,
+          status: "FAILED",
+          state: "pending",
+          attempts: 0,
+          nextAttemptAt: new Date(currentNow),
+          leaseOwner: null,
+          leaseExpiresAt: null,
+          lastError: null,
+          createdAt: timestamp,
+          updatedAt: timestamp,
+          expireAt: new Date(currentNow + 90 * 24 * 60 * 60_000),
+        });
+      }
+      return {
+        ...intent,
+        status: "FAILED",
+        providerStatus: "not_found",
+        failureReason: "No payment was found after provider reverification.",
+        reviewResolvedAt: new Date(currentNow),
+        reviewResolution: "NO_PAYMENT_FOUND",
+        reviewResolvedBy: normalizedAdminId,
+        reviewResolutionNote: normalizedReason,
+      };
     });
   }
 
@@ -624,9 +1013,12 @@ function createFundingStore({ firestore } = {}) {
     getIntentForUser,
     findIntentByTxRef,
     listUnresolvedIntentsForUser,
+    getRecoveryForUser,
+    acknowledgeIntent,
     completeInstructions,
     updateIntentState,
     markInitiationUnknown,
+    resolveReviewNoPayment,
     requestVerification,
     claimDueIntents,
     recordWebhookEvent,
@@ -641,6 +1033,13 @@ module.exports = {
   PROVIDER_WEBHOOK_EVENTS_COLLECTION,
   FUNDING_METHOD_BANK_TRANSFER,
   FUNDING_SCHEMA_VERSION,
+  FUNDING_REVIEW_PRESENTATION_VERSION,
+  FUNDING_REVIEW_AUDIT_COLLECTION,
+  FUNDING_NOTIFICATION_OUTBOX_COLLECTION,
+  ACTIVE_FUNDING_STATUSES,
+  ATTENTION_FUNDING_STATUSES,
+  REVIEW_CODES,
+  REVIEW_STAGES,
   UNRESOLVED_FUNDING_STATUSES,
   createFundingStore,
   intentIdFor,

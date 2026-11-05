@@ -14,6 +14,7 @@ import '../../services/account_service.dart';
 import '../../services/fcm_service.dart';
 import '../../services/firebase_services.dart';
 import '../../services/student_qr_payment_service.dart';
+import '../../services/support_contacts.dart';
 import '../../state/app_controller.dart';
 
 class SettingsScreen extends StatefulWidget {
@@ -30,8 +31,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
   static final Uri _termsOfService = Uri.parse(
     'https://docs.google.com/document/d/e/2PACX-1vTD7cUEciQkaNy-lfg9dU7Oc0eXYm5EKfRf-tS4ljAUvrhE8hECrv2j-Ib5TmW-xCf32B3xoCsmZIsL/pub',
   );
-  static const String _supportEmail = 'support.uniride@gmail.com';
-  static const String _supportWhatsApp = '+2349167193299';
   static const bool _showTechnicalNotificationDetails =
       !kReleaseMode ||
       String.fromEnvironment('APP_ENV') == 'staging' ||
@@ -616,14 +615,14 @@ class _SettingsScreenState extends State<SettingsScreen> {
             children: [
               _CopyRow(
                 label: 'Email',
-                value: _supportEmail,
-                onCopy: () => _copyToClipboard(_supportEmail),
+                value: kDigiCampSupportEmail,
+                onCopy: () => _copyToClipboard(kDigiCampSupportEmail),
               ),
               const SizedBox(height: 10),
               _CopyRow(
                 label: 'WhatsApp',
-                value: _supportWhatsApp,
-                onCopy: () => _copyToClipboard(_supportWhatsApp),
+                value: kDigiCampSupportWhatsApp,
+                onCopy: () => _copyToClipboard(kDigiCampSupportWhatsApp),
               ),
             ],
           ),

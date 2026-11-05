@@ -1,4 +1,7 @@
+import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:provider/provider.dart';
+import 'package:uniride/features/wallet/wallet_deposit_deep_link_host.dart';
 import 'package:uniride/services/wallet_deposit_deep_link_service.dart';
 import 'package:uniride/services/wallet_deposit_service.dart';
 
@@ -25,6 +28,39 @@ class _FakeWalletDepositService extends WalletDepositService {
 }
 
 void main() {
+  testWidgets('review return uses the redesigned deposit status banner', (
+    tester,
+  ) async {
+    final walletService = _FakeWalletDepositService(
+      result: const WalletDepositVerificationResult(status: 'review_required'),
+    );
+    final deepLinks = WalletDepositDeepLinkService(
+      walletDepositService: walletService,
+    );
+
+    await tester.pumpWidget(
+      ChangeNotifierProvider<WalletDepositDeepLinkService>.value(
+        value: deepLinks,
+        child: const MaterialApp(
+          home: WalletDepositDeepLinkHost(child: Scaffold(body: SizedBox())),
+        ),
+      ),
+    );
+    await tester.pump();
+
+    await deepLinks.handleLink(
+      'uniride://deposit-result?status=successful&tx_ref=UNIRIDE_DEP_student_1_test&transaction_id=123456789',
+    );
+    await tester.pump();
+
+    expect(find.text('Deposit needs review'), findsOneWidget);
+    expect(find.text(kWalletDepositReviewRequiredMessage), findsOneWidget);
+    expect(
+      find.byKey(const ValueKey('wallet-deposit-status-banner')),
+      findsOneWidget,
+    );
+  });
+
   test('handleLink starts backend verification and shows pending copy', () async {
     final walletService = _FakeWalletDepositService(
       result: const WalletDepositVerificationResult(status: 'pending'),

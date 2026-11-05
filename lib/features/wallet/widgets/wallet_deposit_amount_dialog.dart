@@ -1,7 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
-import '../../../app/uniride_theme.dart';
 import '../wallet_deposit_commission.dart';
 
 Future<int?> showWalletDepositAmountDialog(
@@ -55,30 +54,58 @@ class _WalletDepositAmountDialogState
       child: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 430),
         child: DecoratedBox(
+          key: const ValueKey('wallet-deposit-amount-dialog'),
           decoration: BoxDecoration(
-            color: Colors.white,
-            borderRadius: BorderRadius.circular(14),
+            gradient: const LinearGradient(
+              begin: Alignment.topCenter,
+              end: Alignment.bottomCenter,
+              colors: [Color(0xFFFFFFFF), Color(0xFFF3F8FF)],
+            ),
+            borderRadius: BorderRadius.circular(24),
+            border: Border.all(color: const Color(0xFFD7E5F7)),
+            boxShadow: const [
+              BoxShadow(
+                color: Color(0x33071B45),
+                blurRadius: 34,
+                offset: Offset(0, 16),
+              ),
+            ],
           ),
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(20, 17, 20, 20),
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.fromLTRB(22, 18, 22, 22),
             child: Column(
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 Row(
-                  crossAxisAlignment: CrossAxisAlignment.start,
+                  crossAxisAlignment: CrossAxisAlignment.center,
                   children: [
+                    Container(
+                      width: 50,
+                      height: 50,
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFE4F2FF),
+                        borderRadius: BorderRadius.circular(15),
+                      ),
+                      child: const Icon(
+                        Icons.account_balance_wallet_outlined,
+                        color: Color(0xFF0878E8),
+                        size: 28,
+                      ),
+                    ),
+                    const SizedBox(width: 14),
                     Expanded(
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           Text(
                             'Enter Amount',
-                            style: Theme.of(context).textTheme.titleMedium
+                            style: Theme.of(context).textTheme.titleLarge
                                 ?.copyWith(
-                                  color: Colors.black,
-                                  fontWeight: FontWeight.w800,
+                                  color: const Color(0xFF071B45),
+                                  fontWeight: FontWeight.w900,
                                   height: 1.2,
+                                  letterSpacing: -0.3,
                                 ),
                           ),
                           const SizedBox(height: 8),
@@ -86,9 +113,9 @@ class _WalletDepositAmountDialogState
                             'Enter the amount you want to deposit.',
                             style: Theme.of(context).textTheme.bodySmall
                                 ?.copyWith(
-                                  color: const Color(0xFF61656B),
+                                  color: const Color(0xFF6D7D9F),
                                   fontWeight: FontWeight.w500,
-                                  height: 1.2,
+                                  height: 1.35,
                                 ),
                           ),
                         ],
@@ -104,8 +131,8 @@ class _WalletDepositAmountDialogState
                 Text(
                   'Amount',
                   style: Theme.of(context).textTheme.labelMedium?.copyWith(
-                    color: Colors.black,
-                    fontWeight: FontWeight.w700,
+                    color: const Color(0xFF071B45),
+                    fontWeight: FontWeight.w800,
                   ),
                 ),
                 const SizedBox(height: 8),
@@ -122,12 +149,34 @@ class _WalletDepositAmountDialogState
                   onSubmitted: _submit,
                 ),
                 const SizedBox(height: 10),
-                Text(
-                  "If you can't find Indulge MFB bank, search for Nuvion MFB instead, during the payment process.",
-                  style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                    color: Colors.red,
-                    fontWeight: FontWeight.w800,
-                    height: 1.25,
+                Container(
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFFFF5E8),
+                    borderRadius: BorderRadius.circular(13),
+                    border: Border.all(color: const Color(0xFFF4D4AA)),
+                  ),
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Icon(
+                        Icons.info_outline_rounded,
+                        color: Color(0xFFBE650F),
+                        size: 20,
+                      ),
+                      const SizedBox(width: 9),
+                      Expanded(
+                        child: Text(
+                          "If you can't find Indulge MFB bank, search for Nuvion MFB instead, during the payment process.",
+                          style: Theme.of(context).textTheme.bodySmall
+                              ?.copyWith(
+                                color: const Color(0xFF80501E),
+                                fontWeight: FontWeight.w700,
+                                height: 1.35,
+                              ),
+                        ),
+                      ),
+                    ],
                   ),
                 ),
                 if (_previewAmount != null &&
@@ -136,23 +185,37 @@ class _WalletDepositAmountDialogState
                   _DepositFeePreview(amountNaira: _previewAmount!),
                 ],
                 const SizedBox(height: 24),
-                SizedBox(
-                  height: 53,
-                  child: FilledButton(
+                DecoratedBox(
+                  decoration: BoxDecoration(
+                    gradient: const LinearGradient(
+                      colors: [Color(0xFF1598F5), Color(0xFF0065DC)],
+                    ),
+                    borderRadius: BorderRadius.circular(17),
+                    boxShadow: const [
+                      BoxShadow(
+                        color: Color(0x3D0878E8),
+                        blurRadius: 20,
+                        offset: Offset(0, 8),
+                      ),
+                    ],
+                  ),
+                  child: FilledButton.icon(
                     onPressed: _submit,
+                    icon: const Icon(Icons.arrow_forward_rounded),
                     style: FilledButton.styleFrom(
-                      backgroundColor: UnirideTheme.splashBlueTop,
+                      backgroundColor: Colors.transparent,
                       foregroundColor: Colors.white,
                       elevation: 0,
+                      minimumSize: const Size.fromHeight(58),
                       shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(6),
+                        borderRadius: BorderRadius.circular(17),
                       ),
                       textStyle: const TextStyle(
                         fontSize: 16,
                         fontWeight: FontWeight.w800,
                       ),
                     ),
-                    child: const Text('Next'),
+                    label: const Text('Next'),
                   ),
                 ),
               ],
@@ -197,16 +260,16 @@ class _DepositFeePreview extends StatelessWidget {
   Widget build(BuildContext context) {
     final breakdown = calculateWalletDepositFeeBreakdown(amountNaira);
     final textStyle = Theme.of(context).textTheme.bodySmall?.copyWith(
-      color: const Color(0xFF4B5563),
+      color: const Color(0xFF526887),
       fontWeight: FontWeight.w600,
       height: 1.25,
     );
 
     return DecoratedBox(
       decoration: BoxDecoration(
-        color: const Color(0xFFF8FAFC),
-        borderRadius: BorderRadius.circular(6),
-        border: Border.all(color: const Color(0xFFE5E7EB)),
+        color: const Color(0xFFEAF4FF),
+        borderRadius: BorderRadius.circular(13),
+        border: Border.all(color: const Color(0xFFCFE3FA)),
       ),
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
@@ -233,7 +296,7 @@ class _DialogCloseButton extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Material(
-      color: const Color(0xFFF2F2F2),
+      color: const Color(0xFFF4F8FF),
       shape: const CircleBorder(),
       child: InkWell(
         customBorder: const CircleBorder(),
@@ -241,7 +304,7 @@ class _DialogCloseButton extends StatelessWidget {
         child: const SizedBox(
           width: 30,
           height: 30,
-          child: Icon(Icons.close_rounded, color: Color(0xFF4B5563), size: 21),
+          child: Icon(Icons.close_rounded, color: Color(0xFF071B45), size: 21),
         ),
       ),
     );
@@ -274,7 +337,7 @@ class _AmountField extends StatelessWidget {
         onChanged: onChanged,
         onSubmitted: (_) => onSubmitted(),
         style: Theme.of(context).textTheme.titleMedium?.copyWith(
-          color: Colors.black,
+          color: const Color(0xFF071B45),
           fontWeight: FontWeight.w700,
         ),
         decoration: InputDecoration(
@@ -283,7 +346,7 @@ class _AmountField extends StatelessWidget {
             child: Text(
               '\u20A6',
               style: TextStyle(
-                color: UnirideTheme.splashBlueTop,
+                color: Color(0xFF0878E8),
                 fontSize: 18,
                 fontWeight: FontWeight.w900,
               ),
@@ -303,11 +366,11 @@ class _AmountField extends StatelessWidget {
             vertical: 15,
           ),
           filled: true,
-          fillColor: Colors.white,
+          fillColor: Colors.white.withValues(alpha: 0.88),
           errorText: errorText,
           errorMaxLines: 1,
-          enabledBorder: _fieldBorder(const Color(0xFF9DB4D4)),
-          focusedBorder: _fieldBorder(UnirideTheme.splashBlueTop),
+          enabledBorder: _fieldBorder(const Color(0xFFB7CAE9)),
+          focusedBorder: _fieldBorder(const Color(0xFF0878E8)),
           errorBorder: _fieldBorder(Colors.red.shade600),
           focusedErrorBorder: _fieldBorder(Colors.red.shade700),
         ),
@@ -317,7 +380,7 @@ class _AmountField extends StatelessWidget {
 
   OutlineInputBorder _fieldBorder(Color color) {
     return OutlineInputBorder(
-      borderRadius: BorderRadius.circular(5),
+      borderRadius: BorderRadius.circular(14),
       borderSide: BorderSide(color: color, width: 1.2),
     );
   }

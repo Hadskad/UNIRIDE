@@ -245,6 +245,14 @@ service cloud.firestore {
       allow read, write: if false;
     }
 
+    match /funding_review_audit/{auditId} {
+      allow read, write: if false;
+    }
+
+    match /funding_notification_outbox/{eventId} {
+      allow read, write: if false;
+    }
+
     match /provider_webhook_events/{eventId} {
       allow read, write: if false;
     }

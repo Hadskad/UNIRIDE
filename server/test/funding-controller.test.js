@@ -2,10 +2,13 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 
 const {
+  acknowledgeFundingIntent,
+  getFundingRecovery,
   initiateFunding,
   normalizeBankTransferCharge,
   parseInitiationBody,
   parseProviderExpiry,
+  resolveFundingReviewNoPayment,
 } = require("../fundingController");
 
 function responseCapture() {
@@ -128,6 +131,168 @@ test("bank-transfer response normalization rejects incomplete instructions", () 
     expired.reason,
     "Flutterwave transfer instructions cannot be used: account_expiration has already passed."
   );
+});
+
+test("bank-transfer response normalization distinguishes provider rejection", () => {
+  const rejected = normalizeBankTransferCharge({
+    status: "error",
+    message: "Bank transfer is unavailable for this customer.",
+  });
+  assert.equal(rejected.ok, false);
+  assert.equal(rejected.kind, "rejected");
+  assert.equal(rejected.reason, "Bank transfer is unavailable for this customer.");
+  const oversized = normalizeBankTransferCharge({
+    status: "error",
+    message: "x".repeat(2_000),
+  });
+  assert.equal(oversized.reason.length, 500);
+});
+
+test("recovery returns active and attention states independently", async () => {
+  const active = intent({ status: "AWAITING_PAYMENT" });
+  const attention = intent({
+    intentId: "fund_review",
+    status: "REVIEW_REQUIRED",
+    reviewCode: "PAYMENT_UNRESOLVED",
+    reviewStage: "POST_INSTRUCTIONS",
+    reviewOpenedAt: new Date("2026-11-03T01:00:00Z"),
+    reviewPresentationVersion: 1,
+  });
+  const handler = getFundingRecovery({
+    funding: {
+      async getRecoveryForUser(input) {
+        assert.equal(input.userId, "student_1");
+        return { activeIntent: active, attentionIntent: attention };
+      },
+    },
+  });
+  const res = responseCapture();
+
+  await handler(request(), res);
+
+  assert.equal(res.statusCode, 200);
+  assert.equal(res.body.activeIntent.intentId, "fund_123");
+  assert.equal(res.body.attentionIntent.intentId, "fund_review");
+  assert.equal(res.body.attentionIntent.attentionEligible, true);
+});
+
+test("acknowledgement accepts only explicit supported actions", async () => {
+  const calls = [];
+  const handler = acknowledgeFundingIntent({
+    funding: {
+      async acknowledgeIntent(input) {
+        calls.push(input);
+        return intent({
+          status: "REVIEW_REQUIRED",
+          userAcknowledgedAt: new Date("2026-11-03T01:00:00Z"),
+        });
+      },
+    },
+  });
+  const req = request({ action: "START_ANOTHER" });
+  req.params = { intentId: "fund_123" };
+  req.body = { action: "START_ANOTHER" };
+  const res = responseCapture();
+
+  await handler(req, res);
+
+  assert.equal(res.statusCode, 200);
+  assert.deepEqual(calls[0], {
+    intentId: "fund_123",
+    userId: "student_1",
+    action: "START_ANOTHER",
+  });
+
+  const invalid = responseCapture();
+  await handler(
+    { ...req, body: { action: "CLOSE" } },
+    invalid
+  );
+  assert.equal(invalid.statusCode, 400);
+  assert.equal(calls.length, 1);
+});
+
+test("audited no-payment closure requires fresh provider not-found verification", async () => {
+  const calls = [];
+  let reviewIntent = intent({
+    status: "REVIEW_REQUIRED",
+    reviewOpenedAt: new Date("2026-10-30T00:00:00Z"),
+    reviewPresentationVersion: 1,
+  });
+  const handler = resolveFundingReviewNoPayment({
+    wallets: {
+      async getDepositForAdmin(id) {
+        assert.equal(id, "deposit_123");
+        return {
+          fundingIntentId: "fund_123",
+          userId: "student_1",
+          txRef: "DGF-test-123",
+        };
+      },
+    },
+    funding: {
+      async getIntentForUser() { return reviewIntent; },
+      async resolveReviewNoPayment(input) {
+        calls.push(input);
+        reviewIntent = {
+          ...reviewIntent,
+          status: "FAILED",
+          reviewResolution: "NO_PAYMENT_FOUND",
+        };
+        return reviewIntent;
+      },
+    },
+    flutterwave: {
+      async verifyTransactionByReference(txRef) {
+        assert.equal(txRef, "DGF-test-123");
+        const error = new Error("Transaction not found");
+        error.statusCode = 404;
+        throw error;
+      },
+    },
+  });
+  const req = request();
+  req.auth = { uid: "admin_1" };
+  req.params = { id: "deposit_123" };
+  req.body = {
+    resolution: "NO_PAYMENT_FOUND",
+    reason: "Provider verification returned no matching payment.",
+    requestId: "review_resolution_123",
+  };
+  const res = responseCapture();
+
+  await handler(req, res);
+
+  assert.equal(res.statusCode, 200);
+  assert.equal(res.body.intent.reviewResolution, "NO_PAYMENT_FOUND");
+  assert.deepEqual(calls[0], {
+    intentId: "fund_123",
+    adminId: "admin_1",
+    reason: "Provider verification returned no matching payment.",
+    requestId: "review_resolution_123",
+    providerOutcome: "not_found",
+  });
+
+  const replay = responseCapture();
+  await handler(req, replay);
+  assert.equal(replay.statusCode, 200);
+  assert.equal(replay.body.intent.status, "FAILED");
+  assert.equal(calls.length, 2);
+
+  const invalid = responseCapture();
+  await handler(
+    {
+      ...req,
+      body: {
+        resolution: "NO_PAYMENT_FOUND",
+        reason: "short",
+        requestId: "bad id",
+      },
+    },
+    invalid
+  );
+  assert.equal(invalid.statusCode, 400);
+  assert.equal(calls.length, 2);
 });
 
 test("initiateFunding creates and returns exact-amount native instructions", async () => {

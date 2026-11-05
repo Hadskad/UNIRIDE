@@ -3,6 +3,7 @@ const assert = require("node:assert/strict");
 
 const {
   ACTIVE_RECOVERY_WINDOW_MS,
+  INITIATION_RECOVERY_WINDOW_MS,
   createFundingReconciler,
   nextBackoff,
 } = require("../services/fundingReconciler");
@@ -15,6 +16,7 @@ function intent(overrides = {}) {
     txRef: "DGF-test-123",
     status: "AWAITING_PAYMENT",
     createdAt: new Date("2026-10-29T00:00:00.000Z"),
+    instructionsCreatedAt: new Date("2026-10-29T00:00:00.000Z"),
     expiresAt: new Date("2026-10-29T01:00:00.000Z"),
     ...overrides,
   };
@@ -133,7 +135,37 @@ test("unresolved funding enters review after the 48-hour recovery window", async
   });
 
   assert.equal(funding.updates[0].status, "REVIEW_REQUIRED");
+  assert.equal(funding.updates[0].reviewCode, "PAYMENT_UNRESOLVED");
+  assert.equal(funding.updates[0].reviewStage, "POST_INSTRUCTIONS");
   assert.equal(funding.updates[0].nextVerificationAt, null);
+});
+
+test("ambiguous initiation becomes a pre-instruction review after one minute", async () => {
+  const createdAt = new Date("2026-10-29T00:00:00.000Z");
+  const pending = intent({
+    status: "INITIATING",
+    initiationState: "UNKNOWN",
+    createdAt,
+    expiresAt: null,
+    instructionsCreatedAt: null,
+  });
+  const funding = fundingStore({ intents: [pending] });
+  const reconcile = createFundingReconciler({
+    funding,
+    wallets: {},
+    flutterwave: provider,
+    workerId: "worker_1",
+    confirmDeposit: async () => ({ status: "pending", deposit: {} }),
+  });
+
+  await reconcile({
+    now: () => createdAt.getTime() + INITIATION_RECOVERY_WINDOW_MS,
+  });
+
+  assert.equal(funding.updates[0].status, "REVIEW_REQUIRED");
+  assert.equal(funding.updates[0].reviewCode, "INITIATION_OUTCOME_UNKNOWN");
+  assert.equal(funding.updates[0].reviewStage, "PRE_INSTRUCTIONS");
+  assert.match(funding.updates[0].reviewReason, /initiation outcome/i);
 });
 
 test("webhook inbox entries are acknowledged only after processing", async () => {

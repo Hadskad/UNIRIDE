@@ -1,3 +1,6 @@
+import 'dart:async';
+import 'dart:convert';
+
 import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
@@ -19,7 +22,19 @@ class LocalNotificationService {
 
   final FlutterLocalNotificationsPlugin _plugin =
       FlutterLocalNotificationsPlugin();
+  final StreamController<Map<String, dynamic>> _selectedPayloadController =
+      StreamController<Map<String, dynamic>>.broadcast();
   bool _initialized = false;
+  Map<String, dynamic>? _initialPayload;
+
+  Stream<Map<String, dynamic>> get selectedPayloads =>
+      _selectedPayloadController.stream;
+
+  Map<String, dynamic>? takeInitialPayload() {
+    final payload = _initialPayload;
+    _initialPayload = null;
+    return payload;
+  }
 
   Future<void> init() async {
     if (_initialized) return;
@@ -35,7 +50,17 @@ class LocalNotificationService {
         iOS: darwinSettings,
         macOS: darwinSettings,
       ),
+      onDidReceiveNotificationResponse: (response) {
+        final payload = _decodePayload(response.payload);
+        if (payload != null) _selectedPayloadController.add(payload);
+      },
     );
+    final launchDetails = await _plugin.getNotificationAppLaunchDetails();
+    if (launchDetails?.didNotificationLaunchApp == true) {
+      _initialPayload = _decodePayload(
+        launchDetails?.notificationResponse?.payload,
+      );
+    }
 
     final androidPlugin = _plugin
         .resolvePlatformSpecificImplementation<
@@ -49,9 +74,7 @@ class LocalNotificationService {
         'ride_updates_urgent_v2',
         'student_campaigns_v1',
       ]) {
-        await androidPlugin.deleteNotificationChannel(
-          channelId: legacyChannel,
-        );
+        await androidPlugin.deleteNotificationChannel(channelId: legacyChannel);
       }
     }
     _initialized = true;
@@ -64,8 +87,8 @@ class LocalNotificationService {
       return false;
     }
     await init();
-    final identity = (message.messageId ?? '${title ?? ''}:${body ?? ''}')
-        .hashCode &
+    final identity =
+        (message.messageId ?? '${title ?? ''}:${body ?? ''}').hashCode &
         0x7fffffff;
     await _plugin.show(
       id: identity,
@@ -84,10 +107,23 @@ class LocalNotificationService {
           category: AndroidNotificationCategory.status,
         ),
       ),
+      payload: jsonEncode(message.data),
     );
     return true;
   }
 
   @mustCallSuper
-  Future<void> dispose() async {}
+  Future<void> dispose() async {
+    await _selectedPayloadController.close();
+  }
+
+  Map<String, dynamic>? _decodePayload(String? payload) {
+    if (payload == null || payload.isEmpty) return null;
+    try {
+      final decoded = jsonDecode(payload);
+      return decoded is Map ? decoded.cast<String, dynamic>() : null;
+    } catch (_) {
+      return null;
+    }
+  }
 }

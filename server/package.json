@@ -14,6 +14,7 @@
     "backfill:withdrawal-active-pointers": "node scripts/backfill-withdrawal-active-pointers.js",
     "backfill:withdrawal-jobs": "node scripts/backfill-withdrawal-jobs.js",
     "backfill:wallet-activity": "node scripts/backfill-wallet-activity.js",
+    "redact:legacy-funding-reviews": "node scripts/redact-legacy-funding-review-details.js",
     "audit:wallet-summary": "node scripts/audit-wallet-summary.js",
     "audit:wallet-activity": "node scripts/audit-wallet-activity-parity.js",
     "check:wallet-only": "node scripts/check-wallet-only-references.js"

@@ -101,3 +101,30 @@ test("public funding intent omits provider references and internal leases", () =
   assert.equal(Object.hasOwn(response, "txRef"), false);
   assert.equal(Object.hasOwn(response, "creationLeaseOwner"), false);
 });
+
+test("public reviewed intent exposes only safe support content", () => {
+  const response = publicIntent({
+    intentId: "fund_review",
+    depositId: "deposit_review",
+    clientRequestId: "request_review",
+    method: "bank_transfer",
+    status: "REVIEW_REQUIRED",
+    initiationState: "PROVIDER_RESPONSE_INVALID",
+    requestedAmount: 1500,
+    payableAmount: null,
+    creditedAmount: null,
+    currency: "NGN",
+    txRef: "DGF-support-123",
+    reviewReason: "RAW provider payload contained transfer_account=secret",
+    reviewCode: "PROVIDER_INSTRUCTIONS_INVALID",
+    reviewStage: "PRE_INSTRUCTIONS",
+    reviewOpenedAt: new Date("2026-11-03T01:00:00Z"),
+    reviewPresentationVersion: 1,
+  });
+
+  assert.equal(response.attentionEligible, true);
+  assert.equal(response.supportReference, "DGF-support-123");
+  assert.equal(response.reviewCode, "PROVIDER_INSTRUCTIONS_INVALID");
+  assert.doesNotMatch(response.reviewMessage, /transfer_account|secret|payload/i);
+  assert.equal(response.reviewReason, response.reviewMessage);
+});

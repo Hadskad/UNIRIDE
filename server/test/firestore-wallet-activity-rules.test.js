@@ -275,6 +275,14 @@ test(
         setDoc(doc(firestore, "deposit_provider_transaction_claims", "991001"), {
           userId: "student_1",
         }),
+        setDoc(doc(firestore, "funding_review_audit", "audit_1"), {
+          userId: "student_1",
+          action: "RESOLVE_NO_PAYMENT",
+        }),
+        setDoc(doc(firestore, "funding_notification_outbox", "notice_1"), {
+          userId: "student_1",
+          state: "pending",
+        }),
       ]);
     });
 
@@ -285,6 +293,8 @@ test(
       ["funding_intents", "fund_1"],
       ["provider_webhook_events", "event_1"],
       ["deposit_provider_transaction_claims", "991001"],
+      ["funding_review_audit", "audit_1"],
+      ["funding_notification_outbox", "notice_1"],
     ]) {
       await assertFails(getDoc(doc(student, collectionName, documentId)));
       await assertFails(

@@ -191,7 +191,11 @@ function createApp({
     requireVerifiedToken,
     authReadLimiter,
     requireAdmin,
-    walletController.getAdminDeposit({ wallets: walletStore, logger: targetLogger })
+    walletController.getAdminDeposit({
+      wallets: walletStore,
+      funding: fundingStore,
+      logger: targetLogger,
+    })
   );
   app.post(
     "/admin/deposits/:id/reverify",
@@ -201,6 +205,18 @@ function createApp({
     walletController.reverifyAdminDeposit({
       wallets: walletStore,
       funding: fundingStore,
+      flutterwave,
+      logger: targetLogger,
+    })
+  );
+  app.post(
+    "/admin/deposits/:id/resolve-review",
+    requireRevocationCheckedToken,
+    authWriteLimiter,
+    requireAdmin,
+    fundingController.resolveFundingReviewNoPayment({
+      funding: fundingStore,
+      wallets: walletStore,
       flutterwave,
       logger: targetLogger,
     })
@@ -385,6 +401,12 @@ function createApp({
     fundingController.listFundingIntents({ funding: fundingStore, logger: targetLogger })
   );
   app.get(
+    "/wallet/funding/recovery",
+    authReadLimiter,
+    requireStudent,
+    fundingController.getFundingRecovery({ funding: fundingStore, logger: targetLogger })
+  );
+  app.get(
     "/wallet/funding/intents/:intentId",
     authReadLimiter,
     requireStudent,
@@ -396,6 +418,16 @@ function createApp({
     requireRevocationCheckedToken,
     requireStudent,
     fundingController.checkFundingIntent({ funding: fundingStore, logger: targetLogger })
+  );
+  app.post(
+    "/wallet/funding/intents/:intentId/acknowledge",
+    authWriteLimiter,
+    requireRevocationCheckedToken,
+    requireStudent,
+    fundingController.acknowledgeFundingIntent({
+      funding: fundingStore,
+      logger: targetLogger,
+    })
   );
   app.post(
     "/wallet/deposit/initiate",

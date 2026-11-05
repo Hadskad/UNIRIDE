@@ -423,6 +423,14 @@
         { "fieldPath": "state", "order": "ASCENDING" },
         { "fieldPath": "nextAttemptAt", "order": "ASCENDING" }
       ]
+    },
+    {
+      "collectionGroup": "funding_notification_outbox",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "state", "order": "ASCENDING" },
+        { "fieldPath": "nextAttemptAt", "order": "ASCENDING" }
+      ]
     }
   ],
   "fieldOverrides": [
@@ -456,6 +464,12 @@
     },
     {
       "collectionGroup": "provider_webhook_events",
+      "fieldPath": "expireAt",
+      "ttl": true,
+      "indexes": []
+    },
+    {
+      "collectionGroup": "funding_notification_outbox",
       "fieldPath": "expireAt",
       "ttl": true,
       "indexes": []

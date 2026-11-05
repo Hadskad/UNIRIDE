@@ -5,10 +5,12 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
 import '../features/auth/auth_service.dart';
+import '../features/wallet/funding_intent_detail_sheet.dart';
 import '../services/connectivity_service.dart';
 import '../services/driver_wallet_startup_coordinator.dart';
 import '../services/fcm_registration_service.dart';
 import '../services/fcm_service.dart';
+import '../services/funding_resolution_notification.dart';
 import '../services/local_notification_service.dart';
 import '../services/student_qr_payment_service.dart';
 import '../state/app_controller.dart';
@@ -23,10 +25,11 @@ class UnirideRoot extends StatefulWidget {
   State<UnirideRoot> createState() => _UnirideRootState();
 }
 
-class _UnirideRootState extends State<UnirideRoot>
-    with WidgetsBindingObserver {
+class _UnirideRootState extends State<UnirideRoot> with WidgetsBindingObserver {
   StreamSubscription<String>? _tokenSub;
   StreamSubscription<RemoteMessage>? _foregroundSub;
+  StreamSubscription<RemoteMessage>? _openedNotificationSub;
+  StreamSubscription<Map<String, dynamic>>? _localNotificationSub;
   StreamSubscription? _authSub;
   ConnectivityService? _connectivity;
   DriverWalletStartupCoordinator? _driverWalletStartup;
@@ -43,6 +46,10 @@ class _UnirideRootState extends State<UnirideRoot>
   bool _recoveringQrPayment = false;
   int? _homeGeneration;
   Timer? _registrationRetryTimer;
+  FundingResolutionNotification? _pendingFundingNotification;
+  final Set<String> _openedFundingNotifications = <String>{};
+  bool _openingFundingNotification = false;
+  String? _notificationSessionUid;
 
   @override
   void initState() {
@@ -60,9 +67,15 @@ class _UnirideRootState extends State<UnirideRoot>
     _startup = context.read<AppStartupCoordinator?>();
     _startup?.addListener(_handleStartupChanged);
     final auth = context.read<AuthService?>();
+    _notificationSessionUid = auth?.currentUser?.uid;
     _startup?.setSession(auth?.currentUser?.uid);
     _authSub = auth?.authStateChanges().listen((user) {
       if (!mounted) return;
+      if (_notificationSessionUid != user?.uid) {
+        _notificationSessionUid = user?.uid;
+        _pendingFundingNotification = null;
+        _openedFundingNotifications.clear();
+      }
       final previousGeneration = _startup?.generation;
       _startup?.setSession(user?.uid);
       if (user == null ||
@@ -85,11 +98,10 @@ class _UnirideRootState extends State<UnirideRoot>
     if (_homeGeneration == startup.generation) return;
     _homeGeneration = startup.generation;
     unawaited(_startPostPriorityServices(startup));
+    _tryOpenFundingNotification();
   }
 
-  Future<void> _startPostPriorityServices(
-    AppStartupCoordinator startup,
-  ) async {
+  Future<void> _startPostPriorityServices(AppStartupCoordinator startup) async {
     final controller = context.read<AppController>();
     final generation = startup.generation;
     if (controller.userType == UserType.rider) {
@@ -141,6 +153,9 @@ class _UnirideRootState extends State<UnirideRoot>
     try {
       await fcm.startListening();
       if (!mounted) return;
+      final localNotifications = context.read<LocalNotificationService>();
+      await localNotifications.init();
+      if (!mounted) return;
       _tokenSub = fcm.tokenStream.listen((token) {
         _latestFcmToken = token.trim();
         _queueTokenRegistration();
@@ -154,6 +169,20 @@ class _UnirideRootState extends State<UnirideRoot>
           }),
         );
       });
+      _openedNotificationSub = fcm.openedAppMessages.listen((message) {
+        _queueFundingNotification(message.data);
+      });
+      _localNotificationSub = localNotifications.selectedPayloads.listen(
+        _queueFundingNotification,
+      );
+      final initialLocalPayload = localNotifications.takeInitialPayload();
+      if (initialLocalPayload != null) {
+        _queueFundingNotification(initialLocalPayload);
+      }
+      final initialMessage = fcm.takeInitialMessage();
+      if (initialMessage != null) {
+        _queueFundingNotification(initialMessage.data);
+      }
       _notificationsInitialized = true;
 
       await fcm.refreshPermissionState();
@@ -164,6 +193,45 @@ class _UnirideRootState extends State<UnirideRoot>
     } finally {
       _notificationsInitializing = false;
     }
+  }
+
+  void _queueFundingNotification(Map<String, dynamic> data) {
+    final notification = FundingResolutionNotification.tryParse(data);
+    if (!mounted || notification == null) return;
+    if (_openedFundingNotifications.contains(notification.deduplicationKey)) {
+      return;
+    }
+    _pendingFundingNotification = notification;
+    _tryOpenFundingNotification();
+  }
+
+  void _tryOpenFundingNotification() {
+    final notification = _pendingFundingNotification;
+    final startup = _startup;
+    if (!mounted ||
+        notification == null ||
+        _openingFundingNotification ||
+        startup == null ||
+        !startup.hasHome ||
+        context.read<AppController>().userType != UserType.student ||
+        context.read<AuthService?>()?.currentUser == null) {
+      return;
+    }
+    _pendingFundingNotification = null;
+    _openingFundingNotification = true;
+    _openedFundingNotifications.add(notification.deduplicationKey);
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
+      try {
+        if (!mounted) return;
+        await showFundingIntentDetailSheet(
+          context,
+          intentId: notification.intentId,
+        );
+      } finally {
+        _openingFundingNotification = false;
+        if (mounted) _tryOpenFundingNotification();
+      }
+    });
   }
 
   bool _notificationPermissionAllowsRegistration(FcmService fcm) {
@@ -319,6 +387,8 @@ class _UnirideRootState extends State<UnirideRoot>
     _connectivity?.removeListener(_handleConnectivityChange);
     _tokenSub?.cancel();
     _foregroundSub?.cancel();
+    _openedNotificationSub?.cancel();
+    _localNotificationSub?.cancel();
     _authSub?.cancel();
     _registrationRetryTimer?.cancel();
     super.dispose();

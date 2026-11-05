@@ -26,6 +26,8 @@ test("wallet-only API keeps every public and authenticated product route", () =>
     "/wallet/funding/intents",
     "/wallet/funding/intents/:intentId",
     "/wallet/funding/intents/:intentId/check",
+    "/wallet/funding/recovery",
+    "/wallet/funding/intents/:intentId/acknowledge",
     "/wallet/deposit/initiate",
     "/wallet/deposit/verify",
     "/wallet/funding/intents",
@@ -46,6 +48,7 @@ test("wallet-only API keeps every public and authenticated product route", () =>
     "/admin/payments",
     "/admin/withdrawals",
     "/admin/manual-payout-intents",
+    "/admin/deposits/:id/resolve-review",
   ]) {
     assert.match(serverSource, new RegExp(`["]${route.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}["]`));
   }
@@ -90,6 +93,7 @@ test("wallet administration routes require an admin claim", () => {
     "/admin/payments",
     "/admin/withdrawals",
     "/admin/manual-payout-intents",
+    "/admin/deposits/:id/resolve-review",
   ]) {
     assert.match(routeBlock(route), /requireAdmin/);
   }
@@ -104,6 +108,8 @@ test("native funding routes remain student-only", () => {
     "/wallet/funding/intents",
     "/wallet/funding/intents/:intentId",
     "/wallet/funding/intents/:intentId/check",
+    "/wallet/funding/recovery",
+    "/wallet/funding/intents/:intentId/acknowledge",
   ]) {
     assert.match(routeBlock(route), /requireStudent/);
   }
@@ -119,6 +125,10 @@ test("deployment manifests contain only API and wallet-worker services", () => {
     assert.match(source, /WITHDRAWAL_PROVIDER_TRANSPORT/);
     assert.match(source, /PAYOUT_GATEWAY_HMAC_SECRET/);
     assert.match(source, /DIRECT_BANK_TRANSFER_ENABLED[\s\S]*value: "false"/);
+    assert.match(
+      source,
+      /FUNDING_RESOLUTION_NOTIFICATIONS_ENABLED[\s\S]*value: "false"/
+    );
     assert.doesNotMatch(source, /SUPABASE_|HYBRID_|student-web|campaign-worker/);
   }
 });
@@ -133,6 +143,8 @@ test("new orchestration collections are backend-only", () => {
     "funding_intents",
     "provider_webhook_events",
     "deposit_provider_transaction_claims",
+    "funding_review_audit",
+    "funding_notification_outbox",
   ]) {
     const expression = new RegExp(
       `match /${collection}/\\{[^}]+\\} \\{\\s*allow read, write: if false;\\s*\\}`,

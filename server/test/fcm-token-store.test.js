@@ -47,7 +47,17 @@ function fakeFirestore() {
       orderBy() {
         return {
           limit(limit) {
-            return { _query: true, path, limit };
+            return {
+              _query: true,
+              path,
+              limit,
+              async get() {
+                const docs = snapshotsFor(path)
+                  .sort((left, right) => right.data().updatedAt - left.data().updatedAt)
+                  .slice(0, limit);
+                return { docs, size: docs.length, empty: docs.length === 0 };
+              },
+            };
           },
         };
       },
@@ -154,4 +164,21 @@ test("FCM registration cannot recreate a token after account deletion starts", a
     ),
     false
   );
+});
+
+test("notification delivery can list devices and prune invalid token hashes", async () => {
+  const firestore = fakeFirestore();
+  const store = createFcmTokenStore({ firestore, maxDevicesPerUser: 3 });
+  await store.upsertToken({ uid: "user_1", token: "first", updatedAt: 1000 });
+  await store.upsertToken({ uid: "user_1", token: "second", updatedAt: 2000 });
+
+  const tokens = await store.listTokensForUid("user_1");
+  assert.deepEqual(tokens.map((entry) => entry.token), ["second", "first"]);
+
+  await store.deleteTokenHashesForUid({
+    uid: "user_1",
+    tokenHashes: [tokenHash("first"), tokenHash("first")],
+  });
+  const remaining = await store.listTokensForUid("user_1");
+  assert.deepEqual(remaining.map((entry) => entry.token), ["second"]);
 });

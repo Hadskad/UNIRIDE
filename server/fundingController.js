@@ -1,6 +1,15 @@
 const crypto = require("node:crypto");
 
-const { publicIntent } = require("./fundingStore");
+const {
+  publicIntent,
+  REVIEW_CODES,
+  REVIEW_STAGES,
+} = require("./fundingStore");
+const { confirmDeposit: confirmWalletDeposit } = require("./walletDepositConfirmation");
+const { applyFundingVerificationResult } = require("./services/fundingReconciler");
+const {
+  isProviderTransactionNotFoundError,
+} = require("./services/walletDepositReconciler");
 const { toErrorLogFields } = require("./errorUtils");
 
 const DEFAULT_MIN_DEPOSIT_NGN = 110;
@@ -13,6 +22,10 @@ function asString(value) {
   if (typeof value !== "string") return null;
   const normalized = value.trim();
   return normalized.length === 0 ? null : normalized;
+}
+
+function boundedDiagnostic(value, fallback, maxLength = 500) {
+  return (asString(value) ?? fallback).slice(0, maxLength);
 }
 
 function readInteger(value, fallback) {
@@ -92,8 +105,18 @@ function normalizeBankTransferCharge(
   env = process.env,
   { now = Date.now } = {}
 ) {
-  if (asString(response?.status)?.toLowerCase() !== "success") {
-    return { ok: false, reason: asString(response?.message) ?? "Charge was not initiated." };
+  const responseStatus = asString(response?.status)?.toLowerCase();
+  if (responseStatus !== "success") {
+    return {
+      ok: false,
+      kind: ["error", "failed", "failure"].includes(responseStatus)
+        ? "rejected"
+        : "invalid",
+      reason: boundedDiagnostic(
+        response?.message,
+        "Charge was not initiated."
+      ),
+    };
   }
   const authorization = response?.meta?.authorization;
   const bankName = asString(authorization?.transfer_bank);
@@ -123,6 +146,7 @@ function normalizeBankTransferCharge(
   if (instructionProblems.length > 0) {
     return {
       ok: false,
+      kind: "invalid",
       reason: `Flutterwave transfer instructions cannot be used: ${instructionProblems.join(
         "; "
       )}.`,
@@ -227,11 +251,26 @@ function initiateFunding({ funding, wallets, flutterwave, logger, env = process.
       });
       const normalized = normalizeBankTransferCharge(providerResponse, env);
       if (!normalized.ok) {
+        if (normalized.kind === "rejected") {
+          await funding.updateIntentState({
+            intentId: reservation.intent.intentId,
+            status: "FAILED",
+            initiationState: "PROVIDER_REJECTED",
+            failureReason: normalized.reason,
+          });
+          const current = await funding.getIntentForUser({
+            intentId: reservation.intent.intentId,
+            userId,
+          });
+          return responseForIntent(res, current, 422);
+        }
         await funding.updateIntentState({
           intentId: reservation.intent.intentId,
           status: "REVIEW_REQUIRED",
           initiationState: "PROVIDER_RESPONSE_INVALID",
           reviewReason: normalized.reason,
+          reviewCode: REVIEW_CODES.PROVIDER_INSTRUCTIONS_INVALID,
+          reviewStage: REVIEW_STAGES.PRE_INSTRUCTIONS,
         });
         const current = await funding.getIntentForUser({
           intentId: reservation.intent.intentId,
@@ -326,6 +365,191 @@ function listFundingIntents({ funding, logger } = {}) {
   };
 }
 
+function getFundingRecovery({ funding, logger } = {}) {
+  return async (req, res) => {
+    try {
+      const recovery = await funding.getRecoveryForUser({
+        userId: req.auth?.uid,
+      });
+      return res.status(200).json({
+        activeIntent: publicIntent(recovery.activeIntent),
+        attentionIntent: publicIntent(recovery.attentionIntent),
+        serverTime: new Date().toISOString(),
+      });
+    } catch (error) {
+      logger?.error?.({ event: "funding_recovery_get_failed", ...toErrorLogFields(error) });
+      return res.status(500).json({ error: "Unable to recover funding requests." });
+    }
+  };
+}
+
+function acknowledgeFundingIntent({ funding, logger } = {}) {
+  return async (req, res) => {
+    const keys = Object.keys(req.body ?? {});
+    if (keys.length !== 1 || keys[0] !== "action") {
+      return res.status(400).json({ error: "Only action is accepted." });
+    }
+    if (!["START_ANOTHER", "OTHER_PAYMENT_METHOD"].includes(req.body?.action)) {
+      return res.status(400).json({
+        error: "Unsupported funding acknowledgement action.",
+        code: "INVALID_ACTION",
+      });
+    }
+    try {
+      const intent = await funding.acknowledgeIntent({
+        intentId: req.params?.intentId,
+        userId: req.auth?.uid,
+        action: req.body?.action,
+      });
+      if (!intent) return res.status(404).json({ error: "Funding intent not found." });
+      return responseForIntent(res, intent);
+    } catch (error) {
+      if (error?.code === "funding/invalid-acknowledgement-action") {
+        return res.status(400).json({ error: error.message, code: "INVALID_ACTION" });
+      }
+      if (error?.code === "funding/not-acknowledgeable") {
+        return res.status(409).json({
+          error: error.message,
+          code: "FUNDING_NOT_ACKNOWLEDGEABLE",
+        });
+      }
+      logger?.error?.({
+        event: "funding_acknowledgement_failed",
+        intentId: req.params?.intentId,
+        ...toErrorLogFields(error),
+      });
+      return res.status(500).json({ error: "Unable to save funding choice." });
+    }
+  };
+}
+
+function resolveFundingReviewNoPayment({
+  funding,
+  wallets,
+  flutterwave,
+  logger,
+  confirmDeposit = confirmWalletDeposit,
+} = {}) {
+  return async (req, res) => {
+    if (!flutterwave?.verifyTransactionByReference) {
+      return res.status(503).json({
+        error: "Funding review verification is not configured.",
+        code: "FUNDING_REVIEW_SERVICE_UNAVAILABLE",
+      });
+    }
+    const body = req.body ?? {};
+    const keys = Object.keys(body).sort();
+    if (keys.join(",") !== "reason,requestId,resolution") {
+      return res.status(400).json({
+        error: "resolution, reason, and requestId are required.",
+      });
+    }
+    if (body.resolution !== "NO_PAYMENT_FOUND") {
+      return res.status(400).json({ error: "Unsupported review resolution." });
+    }
+    const reason = asString(body.reason);
+    if (reason == null || reason.length < 10 || reason.length > 500) {
+      return res.status(400).json({
+        error: "reason must be between 10 and 500 characters.",
+        code: "INVALID_REASON",
+      });
+    }
+    const requestId = asString(body.requestId);
+    if (!CLIENT_REQUEST_ID_PATTERN.test(requestId ?? "")) {
+      return res.status(400).json({
+        error: "requestId must be 8 to 128 letters, numbers, underscores, or hyphens.",
+        code: "INVALID_REQUEST_ID",
+      });
+    }
+    const txId = req.params?.id;
+    try {
+      const deposit = await wallets.getDepositForAdmin?.(txId);
+      if (!deposit) return res.status(404).json({ error: "Deposit not found." });
+      if (!deposit.fundingIntentId) {
+        return res.status(409).json({
+          error: "Deposit is not linked to a native funding intent.",
+          code: "FUNDING_INTENT_REQUIRED",
+        });
+      }
+      const intent = await funding.getIntentForUser({
+        intentId: deposit.fundingIntentId,
+        userId: deposit.userId,
+      });
+      if (!intent) return res.status(404).json({ error: "Funding intent not found." });
+
+      let providerTransaction;
+      try {
+        providerTransaction = await flutterwave.verifyTransactionByReference(
+          deposit.txRef
+        );
+      } catch (error) {
+        if (!isProviderTransactionNotFoundError(error)) throw error;
+        providerTransaction = null;
+      }
+      if (providerTransaction) {
+        const verification = await confirmDeposit({
+          wallets,
+          flutterwave,
+          txRef: deposit.txRef,
+          transactionId:
+            providerTransaction.id == null ? null : String(providerTransaction.id),
+          logger,
+        });
+        await applyFundingVerificationResult({
+          funding,
+          intent,
+          result: verification,
+          currentNow: Date.now(),
+        });
+        const current = await funding.getIntentForUser({
+          intentId: intent.intentId,
+          userId: intent.userId,
+        });
+        if (["CREDITED", "FAILED"].includes(current?.status)) {
+          return res.status(200).json({ intent: publicIntent(current) });
+        }
+        return res.status(409).json({
+          error: "Provider state is still not safe to close.",
+          code: "FUNDING_PROVIDER_STATE_UNRESOLVED",
+          intent: publicIntent(current),
+        });
+      }
+
+      const resolved = await funding.resolveReviewNoPayment({
+        intentId: intent.intentId,
+        adminId: req.auth?.uid,
+        reason,
+        requestId,
+        providerOutcome: "not_found",
+      });
+      return res.status(200).json({ intent: publicIntent(resolved) });
+    } catch (error) {
+      const conflictCodes = new Map([
+        ["funding/review-not-open", "FUNDING_REVIEW_NOT_OPEN"],
+        ["funding/review-cooling-period", "FUNDING_REVIEW_COOLING_PERIOD"],
+        ["funding/review-has-financial-evidence", "FUNDING_REVIEW_HAS_EVIDENCE"],
+        ["funding/provider-outcome-unsafe", "FUNDING_PROVIDER_STATE_UNRESOLVED"],
+      ]);
+      if (error?.code === "funding/invalid-resolution-reason") {
+        return res.status(400).json({ error: error.message, code: "INVALID_REASON" });
+      }
+      if (conflictCodes.has(error?.code)) {
+        return res.status(409).json({
+          error: error.message,
+          code: conflictCodes.get(error.code),
+        });
+      }
+      logger?.error?.({
+        event: "funding_review_resolution_failed",
+        txId,
+        adminId: req.auth?.uid,
+        ...toErrorLogFields(error),
+      });
+      return res.status(500).json({ error: "Unable to resolve funding review." });
+    }
+  };
+}
+
 function checkFundingIntent({ funding, logger } = {}) {
   return async (req, res) => {
     try {
@@ -353,6 +577,9 @@ module.exports = {
   getFundingIntent,
   initiateFunding,
   listFundingIntents,
+  getFundingRecovery,
+  acknowledgeFundingIntent,
+  resolveFundingReviewNoPayment,
   normalizeBankTransferCharge,
   parseInitiationBody,
   parseProviderExpiry,

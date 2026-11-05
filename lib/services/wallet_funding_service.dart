@@ -80,11 +80,20 @@ class FundingIntent {
     this.creditedAmountNaira,
     this.instructions,
     this.reviewReason,
+    this.reviewCode,
+    this.reviewStage,
+    this.reviewMessage,
+    this.supportReference,
+    this.attentionEligible = false,
     this.failureReason,
     this.createdAt,
     this.updatedAt,
     this.expiresAt,
     this.creditedAt,
+    this.userAcknowledgedAt,
+    this.reviewOpenedAt,
+    this.reviewResolvedAt,
+    this.reviewResolution,
     this.cachedAt,
   });
 
@@ -106,11 +115,22 @@ class FundingIntent {
             )
           : null,
       reviewReason: _optionalString(json['reviewReason']),
+      reviewCode: _optionalString(json['reviewCode']),
+      reviewStage: _optionalString(json['reviewStage']),
+      reviewMessage:
+          _optionalString(json['reviewMessage']) ??
+          _optionalString(json['reviewReason']),
+      supportReference: _optionalString(json['supportReference']),
+      attentionEligible: json['attentionEligible'] == true,
       failureReason: _optionalString(json['failureReason']),
       createdAt: _optionalDate(json['createdAt']),
       updatedAt: _optionalDate(json['updatedAt']),
       expiresAt: _optionalDate(json['expiresAt']),
       creditedAt: _optionalDate(json['creditedAt']),
+      userAcknowledgedAt: _optionalDate(json['userAcknowledgedAt']),
+      reviewOpenedAt: _optionalDate(json['reviewOpenedAt']),
+      reviewResolvedAt: _optionalDate(json['reviewResolvedAt']),
+      reviewResolution: _optionalString(json['reviewResolution']),
       cachedAt: _optionalDate(json['cachedAt']),
     );
   }
@@ -126,11 +146,20 @@ class FundingIntent {
   final String currency;
   final FundingInstructions? instructions;
   final String? reviewReason;
+  final String? reviewCode;
+  final String? reviewStage;
+  final String? reviewMessage;
+  final String? supportReference;
+  final bool attentionEligible;
   final String? failureReason;
   final DateTime? createdAt;
   final DateTime? updatedAt;
   final DateTime? expiresAt;
   final DateTime? creditedAt;
+  final DateTime? userAcknowledgedAt;
+  final DateTime? reviewOpenedAt;
+  final DateTime? reviewResolvedAt;
+  final String? reviewResolution;
   final DateTime? cachedAt;
 
   bool get hasUsableInstructions {
@@ -158,13 +187,29 @@ class FundingIntent {
     'currency': currency,
     'paymentInstructions': instructions?.toJson(),
     'reviewReason': reviewReason,
+    'reviewCode': reviewCode,
+    'reviewStage': reviewStage,
+    'reviewMessage': reviewMessage,
+    'supportReference': supportReference,
+    'attentionEligible': attentionEligible,
     'failureReason': failureReason,
     'createdAt': createdAt?.toUtc().toIso8601String(),
     'updatedAt': updatedAt?.toUtc().toIso8601String(),
     'expiresAt': expiresAt?.toUtc().toIso8601String(),
     'creditedAt': creditedAt?.toUtc().toIso8601String(),
+    'userAcknowledgedAt': userAcknowledgedAt?.toUtc().toIso8601String(),
+    'reviewOpenedAt': reviewOpenedAt?.toUtc().toIso8601String(),
+    'reviewResolvedAt': reviewResolvedAt?.toUtc().toIso8601String(),
+    'reviewResolution': reviewResolution,
     'cachedAt': DateTime.now().toUtc().toIso8601String(),
   };
+}
+
+class FundingRecovery {
+  const FundingRecovery({this.activeIntent, this.attentionIntent});
+
+  final FundingIntent? activeIntent;
+  final FundingIntent? attentionIntent;
 }
 
 class WalletFundingException implements Exception {
@@ -303,6 +348,31 @@ class WalletFundingService {
     return intent;
   }
 
+  Future<FundingIntent> fetchIntentDetails(String intentId) async {
+    final decoded = await _request(
+      method: 'GET',
+      path: 'wallet/funding/intents/${Uri.encodeComponent(intentId)}',
+    );
+    return _intentFromEnvelope(decoded);
+  }
+
+  Future<FundingRecovery> getRecovery() async {
+    final decoded = await _request(
+      method: 'GET',
+      path: 'wallet/funding/recovery',
+    );
+    FundingIntent? parse(Object? value) {
+      if (value is! Map) return null;
+      final intent = FundingIntent.fromJson(value.cast<String, dynamic>());
+      return intent.intentId.isEmpty ? null : intent;
+    }
+
+    return FundingRecovery(
+      activeIntent: parse(decoded['activeIntent']),
+      attentionIntent: parse(decoded['attentionIntent']),
+    );
+  }
+
   Future<List<FundingIntent>> listUnresolved() async {
     final decoded = await _request(
       method: 'GET',
@@ -320,11 +390,20 @@ class WalletFundingService {
         .map((value) => FundingIntent.fromJson(value.cast<String, dynamic>()))
         .where((intent) => intent.intentId.isNotEmpty)
         .toList(growable: false);
-    final uid = _uid;
-    if (uid != null && intents.isNotEmpty) {
-      await _cacheIntent(uid, intents.first);
-    }
     return intents;
+  }
+
+  Future<FundingIntent> acknowledgeIntent(
+    String intentId, {
+    required String action,
+  }) async {
+    final decoded = await _request(
+      method: 'POST',
+      path:
+          'wallet/funding/intents/${Uri.encodeComponent(intentId)}/acknowledge',
+      body: {'action': action},
+    );
+    return _intentFromEnvelope(decoded);
   }
 
   Future<FundingIntent> checkIntent(String intentId) async {

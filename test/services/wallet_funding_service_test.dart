@@ -220,6 +220,94 @@ void main() {
       expect(attempts, 2);
     },
   );
+
+  test(
+    'recovery returns active and attention intents without replacing cache',
+    () async {
+      SharedPreferences.setMockInitialValues({});
+      final storage = await LocalStorage.create();
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      server.listen((request) async {
+        expect(request.method, 'GET');
+        expect(request.uri.path, '/wallet/funding/recovery');
+        request.response.headers.contentType = ContentType.json;
+        request.response.write(
+          jsonEncode({
+            'activeIntent': _intentEnvelope(
+              clientRequestId: 'request_active',
+            )['intent'],
+            'attentionIntent': {
+              ...?_intentEnvelope(
+                    clientRequestId: 'request_review',
+                    status: 'REVIEW_REQUIRED',
+                  )['intent']
+                  as Map<String, Object?>?,
+              'intentId': 'fund_review',
+              'reviewCode': 'PAYMENT_UNRESOLVED',
+              'reviewStage': 'POST_INSTRUCTIONS',
+              'reviewMessage': 'This top-up needs a safe review.',
+              'supportReference': 'DGF-safe-review',
+              'attentionEligible': true,
+            },
+          }),
+        );
+        await request.response.close();
+      });
+      addTearDown(() => server.close(force: true));
+      final service = WalletFundingService(
+        apiBaseUri: Uri.parse('http://127.0.0.1:${server.port}'),
+        storage: storage,
+        currentUidProvider: () => 'student_1',
+      );
+      addTearDown(service.dispose);
+
+      final recovery = await service.getRecovery();
+
+      expect(recovery.activeIntent?.status, FundingStatus.awaitingPayment);
+      expect(recovery.attentionIntent?.intentId, 'fund_review');
+      expect(recovery.attentionIntent?.attentionEligible, isTrue);
+      expect(service.readCachedIntent(), isNull);
+    },
+  );
+
+  test('acknowledgement sends the explicit user action', () async {
+    SharedPreferences.setMockInitialValues({});
+    final storage = await LocalStorage.create();
+    final server = await _startServer((request, body) async {
+      expect(
+        request.uri.path,
+        '/wallet/funding/intents/fund_review/acknowledge',
+      );
+      expect(body, {'action': 'START_ANOTHER'});
+      return {
+        'intent': {
+          ...?_intentEnvelope(
+                clientRequestId: 'request_review',
+                status: 'REVIEW_REQUIRED',
+              )['intent']
+              as Map<String, Object?>?,
+          'intentId': 'fund_review',
+          'userAcknowledgedAt': '2026-11-03T10:00:00.000Z',
+          'attentionEligible': false,
+        },
+      };
+    });
+    addTearDown(() => server.close(force: true));
+    final service = WalletFundingService(
+      apiBaseUri: Uri.parse('http://127.0.0.1:${server.port}'),
+      storage: storage,
+      currentUidProvider: () => 'student_1',
+    );
+    addTearDown(service.dispose);
+
+    final acknowledged = await service.acknowledgeIntent(
+      'fund_review',
+      action: 'START_ANOTHER',
+    );
+
+    expect(acknowledged.userAcknowledgedAt, isNotNull);
+    expect(acknowledged.attentionEligible, isFalse);
+  });
 }
 
 Map<String, Object?> _intentEnvelope({

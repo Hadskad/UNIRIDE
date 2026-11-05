@@ -735,6 +735,11 @@ function serializeDeposit(snapshot) {
     fundingIntentId: data.fundingIntentId ?? null,
     fundingMethod: data.fundingMethod ?? null,
     fundingStatus: data.fundingStatus ?? null,
+    reviewCode: data.reviewCode ?? null,
+    reviewStage: data.reviewStage ?? null,
+    reviewMessage: data.reviewMessage ?? null,
+    reviewResolvedAt: data.reviewResolvedAt ?? null,
+    reviewResolution: data.reviewResolution ?? null,
     requestedAmount:
       data.requestedAmount == null ? null : Number(data.requestedAmount),
     payableAmount:

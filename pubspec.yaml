@@ -81,7 +81,11 @@ flutter:
     # Using a directory keeps this config stable even if you change formats later.
     - assets/splash/
     - assets/onboarding/
-    - assets/images/
+    - assets/images/support-icon.png
+    - assets/images/DigiCamp-app-icon.png
+    - assets/images/Blue Wallet with Rising Naira Coin.png
+    - assets/images/Glossy Blue Bank Transfer Icon.png
+    - assets/images/Glossy Blue Wallet with Naira Coin.png
 
   # An image asset can refer to one or more resolution-specific "variants", see
   # https://flutter.dev/to/resolution-aware-images

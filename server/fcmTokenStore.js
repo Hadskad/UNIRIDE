@@ -193,11 +193,38 @@ function createFcmTokenStore({ firestore, maxDevicesPerUser } = {}) {
     return { deletedCount };
   }
 
+  async function listTokensForUid(uid) {
+    const snapshot = await tokensCollection(uid)
+      .orderBy("updatedAt", "desc")
+      .limit(deviceLimit)
+      .get();
+    return snapshot.docs
+      .map((document) => ({
+        tokenHash: document.id,
+        token: optionalString(document.data()?.token),
+      }))
+      .filter((entry) => entry.token != null);
+  }
+
+  async function deleteTokenHashesForUid({ uid, tokenHashes = [] } = {}) {
+    const normalizedUid = requireNonEmptyString(uid, "uid");
+    const hashes = [...new Set(tokenHashes.map(optionalString).filter(Boolean))];
+    if (hashes.length === 0) return { deletedCount: 0 };
+    const batch = firestore.batch();
+    for (const hash of hashes.slice(0, deviceLimit)) {
+      batch.delete(tokensCollection(normalizedUid).doc(hash));
+    }
+    await batch.commit();
+    return { deletedCount: Math.min(hashes.length, deviceLimit) };
+  }
+
   return {
     deviceLimit,
     upsertToken,
     deleteTokenForUid,
     deleteAllForUid,
+    listTokensForUid,
+    deleteTokenHashesForUid,
   };
 }
 

@@ -215,6 +215,29 @@ void main() {
     expect(transaction.commissionAmountNaira, 20);
   });
 
+  test(
+    'native funding review metadata is retained for safe activity details',
+    () {
+      final transaction = WalletTransactionReadModel.depositFromMap(
+        transactionId: 'dep_review_1',
+        data: const {
+          'amount': 1500,
+          'currency': 'NGN',
+          'status': 'pending',
+          'fundingStatus': 'REVIEW_REQUIRED',
+          'fundingIntentId': 'fund_review_1',
+          'reviewCode': 'PAYMENT_UNRESOLVED',
+          'reviewMessage': 'This top-up needs a safe review.',
+        },
+      );
+
+      expect(transaction.status, 'review_required');
+      expect(transaction.fundingIntentId, 'fund_review_1');
+      expect(transaction.reviewCode, 'PAYMENT_UNRESOLVED');
+      expect(transaction.reviewMessage, 'This top-up needs a safe review.');
+    },
+  );
+
   test('WalletTransactionReadModel parses student QR payments as debits', () {
     final transaction = WalletTransactionReadModel.qrPaymentSentFromMap(
       transactionId: 'wtx_qr_1',

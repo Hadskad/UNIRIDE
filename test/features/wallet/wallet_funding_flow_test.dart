@@ -15,16 +15,47 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('How much do you want to add?'), findsOneWidget);
-    await tester.enterText(find.byType(TextFormField), '100');
-    await tester.tap(find.text('Get bank details'));
+    expect(find.byKey(const ValueKey('funding-wallet-hero')), findsOneWidget);
+    expect(find.byTooltip('Close'), findsOneWidget);
+    final closeButtonBounds = tester.getRect(find.byTooltip('Close'));
+    final titleBounds = tester.getRect(find.text('Fund wallet'));
+    expect(closeButtonBounds.right, lessThan(titleBounds.left));
+    await tester.enterText(find.byType(TextField), '100');
+    tester.testTextInput.hide();
+    await tester.pumpAndSettle();
+    final submitButton = find.widgetWithText(FilledButton, 'Get bank details');
+    await tester.ensureVisible(submitButton);
+    await tester.pumpAndSettle();
+    await tester.tap(submitButton);
     await tester.pump();
 
     expect(find.text('Enter an amount from ₦110 to ₦20,000.'), findsOneWidget);
   });
 
+  testWidgets('amount step remains usable on a compact phone viewport', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(320, 568));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final harness = await _harness();
+    addTearDown(harness.dispose);
+
+    await tester.pumpWidget(harness.widget);
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const ValueKey('funding-wallet-hero')), findsOneWidget);
+    expect(find.text('₦500'), findsOneWidget);
+    final submitButton = find.widgetWithText(FilledButton, 'Get bank details');
+    await tester.ensureVisible(submitButton);
+    await tester.pumpAndSettle();
+    expect(submitButton, findsOneWidget);
+  });
+
   testWidgets('saved one-time bank instructions remain visible on reopen', (
     tester,
   ) async {
+    await tester.binding.setSurfaceSize(const Size(390, 844));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
     final expiresAt = DateTime.now().toUtc().add(const Duration(minutes: 30));
     final harness = await _harness(
       initialValues: {
@@ -42,10 +73,33 @@ void main() {
     await tester.pumpWidget(harness.widget);
     await tester.pump();
 
+    expect(find.text('Bank details'), findsOneWidget);
+    expect(
+      find.byKey(const ValueKey('funding-bank-transfer-hero')),
+      findsOneWidget,
+    );
     expect(find.text('Transfer to this account'), findsOneWidget);
     expect(find.text('Wema Bank'), findsOneWidget);
     expect(find.text('1234567890'), findsOneWidget);
+    expect(find.text('Account name'), findsOneWidget);
+    expect(find.text('NeuraX Tech'), findsOneWidget);
     expect(find.text('₦1,500'), findsOneWidget);
+    expect(find.byTooltip('Copy Amount'), findsOneWidget);
+    expect(find.byTooltip('Copy Account number'), findsOneWidget);
+    expect(find.text('Valid for'), findsOneWidget);
+    expect(find.text('Refresh payment status'), findsOneWidget);
+    final transferButton = find.widgetWithText(
+      FilledButton,
+      'I’ve made this transfer',
+    );
+    expect(transferButton, findsOneWidget);
+    expect(
+      find.descendant(
+        of: transferButton,
+        matching: find.byIcon(Icons.account_balance_rounded),
+      ),
+      findsOneWidget,
+    );
   });
 
   testWidgets(
@@ -69,14 +123,13 @@ void main() {
       await tester.pump();
 
       expect(find.text('Transfer to this account'), findsOneWidget);
-      expect(find.text('Exact amount'), findsOneWidget);
+      expect(find.text('Amount'), findsOneWidget);
       expect(find.text('₦1,550'), findsOneWidget);
       expect(find.text('Wallet top-up'), findsOneWidget);
       expect(find.text('₦1,500'), findsWidgets);
       expect(
-        find.text(
-          'Send one transfer of the exact amount shown. Your wallet top-up is '
-          '₦1,500; Flutterwave set the transfer total.',
+        find.textContaining(
+          'transfer exactly ₦1,550. Your wallet top-up is ₦1,500.',
         ),
         findsOneWidget,
       );
@@ -122,11 +175,193 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(funding.statusReads, 1);
-      expect(find.text('Wallet funded'), findsOneWidget);
+      expect(find.text('Wallet Funded!'), findsOneWidget);
     },
   );
 
-  testWidgets('review screen displays the server reason and diagnostic state', (
+  testWidgets(
+    'credited funding renders the success summary and can fund again',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(390, 844));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final creditedAt = DateTime.now().toUtc().subtract(
+        const Duration(minutes: 2),
+      );
+      final harness = await _harness(
+        initialValues: {
+          'wallet.funding.active:student_1':
+              '{"intentId":"fund_success_123","depositId":"deposit_123",'
+              '"clientRequestId":"request_123","status":"CREDITED",'
+              '"initiationState":"COMPLETE","requestedAmount":5000,'
+              '"creditedAmount":5000,"currency":"NGN",'
+              '"creditedAt":"${creditedAt.toIso8601String()}"}',
+        },
+      );
+      addTearDown(harness.dispose);
+
+      await tester.pumpWidget(harness.widget);
+      await tester.pump();
+
+      expect(find.text('Fund Wallet'), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('funding-success-hero')),
+        findsOneWidget,
+      );
+      expect(find.text('Wallet Funded!'), findsOneWidget);
+      expect(find.text('Amount Added'), findsOneWidget);
+      expect(find.text('₦5,000'), findsWidgets);
+      expect(find.text('Funding Method'), findsOneWidget);
+      expect(find.text('Bank Transfer'), findsOneWidget);
+      expect(find.textContaining('Today,'), findsOneWidget);
+      expect(find.text('Back to Wallet'), findsOneWidget);
+
+      final fundAgain = find.widgetWithText(OutlinedButton, 'Fund Again');
+      await tester.ensureVisible(fundAgain);
+      await tester.pumpAndSettle();
+      await tester.tap(fundAgain);
+      await tester.pumpAndSettle();
+
+      expect(find.text('How much do you want to add?'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'complete amount-to-funded path is overflow-free on a compact enlarged-text screen',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(320, 568));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      SharedPreferences.setMockInitialValues({});
+      final storage = await LocalStorage.create();
+      final funding = _EndToEndWalletFundingService(storage);
+      final connectivity = _TestConnectivityService(true);
+      addTearDown(funding.dispose);
+      addTearDown(connectivity.dispose);
+
+      await tester.pumpWidget(
+        MultiProvider(
+          providers: [
+            Provider<WalletFundingService>.value(value: funding),
+            ChangeNotifierProvider<ConnectivityService>.value(
+              value: connectivity,
+            ),
+          ],
+          child: MaterialApp(
+            builder: (context, child) => MediaQuery(
+              data: MediaQuery.of(
+                context,
+              ).copyWith(textScaler: const TextScaler.linear(1.6)),
+              child: child!,
+            ),
+            home: WalletFundingScreen(service: funding),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final preset = find.text('₦5,000');
+      await tester.ensureVisible(preset);
+      await tester.pump();
+      await tester.tap(preset);
+      await tester.pump();
+      final submitButton = find.widgetWithText(
+        FilledButton,
+        'Get bank details',
+      );
+      await tester.ensureVisible(submitButton);
+      await tester.pump();
+      await tester.tap(submitButton);
+      await tester.pump();
+      await tester.pump();
+
+      expect(find.text('Transfer to this account'), findsOneWidget);
+      final bankHeroBounds = tester.getRect(
+        find.byKey(const ValueKey('funding-bank-transfer-hero')),
+      );
+      expect(bankHeroBounds.top, greaterThanOrEqualTo(0));
+      expect(bankHeroBounds.top, lessThan(568));
+
+      final transferButton = find.widgetWithText(
+        FilledButton,
+        'I’ve made this transfer',
+      );
+      await tester.ensureVisible(transferButton);
+      await tester.pump();
+      await tester.tap(transferButton);
+      await tester.pump();
+      await tester.pump();
+
+      expect(find.text('Wallet Funded!'), findsOneWidget);
+      final successHeroBounds = tester.getRect(
+        find.byKey(const ValueKey('funding-success-hero')),
+      );
+      expect(successHeroBounds.top, greaterThanOrEqualTo(0));
+      expect(successHeroBounds.top, lessThan(568));
+    },
+  );
+
+  testWidgets(
+    'bank-transfer to funded transition is overflow-free on narrow enlarged text',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(320, 568));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final expiresAt = DateTime.now().toUtc().add(const Duration(minutes: 30));
+      SharedPreferences.setMockInitialValues({
+        'wallet.funding.active:student_1':
+            '{"intentId":"fund_transition_123","depositId":"deposit_123",'
+            '"clientRequestId":"request_123","status":"AWAITING_PAYMENT",'
+            '"initiationState":"COMPLETE","requestedAmount":5000,'
+            '"payableAmount":5000,"currency":"NGN",'
+            '"expiresAt":"${expiresAt.toIso8601String()}",'
+            '"paymentInstructions":{"bankName":"Wema Bank",'
+            '"accountNumber":"1234567890"}}',
+      });
+      final storage = await LocalStorage.create();
+      final funding = _CompletingWalletFundingService(storage);
+      final connectivity = _TestConnectivityService(true);
+      addTearDown(funding.dispose);
+      addTearDown(connectivity.dispose);
+
+      await tester.pumpWidget(
+        MultiProvider(
+          providers: [
+            Provider<WalletFundingService>.value(value: funding),
+            ChangeNotifierProvider<ConnectivityService>.value(
+              value: connectivity,
+            ),
+          ],
+          child: MaterialApp(
+            builder: (context, child) => MediaQuery(
+              data: MediaQuery.of(
+                context,
+              ).copyWith(textScaler: const TextScaler.linear(1.6)),
+              child: child!,
+            ),
+            home: WalletFundingScreen(service: funding),
+          ),
+        ),
+      );
+      await tester.pump();
+
+      final transferButton = find.widgetWithText(
+        FilledButton,
+        'I’ve made this transfer',
+      );
+      await tester.ensureVisible(transferButton);
+      await tester.pump();
+      await tester.tap(transferButton);
+      await tester.pump();
+      await tester.pump();
+
+      expect(find.text('Wallet Funded!'), findsOneWidget);
+      final heroBounds = tester.getRect(
+        find.byKey(const ValueKey('funding-success-hero')),
+      );
+      expect(heroBounds.top, greaterThanOrEqualTo(0));
+      expect(heroBounds.top, lessThan(568));
+    },
+  );
+
+  testWidgets('review screen displays safe support details without diagnostics', (
     tester,
   ) async {
     final harness = await _harness(
@@ -136,22 +371,183 @@ void main() {
             '"clientRequestId":"request_123","status":"REVIEW_REQUIRED",'
             '"initiationState":"PROVIDER_RESPONSE_INVALID",'
             '"requestedAmount":1500,"currency":"NGN",'
-            '"reviewReason":"Flutterwave transfer_account is missing or invalid."}',
+            '"reviewCode":"PROVIDER_INSTRUCTIONS_INVALID",'
+            '"reviewStage":"PRE_INSTRUCTIONS",'
+            '"reviewMessage":"We couldn’t prepare transfer details for this request. No account details were shown.",'
+            '"supportReference":"DGF-safe-123",'
+            '"attentionEligible":true}',
       },
     );
     addTearDown(harness.dispose);
     await tester.pumpWidget(harness.widget);
     await tester.pump();
 
-    expect(find.text('Top-up needs review'), findsOneWidget);
+    expect(find.text('Couldn’t create transfer details'), findsOneWidget);
     expect(
-      find.text('Flutterwave transfer_account is missing or invalid.'),
+      find.text(
+        'We couldn’t prepare transfer details for this request. No account details were shown.',
+      ),
       findsOneWidget,
     );
     expect(
-      find.text('Diagnostic: PROVIDER_RESPONSE_INVALID • fund_review_123'),
+      find.text('Review code: PROVIDER_INSTRUCTIONS_INVALID'),
       findsOneWidget,
     );
+    expect(find.text('Reference: DGF-safe-123'), findsOneWidget);
+    expect(find.byKey(const ValueKey('funding-state-step')), findsOneWidget);
+    expect(find.byKey(const ValueKey('funding-state-artwork')), findsOneWidget);
+    expect(find.byKey(const ValueKey('funding-review-card')), findsOneWidget);
+    expect(find.text('Support details'), findsOneWidget);
+    expect(
+      find.widgetWithText(FilledButton, 'Start another top-up'),
+      findsOneWidget,
+    );
+    expect(
+      find.widgetWithText(OutlinedButton, 'Other payment methods'),
+      findsOneWidget,
+    );
+    expect(find.textContaining('Diagnostic:'), findsNothing);
+    expect(find.textContaining('transfer_account'), findsNothing);
+  });
+
+  testWidgets(
+    'post-instruction review uses the redesigned safe support surface',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(320, 568));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final harness = await _harness(
+        initialValues: {
+          'wallet.funding.active:student_1':
+              '{"intentId":"fund_review_post","depositId":"deposit_post",'
+              '"clientRequestId":"request_post","status":"REVIEW_REQUIRED",'
+              '"initiationState":"COMPLETE","requestedAmount":2500,'
+              '"currency":"NGN","reviewCode":"PAYMENT_UNCONFIRMED",'
+              '"reviewStage":"POST_INSTRUCTIONS",'
+              '"reviewMessage":"We couldn’t automatically confirm this top-up.",'
+              '"supportReference":"DGF-post-456",'
+              '"attentionEligible":true,'
+              '"paymentInstructions":{"bankName":"Wema Bank",'
+              '"accountNumber":"1234567890"}}',
+        },
+      );
+      addTearDown(harness.dispose);
+
+      await tester.pumpWidget(
+        MultiProvider(
+          providers: [
+            Provider<WalletFundingService>.value(value: harness.funding),
+            ChangeNotifierProvider<ConnectivityService>.value(
+              value: harness.connectivity,
+            ),
+          ],
+          child: MaterialApp(
+            builder: (context, child) => MediaQuery(
+              data: MediaQuery.of(
+                context,
+              ).copyWith(textScaler: const TextScaler.linear(1.5)),
+              child: child!,
+            ),
+            home: const WalletFundingScreen(),
+          ),
+        ),
+      );
+      await tester.pump();
+
+      expect(find.text('Top-up needs review'), findsOneWidget);
+      expect(find.byKey(const ValueKey('funding-review-card')), findsOneWidget);
+      expect(find.text('Reference: DGF-post-456'), findsOneWidget);
+      expect(find.text('1234567890'), findsNothing);
+      expect(
+        find.byKey(const ValueKey('funding-bank-transfer-hero')),
+        findsNothing,
+      );
+      final layoutException = tester.takeException();
+      if (layoutException is FlutterError) {
+        fail(layoutException.toStringDeep());
+      }
+      expect(layoutException, isNull);
+    },
+  );
+
+  testWidgets('expired bank details move to the redesigned safety screen', (
+    tester,
+  ) async {
+    final harness = await _harness(
+      initialValues: {
+        'wallet.funding.active:student_1':
+            '{"intentId":"fund_expired","depositId":"deposit_expired",'
+            '"clientRequestId":"request_expired","status":"EXPIRED_INSTRUCTIONS",'
+            '"initiationState":"COMPLETE","requestedAmount":1500,'
+            '"currency":"NGN","attentionEligible":true,'
+            '"paymentInstructions":{"bankName":"Wema Bank",'
+            '"accountNumber":"1234567890"}}',
+      },
+    );
+    addTearDown(harness.dispose);
+
+    await tester.pumpWidget(harness.widget);
+    await tester.pump();
+
+    expect(find.text('Bank details expired'), findsOneWidget);
+    expect(find.byKey(const ValueKey('funding-state-step')), findsOneWidget);
+    expect(
+      find.textContaining('don’t transfer to the old account'),
+      findsOneWidget,
+    );
+    expect(find.text('1234567890'), findsNothing);
+    expect(find.text('Start another top-up'), findsOneWidget);
+    expect(find.text('Other payment methods'), findsOneWidget);
+  });
+
+  testWidgets('failed top-up uses the redesigned retry screen', (tester) async {
+    final harness = await _harness(
+      initialValues: {
+        'wallet.funding.active:student_1':
+            '{"intentId":"fund_failed","depositId":"deposit_failed",'
+            '"clientRequestId":"request_failed","status":"FAILED",'
+            '"initiationState":"PROVIDER_REJECTED","requestedAmount":1500,'
+            '"currency":"NGN",'
+            '"failureReason":"The bank-transfer request was declined."}',
+      },
+    );
+    addTearDown(harness.dispose);
+
+    await tester.pumpWidget(harness.widget);
+    await tester.pump();
+
+    expect(find.text('Top-up not completed'), findsOneWidget);
+    expect(
+      find.text('The bank-transfer request was declined.'),
+      findsOneWidget,
+    );
+    expect(find.byKey(const ValueKey('funding-state-artwork')), findsOneWidget);
+    expect(
+      find.widgetWithText(FilledButton, 'Start another top-up'),
+      findsOneWidget,
+    );
+  });
+
+  testWidgets('legacy review cache is suppressed on a new top-up attempt', (
+    tester,
+  ) async {
+    final harness = await _harness(
+      initialValues: {
+        'wallet.funding.active:student_1':
+            '{"intentId":"fund_legacy_review","depositId":"deposit_legacy",'
+            '"clientRequestId":"request_legacy","status":"REVIEW_REQUIRED",'
+            '"initiationState":"PROVIDER_RESPONSE_INVALID",'
+            '"requestedAmount":1500,"currency":"NGN",'
+            '"reviewReason":"legacy raw provider detail"}',
+      },
+    );
+    addTearDown(harness.dispose);
+
+    await tester.pumpWidget(harness.widget);
+    await tester.pumpAndSettle();
+
+    expect(find.text('How much do you want to add?'), findsOneWidget);
+    expect(find.text('Top-up needs review'), findsNothing);
+    expect(find.textContaining('legacy raw provider detail'), findsNothing);
   });
 }
 
@@ -233,6 +629,63 @@ class _RefreshingWalletFundingService extends WalletFundingService {
       requestedAmountNaira: 1500,
       creditedAmountNaira: 1500,
       currency: 'NGN',
+      creditedAt: DateTime.now().toUtc(),
+    );
+  }
+}
+
+class _CompletingWalletFundingService extends WalletFundingService {
+  _CompletingWalletFundingService(LocalStorage storage)
+    : super(
+        apiBaseUri: null,
+        storage: storage,
+        currentUidProvider: () => 'student_1',
+      );
+
+  @override
+  Future<List<FundingIntent>> listUnresolved() async {
+    final cached = readCachedIntent();
+    return cached == null ? const [] : [cached];
+  }
+
+  @override
+  Future<FundingIntent> checkIntent(String intentId) async {
+    return FundingIntent(
+      intentId: intentId,
+      depositId: 'deposit_123',
+      clientRequestId: 'request_123',
+      status: FundingStatus.credited,
+      initiationState: 'COMPLETE',
+      requestedAmountNaira: 5000,
+      creditedAmountNaira: 5000,
+      currency: 'NGN',
+      creditedAt: DateTime.now().toUtc(),
+    );
+  }
+}
+
+class _EndToEndWalletFundingService extends _CompletingWalletFundingService {
+  _EndToEndWalletFundingService(super.storage);
+
+  @override
+  Future<List<FundingIntent>> listUnresolved() async => const [];
+
+  @override
+  Future<FundingIntent> initiateBankTransfer({required int amountNaira}) async {
+    return FundingIntent(
+      intentId: 'fund_end_to_end_123',
+      depositId: 'deposit_123',
+      clientRequestId: 'request_123',
+      status: FundingStatus.awaitingPayment,
+      initiationState: 'COMPLETE',
+      requestedAmountNaira: amountNaira,
+      payableAmountNaira: amountNaira,
+      currency: 'NGN',
+      instructions: const FundingInstructions(
+        bankName: 'Wema Bank',
+        accountNumber: '1234567890',
+      ),
+      expiresAt: DateTime.now().toUtc().add(const Duration(minutes: 30)),
     );
   }
 }

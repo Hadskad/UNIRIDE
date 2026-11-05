@@ -181,7 +181,7 @@ test(
 );
 
 test(
-  "an expired provider-creation lease becomes reviewable without duplicating the charge",
+  "an expired provider-creation lease becomes recoverable without duplicating the charge",
   { skip: !emulatorAvailable, timeout: 20_000 },
   async (context) => {
     const projectId = process.env.GCLOUD_PROJECT ?? "demo-uniride-funding";
@@ -217,14 +217,158 @@ test(
     });
 
     assert.equal(recovered.intent.intentId, created.intent.intentId);
-    assert.equal(recovered.intent.status, "REVIEW_REQUIRED");
-    assert.equal(recovered.intent.initiationState, "CREATION_LEASE_EXPIRED");
+    assert.equal(recovered.intent.status, "INITIATING");
+    assert.equal(recovered.intent.initiationState, "UNKNOWN");
     assert.equal(recovered.ownsCreationLease, false);
     const deposit = await firestore
       .collection("wallet_transactions")
       .doc("deposit_crash_window_1")
       .get();
-    assert.equal(deposit.data().fundingStatus, "REVIEW_REQUIRED");
+    assert.equal(deposit.data().fundingStatus, "INITIATING");
     assert.equal(deposit.data().status, "pending");
+  }
+);
+
+test(
+  "audited no-payment resolution cannot create wallet credit",
+  { skip: !emulatorAvailable, timeout: 20_000 },
+  async (context) => {
+    const projectId = process.env.GCLOUD_PROJECT ?? "demo-uniride-funding";
+    const app = initializeApp(
+      { projectId },
+      `funding-review-resolution-${process.pid}-${Date.now()}`
+    );
+    context.after(() => deleteApp(app));
+    const firestore = getFirestore(app);
+    const funding = createFundingStore({ firestore });
+    const createdAtMs = Date.parse("2026-10-29T00:00:00.000Z");
+    const created = await funding.createOrLoadIntent({
+      userId: "student_review_resolution",
+      role: "student",
+      clientRequestId: "request_review_resolution_1",
+      amount: 1500,
+      txRef: "DGF-review-resolution-1",
+      depositId: "deposit_review_resolution_1",
+      leaseOwner: "api_review_resolution",
+      now: () => createdAtMs,
+    });
+    await funding.updateIntentState({
+      intentId: created.intent.intentId,
+      status: "REVIEW_REQUIRED",
+      initiationState: "UNKNOWN",
+      reviewReason: "Provider initiation outcome remained unknown.",
+      reviewCode: "INITIATION_OUTCOME_UNKNOWN",
+      reviewStage: "PRE_INSTRUCTIONS",
+      now: () => createdAtMs + 60_000,
+    });
+
+    const resolved = await funding.resolveReviewNoPayment({
+      intentId: created.intent.intentId,
+      adminId: "admin_1",
+      reason: "Fresh provider verification found no matching transaction.",
+      requestId: "review_resolution_request_1",
+      providerOutcome: "not_found",
+      now: () => Date.now() + 48 * 60 * 60_000 + 1_000,
+    });
+
+    assert.equal(resolved.status, "FAILED");
+    assert.equal(resolved.reviewResolution, "NO_PAYMENT_FOUND");
+    const replay = await funding.resolveReviewNoPayment({
+      intentId: created.intent.intentId,
+      adminId: "admin_1",
+      reason: "Fresh provider verification found no matching transaction.",
+      requestId: "review_resolution_request_1",
+      providerOutcome: "not_found",
+      now: () => Date.now() + 48 * 60 * 60_000 + 2_000,
+    });
+    assert.equal(replay.status, "FAILED");
+    const deposit = await firestore
+      .collection("wallet_transactions")
+      .doc("deposit_review_resolution_1")
+      .get();
+    assert.equal(deposit.data().status, "failed");
+    assert.equal(deposit.data().credited, false);
+    const wallet = await firestore
+      .collection("wallets")
+      .doc("student_review_resolution")
+      .get();
+    assert.equal(wallet.data().availableBalance, 0);
+    const ledger = await firestore
+      .collection("wallet_ledger")
+      .doc("ledger_deposit_review_resolution_1")
+      .get();
+    assert.equal(ledger.exists, false);
+    const audit = await firestore.collection("funding_review_audit").get();
+    assert.equal(audit.docs.some((doc) => doc.data().intentId === created.intent.intentId), true);
+    assert.equal(
+      audit.docs.filter((doc) => doc.data().intentId === created.intent.intentId).length,
+      1
+    );
+    const outbox = await firestore
+      .collection("funding_notification_outbox")
+      .doc(`funding_${created.intent.intentId}_failed`)
+      .get();
+    assert.equal(outbox.data().state, "pending");
+  }
+);
+
+test(
+  "a newer successful top-up suppresses an older review from recovery",
+  { skip: !emulatorAvailable, timeout: 20_000 },
+  async (context) => {
+    const projectId = process.env.GCLOUD_PROJECT ?? "demo-uniride-funding";
+    const app = initializeApp(
+      { projectId },
+      `funding-recovery-priority-${process.pid}-${Date.now()}`
+    );
+    context.after(() => deleteApp(app));
+    const firestore = getFirestore(app);
+    const funding = createFundingStore({ firestore });
+    const userId = "student_recovery_priority";
+    const older = await funding.createOrLoadIntent({
+      userId,
+      role: "student",
+      clientRequestId: "request_recovery_priority_old",
+      amount: 1500,
+      txRef: "DGF-recovery-priority-old",
+      depositId: "deposit_recovery_priority_old",
+      leaseOwner: "api_recovery_priority_old",
+    });
+    await funding.updateIntentState({
+      intentId: older.intent.intentId,
+      status: "REVIEW_REQUIRED",
+      initiationState: "UNKNOWN",
+      reviewReason: "Provider initiation outcome remained unknown.",
+      reviewCode: "INITIATION_OUTCOME_UNKNOWN",
+      reviewStage: "PRE_INSTRUCTIONS",
+    });
+    await firestore.collection("funding_intents").doc(older.intent.intentId).update({
+      createdAt: new Date("2026-01-01T00:00:00.000Z"),
+    });
+
+    const newer = await funding.createOrLoadIntent({
+      userId,
+      role: "student",
+      clientRequestId: "request_recovery_priority_new",
+      amount: 2000,
+      txRef: "DGF-recovery-priority-new",
+      depositId: "deposit_recovery_priority_new",
+      leaseOwner: "api_recovery_priority_new",
+    });
+    await funding.updateIntentState({
+      intentId: newer.intent.intentId,
+      status: "CREDITED",
+      providerStatus: "successful",
+      creditedAmount: 2000,
+      nextVerificationAt: null,
+    });
+    await firestore.collection("funding_intents").doc(newer.intent.intentId).update({
+      createdAt: new Date("2026-02-01T00:00:00.000Z"),
+    });
+
+    const recovery = await funding.getRecoveryForUser({ userId });
+
+    assert.equal(recovery.activeIntent, null);
+    assert.equal(recovery.attentionIntent, null);
   }
 );

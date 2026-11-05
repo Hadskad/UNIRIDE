@@ -1923,6 +1923,58 @@ test("getAdminDeposit flags a credited deposit with a missing ledger row", async
   assert.equal(res.statusCode, 200);
   assert.equal(res.body.deposit.resolutionBucket, "unsafe_to_auto_credit");
   assert.equal(res.body.deposit.ledger, null);
+  assert.equal(res.body.fundingReview, null);
+});
+
+test("getAdminDeposit exposes native funding diagnostics only on the admin route", async () => {
+  const handler = walletController.getAdminDeposit({
+    wallets: {
+      async getDepositForAdmin() {
+        return {
+          txId: "dep_review",
+          userId: "student_1",
+          type: "deposit",
+          provider: "flutterwave",
+          status: "pending",
+          credited: false,
+          amount: 1500,
+          currency: "NGN",
+          fundingIntentId: "fund_review",
+          fundingStatus: "REVIEW_REQUIRED",
+        };
+      },
+      async getUserProfile() { return null; },
+      async getWallet() { return null; },
+      async getDepositLedgerForAdmin() { return null; },
+    },
+    funding: {
+      async getIntentForUser(input) {
+        assert.deepEqual(input, {
+          intentId: "fund_review",
+          userId: "student_1",
+        });
+        return {
+          intentId: "fund_review",
+          status: "REVIEW_REQUIRED",
+          initiationState: "PROVIDER_RESPONSE_INVALID",
+          reviewCode: "PROVIDER_INSTRUCTIONS_INVALID",
+          reviewStage: "PRE_INSTRUCTIONS",
+          reviewReason: "Internal provider diagnostic for support.",
+        };
+      },
+    },
+    logger: createTestLogger(),
+  });
+  const res = createJsonResponseCapture();
+
+  await handler({ params: { id: "dep_review" } }, res);
+
+  assert.equal(res.statusCode, 200);
+  assert.equal(res.body.fundingReview.reviewCode, "PROVIDER_INSTRUCTIONS_INVALID");
+  assert.equal(
+    res.body.fundingReview.diagnostic,
+    "Internal provider diagnostic for support."
+  );
 });
 
 test("reverifyAdminDeposit reuses confirmation and returns refreshed state", async () => {

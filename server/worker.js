@@ -27,6 +27,9 @@ const {
 const {
   createWalletWorkerScheduler,
 } = require("./services/walletWorkerScheduler");
+const {
+  createFundingNotificationDispatcher,
+} = require("./services/fundingNotificationDispatcher");
 const { toErrorLogFields } = require("./errorUtils");
 
 function readPositiveInteger(env, key, fallback, minimum = 1) {
@@ -85,6 +88,11 @@ function buildWorkerConfig(env = process.env) {
     withdrawalJobLeaseMs: readPositiveInteger(env, "WITHDRAWAL_JOB_LEASE_MS", 60_000),
     withdrawalJobIdleMs: readPositiveInteger(env, "WITHDRAWAL_JOB_IDLE_MS", 1_000),
     fcmMaxDevicesPerUser: readPositiveInteger(env, "FCM_MAX_DEVICES_PER_USER", 10),
+    fundingResolutionNotificationsEnabled: readBoolean(
+      env,
+      "FUNDING_RESOLUTION_NOTIFICATIONS_ENABLED",
+      false
+    ),
   };
 }
 
@@ -174,6 +182,14 @@ async function main() {
     firestore,
     batchSize: config.batchSize,
   });
+  const fundingNotificationDispatcher = createFundingNotificationDispatcher({
+    firestore,
+    messaging: firebase.messaging(),
+    fcmTokens: fcmTokenStore,
+    workerId: config.workerId,
+    batchSize: config.batchSize,
+    enabled: config.fundingResolutionNotificationsEnabled,
+  });
   const withdrawalJobRunner = config.withdrawalJobRunnerEnabled
     ? createWalletWithdrawalJobRunner({
         wallets: walletStore,
@@ -204,6 +220,11 @@ async function main() {
       { name: "withdrawals", intervalMs: config.reconcileIntervalMs, run: withdrawalReconciler },
       { name: "activity", intervalMs: config.reconcileIntervalMs, run: activityReconciler },
       {
+        name: "fundingNotifications",
+        intervalMs: config.reconcileIntervalMs,
+        run: fundingNotificationDispatcher,
+      },
+      {
         name: "accountDeletions",
         intervalMs: config.reconcileIntervalMs,
         run: () => accountDeletionService.reconcile({ limit: config.accountDeletionBatchSize }),
@@ -217,6 +238,8 @@ async function main() {
     releaseEnv: config.releaseEnv,
     reconcileIntervalMs: config.reconcileIntervalMs,
     withdrawalJobRunnerEnabled: config.withdrawalJobRunnerEnabled,
+    fundingResolutionNotificationsEnabled:
+      config.fundingResolutionNotificationsEnabled,
   });
 
   const removeSignalHandlers = installSignalHandlers((signal) => {

@@ -3238,15 +3238,42 @@ function listAdminDeposits({ wallets, logger } = {}) {
   };
 }
 
-function getAdminDeposit({ wallets, logger } = {}) {
+function adminFundingReview(intent) {
+  if (!intent) return null;
+  return {
+    intentId: intent.intentId,
+    status: intent.status,
+    initiationState: intent.initiationState,
+    reviewCode: intent.reviewCode ?? null,
+    reviewStage: intent.reviewStage ?? null,
+    diagnostic: intent.reviewReason ?? null,
+    reviewOpenedAt: intent.reviewOpenedAt ?? null,
+    userAcknowledgedAt: intent.userAcknowledgedAt ?? null,
+    userAcknowledgementAction: intent.userAcknowledgementAction ?? null,
+    reviewResolvedAt: intent.reviewResolvedAt ?? null,
+    reviewResolution: intent.reviewResolution ?? null,
+    reviewResolvedBy: intent.reviewResolvedBy ?? null,
+    reviewResolutionNote: intent.reviewResolutionNote ?? null,
+  };
+}
+
+function getAdminDeposit({ wallets, funding, logger } = {}) {
   return async (req, res) => {
     try {
       const deposit = await wallets.getDepositForAdmin?.(req.params?.id);
       if (!deposit) return res.status(404).json({ error: "Deposit not found." });
+      const fundingIntent =
+        deposit.fundingIntentId && funding?.getIntentForUser
+          ? await funding.getIntentForUser({
+              intentId: deposit.fundingIntentId,
+              userId: deposit.userId,
+            })
+          : null;
       return res.status(200).json({
         deposit: await enrichAdminDeposit(wallets, deposit, {
           includeLedger: true,
         }),
+        fundingReview: adminFundingReview(fundingIntent),
       });
     } catch (error) {
       logger?.error?.({

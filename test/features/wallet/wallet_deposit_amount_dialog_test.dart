@@ -42,6 +42,45 @@ void main() {
       findsOneWidget,
     );
     expect(find.text('Next'), findsOneWidget);
+    expect(
+      find.byKey(const ValueKey('wallet-deposit-amount-dialog')),
+      findsOneWidget,
+    );
+  });
+
+  testWidgets('amount dialog is overflow-free with enlarged text', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(320, 568));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+
+    await tester.pumpWidget(
+      MaterialApp(
+        builder: (context, child) => MediaQuery(
+          data: MediaQuery.of(
+            context,
+          ).copyWith(textScaler: const TextScaler.linear(1.5)),
+          child: child!,
+        ),
+        home: Builder(
+          builder: (context) => Scaffold(
+            body: TextButton(
+              onPressed: () => showWalletDepositAmountDialog(context),
+              child: const Text('Open'),
+            ),
+          ),
+        ),
+      ),
+    );
+
+    await tester.tap(find.text('Open'));
+    await tester.pumpAndSettle();
+
+    expect(
+      find.byKey(const ValueKey('wallet-deposit-amount-dialog')),
+      findsOneWidget,
+    );
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets('validates amount before closing from Next', (tester) async {

@@ -322,13 +322,24 @@ class WalletTransactionReadModel {
     this.counterpartyName,
     this.bankName,
     this.accountNumberLast4,
+    this.fundingIntentId,
+    this.reviewCode,
+    this.reviewMessage,
+    this.updatedAt,
   });
 
   factory WalletTransactionReadModel.depositFromMap({
     required String transactionId,
     required Map<String, Object?> data,
   }) {
-    final status = _readString(data['status']) ?? 'pending';
+    final fundingStatus = _readString(data['fundingStatus'])?.toUpperCase();
+    final status = switch (fundingStatus) {
+      'REVIEW_REQUIRED' => 'review_required',
+      'CREDITED' => 'successful',
+      'FAILED' => 'failed',
+      'EXPIRED_INSTRUCTIONS' => 'expired',
+      _ => _readString(data['status']) ?? 'pending',
+    };
     final credited = data['credited'] == true;
     final creditedAmount = _readWholeNaira(data['creditedAmount']);
     final grossAmount = _readWholeNaira(data['grossAmount'] ?? data['amount']);
@@ -346,6 +357,10 @@ class WalletTransactionReadModel {
       currency: _readCurrency(data['currency']),
       status: status,
       createdAt: _readDateTime(data['createdAt']),
+      updatedAt: _readDateTime(data['updatedAt']),
+      fundingIntentId: _readString(data['fundingIntentId']),
+      reviewCode: _readString(data['reviewCode']),
+      reviewMessage: _readString(data['reviewMessage']),
     );
   }
 
@@ -439,6 +454,10 @@ class WalletTransactionReadModel {
   final String? counterpartyName;
   final String? bankName;
   final String? accountNumberLast4;
+  final String? fundingIntentId;
+  final String? reviewCode;
+  final String? reviewMessage;
+  final DateTime? updatedAt;
 
   int get amountKobo => amountNaira * 100;
 

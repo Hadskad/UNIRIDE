@@ -1,7 +1,9 @@
 import 'package:flutter/material.dart';
+
 import 'package:provider/provider.dart';
 
 import '../../../services/wallet_read_model_service.dart';
+import '../funding_intent_detail_sheet.dart';
 
 class WalletTransactionsSection extends StatelessWidget {
   const WalletTransactionsSection({
@@ -377,13 +379,23 @@ class WalletTransactionTile extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final amountColor = switch (transaction.direction) {
-      WalletTransactionDirection.credit => const Color(0xFF128A24),
-      WalletTransactionDirection.debit => const Color(0xFFC51616),
+    final amountColor = switch (transaction.kind) {
+      WalletTransactionKind.deposit
+          when transaction.status.toLowerCase() == 'review_required' =>
+        const Color(0xFFB35C00),
+      WalletTransactionKind.deposit when _isNonCreditedDeposit(transaction) =>
+        const Color(0xFFC51616),
+      _ => switch (transaction.direction) {
+        WalletTransactionDirection.credit => const Color(0xFF128A24),
+        WalletTransactionDirection.debit => const Color(0xFFC51616),
+      },
     };
 
-    return Padding(
-      padding: EdgeInsets.symmetric(vertical: compact ? 16 : 18),
+    final content = Padding(
+      padding: EdgeInsets.symmetric(
+        horizontal: transaction.fundingIntentId == null ? 0 : 4,
+        vertical: compact ? 16 : 18,
+      ),
       child: Row(
         crossAxisAlignment: compact
             ? CrossAxisAlignment.start
@@ -408,6 +420,17 @@ class WalletTransactionTile extends StatelessWidget {
           ],
         ],
       ),
+    );
+    final fundingIntentId = transaction.fundingIntentId;
+    if (fundingIntentId == null) return content;
+    return InkWell(
+      borderRadius: BorderRadius.circular(14),
+      onTap: () => showFundingIntentDetailSheet(
+        context,
+        intentId: fundingIntentId,
+        transaction: transaction,
+      ),
+      child: content,
     );
   }
 }
@@ -638,16 +661,13 @@ String _titleForTransaction(WalletTransactionReadModel transaction) {
 }
 
 String _amountPrefix(WalletTransactionReadModel transaction) {
-  if (_isFailedDeposit(transaction)) return '';
+  if (_isNonCreditedDeposit(transaction)) return '';
   return transaction.direction == WalletTransactionDirection.credit ? '+' : '-';
 }
 
-bool _isFailedDeposit(WalletTransactionReadModel transaction) {
+bool _isNonCreditedDeposit(WalletTransactionReadModel transaction) {
   if (transaction.kind != WalletTransactionKind.deposit) return false;
-  return switch (transaction.status.toLowerCase()) {
-    'failed' || 'abandoned' => true,
-    _ => false,
-  };
+  return transaction.status.toLowerCase() != 'successful';
 }
 
 String _subtitleForTransaction(

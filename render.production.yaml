@@ -89,3 +89,5 @@ services:
         value: "true"
       - key: FCM_MAX_DEVICES_PER_USER
         value: "10"
+      - key: FUNDING_RESOLUTION_NOTIFICATIONS_ENABLED
+        value: "false"

@@ -67,6 +67,11 @@ void main() {
     await tester.pump();
 
     expect(find.text('Creating payment checkout...'), findsOneWidget);
+    expect(
+      find.byKey(const ValueKey('wallet-deposit-status-banner')),
+      findsOneWidget,
+    );
+    expect(find.text('Creating secure checkout'), findsOneWidget);
 
     checkoutCompleter.complete(
       WalletDepositCheckout(
@@ -152,6 +157,10 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('Payment receipt email'), findsOneWidget);
+    expect(
+      find.byKey(const ValueKey('wallet-deposit-email-dialog')),
+      findsOneWidget,
+    );
     await tester.enterText(find.byType(TextFormField), 'driver@example.com');
     await tester.tap(find.text('Continue'));
     await tester.pumpAndSettle();

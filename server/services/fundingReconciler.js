@@ -1,8 +1,10 @@
 const { confirmDeposit: confirmWalletDeposit } = require("../walletDepositConfirmation");
 const { isProviderTransactionNotFoundError } = require("./walletDepositReconciler");
 const { toErrorLogFields } = require("../errorUtils");
+const { REVIEW_CODES, REVIEW_STAGES } = require("../fundingStore");
 
 const ACTIVE_RECOVERY_WINDOW_MS = 48 * 60 * 60_000;
+const INITIATION_RECOVERY_WINDOW_MS = 60_000;
 
 function timestampMs(value) {
   if (value == null) return null;
@@ -61,6 +63,8 @@ async function applyFundingVerificationResult({
       status: "REVIEW_REQUIRED",
       providerStatus: "review_required",
       reviewReason: result.reason ?? "Provider verification requires review.",
+      reviewCode: result.reviewCode ?? REVIEW_CODES.PAYMENT_DETAILS_UNSAFE,
+      reviewStage: REVIEW_STAGES.POST_INSTRUCTIONS,
       nextVerificationAt: null,
     });
     return;
@@ -76,12 +80,27 @@ async function applyFundingVerificationResult({
     return;
   }
   const createdAtMs = timestampMs(intent.createdAt) ?? currentNow;
-  if (currentNow - createdAtMs >= recoveryWindowMs) {
+  const effectiveRecoveryWindow =
+    intent.instructionsCreatedAt == null
+      ? INITIATION_RECOVERY_WINDOW_MS
+      : recoveryWindowMs;
+  if (currentNow - createdAtMs >= effectiveRecoveryWindow) {
+    const preInstructions = intent.instructionsCreatedAt == null;
     await funding.updateIntentState({
       intentId: intent.intentId,
       status: "REVIEW_REQUIRED",
       providerStatus: result.status ?? "not_found",
-      reviewReason: "Payment remained unresolved after the 48-hour recovery window.",
+      reviewReason: preInstructions
+        ? "The provider initiation outcome remained unknown after recovery."
+        : "Payment remained unresolved after the 48-hour recovery window.",
+      reviewCode:
+        intent.initiationState === "UNKNOWN" || intent.initiationState === "CREATING"
+          ? REVIEW_CODES.INITIATION_OUTCOME_UNKNOWN
+          : REVIEW_CODES.PAYMENT_UNRESOLVED,
+      reviewStage:
+        preInstructions
+          ? REVIEW_STAGES.PRE_INSTRUCTIONS
+          : REVIEW_STAGES.POST_INSTRUCTIONS,
       nextVerificationAt: null,
     });
     return;
@@ -246,6 +265,7 @@ function createFundingReconciler({
 
 module.exports = {
   ACTIVE_RECOVERY_WINDOW_MS,
+  INITIATION_RECOVERY_WINDOW_MS,
   applyFundingVerificationResult,
   createFundingReconciler,
   nextBackoff,

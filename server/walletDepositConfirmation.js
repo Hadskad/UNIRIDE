@@ -36,11 +36,12 @@ function canVerifyByTransactionId(transactionId) {
   return id != null && id > 0;
 }
 
-function reviewRequired(reason) {
+function reviewRequired(reason, code) {
   return {
     ok: false,
     status: "review_required",
     reason,
+    reviewCode: code,
   };
 }
 
@@ -51,12 +52,12 @@ function validateSuccessfulFlutterwaveTransaction({
 }) {
   const providerTxRef = asNonEmptyString(transaction?.tx_ref);
   if (providerTxRef !== deposit.txRef) {
-    return reviewRequired("Transaction reference mismatch.");
+    return reviewRequired("Transaction reference mismatch.", "PAYMENT_REFERENCE_MISMATCH");
   }
 
   const providerCurrency = asNonEmptyString(transaction?.currency);
   if (providerCurrency !== WALLET_CURRENCY) {
-    return reviewRequired("Currency mismatch.");
+    return reviewRequired("Currency mismatch.", "PAYMENT_CURRENCY_MISMATCH");
   }
 
   const isDirectFunding = asNonEmptyString(deposit.fundingIntentId) != null;
@@ -78,11 +79,12 @@ function validateSuccessfulFlutterwaveTransaction({
       providerTransactionId <= 0
     ) {
       return reviewRequired(
-        "Verified funding principal or provider identity is outside the automatic-credit policy."
+        "Verified funding principal or provider identity is outside the automatic-credit policy.",
+        "PAYMENT_DETAILS_UNSAFE"
       );
     }
   } else if (paidAmount == null || paidAmount < Number(deposit.amount)) {
-    return reviewRequired("Amount mismatch.");
+    return reviewRequired("Amount mismatch.", "PAYMENT_DETAILS_UNSAFE");
   }
 
   return {
@@ -260,6 +262,7 @@ async function confirmDeposit({
       event: "wallet_deposit_review_required",
       txRef: cleanTxRef,
       reason: validation.reason,
+      reviewCode: validation.reviewCode,
       flutterwaveTransactionId: providerTransactionId,
     });
 
@@ -304,6 +307,7 @@ async function confirmDeposit({
       deposit,
       flutterwaveTransaction,
       reason: error.message,
+      reviewCode: "PROVIDER_TRANSACTION_CONFLICT",
     };
   }
   if (creditResult.alreadyCredited !== true) {
