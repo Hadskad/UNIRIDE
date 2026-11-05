@@ -124,6 +124,10 @@ test("deployment manifests contain only API and wallet-worker services", () => {
     assert.ok(services.some((name) => name.includes("wallet-worker")));
     assert.match(source, /WITHDRAWAL_PROVIDER_TRANSPORT/);
     assert.match(source, /PAYOUT_GATEWAY_HMAC_SECRET/);
+    assert.match(
+      source,
+      /FUNDING_RECONCILE_INTERVAL_MS[\s\S]*value: "5000"/
+    );
     assert.match(source, /DIRECT_BANK_TRANSFER_ENABLED[\s\S]*value: "false"/);
     assert.match(
       source,

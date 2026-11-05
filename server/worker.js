@@ -60,6 +60,12 @@ function buildWorkerConfig(env = process.env) {
       30_000,
       1_000
     ),
+    fundingReconcileIntervalMs: readPositiveInteger(
+      env,
+      "FUNDING_RECONCILE_INTERVAL_MS",
+      5_000,
+      1_000
+    ),
     heartbeatIntervalMs: readPositiveInteger(
       env,
       "WALLET_WORKER_HEARTBEAT_INTERVAL_MS",
@@ -214,7 +220,11 @@ async function main() {
     errorBackoffMs: config.errorBackoffMs,
     maxErrorBackoffMs: config.maxErrorBackoffMs,
     jobs: [
-      { name: "funding", intervalMs: config.reconcileIntervalMs, run: fundingReconciler },
+      {
+        name: "funding",
+        intervalMs: config.fundingReconcileIntervalMs,
+        run: fundingReconciler,
+      },
       { name: "deposits", intervalMs: config.reconcileIntervalMs, run: depositReconciler },
       { name: "payments", intervalMs: config.reconcileIntervalMs, run: paymentReconciler },
       { name: "withdrawals", intervalMs: config.reconcileIntervalMs, run: withdrawalReconciler },
@@ -237,6 +247,7 @@ async function main() {
     workerId: config.workerId,
     releaseEnv: config.releaseEnv,
     reconcileIntervalMs: config.reconcileIntervalMs,
+    fundingReconcileIntervalMs: config.fundingReconcileIntervalMs,
     withdrawalJobRunnerEnabled: config.withdrawalJobRunnerEnabled,
     fundingResolutionNotificationsEnabled:
       config.fundingResolutionNotificationsEnabled,

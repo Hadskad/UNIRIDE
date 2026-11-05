@@ -17,6 +17,9 @@ const DEFAULT_MAX_DEPOSIT_NGN = 20_000;
 const CLIENT_REQUEST_ID_PATTERN = /^[A-Za-z0-9_-]{8,128}$/;
 const INTERNAL_ALIAS_PATTERN = /^driver-v\d+-[a-z0-9_-]+@.+\.firebaseapp\.com$/i;
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const MANUAL_VERIFICATION_TIMEOUT_MS = 8_000;
+const MANUAL_VERIFICATION_THROTTLE_MS = 5_000;
+const MANUAL_VERIFICATION_RETRY_MS = 5_000;
 
 function asString(value) {
   if (typeof value !== "string") return null;
@@ -169,6 +172,13 @@ function responseForIntent(res, intent, statusCode = 200) {
     intent: publicIntent(intent),
     serverTime: new Date().toISOString(),
   });
+}
+
+async function getRepairedIntent({ funding, intentId, userId }) {
+  if (typeof funding?.repairCreditedIntent === "function") {
+    return funding.repairCreditedIntent({ intentId, userId });
+  }
+  return funding.getIntentForUser({ intentId, userId });
 }
 
 function initiateFunding({ funding, wallets, flutterwave, logger, env = process.env } = {}) {
@@ -331,7 +341,8 @@ function initiateFunding({ funding, wallets, flutterwave, logger, env = process.
 function getFundingIntent({ funding, logger } = {}) {
   return async (req, res) => {
     try {
-      const intent = await funding.getIntentForUser({
+      const intent = await getRepairedIntent({
+        funding,
         intentId: req.params?.intentId,
         userId: req.auth?.uid,
       });
@@ -550,22 +561,138 @@ function resolveFundingReviewNoPayment({
   };
 }
 
-function checkFundingIntent({ funding, logger } = {}) {
+function checkFundingIntent({
+  funding,
+  wallets,
+  flutterwave,
+  logger,
+  confirmDeposit = confirmWalletDeposit,
+  verificationTimeoutMs = MANUAL_VERIFICATION_TIMEOUT_MS,
+} = {}) {
   return async (req, res) => {
+    const intentId = req.params?.intentId;
+    const userId = req.auth?.uid;
     try {
       const result = await funding.requestVerification({
-        intentId: req.params?.intentId,
-        userId: req.auth?.uid,
+        intentId,
+        userId,
+        throttleMs: MANUAL_VERIFICATION_THROTTLE_MS,
       });
       if (!result) return res.status(404).json({ error: "Funding intent not found." });
-      return res.status(result.scheduled ? 202 : 200).json({
-        intent: publicIntent(result.intent),
-        verificationScheduled: result.scheduled,
+
+      let current = await getRepairedIntent({ funding, intentId, userId });
+      if (!current) return res.status(404).json({ error: "Funding intent not found." });
+      if (["CREDITED", "FAILED", "REVIEW_REQUIRED"].includes(current.status)) {
+        return res.status(200).json({
+          intent: publicIntent(current),
+          verificationScheduled: false,
+          verificationPending: false,
+          serverTime: new Date().toISOString(),
+        });
+      }
+      if (!result.scheduled) {
+        return res.status(200).json({
+          intent: publicIntent(current),
+          verificationScheduled: false,
+          verificationPending: true,
+          retryAfterMs: MANUAL_VERIFICATION_THROTTLE_MS,
+          serverTime: new Date().toISOString(),
+        });
+      }
+      if (!wallets || !flutterwave?.verifyTransactionByReference) {
+        return res.status(202).json({
+          intent: publicIntent(current),
+          verificationScheduled: true,
+          verificationPending: true,
+          retryAfterMs: MANUAL_VERIFICATION_RETRY_MS,
+          serverTime: new Date().toISOString(),
+        });
+      }
+
+      const verificationWork = (async () => {
+        let verification;
+        try {
+          verification = await confirmDeposit({
+            wallets,
+            flutterwave,
+            txRef: current.txRef,
+            logger,
+          });
+        } catch (error) {
+          if (!isProviderTransactionNotFoundError(error)) throw error;
+          verification = { status: "pending" };
+        }
+        await applyFundingVerificationResult({
+          funding,
+          intent: current,
+          result: verification,
+          currentNow: Date.now(),
+          pendingRetryMs: MANUAL_VERIFICATION_RETRY_MS,
+        });
+        return getRepairedIntent({ funding, intentId, userId });
+      })().then(
+        (intent) => ({ kind: "completed", intent }),
+        (error) => ({ kind: "failed", error })
+      );
+
+      let timeoutHandle;
+      const timeout = new Promise((resolve) => {
+        timeoutHandle = setTimeout(
+          () => resolve({ kind: "timeout" }),
+          Math.max(1, Number(verificationTimeoutMs) || MANUAL_VERIFICATION_TIMEOUT_MS)
+        );
+      });
+      const outcome = await Promise.race([verificationWork, timeout]);
+      if (outcome.kind !== "timeout") clearTimeout(timeoutHandle);
+
+      if (outcome.kind === "completed") {
+        current = outcome.intent ?? current;
+        const terminal = ["CREDITED", "FAILED", "REVIEW_REQUIRED"].includes(
+          current.status
+        );
+        return res.status(terminal ? 200 : 202).json({
+          intent: publicIntent(current),
+          verificationScheduled: !terminal,
+          verificationPending: !terminal,
+          ...(terminal ? {} : { retryAfterMs: MANUAL_VERIFICATION_RETRY_MS }),
+          serverTime: new Date().toISOString(),
+        });
+      }
+
+      if (outcome.kind === "failed") {
+        logger?.warn?.({
+          event: "funding_inline_verification_deferred",
+          intentId,
+          userId,
+          ...toErrorLogFields(outcome.error),
+        });
+      } else {
+        logger?.warn?.({
+          event: "funding_inline_verification_timed_out",
+          intentId,
+          userId,
+          timeoutMs: verificationTimeoutMs,
+        });
+      }
+      current =
+        (await getRepairedIntent({ funding, intentId, userId })) ?? current;
+      return res.status(current.status === "CREDITED" ? 200 : 202).json({
+        intent: publicIntent(current),
+        verificationScheduled: current.status !== "CREDITED",
+        verificationPending: current.status !== "CREDITED",
+        ...(current.status === "CREDITED"
+          ? {}
+          : { retryAfterMs: MANUAL_VERIFICATION_RETRY_MS }),
         serverTime: new Date().toISOString(),
       });
     } catch (error) {
-      logger?.error?.({ event: "funding_intent_check_failed", ...toErrorLogFields(error) });
-      return res.status(500).json({ error: "Unable to schedule a funding status check." });
+      logger?.error?.({
+        event: "funding_intent_check_failed",
+        intentId,
+        userId,
+        ...toErrorLogFields(error),
+      });
+      return res.status(500).json({ error: "Unable to check funding status." });
     }
   };
 }
@@ -583,4 +710,7 @@ module.exports = {
   normalizeBankTransferCharge,
   parseInitiationBody,
   parseProviderExpiry,
+  MANUAL_VERIFICATION_RETRY_MS,
+  MANUAL_VERIFICATION_THROTTLE_MS,
+  MANUAL_VERIFICATION_TIMEOUT_MS,
 };

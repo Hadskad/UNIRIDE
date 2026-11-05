@@ -39,6 +39,7 @@ async function applyFundingVerificationResult({
   result,
   currentNow = Date.now(),
   recoveryWindowMs = ACTIVE_RECOVERY_WINDOW_MS,
+  pendingRetryMs = 5 * 60_000,
 } = {}) {
   if (!intent) return;
   if (result.status === "successful") {
@@ -115,7 +116,7 @@ async function applyFundingVerificationResult({
           ? "INITIATING"
           : "AWAITING_PAYMENT",
     providerStatus: result.status ?? "pending",
-    nextVerificationAt: new Date(currentNow + 5 * 60_000),
+    nextVerificationAt: new Date(currentNow + pendingRetryMs),
   });
 }
 

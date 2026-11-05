@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:provider/provider.dart';
@@ -6,6 +8,7 @@ import 'package:uniride/features/wallet/wallet_funding_flow.dart';
 import 'package:uniride/services/connectivity_service.dart';
 import 'package:uniride/services/local_storage.dart';
 import 'package:uniride/services/wallet_funding_service.dart';
+import 'package:uniride/services/wallet_read_model_service.dart';
 
 void main() {
   testWidgets('funding flow validates the whole-naira limits', (tester) async {
@@ -173,6 +176,60 @@ void main() {
 
       connectivity.setOnline(true);
       await tester.pumpAndSettle();
+
+      expect(funding.statusReads, 1);
+      expect(find.text('Wallet Funded!'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'only matching successful funding activity refreshes the open panel',
+    (tester) async {
+      final expiresAt = DateTime.now().toUtc().add(const Duration(minutes: 30));
+      SharedPreferences.setMockInitialValues({
+        'wallet.funding.active:student_1':
+            '{"intentId":"fund_123","depositId":"deposit_123",'
+            '"clientRequestId":"request_123","status":"AWAITING_PAYMENT",'
+            '"initiationState":"COMPLETE","requestedAmount":1500,'
+            '"payableAmount":1500,"currency":"NGN",'
+            '"expiresAt":"${expiresAt.toIso8601String()}",'
+            '"paymentInstructions":{"bankName":"Wema Bank",'
+            '"accountNumber":"1234567890"}}',
+      });
+      final storage = await LocalStorage.create();
+      final funding = _RefreshingWalletFundingService(storage);
+      final connectivity = _TestConnectivityService(true);
+      final walletReadModel = _TestWalletReadModelService();
+      addTearDown(funding.dispose);
+      addTearDown(connectivity.dispose);
+      addTearDown(walletReadModel.dispose);
+
+      await tester.pumpWidget(
+        MultiProvider(
+          providers: [
+            Provider<WalletFundingService>.value(value: funding),
+            ChangeNotifierProvider<ConnectivityService>.value(
+              value: connectivity,
+            ),
+          ],
+          child: MaterialApp(
+            home: WalletFundingScreen(
+              service: funding,
+              walletReadModel: walletReadModel,
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+
+      walletReadModel.emitSuccessfulDeposit('another_funding_intent');
+      await tester.pump();
+      expect(funding.statusReads, 0);
+      expect(find.text('Transfer to this account'), findsOneWidget);
+
+      walletReadModel.emitSuccessfulDeposit('fund_123');
+      await tester.pump();
+      await tester.pump();
 
       expect(funding.statusReads, 1);
       expect(find.text('Wallet Funded!'), findsOneWidget);
@@ -605,6 +662,36 @@ class _TestConnectivityService extends ConnectivityService {
     _online = value;
     notifyListeners();
   }
+}
+
+class _TestWalletReadModelService extends WalletReadModelService {
+  _TestWalletReadModelService() : super();
+
+  final _controller =
+      StreamController<List<WalletTransactionReadModel>>.broadcast();
+
+  @override
+  Stream<List<WalletTransactionReadModel>> watchRecentWalletTransactions({
+    required WalletTransactionAudience audience,
+    int limit = 6,
+  }) => _controller.stream;
+
+  void emitSuccessfulDeposit(String fundingIntentId) {
+    _controller.add([
+      WalletTransactionReadModel(
+        transactionId: 'deposit_123',
+        kind: WalletTransactionKind.deposit,
+        direction: WalletTransactionDirection.credit,
+        amountNaira: 1500,
+        currency: 'NGN',
+        status: 'successful',
+        createdAt: DateTime.now(),
+        fundingIntentId: fundingIntentId,
+      ),
+    ]);
+  }
+
+  Future<void> dispose() => _controller.close();
 }
 
 class _RefreshingWalletFundingService extends WalletFundingService {

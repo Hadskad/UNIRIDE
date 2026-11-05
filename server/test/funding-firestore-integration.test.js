@@ -101,6 +101,28 @@ test(
     assert.equal(credited.status, "successful");
     assert.equal(credited.paidAmount, 1400);
     assert.equal(credited.walletBalance, 1400);
+    const creditedIntent = await funding.getIntentForUser({
+      intentId: first.intent.intentId,
+      userId: "student_funding_e2e",
+    });
+    assert.equal(creditedIntent.status, "CREDITED");
+    assert.equal(creditedIntent.creditedAmount, 1400);
+    const creditedDeposit = await firestore
+      .collection("wallet_transactions")
+      .doc("deposit_funding_e2e_1")
+      .get();
+    assert.equal(creditedDeposit.data().fundingStatus, "CREDITED");
+
+    await firestore.collection("funding_intents").doc(first.intent.intentId).update({
+      status: "AWAITING_PAYMENT",
+      creditedAmount: null,
+    });
+    const repairedIntent = await funding.repairCreditedIntent({
+      intentId: first.intent.intentId,
+      userId: "student_funding_e2e",
+    });
+    assert.equal(repairedIntent.status, "CREDITED");
+    assert.equal(repairedIntent.creditedAmount, 1400);
 
     const replay = await confirmDeposit({
       wallets,

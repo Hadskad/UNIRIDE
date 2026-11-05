@@ -295,7 +295,16 @@ async function confirmDeposit({
           }),
     });
   } catch (error) {
-    if (error?.code !== "wallet/provider-transaction-conflict") throw error;
+    const reviewCode =
+      error?.code === "wallet/provider-transaction-conflict"
+        ? "PROVIDER_TRANSACTION_CONFLICT"
+        : [
+              "wallet/funding-intent-mismatch",
+              "wallet/funding-intent-binding-invalid",
+            ].includes(error?.code)
+          ? "PAYMENT_DETAILS_UNSAFE"
+          : null;
+    if (reviewCode == null) throw error;
     await wallets.updateDepositConfirmationStatus?.({
       txId: deposit.txId,
       status: "review_required",
@@ -307,7 +316,7 @@ async function confirmDeposit({
       deposit,
       flutterwaveTransaction,
       reason: error.message,
-      reviewCode: "PROVIDER_TRANSACTION_CONFLICT",
+      reviewCode,
     };
   }
   if (creditResult.alreadyCredited !== true) {

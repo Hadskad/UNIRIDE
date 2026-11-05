@@ -39,6 +39,7 @@ const ACCOUNTING_OPENING_BALANCES_COLLECTION = "accounting_opening_balances";
 const PROVIDER_SETTLEMENTS_COLLECTION = "provider_settlements";
 const DEPOSIT_PROVIDER_TRANSACTION_CLAIMS_COLLECTION =
   "deposit_provider_transaction_claims";
+const FUNDING_INTENTS_COLLECTION = "funding_intents";
 const WALLET_CURRENCY = "NGN";
 const WALLET_PROVIDER_FLUTTERWAVE = "flutterwave";
 const DEPOSIT_COMMISSION_RATE_BPS = 0;
@@ -2480,6 +2481,28 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
         error.code = "wallet/invalid-deposit-principal";
         throw error;
       }
+      const fundingIntentRef = normalizedFundingIntentId == null
+        ? null
+        : firestore
+            .collection(FUNDING_INTENTS_COLLECTION)
+            .doc(normalizedFundingIntentId);
+      const fundingIntentSnapshot = fundingIntentRef
+        ? await transaction.get(fundingIntentRef)
+        : null;
+      if (actualPrincipal != null) {
+        const fundingIntent = fundingIntentSnapshot?.data() ?? {};
+        if (
+          !fundingIntentSnapshot?.exists ||
+          fundingIntent.userId !== userId ||
+          fundingIntent.depositId !== normalizedTxId
+        ) {
+          const error = new Error(
+            "Verified deposit is not bound to a valid funding intent."
+          );
+          error.code = "wallet/funding-intent-binding-invalid";
+          throw error;
+        }
+      }
       const commission =
         actualPrincipal == null
           ? resolveDepositCommission(freshDeposit)
@@ -2494,8 +2517,57 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
       const walletDocumentRef = walletRef(userId);
       const walletSnapshot = await transaction.get(walletDocumentRef);
 
+      const now = FieldValue.serverTimestamp();
+      const storedCreditedAmount = Number(freshDeposit.creditedAmount);
+      const authoritativeCreditedAmount =
+        freshDeposit.credited === true &&
+        Number.isInteger(storedCreditedAmount) &&
+        storedCreditedAmount > 0
+          ? storedCreditedAmount
+          : creditedAmount;
+      const fundingCreditedUpdate = fundingIntentRef
+        ? {
+            status: "CREDITED",
+            initiationState: "COMPLETE",
+            providerStatus: "successful",
+            providerTransactionId: flutterwaveTransactionId,
+            creditedAmount: authoritativeCreditedAmount,
+            creditedAt: now,
+            lastProviderVerifiedAt: now,
+            nextVerificationAt: null,
+            creationLeaseOwner: null,
+            creationLeaseExpiresAt: null,
+            reconciliationLeaseOwner: null,
+            reconciliationLeaseExpiresAt: null,
+            reviewReason: null,
+            failureReason: null,
+            updatedAt: now,
+          }
+        : null;
+
       if (freshDeposit.credited === true) {
         const currentBalance = Number(walletSnapshot.data()?.availableBalance ?? 0);
+        if (providerTransactionClaimRef && !providerTransactionClaimSnapshot.exists) {
+          transaction.create(providerTransactionClaimRef, {
+            provider: WALLET_PROVIDER_FLUTTERWAVE,
+            providerTransactionId: flutterwaveTransactionId,
+            walletTransactionId: normalizedTxId,
+            fundingIntentId: normalizedFundingIntentId,
+            userId,
+            createdAt: now,
+          });
+        }
+        if (fundingIntentRef && fundingCreditedUpdate) {
+          transaction.update(fundingIntentRef, fundingCreditedUpdate);
+          transaction.set(
+            depositRef,
+            {
+              fundingStatus: "CREDITED",
+              updatedAt: now,
+            },
+            { merge: true }
+          );
+        }
         return {
           alreadyCredited: true,
           walletBalance: currentBalance,
@@ -2524,7 +2596,6 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
       const balanceAfter = balanceBefore + creditedAmount;
       const totalDepositedAfter = totalDepositedBefore + grossAmount;
       const totalDepositFeesAfter = totalDepositFeesBefore + commissionAmount;
-      const now = FieldValue.serverTimestamp();
 
       if (walletSnapshot.exists) {
         transaction.set(
@@ -2567,7 +2638,12 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
         updatedAt: now,
         failedAt: null,
         failureReason: null,
+        ...(fundingIntentRef ? { fundingStatus: "CREDITED" } : {}),
       });
+
+      if (fundingIntentRef && fundingCreditedUpdate) {
+        transaction.update(fundingIntentRef, fundingCreditedUpdate);
+      }
 
       transaction.create(ledgerDocumentRef, {
         ledgerId,

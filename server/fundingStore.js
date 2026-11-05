@@ -404,6 +404,63 @@ function createFundingStore({ firestore } = {}) {
     return intent?.userId === requireString(userId, "userId") ? intent : null;
   }
 
+  async function repairCreditedIntent({ intentId, userId } = {}) {
+    const normalizedIntentId = requireString(intentId, "intentId");
+    const uid = requireString(userId, "userId");
+    const intentRef = intents.doc(normalizedIntentId);
+    const outcome = await firestore.runTransaction(async (transaction) => {
+      const intentSnapshot = await transaction.get(intentRef);
+      const intent = serializeIntent(intentSnapshot);
+      if (!intent || intent.userId !== uid) return { found: false, repaired: false };
+      if (intent.status === "CREDITED") return { found: true, repaired: false };
+
+      const depositRef = walletTransactions.doc(intent.depositId);
+      const depositSnapshot = await transaction.get(depositRef);
+      const deposit = depositSnapshot.data() ?? {};
+      const isBoundCreditedDeposit =
+        depositSnapshot.exists &&
+        deposit.userId === uid &&
+        deposit.type === "deposit" &&
+        deposit.fundingIntentId === normalizedIntentId &&
+        (deposit.credited === true || deposit.status === "successful");
+      if (!isBoundCreditedDeposit) return { found: true, repaired: false };
+
+      const creditedAmount = Number(
+        deposit.creditedAmount ?? deposit.settledAmount ?? deposit.amount
+      );
+      const timestamp = FieldValue.serverTimestamp();
+      transaction.update(intentRef, {
+        status: "CREDITED",
+        initiationState: "COMPLETE",
+        providerStatus: "successful",
+        providerTransactionId:
+          deposit.flutterwaveTransactionId ?? intent.providerTransactionId ?? null,
+        creditedAmount:
+          Number.isInteger(creditedAmount) && creditedAmount > 0
+            ? creditedAmount
+            : intent.requestedAmount,
+        creditedAt: deposit.creditedAt ?? timestamp,
+        lastProviderVerifiedAt: deposit.verifiedAt ?? timestamp,
+        nextVerificationAt: null,
+        creationLeaseOwner: null,
+        creationLeaseExpiresAt: null,
+        reconciliationLeaseOwner: null,
+        reconciliationLeaseExpiresAt: null,
+        reviewReason: null,
+        failureReason: null,
+        updatedAt: timestamp,
+      });
+      transaction.set(
+        depositRef,
+        { fundingStatus: "CREDITED", updatedAt: timestamp },
+        { merge: true }
+      );
+      return { found: true, repaired: true };
+    });
+    if (!outcome.found) return null;
+    return getIntentForUser({ intentId: normalizedIntentId, userId: uid });
+  }
+
   async function findIntentByTxRef(txRef) {
     const reference = requireString(txRef, "txRef");
     const snapshot = await intents.where("txRef", "==", reference).limit(1).get();
@@ -857,7 +914,7 @@ function createFundingStore({ firestore } = {}) {
     });
   }
 
-  async function requestVerification({ intentId, userId, now = Date.now, throttleMs = 30_000 } = {}) {
+  async function requestVerification({ intentId, userId, now = Date.now, throttleMs = 5_000 } = {}) {
     const ref = intents.doc(requireString(intentId, "intentId"));
     const uid = requireString(userId, "userId");
     const currentNow = typeof now === "function" ? now() : Date.now();
@@ -1011,6 +1068,7 @@ function createFundingStore({ firestore } = {}) {
   return {
     createOrLoadIntent,
     getIntentForUser,
+    repairCreditedIntent,
     findIntentByTxRef,
     listUnresolvedIntentsForUser,
     getRecoveryForUser,

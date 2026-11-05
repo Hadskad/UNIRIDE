@@ -6,6 +6,7 @@ import 'package:provider/provider.dart';
 
 import '../../services/connectivity_service.dart';
 import '../../services/wallet_funding_service.dart';
+import '../../services/wallet_read_model_service.dart';
 import 'wallet_deposit_flow.dart';
 
 const int kMinNativeFundingNaira = 110;
@@ -20,19 +21,26 @@ const Color _fundingSurface = Color(0xFFFAFCFF);
 Future<void> startWalletFundingFlow(
   BuildContext context, {
   WalletFundingService? service,
+  WalletReadModelService? walletReadModel,
 }) {
+  final resolvedReadModel =
+      walletReadModel ?? context.read<WalletReadModelService>();
   return Navigator.of(context).push<void>(
     MaterialPageRoute(
-      builder: (_) => WalletFundingScreen(service: service),
+      builder: (_) => WalletFundingScreen(
+        service: service,
+        walletReadModel: resolvedReadModel,
+      ),
       fullscreenDialog: true,
     ),
   );
 }
 
 class WalletFundingScreen extends StatefulWidget {
-  const WalletFundingScreen({super.key, this.service});
+  const WalletFundingScreen({super.key, this.service, this.walletReadModel});
 
   final WalletFundingService? service;
+  final WalletReadModelService? walletReadModel;
 
   @override
   State<WalletFundingScreen> createState() => _WalletFundingScreenState();
@@ -44,15 +52,20 @@ class _WalletFundingScreenState extends State<WalletFundingScreen>
   final _amountFormKey = GlobalKey<FormState>();
   final _contentScrollController = ScrollController();
   WalletFundingService? _service;
+  WalletReadModelService? _walletReadModel;
   ConnectivityService? _connectivity;
   FundingIntent? _intent;
   Timer? _refreshTimer;
+  Timer? _manualCheckCooldownTimer;
+  StreamSubscription<List<WalletTransactionReadModel>>? _activitySubscription;
   bool _busy = false;
   bool _initialRecoveryComplete = false;
   bool _verificationRequested = false;
   String? _error;
   DateTime? _lastCheckedAt;
   int _pollAttempt = 0;
+  int _manualCheckCooldownSeconds = 0;
+  bool _matchingActivityRefreshPending = false;
   bool _lastKnownOnline = true;
 
   @override
@@ -76,6 +89,36 @@ class _WalletFundingScreenState extends State<WalletFundingScreen>
       _service = service;
       unawaited(_recover());
     }
+    final walletReadModel = widget.walletReadModel;
+    if (walletReadModel != null &&
+        !identical(walletReadModel, _walletReadModel)) {
+      _walletReadModel = walletReadModel;
+      unawaited(_activitySubscription?.cancel());
+      _activitySubscription = walletReadModel
+          .watchRecentWalletTransactions(
+            audience: WalletTransactionAudience.student,
+            limit: 20,
+          )
+          .listen(_handleWalletActivity);
+    }
+  }
+
+  void _handleWalletActivity(List<WalletTransactionReadModel> transactions) {
+    final intent = _intent;
+    if (!mounted || intent == null || intent.isTerminal) return;
+    final matchingCredit = transactions.any(
+      (transaction) =>
+          transaction.fundingIntentId == intent.intentId &&
+          transaction.kind == WalletTransactionKind.deposit &&
+          transaction.status.toLowerCase() == 'successful',
+    );
+    if (!matchingCredit) return;
+    if (_busy) {
+      _matchingActivityRefreshPending = true;
+      return;
+    }
+    _matchingActivityRefreshPending = false;
+    unawaited(_refresh(scheduleVerification: false));
   }
 
   void _handleConnectivityChanged() {
@@ -195,6 +238,7 @@ class _WalletFundingScreenState extends State<WalletFundingScreen>
 
   Future<void> _refresh({required bool scheduleVerification}) async {
     if (_busy) return;
+    if (scheduleVerification && _manualCheckCooldownSeconds > 0) return;
     if (!(_connectivity?.isOnline ?? false)) return;
     final intent = _intent;
     if (intent == null) {
@@ -206,16 +250,18 @@ class _WalletFundingScreenState extends State<WalletFundingScreen>
     setState(() {
       _busy = true;
       _error = null;
+      if (scheduleVerification) {
+        _verificationRequested = true;
+        _pollAttempt = 0;
+      }
     });
+    if (scheduleVerification) _startManualCheckCooldown();
     try {
       final next = scheduleVerification
           ? await _service!.checkIntent(intent.intentId)
           : await _service!.getIntent(intent.intentId);
       if (!mounted) return;
       _setIntent(next, checkedAt: DateTime.now());
-      if (scheduleVerification) {
-        setState(() => _verificationRequested = true);
-      }
     } on WalletFundingException catch (error) {
       if (!mounted) return;
       setState(() => _error = error.message);
@@ -226,8 +272,35 @@ class _WalletFundingScreenState extends State<WalletFundingScreen>
             'Status could not be refreshed. Your transfer request is still safe.';
       });
     } finally {
-      if (mounted) setState(() => _busy = false);
+      if (mounted) {
+        setState(() => _busy = false);
+        if (_matchingActivityRefreshPending) {
+          _matchingActivityRefreshPending = false;
+          scheduleMicrotask(() {
+            if (mounted) unawaited(_refresh(scheduleVerification: false));
+          });
+        }
+      }
     }
+  }
+
+  void _startManualCheckCooldown() {
+    _manualCheckCooldownTimer?.cancel();
+    if (mounted) setState(() => _manualCheckCooldownSeconds = 5);
+    _manualCheckCooldownTimer = Timer.periodic(const Duration(seconds: 1), (
+      timer,
+    ) {
+      if (!mounted) {
+        timer.cancel();
+        return;
+      }
+      if (_manualCheckCooldownSeconds <= 1) {
+        timer.cancel();
+        setState(() => _manualCheckCooldownSeconds = 0);
+        return;
+      }
+      setState(() => _manualCheckCooldownSeconds -= 1);
+    });
   }
 
   void _setIntent(FundingIntent intent, {DateTime? checkedAt}) {
@@ -243,7 +316,11 @@ class _WalletFundingScreenState extends State<WalletFundingScreen>
       if (intent.status != FundingStatus.awaitingPayment) {
         _verificationRequested = intent.status == FundingStatus.verifying;
       }
+      if (intent.isTerminal) {
+        _manualCheckCooldownSeconds = 0;
+      }
     });
+    if (intent.isTerminal) _manualCheckCooldownTimer?.cancel();
     if (contentChanged) _resetContentScroll();
     _scheduleRefresh(intent);
   }
@@ -259,12 +336,19 @@ class _WalletFundingScreenState extends State<WalletFundingScreen>
     _refreshTimer?.cancel();
     if (intent.isTerminal || intent.status == FundingStatus.failed) return;
     if (intent.status == FundingStatus.expiredInstructions) return;
-    final seconds = switch (_pollAttempt++) {
-      0 => 5,
-      1 => 10,
-      2 => 20,
-      _ => 30,
-    };
+    final seconds = _verificationRequested
+        ? switch (_pollAttempt++) {
+            0 => 2,
+            1 => 3,
+            2 => 5,
+            _ => 10,
+          }
+        : switch (_pollAttempt++) {
+            0 => 5,
+            1 => 10,
+            2 => 20,
+            _ => 30,
+          };
     _refreshTimer = Timer(Duration(seconds: seconds), () {
       if (!mounted || !context.read<ConnectivityService>().isOnline) return;
       unawaited(_refresh(scheduleVerification: false));
@@ -318,8 +402,10 @@ class _WalletFundingScreenState extends State<WalletFundingScreen>
       _error = null;
       _verificationRequested = false;
       _pollAttempt = 0;
+      _manualCheckCooldownSeconds = 0;
       _amountController.clear();
     });
+    _manualCheckCooldownTimer?.cancel();
     _resetContentScroll();
   }
 
@@ -340,6 +426,8 @@ class _WalletFundingScreenState extends State<WalletFundingScreen>
     WidgetsBinding.instance.removeObserver(this);
     _connectivity?.removeListener(_handleConnectivityChanged);
     _refreshTimer?.cancel();
+    _manualCheckCooldownTimer?.cancel();
+    unawaited(_activitySubscription?.cancel());
     _contentScrollController.dispose();
     _amountController.dispose();
     super.dispose();
@@ -424,6 +512,8 @@ class _WalletFundingScreenState extends State<WalletFundingScreen>
                               error: _error,
                               online: online,
                               verificationRequested: _verificationRequested,
+                              manualCheckCooldownSeconds:
+                                  _manualCheckCooldownSeconds,
                               lastCheckedAt: _lastCheckedAt,
                               onRefresh: () =>
                                   _refresh(scheduleVerification: false),
@@ -1069,6 +1159,7 @@ class _IntentStep extends StatelessWidget {
     required this.error,
     required this.online,
     required this.verificationRequested,
+    required this.manualCheckCooldownSeconds,
     required this.lastCheckedAt,
     required this.onRefresh,
     required this.onTransferred,
@@ -1082,6 +1173,7 @@ class _IntentStep extends StatelessWidget {
   final String? error;
   final bool online;
   final bool verificationRequested;
+  final int manualCheckCooldownSeconds;
   final DateTime? lastCheckedAt;
   final VoidCallback onRefresh;
   final VoidCallback onTransferred;
@@ -1143,11 +1235,13 @@ class _IntentStep extends StatelessWidget {
         const SizedBox(height: 24),
         if (usable)
           _FundingGradientButton(
-            enabled: !busy && online,
+            enabled: !busy && online && manualCheckCooldownSeconds == 0,
             onPressed: onTransferred,
             busy: busy,
             icon: Icons.account_balance_rounded,
-            label: 'I’ve made this transfer',
+            label: manualCheckCooldownSeconds > 0
+                ? 'Check again in ${manualCheckCooldownSeconds}s'
+                : 'I’ve made this transfer',
             busyLabel: 'Checking transfer…',
           )
         else if (!intent.isTerminal &&
@@ -1159,7 +1253,9 @@ class _IntentStep extends StatelessWidget {
         if (usable) ...[
           const SizedBox(height: 12),
           TextButton(
-            onPressed: busy || !online ? null : onRefresh,
+            onPressed: busy || !online || manualCheckCooldownSeconds > 0
+                ? null
+                : onTransferred,
             style: TextButton.styleFrom(
               foregroundColor: const Color(0xFF0865CF),
               textStyle: const TextStyle(
@@ -1167,15 +1263,19 @@ class _IntentStep extends StatelessWidget {
                 fontWeight: FontWeight.w800,
               ),
             ),
-            child: const FittedBox(
+            child: FittedBox(
               fit: BoxFit.scaleDown,
               child: Row(
                 mainAxisAlignment: MainAxisAlignment.center,
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  Text('Refresh payment status'),
-                  SizedBox(width: 4),
-                  Icon(Icons.chevron_right_rounded, size: 25),
+                  Text(
+                    manualCheckCooldownSeconds > 0
+                        ? 'Refresh available in ${manualCheckCooldownSeconds}s'
+                        : 'Refresh payment status',
+                  ),
+                  const SizedBox(width: 4),
+                  const Icon(Icons.chevron_right_rounded, size: 25),
                 ],
               ),
             ),

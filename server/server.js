@@ -417,7 +417,12 @@ function createApp({
     depositVerifyLimiter,
     requireRevocationCheckedToken,
     requireStudent,
-    fundingController.checkFundingIntent({ funding: fundingStore, logger: targetLogger })
+    fundingController.checkFundingIntent({
+      funding: fundingStore,
+      wallets: walletStore,
+      flutterwave,
+      logger: targetLogger,
+    })
   );
   app.post(
     "/wallet/funding/intents/:intentId/acknowledge",

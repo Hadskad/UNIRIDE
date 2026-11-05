@@ -3,6 +3,8 @@ const assert = require("node:assert/strict");
 
 const {
   acknowledgeFundingIntent,
+  checkFundingIntent,
+  getFundingIntent,
   getFundingRecovery,
   initiateFunding,
   normalizeBankTransferCharge,
@@ -421,4 +423,133 @@ test("feature flag fails closed without reserving a funding intent", async () =>
   assert.equal(res.statusCode, 503);
   assert.equal(res.body.code, "FUNDING_METHOD_UNAVAILABLE");
   assert.equal(called, false);
+});
+
+test("manual funding check verifies immediately and returns the credited intent", async () => {
+  let stored = intent({
+    status: "AWAITING_PAYMENT",
+    initiationState: "COMPLETE",
+    payableAmount: 1500,
+  });
+  let confirmations = 0;
+  const funding = {
+    async requestVerification(input) {
+      assert.equal(input.throttleMs, 5_000);
+      return { intent: stored, scheduled: true };
+    },
+    async repairCreditedIntent() {
+      return stored;
+    },
+    async updateIntentState(update) {
+      stored = { ...stored, ...update };
+    },
+  };
+  const handler = checkFundingIntent({
+    funding,
+    wallets: {},
+    flutterwave: { async verifyTransactionByReference() {} },
+    async confirmDeposit(input) {
+      confirmations += 1;
+      assert.equal(input.txRef, "DGF-test-123");
+      return {
+        status: "successful",
+        paidAmount: 1500,
+        flutterwaveTransactionId: "flw_123",
+      };
+    },
+  });
+  const req = request();
+  req.params = { intentId: "fund_123" };
+  const res = responseCapture();
+
+  await handler(req, res);
+
+  assert.equal(res.statusCode, 200);
+  assert.equal(res.body.intent.status, "CREDITED");
+  assert.equal(res.body.intent.creditedAmount, 1500);
+  assert.equal(res.body.verificationPending, false);
+  assert.equal(confirmations, 1);
+});
+
+test("manual funding check is throttled without repeating provider verification", async () => {
+  const stored = intent({ status: "AWAITING_PAYMENT", initiationState: "COMPLETE" });
+  let confirmations = 0;
+  const handler = checkFundingIntent({
+    funding: {
+      async requestVerification() {
+        return { intent: stored, scheduled: false };
+      },
+      async repairCreditedIntent() {
+        return stored;
+      },
+    },
+    wallets: {},
+    flutterwave: { async verifyTransactionByReference() {} },
+    async confirmDeposit() {
+      confirmations += 1;
+    },
+  });
+  const req = request();
+  req.params = { intentId: "fund_123" };
+  const res = responseCapture();
+
+  await handler(req, res);
+
+  assert.equal(res.statusCode, 200);
+  assert.equal(res.body.verificationPending, true);
+  assert.equal(res.body.retryAfterMs, 5_000);
+  assert.equal(confirmations, 0);
+});
+
+test("provider timeout preserves the durable worker fallback", async () => {
+  const stored = intent({ status: "AWAITING_PAYMENT", initiationState: "COMPLETE" });
+  const handler = checkFundingIntent({
+    funding: {
+      async requestVerification() {
+        return { intent: stored, scheduled: true };
+      },
+      async repairCreditedIntent() {
+        return stored;
+      },
+    },
+    wallets: {},
+    flutterwave: { async verifyTransactionByReference() {} },
+    confirmDeposit: () => new Promise(() => {}),
+    verificationTimeoutMs: 5,
+  });
+  const req = request();
+  req.params = { intentId: "fund_123" };
+  const res = responseCapture();
+
+  await handler(req, res);
+
+  assert.equal(res.statusCode, 202);
+  assert.equal(res.body.verificationScheduled, true);
+  assert.equal(res.body.verificationPending, true);
+  assert.equal(res.body.intent.status, "AWAITING_PAYMENT");
+});
+
+test("funding status GET returns a self-healed credited intent", async () => {
+  let repairCalls = 0;
+  const handler = getFundingIntent({
+    funding: {
+      async repairCreditedIntent(input) {
+        repairCalls += 1;
+        assert.deepEqual(input, {
+          intentId: "fund_123",
+          userId: "student_1",
+        });
+        return intent({ status: "CREDITED", creditedAmount: 1500 });
+      },
+    },
+  });
+  const req = request();
+  req.params = { intentId: "fund_123" };
+  const res = responseCapture();
+
+  await handler(req, res);
+
+  assert.equal(res.statusCode, 200);
+  assert.equal(res.body.intent.status, "CREDITED");
+  assert.equal(repairCalls, 1);
 });

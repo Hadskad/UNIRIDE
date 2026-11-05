@@ -1000,6 +1000,13 @@ test("direct funding credits verified principal and retains the requested amount
     fundingIntentId: "fund_123",
     requestedAmount: 1500,
   });
+  firestore.documents.set("funding_intents/fund_123", {
+    intentId: "fund_123",
+    userId: "student_1",
+    depositId: "dep_direct",
+    status: "AWAITING_PAYMENT",
+    requestedAmount: 1500,
+  });
 
   await store.creditVerifiedDeposit({
     txId: "dep_direct",
@@ -1014,11 +1021,80 @@ test("direct funding credits verified principal and retains the requested amount
   assert.equal(deposit.requestedAmount, 1500);
   assert.equal(deposit.amount, 1400);
   assert.equal(deposit.creditedAmount, 1400);
+  assert.equal(deposit.fundingStatus, "CREDITED");
+  const fundingIntent = firestore.documents.get("funding_intents/fund_123");
+  assert.equal(fundingIntent.status, "CREDITED");
+  assert.equal(fundingIntent.creditedAmount, 1400);
+  assert.equal(fundingIntent.providerTransactionId, 987654321);
   assert.equal(
     firestore.documents.get(
       "deposit_provider_transaction_claims/flutterwave_987654321"
     ).walletTransactionId,
     "dep_direct"
+  );
+});
+
+test("an idempotent native credit repairs a stale funding intent without adding money twice", async () => {
+  const firestore = createFakeFirestore();
+  const store = createWalletStore({ firestore });
+  await store.createPendingDeposit({
+    txId: "dep_repair",
+    userId: "student_1",
+    role: "student",
+    amount: 1500,
+    txRef: "DGF-repair-123",
+    source: "native_bank_transfer",
+  });
+  firestore.documents.set("wallet_transactions/dep_repair", {
+    ...firestore.documents.get("wallet_transactions/dep_repair"),
+    fundingIntentId: "fund_repair",
+    requestedAmount: 1500,
+  });
+  firestore.documents.set("funding_intents/fund_repair", {
+    intentId: "fund_repair",
+    userId: "student_1",
+    depositId: "dep_repair",
+    status: "AWAITING_PAYMENT",
+    requestedAmount: 1500,
+  });
+
+  await store.creditVerifiedDeposit({
+    txId: "dep_repair",
+    flutterwaveTransactionId: 778899,
+    creditedPrincipalAmount: 1500,
+    fundingIntentId: "fund_repair",
+  });
+  firestore.documents.set("funding_intents/fund_repair", {
+    ...firestore.documents.get("funding_intents/fund_repair"),
+    status: "AWAITING_PAYMENT",
+    creditedAmount: null,
+  });
+
+  const replay = await store.creditVerifiedDeposit({
+    txId: "dep_repair",
+    flutterwaveTransactionId: 778899,
+    creditedPrincipalAmount: 1400,
+    fundingIntentId: "fund_repair",
+  });
+
+  assert.equal(replay.alreadyCredited, true);
+  assert.equal(
+    firestore.documents.get("wallets/student_1").availableBalance,
+    1500
+  );
+  assert.equal(
+    firestore.documents.get("funding_intents/fund_repair").status,
+    "CREDITED"
+  );
+  assert.equal(
+    firestore.documents.get("funding_intents/fund_repair").creditedAmount,
+    1500
+  );
+  assert.equal(
+    Array.from(firestore.documents.keys()).filter((key) =>
+      key.startsWith("wallet_ledger/")
+    ).length,
+    1
   );
 });
 
