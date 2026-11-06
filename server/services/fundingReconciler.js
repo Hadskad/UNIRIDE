@@ -1,7 +1,12 @@
 const { confirmDeposit: confirmWalletDeposit } = require("../walletDepositConfirmation");
 const { isProviderTransactionNotFoundError } = require("./walletDepositReconciler");
 const { toErrorLogFields } = require("../errorUtils");
-const { FAILURE_CODES, REVIEW_CODES, REVIEW_STAGES } = require("../fundingStore");
+const {
+  EARLY_PAYMENT_VERIFICATION_DELAY_MS,
+  FAILURE_CODES,
+  REVIEW_CODES,
+  REVIEW_STAGES,
+} = require("../fundingStore");
 
 const ACTIVE_RECOVERY_WINDOW_MS = 48 * 60 * 60_000;
 const INITIATION_RECOVERY_WINDOW_MS = 60_000;
@@ -10,6 +15,13 @@ const INITIATION_RECOVERY_CHECKPOINTS_MS = Object.freeze([
   15_000,
   30_000,
   INITIATION_RECOVERY_WINDOW_MS,
+]);
+const PAYMENT_RECONCILIATION_TIERS = Object.freeze([
+  Object.freeze({ untilMs: 2 * 60_000, retryMs: EARLY_PAYMENT_VERIFICATION_DELAY_MS }),
+  Object.freeze({ untilMs: 10 * 60_000, retryMs: 60_000 }),
+  Object.freeze({ untilMs: 60 * 60_000, retryMs: 5 * 60_000 }),
+  Object.freeze({ untilMs: 6 * 60 * 60_000, retryMs: 15 * 60_000 }),
+  Object.freeze({ untilMs: Number.POSITIVE_INFINITY, retryMs: 60 * 60_000 }),
 ]);
 
 function timestampMs(value) {
@@ -39,13 +51,22 @@ function nextBackoff(attempts) {
   return Math.min(30 * 60_000, Math.max(30_000, 30_000 * 2 ** Math.min(attempts, 6)));
 }
 
+function paymentReconciliationDelayMs(intent, currentNow = Date.now()) {
+  const instructionsCreatedAtMs =
+    timestampMs(intent?.instructionsCreatedAt) ??
+    timestampMs(intent?.createdAt) ??
+    currentNow;
+  const ageMs = Math.max(0, currentNow - instructionsCreatedAtMs);
+  return PAYMENT_RECONCILIATION_TIERS.find(({ untilMs }) => ageMs < untilMs).retryMs;
+}
+
 async function applyFundingVerificationResult({
   funding,
   intent,
   result,
   currentNow = Date.now(),
   recoveryWindowMs = ACTIVE_RECOVERY_WINDOW_MS,
-  pendingRetryMs = 5 * 60_000,
+  pendingRetryMs,
 } = {}) {
   if (!intent) return;
   if (result.status === "successful") {
@@ -130,6 +151,8 @@ async function applyFundingVerificationResult({
     return;
   }
   const expiresAtMs = timestampMs(intent.expiresAt);
+  const effectivePendingRetryMs =
+    pendingRetryMs ?? paymentReconciliationDelayMs(intent, currentNow);
   await funding.updateIntentState({
     intentId: intent.intentId,
     status:
@@ -139,7 +162,7 @@ async function applyFundingVerificationResult({
           ? "INITIATING"
           : "AWAITING_PAYMENT",
     providerStatus: result.status ?? "pending",
-    nextVerificationAt: new Date(currentNow + pendingRetryMs),
+    nextVerificationAt: new Date(currentNow + effectivePendingRetryMs),
   });
 }
 
@@ -242,7 +265,9 @@ function createFundingReconciler({
           intentId: intent.intentId,
           status: intent.status,
           providerStatus: intent.providerStatus ?? "unknown",
-          nextVerificationAt: new Date(currentNow + 5 * 60_000),
+          nextVerificationAt: new Date(
+            currentNow + paymentReconciliationDelayMs(intent, currentNow)
+          ),
         });
       }
       summary.errors += 1;
@@ -301,8 +326,10 @@ module.exports = {
   ACTIVE_RECOVERY_WINDOW_MS,
   INITIATION_RECOVERY_CHECKPOINTS_MS,
   INITIATION_RECOVERY_WINDOW_MS,
+  PAYMENT_RECONCILIATION_TIERS,
   applyFundingVerificationResult,
   createFundingReconciler,
   nextBackoff,
+  paymentReconciliationDelayMs,
   timestampMs,
 };

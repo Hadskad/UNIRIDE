@@ -18,6 +18,26 @@ const Color _fundingMuted = Color(0xFF6D7D9F);
 const Color _fundingOutline = Color(0xFFB7CAE9);
 const Color _fundingSurface = Color(0xFFFAFCFF);
 
+Duration _boundedRetryAfter(Duration value) =>
+    Duration(milliseconds: value.inMilliseconds.clamp(1000, 60000));
+
+Duration _transientRetryDelay({required int attempt, required String seed}) {
+  final normalizedAttempt = attempt.clamp(1, 7);
+  final exponentialMs = (2000 * (1 << (normalizedAttempt - 1))).clamp(
+    2000,
+    60000,
+  );
+  var hash = 17;
+  for (final codeUnit in seed.codeUnits) {
+    hash = 0x7fffffff & (hash * 31 + codeUnit);
+  }
+  hash = 0x7fffffff & (hash + normalizedAttempt * 1103515245);
+  final jitter = 0.8 + (hash / 0x7fffffff) * 0.4;
+  return Duration(
+    milliseconds: (exponentialMs * jitter).round().clamp(2000, 60000),
+  );
+}
+
 Future<void> startWalletFundingFlow(
   BuildContext context, {
   WalletFundingService? service,
@@ -64,6 +84,7 @@ class _WalletFundingScreenState extends State<WalletFundingScreen>
   String? _error;
   DateTime? _lastCheckedAt;
   int _pollAttempt = 0;
+  int _consecutiveRefreshFailures = 0;
   int _manualCheckCooldownSeconds = 0;
   bool _matchingActivityRefreshPending = false;
   bool _lastKnownOnline = true;
@@ -128,6 +149,7 @@ class _WalletFundingScreenState extends State<WalletFundingScreen>
     if (!reconnected || !mounted) return;
     final intent = _intent;
     if (intent != null && !intent.isTerminal) {
+      _refreshTimer?.cancel();
       unawaited(_refresh(scheduleVerification: false));
       return;
     }
@@ -168,6 +190,9 @@ class _WalletFundingScreenState extends State<WalletFundingScreen>
       cached = null;
     }
     if (cached != null) {
+      if (service.hasPendingTransferConfirmation(cached.intentId)) {
+        _verificationRequested = true;
+      }
       _setIntent(cached, checkedAt: cached.cachedAt);
     } else if (draftAmount != null) {
       _amountController.text = draftAmount.toString();
@@ -177,6 +202,11 @@ class _WalletFundingScreenState extends State<WalletFundingScreen>
     if (!mounted) return;
     setState(() => _initialRecoveryComplete = true);
     if (!(_connectivity?.isOnline ?? false)) return;
+    if (_intent != null &&
+        service.hasPendingTransferConfirmation(_intent!.intentId)) {
+      await _refresh(scheduleVerification: false);
+      return;
+    }
     try {
       final recovery = await service.getRecovery();
       if (!mounted) return;
@@ -239,7 +269,6 @@ class _WalletFundingScreenState extends State<WalletFundingScreen>
   Future<void> _refresh({required bool scheduleVerification}) async {
     if (_busy) return;
     if (scheduleVerification && _manualCheckCooldownSeconds > 0) return;
-    if (!(_connectivity?.isOnline ?? false)) return;
     final intent = _intent;
     if (intent == null) {
       final amount = _service?.readPendingInitiationAmount();
@@ -247,30 +276,81 @@ class _WalletFundingScreenState extends State<WalletFundingScreen>
       return;
     }
     if (intent.isTerminal) return;
+
+    if (scheduleVerification) {
+      try {
+        await _service!.queueTransferConfirmation(intent);
+      } on WalletFundingException catch (error) {
+        if (mounted) setState(() => _error = error.message);
+        return;
+      } catch (_) {
+        if (mounted) {
+          setState(() {
+            _error =
+                'We could not safely save your confirmation. Please try again.';
+          });
+        }
+        return;
+      }
+      if (!mounted) return;
+      setState(() {
+        _verificationRequested = true;
+        _pollAttempt = 0;
+        _consecutiveRefreshFailures = 0;
+      });
+      _startManualCheckCooldown();
+    }
+
+    final submitQueuedConfirmation = _service!.hasPendingTransferConfirmation(
+      intent.intentId,
+    );
     setState(() {
       _busy = true;
       _error = null;
-      if (scheduleVerification) {
-        _verificationRequested = true;
-        _pollAttempt = 0;
-      }
     });
-    if (scheduleVerification) _startManualCheckCooldown();
     try {
-      final next = scheduleVerification
+      final next = submitQueuedConfirmation
           ? await _service!.checkIntent(intent.intentId)
           : await _service!.getIntent(intent.intentId);
       if (!mounted) return;
-      _setIntent(next, checkedAt: DateTime.now());
+      if (submitQueuedConfirmation) {
+        await _service!.clearPendingTransferConfirmation(intent.intentId);
+      }
+      if (!mounted) return;
+      _consecutiveRefreshFailures = 0;
+      final retryAfter = submitQueuedConfirmation
+          ? _service!.lastServerRetryAfter
+          : null;
+      if (submitQueuedConfirmation) {
+        _startManualCheckCooldown(retryAfter);
+      }
+      _setIntent(next, checkedAt: DateTime.now(), nextRefreshAfter: retryAfter);
     } on WalletFundingException catch (error) {
       if (!mounted) return;
-      setState(() => _error = error.message);
+      final confirmationSaved = _service!.hasPendingTransferConfirmation(
+        intent.intentId,
+      );
+      setState(() {
+        _error = confirmationSaved
+            ? 'Your confirmation is saved. ${error.message}'
+            : error.message;
+      });
+      if (error.retryable || error.transportFailure) {
+        _consecutiveRefreshFailures += 1;
+        _scheduleRefresh(
+          intent,
+          transientFailure: true,
+          nextRefreshAfter: error.retryAfter,
+        );
+      }
     } catch (_) {
       if (!mounted) return;
       setState(() {
         _error =
             'Status could not be refreshed. Your transfer request is still safe.';
       });
+      _consecutiveRefreshFailures += 1;
+      _scheduleRefresh(intent, transientFailure: true);
     } finally {
       if (mounted) {
         setState(() => _busy = false);
@@ -284,9 +364,13 @@ class _WalletFundingScreenState extends State<WalletFundingScreen>
     }
   }
 
-  void _startManualCheckCooldown() {
+  void _startManualCheckCooldown([Duration? retryAfter]) {
     _manualCheckCooldownTimer?.cancel();
-    if (mounted) setState(() => _manualCheckCooldownSeconds = 5);
+    final seconds = (retryAfter ?? const Duration(seconds: 5)).inMilliseconds;
+    final roundedSeconds = (seconds / 1000).ceil().clamp(1, 60);
+    if (mounted) {
+      setState(() => _manualCheckCooldownSeconds = roundedSeconds);
+    }
     _manualCheckCooldownTimer = Timer.periodic(const Duration(seconds: 1), (
       timer,
     ) {
@@ -303,7 +387,11 @@ class _WalletFundingScreenState extends State<WalletFundingScreen>
     });
   }
 
-  void _setIntent(FundingIntent intent, {DateTime? checkedAt}) {
+  void _setIntent(
+    FundingIntent intent, {
+    DateTime? checkedAt,
+    Duration? nextRefreshAfter,
+  }) {
     if (!mounted) return;
     final previous = _intent;
     final contentChanged =
@@ -322,7 +410,7 @@ class _WalletFundingScreenState extends State<WalletFundingScreen>
     });
     if (intent.isTerminal) _manualCheckCooldownTimer?.cancel();
     if (contentChanged) _resetContentScroll();
-    _scheduleRefresh(intent);
+    _scheduleRefresh(intent, nextRefreshAfter: nextRefreshAfter);
   }
 
   void _resetContentScroll() {
@@ -332,25 +420,38 @@ class _WalletFundingScreenState extends State<WalletFundingScreen>
     });
   }
 
-  void _scheduleRefresh(FundingIntent intent) {
+  void _scheduleRefresh(
+    FundingIntent intent, {
+    Duration? nextRefreshAfter,
+    bool transientFailure = false,
+  }) {
     _refreshTimer?.cancel();
     if (intent.isTerminal || intent.status == FundingStatus.failed) return;
     if (intent.status == FundingStatus.expiredInstructions) return;
-    final seconds = _verificationRequested
-        ? switch (_pollAttempt++) {
-            0 => 2,
-            1 => 3,
-            2 => 5,
-            _ => 10,
-          }
-        : switch (_pollAttempt++) {
-            0 => 5,
-            1 => 10,
-            2 => 20,
-            _ => 30,
-          };
-    _refreshTimer = Timer(Duration(seconds: seconds), () {
-      if (!mounted || !context.read<ConnectivityService>().isOnline) return;
+    final delay = nextRefreshAfter != null
+        ? _boundedRetryAfter(nextRefreshAfter)
+        : transientFailure
+        ? _transientRetryDelay(
+            attempt: _consecutiveRefreshFailures,
+            seed: intent.intentId,
+          )
+        : Duration(
+            seconds: _verificationRequested
+                ? switch (_pollAttempt++) {
+                    0 => 2,
+                    1 => 3,
+                    2 => 5,
+                    _ => 10,
+                  }
+                : switch (_pollAttempt++) {
+                    0 => 5,
+                    1 => 10,
+                    2 => 20,
+                    _ => 30,
+                  },
+          );
+    _refreshTimer = Timer(delay, () {
+      if (!mounted) return;
       unawaited(_refresh(scheduleVerification: false));
     });
   }
@@ -402,6 +503,7 @@ class _WalletFundingScreenState extends State<WalletFundingScreen>
       _error = null;
       _verificationRequested = false;
       _pollAttempt = 0;
+      _consecutiveRefreshFailures = 0;
       _manualCheckCooldownSeconds = 0;
       _amountController.clear();
     });
@@ -1235,7 +1337,7 @@ class _IntentStep extends StatelessWidget {
         const SizedBox(height: 24),
         if (usable)
           _FundingGradientButton(
-            enabled: !busy && online && manualCheckCooldownSeconds == 0,
+            enabled: !busy && manualCheckCooldownSeconds == 0,
             onPressed: onTransferred,
             busy: busy,
             icon: Icons.account_balance_rounded,
@@ -1253,7 +1355,7 @@ class _IntentStep extends StatelessWidget {
         if (usable) ...[
           const SizedBox(height: 12),
           TextButton(
-            onPressed: busy || !online || manualCheckCooldownSeconds > 0
+            onPressed: busy || manualCheckCooldownSeconds > 0
                 ? null
                 : onTransferred,
             style: TextButton.styleFrom(

@@ -19,6 +19,7 @@ const FUNDING_NOTIFICATION_OUTBOX_COLLECTION = "funding_notification_outbox";
 const FUNDING_SCHEMA_VERSION = 2;
 const FUNDING_METHOD_BANK_TRANSFER = "bank_transfer";
 const FUNDING_REVIEW_PRESENTATION_VERSION = 1;
+const EARLY_PAYMENT_VERIFICATION_DELAY_MS = 15_000;
 const ACTIVE_FUNDING_STATUSES = new Set([
   "INITIATING",
   "AWAITING_PAYMENT",
@@ -681,7 +682,7 @@ function createFundingStore({ firestore } = {}) {
         creationLeaseExpiresAt: null,
         reconciliationLeaseOwner: null,
         reconciliationLeaseExpiresAt: null,
-        nextVerificationAt: new Date(nowMs + 120_000),
+        nextVerificationAt: new Date(nowMs + EARLY_PAYMENT_VERIFICATION_DELAY_MS),
         updatedAt: FieldValue.serverTimestamp(),
       };
       transaction.update(ref, update);
@@ -1201,6 +1202,7 @@ module.exports = {
   FUNDING_METHOD_BANK_TRANSFER,
   FUNDING_SCHEMA_VERSION,
   FUNDING_REVIEW_PRESENTATION_VERSION,
+  EARLY_PAYMENT_VERIFICATION_DELAY_MS,
   FUNDING_REVIEW_AUDIT_COLLECTION,
   FUNDING_NOTIFICATION_OUTBOX_COLLECTION,
   ACTIVE_FUNDING_STATUSES,

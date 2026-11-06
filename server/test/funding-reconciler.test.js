@@ -4,6 +4,7 @@ const assert = require("node:assert/strict");
 const {
   ACTIVE_RECOVERY_WINDOW_MS,
   INITIATION_RECOVERY_WINDOW_MS,
+  paymentReconciliationDelayMs,
   createFundingReconciler,
   nextBackoff,
 } = require("../services/fundingReconciler");
@@ -315,4 +316,38 @@ test("a signed late-payment webhook recovers a safely failed initiation", async 
 test("webhook retry backoff is bounded", () => {
   assert.equal(nextBackoff(0), 30_000);
   assert.equal(nextBackoff(100), 30 * 60_000);
+});
+
+test("payment reconciliation is frequent early and progressively backs off", () => {
+  const instructionsCreatedAt = new Date("2026-10-29T00:00:00.000Z");
+  const pending = intent({ instructionsCreatedAt });
+  const at = (elapsedMs) =>
+    paymentReconciliationDelayMs(pending, instructionsCreatedAt.getTime() + elapsedMs);
+
+  assert.equal(at(30_000), 15_000);
+  assert.equal(at(2 * 60_000), 60_000);
+  assert.equal(at(10 * 60_000), 5 * 60_000);
+  assert.equal(at(60 * 60_000), 15 * 60_000);
+  assert.equal(at(6 * 60 * 60_000), 60 * 60_000);
+});
+
+test("pending provider results use the tier matching instruction age", async () => {
+  const instructionsCreatedAt = new Date("2026-10-29T00:00:00.000Z");
+  const pending = intent({ instructionsCreatedAt });
+  const funding = fundingStore({ intents: [pending] });
+  const reconcile = createFundingReconciler({
+    funding,
+    wallets: {},
+    flutterwave: provider,
+    workerId: "worker_1",
+    confirmDeposit: async () => ({ status: "pending", deposit: {} }),
+  });
+  const currentNow = instructionsCreatedAt.getTime() + 30_000;
+
+  await reconcile({ now: () => currentNow });
+
+  assert.equal(
+    funding.updates[0].nextVerificationAt.getTime(),
+    currentNow + 15_000
+  );
 });

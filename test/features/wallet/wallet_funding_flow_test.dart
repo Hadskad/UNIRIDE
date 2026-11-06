@@ -183,6 +183,149 @@ void main() {
   );
 
   testWidgets(
+    'offline transfer confirmation is saved and submitted on reconnect',
+    (tester) async {
+      final expiresAt = DateTime.now().toUtc().add(const Duration(minutes: 30));
+      SharedPreferences.setMockInitialValues({
+        'wallet.funding.active:student_1':
+            '{"intentId":"fund_123","depositId":"deposit_123",'
+            '"clientRequestId":"request_123","status":"AWAITING_PAYMENT",'
+            '"initiationState":"COMPLETE","requestedAmount":5000,'
+            '"payableAmount":5000,"currency":"NGN",'
+            '"expiresAt":"${expiresAt.toIso8601String()}",'
+            '"paymentInstructions":{"bankName":"Wema Bank",'
+            '"accountNumber":"1234567890"}}',
+      });
+      final storage = await LocalStorage.create();
+      final funding = _OfflineThenCompletingWalletFundingService(storage);
+      final connectivity = _TestConnectivityService(false);
+      addTearDown(funding.dispose);
+      addTearDown(connectivity.dispose);
+
+      await tester.pumpWidget(
+        MultiProvider(
+          providers: [
+            Provider<WalletFundingService>.value(value: funding),
+            ChangeNotifierProvider<ConnectivityService>.value(
+              value: connectivity,
+            ),
+          ],
+          child: MaterialApp(home: WalletFundingScreen(service: funding)),
+        ),
+      );
+      await tester.pump();
+
+      final transferButton = find.widgetWithText(
+        FilledButton,
+        'I’ve made this transfer',
+      );
+      await tester.ensureVisible(transferButton);
+      await tester.pumpAndSettle();
+      await tester.tap(transferButton);
+      await tester.pump();
+      await tester.pump();
+
+      expect(find.text('Wallet Funded!'), findsNothing);
+      expect(funding.readPendingTransferConfirmation()?.intentId, 'fund_123');
+      expect(find.textContaining('confirmation is saved'), findsOneWidget);
+
+      funding.apiAvailable = true;
+      connectivity.setOnline(true);
+      await tester.pump();
+      await tester.pump();
+      await tester.pump();
+
+      expect(find.text('Wallet Funded!'), findsOneWidget);
+      expect(funding.readPendingTransferConfirmation(), isNull);
+    },
+  );
+
+  testWidgets('transient status failures always schedule another check', (
+    tester,
+  ) async {
+    final expiresAt = DateTime.now().toUtc().add(const Duration(minutes: 30));
+    SharedPreferences.setMockInitialValues({
+      'wallet.funding.active:student_1':
+          '{"intentId":"fund_retry","depositId":"deposit_retry",'
+          '"clientRequestId":"request_retry","status":"AWAITING_PAYMENT",'
+          '"initiationState":"COMPLETE","requestedAmount":1500,'
+          '"payableAmount":1500,"currency":"NGN",'
+          '"expiresAt":"${expiresAt.toIso8601String()}",'
+          '"paymentInstructions":{"bankName":"Wema Bank",'
+          '"accountNumber":"1234567890"}}',
+    });
+    final storage = await LocalStorage.create();
+    final funding = _RetryingWalletFundingService(storage);
+    final connectivity = _TestConnectivityService(true);
+    addTearDown(funding.dispose);
+    addTearDown(connectivity.dispose);
+
+    await tester.pumpWidget(
+      MultiProvider(
+        providers: [
+          Provider<WalletFundingService>.value(value: funding),
+          ChangeNotifierProvider<ConnectivityService>.value(
+            value: connectivity,
+          ),
+        ],
+        child: MaterialApp(home: WalletFundingScreen(service: funding)),
+      ),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 6));
+    expect(funding.statusReads, 1);
+
+    await tester.pump(const Duration(seconds: 3));
+    expect(funding.statusReads, greaterThanOrEqualTo(2));
+  });
+
+  testWidgets('manual confirmation respects the server retry interval', (
+    tester,
+  ) async {
+    final expiresAt = DateTime.now().toUtc().add(const Duration(minutes: 30));
+    SharedPreferences.setMockInitialValues({
+      'wallet.funding.active:student_1':
+          '{"intentId":"fund_throttled","depositId":"deposit_throttled",'
+          '"clientRequestId":"request_throttled","status":"AWAITING_PAYMENT",'
+          '"initiationState":"COMPLETE","requestedAmount":1500,'
+          '"payableAmount":1500,"currency":"NGN",'
+          '"expiresAt":"${expiresAt.toIso8601String()}",'
+          '"paymentInstructions":{"bankName":"Wema Bank",'
+          '"accountNumber":"1234567890"}}',
+    });
+    final storage = await LocalStorage.create();
+    final funding = _PendingCheckWalletFundingService(storage, expiresAt);
+    final connectivity = _TestConnectivityService(true);
+    addTearDown(funding.dispose);
+    addTearDown(connectivity.dispose);
+
+    await tester.pumpWidget(
+      MultiProvider(
+        providers: [
+          Provider<WalletFundingService>.value(value: funding),
+          ChangeNotifierProvider<ConnectivityService>.value(
+            value: connectivity,
+          ),
+        ],
+        child: MaterialApp(home: WalletFundingScreen(service: funding)),
+      ),
+    );
+    await tester.pump();
+    final transferButton = find.widgetWithText(
+      FilledButton,
+      'I’ve made this transfer',
+    );
+    await tester.ensureVisible(transferButton);
+    await tester.pumpAndSettle();
+    await tester.tap(transferButton);
+    await tester.pump();
+    await tester.pump();
+
+    expect(funding.checks, 1);
+    expect(find.text('Check again in 11s'), findsOneWidget);
+  });
+
+  testWidgets(
     'only matching successful funding activity refreshes the open panel',
     (tester) async {
       final expiresAt = DateTime.now().toUtc().add(const Duration(minutes: 30));
@@ -781,6 +924,63 @@ class _RefreshingWalletFundingService extends WalletFundingService {
   }
 }
 
+class _RetryingWalletFundingService extends WalletFundingService {
+  _RetryingWalletFundingService(LocalStorage storage)
+    : super(
+        apiBaseUri: null,
+        storage: storage,
+        currentUidProvider: () => 'student_1',
+      );
+
+  int statusReads = 0;
+
+  @override
+  Future<FundingIntent> getIntent(String intentId) async {
+    statusReads += 1;
+    throw const WalletFundingException(
+      'DigiCamp could not be reached.',
+      code: 'FUNDING_NETWORK_UNAVAILABLE',
+      retryable: true,
+      transportFailure: true,
+    );
+  }
+}
+
+class _PendingCheckWalletFundingService extends WalletFundingService {
+  _PendingCheckWalletFundingService(LocalStorage storage, this.expiresAt)
+    : super(
+        apiBaseUri: null,
+        storage: storage,
+        currentUidProvider: () => 'student_1',
+      );
+
+  final DateTime expiresAt;
+  int checks = 0;
+
+  @override
+  Duration? get lastServerRetryAfter => const Duration(seconds: 11);
+
+  @override
+  Future<FundingIntent> checkIntent(String intentId) async {
+    checks += 1;
+    return FundingIntent(
+      intentId: intentId,
+      depositId: 'deposit_throttled',
+      clientRequestId: 'request_throttled',
+      status: FundingStatus.awaitingPayment,
+      initiationState: 'COMPLETE',
+      requestedAmountNaira: 1500,
+      payableAmountNaira: 1500,
+      currency: 'NGN',
+      instructions: const FundingInstructions(
+        bankName: 'Wema Bank',
+        accountNumber: '1234567890',
+      ),
+      expiresAt: expiresAt,
+    );
+  }
+}
+
 class _CompletingWalletFundingService extends WalletFundingService {
   _CompletingWalletFundingService(LocalStorage storage)
     : super(
@@ -808,6 +1008,26 @@ class _CompletingWalletFundingService extends WalletFundingService {
       currency: 'NGN',
       creditedAt: DateTime.now().toUtc(),
     );
+  }
+}
+
+class _OfflineThenCompletingWalletFundingService
+    extends _CompletingWalletFundingService {
+  _OfflineThenCompletingWalletFundingService(super.storage);
+
+  bool apiAvailable = false;
+
+  @override
+  Future<FundingIntent> checkIntent(String intentId) {
+    if (!apiAvailable) {
+      throw const WalletFundingException(
+        'DigiCamp could not be reached. We’ll check again automatically.',
+        code: 'FUNDING_NETWORK_UNAVAILABLE',
+        retryable: true,
+        transportFailure: true,
+      );
+    }
+    return super.checkIntent(intentId);
   }
 }
 

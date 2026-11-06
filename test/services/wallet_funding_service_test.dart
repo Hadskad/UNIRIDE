@@ -308,6 +308,85 @@ void main() {
     expect(acknowledged.userAcknowledgedAt, isNotNull);
     expect(acknowledged.attentionEligible, isFalse);
   });
+
+  test(
+    'offline transfer confirmation survives restart and clears after API acknowledgement',
+    () async {
+      SharedPreferences.setMockInitialValues({});
+      final storage = await LocalStorage.create();
+      final intent = FundingIntent.fromJson(
+        (_intentEnvelope(clientRequestId: 'request_queued')['intent']!
+                as Map<String, Object?>)
+            .cast<String, dynamic>(),
+      );
+      final firstService = WalletFundingService(
+        apiBaseUri: null,
+        storage: storage,
+        currentUidProvider: () => 'student_1',
+      );
+      await firstService.queueTransferConfirmation(intent);
+      firstService.dispose();
+
+      final server = await _startServer((request, body) async {
+        expect(request.method, 'POST');
+        expect(request.uri.path, '/wallet/funding/intents/fund_123/check');
+        expect(body, isEmpty);
+        return {
+          ..._intentEnvelope(clientRequestId: 'request_queued'),
+          'verificationPending': true,
+          'retryAfterMs': 7000,
+        };
+      });
+      addTearDown(() => server.close(force: true));
+      final recoveredService = WalletFundingService(
+        apiBaseUri: Uri.parse('http://127.0.0.1:${server.port}'),
+        storage: storage,
+        currentUidProvider: () => 'student_1',
+      );
+      addTearDown(recoveredService.dispose);
+
+      expect(
+        recoveredService.readPendingTransferConfirmation()?.intentId,
+        'fund_123',
+      );
+      await recoveredService.checkIntent('fund_123');
+
+      expect(recoveredService.readPendingTransferConfirmation(), isNull);
+      expect(recoveredService.lastServerRetryAfter, const Duration(seconds: 7));
+      expect(recoveredService.apiReachable, isTrue);
+    },
+  );
+
+  test(
+    'transport failures are retryable and mark the API unreachable',
+    () async {
+      SharedPreferences.setMockInitialValues({});
+      final storage = await LocalStorage.create();
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      final port = server.port;
+      await server.close(force: true);
+      final service = WalletFundingService(
+        apiBaseUri: Uri.parse('http://127.0.0.1:$port'),
+        storage: storage,
+        currentUidProvider: () => 'student_1',
+      );
+      addTearDown(service.dispose);
+
+      await expectLater(
+        service.getIntent('fund_123'),
+        throwsA(
+          isA<WalletFundingException>()
+              .having((error) => error.retryable, 'retryable', isTrue)
+              .having(
+                (error) => error.transportFailure,
+                'transportFailure',
+                isTrue,
+              ),
+        ),
+      );
+      expect(service.apiReachable, isFalse);
+    },
+  );
 }
 
 Map<String, Object?> _intentEnvelope({

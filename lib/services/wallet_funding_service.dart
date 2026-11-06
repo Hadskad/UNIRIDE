@@ -212,18 +212,36 @@ class FundingRecovery {
   final FundingIntent? attentionIntent;
 }
 
+class PendingFundingConfirmation {
+  const PendingFundingConfirmation({
+    required this.intentId,
+    required this.depositId,
+    required this.recordedAt,
+  });
+
+  final String intentId;
+  final String depositId;
+  final DateTime recordedAt;
+}
+
 class WalletFundingException implements Exception {
   const WalletFundingException(
     this.message, {
     this.code,
     this.outcomeUnknown = false,
     this.statusCode,
+    this.retryable = false,
+    this.transportFailure = false,
+    this.retryAfter,
   });
 
   final String message;
   final String? code;
   final bool outcomeUnknown;
   final int? statusCode;
+  final bool retryable;
+  final bool transportFailure;
+  final Duration? retryAfter;
 
   @override
   String toString() => message;
@@ -252,10 +270,19 @@ class WalletFundingService {
   final Future<String?> Function()? _idTokenProvider;
   final HttpClient _httpClient;
   final bool _ownsHttpClient;
+  bool? _apiReachable;
+  Duration? _lastServerRetryAfter;
 
   String? get _uid => _currentUidProvider?.call() ?? _auth?.currentUser?.uid;
   String _activeKey(String uid) => 'wallet.funding.active:$uid';
   String _draftKey(String uid) => 'wallet.funding.draft:$uid';
+  String _confirmationKey(String uid) => 'wallet.funding.confirmation:$uid';
+
+  /// `null` until an API request has completed or failed. Connectivity state
+  /// remains a scheduling hint; this value reflects actual DigiCamp API I/O.
+  bool? get apiReachable => _apiReachable;
+
+  Duration? get lastServerRetryAfter => _lastServerRetryAfter;
 
   int? readPendingInitiationAmount() {
     final uid = _uid;
@@ -290,6 +317,7 @@ class WalletFundingService {
       final decoded = await _request(
         method: 'POST',
         path: 'wallet/funding/intents',
+        operation: _FundingOperation.initiation,
         body: {
           'amount': amountNaira,
           'currency': 'NGN',
@@ -297,7 +325,10 @@ class WalletFundingService {
           'clientRequestId': requestId,
         },
       );
-      final intent = _intentFromEnvelope(decoded);
+      final intent = _intentFromEnvelope(
+        decoded,
+        outcomeUnknownOnInvalid: true,
+      );
       await _cacheIntent(uid, intent);
       return intent;
     } on WalletFundingException catch (error) {
@@ -341,6 +372,7 @@ class WalletFundingService {
     final decoded = await _request(
       method: 'GET',
       path: 'wallet/funding/intents/${Uri.encodeComponent(intentId)}',
+      operation: _FundingOperation.statusRead,
     );
     final intent = _intentFromEnvelope(decoded);
     final uid = _uid;
@@ -352,6 +384,7 @@ class WalletFundingService {
     final decoded = await _request(
       method: 'GET',
       path: 'wallet/funding/intents/${Uri.encodeComponent(intentId)}',
+      operation: _FundingOperation.statusRead,
     );
     return _intentFromEnvelope(decoded);
   }
@@ -360,6 +393,7 @@ class WalletFundingService {
     final decoded = await _request(
       method: 'GET',
       path: 'wallet/funding/recovery',
+      operation: _FundingOperation.statusRead,
     );
     FundingIntent? parse(Object? value) {
       if (value is! Map) return null;
@@ -377,6 +411,7 @@ class WalletFundingService {
     final decoded = await _request(
       method: 'GET',
       path: 'wallet/funding/intents',
+      operation: _FundingOperation.statusRead,
       query: const {'scope': 'unresolved', 'limit': '10'},
     );
     final values = decoded['intents'];
@@ -401,21 +436,76 @@ class WalletFundingService {
       method: 'POST',
       path:
           'wallet/funding/intents/${Uri.encodeComponent(intentId)}/acknowledge',
+      operation: _FundingOperation.mutation,
       body: {'action': action},
     );
     return _intentFromEnvelope(decoded);
   }
 
   Future<FundingIntent> checkIntent(String intentId) async {
+    _lastServerRetryAfter = null;
     final decoded = await _request(
       method: 'POST',
       path: 'wallet/funding/intents/${Uri.encodeComponent(intentId)}/check',
+      operation: _FundingOperation.manualCheck,
       body: const {},
     );
+    _lastServerRetryAfter = _retryAfterFromEnvelope(decoded);
     final intent = _intentFromEnvelope(decoded);
     final uid = _uid;
-    if (uid != null) await _cacheIntent(uid, intent);
+    if (uid != null) {
+      await _cacheIntent(uid, intent);
+      await _clearConfirmationIfMatching(uid, intent.intentId);
+    }
     return intent;
+  }
+
+  PendingFundingConfirmation? readPendingTransferConfirmation() {
+    final uid = _uid;
+    if (uid == null) return null;
+    final json = _readStoredJson(_confirmationKey(uid));
+    final intentId = _optionalString(json?['intentId']);
+    final depositId = _optionalString(json?['depositId']);
+    final recordedAt = _optionalDate(json?['recordedAt']);
+    if (intentId == null || depositId == null || recordedAt == null) {
+      return null;
+    }
+    return PendingFundingConfirmation(
+      intentId: intentId,
+      depositId: depositId,
+      recordedAt: recordedAt,
+    );
+  }
+
+  bool hasPendingTransferConfirmation(String intentId) =>
+      readPendingTransferConfirmation()?.intentId == intentId;
+
+  /// Durably records the user's assertion before any network request. A
+  /// later check is idempotent and can safely be replayed after reconnect or
+  /// process restart until the API acknowledges it.
+  Future<void> queueTransferConfirmation(FundingIntent intent) async {
+    final uid = _uid;
+    if (uid == null) {
+      throw const WalletFundingException('Sign in to confirm your transfer.');
+    }
+    final saved = await _storage.setJsonMapChecked(_confirmationKey(uid), {
+      'intentId': intent.intentId,
+      'depositId': intent.depositId,
+      'recordedAt': DateTime.now().toUtc().toIso8601String(),
+    });
+    if (!saved) {
+      throw const WalletFundingException(
+        'We could not safely save your confirmation. Please try again.',
+        code: 'FUNDING_CONFIRMATION_NOT_SAVED',
+        retryable: true,
+      );
+    }
+  }
+
+  Future<void> clearPendingTransferConfirmation(String intentId) async {
+    final uid = _uid;
+    if (uid == null) return;
+    await _clearConfirmationIfMatching(uid, intentId);
   }
 
   FundingIntent? readCachedIntent() {
@@ -435,12 +525,17 @@ class WalletFundingService {
     if (uid == null) return;
     await _storage.remove(_activeKey(uid));
     await _storage.remove(_draftKey(uid));
+    await _storage.remove(_confirmationKey(uid));
   }
 
   Future<void> dismissCachedIntent() async {
     final uid = _uid;
     if (uid == null) return;
+    final cachedIntentId = readCachedIntent()?.intentId;
     await _storage.remove(_activeKey(uid));
+    if (cachedIntentId != null) {
+      await _clearConfirmationIfMatching(uid, cachedIntentId);
+    }
   }
 
   void dispose() {
@@ -456,6 +551,17 @@ class WalletFundingService {
         await _storage.remove(_draftKey(uid));
       }
     }
+    if (intent.isTerminal ||
+        intent.status == FundingStatus.expiredInstructions) {
+      await _clearConfirmationIfMatching(uid, intent.intentId);
+    }
+  }
+
+  Future<void> _clearConfirmationIfMatching(String uid, String intentId) async {
+    final pending = _readStoredJson(_confirmationKey(uid));
+    if (_optionalString(pending?['intentId']) == intentId) {
+      await _storage.remove(_confirmationKey(uid));
+    }
   }
 
   Map<String, dynamic>? _readStoredJson(String key) {
@@ -469,6 +575,7 @@ class WalletFundingService {
   Future<Map<String, dynamic>> _request({
     required String method,
     required String path,
+    required _FundingOperation operation,
     Map<String, String>? query,
     Map<String, Object?>? body,
   }) async {
@@ -485,29 +592,30 @@ class WalletFundingService {
           : '${base.path}/$path',
       queryParameters: query,
     );
+    final profile = _requestProfile(operation);
+    HttpClientRequest? request;
     try {
-      final request = method == 'GET'
-          ? await _httpClient.getUrl(uri).timeout(const Duration(seconds: 8))
-          : await _httpClient.postUrl(uri).timeout(const Duration(seconds: 8));
+      request = method == 'GET'
+          ? await _httpClient.getUrl(uri).timeout(profile.connect)
+          : await _httpClient.postUrl(uri).timeout(profile.connect);
       request.headers.contentType = ContentType.json;
       final token = _idTokenProvider == null
-          ? await _auth?.currentUser?.getIdToken()
-          : await _idTokenProvider();
+          ? await _auth?.currentUser?.getIdToken().timeout(profile.connect)
+          : await _idTokenProvider().timeout(profile.connect);
       if (token != null && token.isNotEmpty) {
         request.headers.set(HttpHeaders.authorizationHeader, 'Bearer $token');
       }
       if (body != null) {
         request.add(utf8.encode(jsonEncode(body)));
       }
-      final response = await request.close().timeout(
-        const Duration(seconds: 20),
-      );
+      final response = await request.close().timeout(profile.response);
+      _apiReachable = true;
       final bytes = await response
           .fold<List<int>>(
             <int>[],
             (accumulator, chunk) => accumulator..addAll(chunk),
           )
-          .timeout(const Duration(seconds: 10));
+          .timeout(profile.body);
       final Object? decoded = bytes.isEmpty
           ? null
           : jsonDecode(utf8.decode(bytes, allowMalformed: true));
@@ -521,31 +629,95 @@ class WalletFundingService {
               'Unable to complete funding request.',
           code: _optionalString(map['code']),
           statusCode: response.statusCode,
+          retryable:
+              response.statusCode == HttpStatus.requestTimeout ||
+              response.statusCode == HttpStatus.tooManyRequests ||
+              response.statusCode >= HttpStatus.internalServerError,
+          retryAfter: _retryAfterFromEnvelope(map.cast<String, dynamic>()),
         );
       }
       if (decoded is! Map) {
-        throw const WalletFundingException('Funding response was invalid.');
+        throw WalletFundingException(
+          'Funding response was invalid. We’ll try again automatically.',
+          code: 'FUNDING_RESPONSE_INVALID',
+          outcomeUnknown: operation == _FundingOperation.initiation,
+          retryable: true,
+        );
       }
       return decoded.cast<String, dynamic>();
     } on WalletFundingException {
       rethrow;
-    } on SocketException {
-      rethrow;
-    } on HttpException {
-      rethrow;
+    } on TimeoutException {
+      request?.abort();
+      _apiReachable = false;
+      throw WalletFundingException(
+        operation == _FundingOperation.initiation
+            ? 'The request timed out before we could confirm the result. Recovering the same request is safe.'
+            : 'The funding service took too long to respond. We’ll check again automatically.',
+        code: 'FUNDING_REQUEST_TIMEOUT',
+        outcomeUnknown: operation == _FundingOperation.initiation,
+        retryable: true,
+        transportFailure: true,
+      );
+    } on IOException {
+      request?.abort();
+      _apiReachable = false;
+      throw WalletFundingException(
+        operation == _FundingOperation.initiation
+            ? 'We could not confirm whether your request reached DigiCamp. Recovering the same request is safe.'
+            : 'DigiCamp could not be reached. We’ll check again automatically.',
+        code: 'FUNDING_NETWORK_UNAVAILABLE',
+        outcomeUnknown: operation == _FundingOperation.initiation,
+        retryable: true,
+        transportFailure: true,
+      );
     } on FormatException {
-      throw const WalletFundingException('Funding response was invalid.');
+      throw WalletFundingException(
+        'Funding response was invalid. We’ll try again automatically.',
+        code: 'FUNDING_RESPONSE_INVALID',
+        outcomeUnknown: operation == _FundingOperation.initiation,
+        retryable: true,
+      );
     }
   }
 
-  FundingIntent _intentFromEnvelope(Map<String, dynamic> decoded) {
+  Duration? _retryAfterFromEnvelope(Map<String, dynamic> decoded) {
+    final milliseconds = _optionalInt(decoded['retryAfterMs']);
+    if (milliseconds == null || milliseconds <= 0) return null;
+    return Duration(milliseconds: milliseconds.clamp(1000, 60000));
+  }
+
+  FundingIntent _intentFromEnvelope(
+    Map<String, dynamic> decoded, {
+    bool outcomeUnknownOnInvalid = false,
+  }) {
     final raw = decoded['intent'];
     if (raw is! Map) {
-      throw const WalletFundingException('Funding response was invalid.');
+      throw WalletFundingException(
+        'Funding response was invalid. We’ll try again automatically.',
+        code: 'FUNDING_RESPONSE_INVALID',
+        outcomeUnknown: outcomeUnknownOnInvalid,
+        retryable: true,
+      );
     }
-    final intent = FundingIntent.fromJson(raw.cast<String, dynamic>());
+    late final FundingIntent intent;
+    try {
+      intent = FundingIntent.fromJson(raw.cast<String, dynamic>());
+    } on FormatException {
+      throw WalletFundingException(
+        'Funding response was invalid. We’ll try again automatically.',
+        code: 'FUNDING_RESPONSE_INVALID',
+        outcomeUnknown: outcomeUnknownOnInvalid,
+        retryable: true,
+      );
+    }
     if (intent.intentId.isEmpty || intent.clientRequestId.isEmpty) {
-      throw const WalletFundingException('Funding response was invalid.');
+      throw WalletFundingException(
+        'Funding response was invalid. We’ll try again automatically.',
+        code: 'FUNDING_RESPONSE_INVALID',
+        outcomeUnknown: outcomeUnknownOnInvalid,
+        retryable: true,
+      );
     }
     return intent;
   }
@@ -580,4 +752,47 @@ String? _optionalString(Object? value) {
 DateTime? _optionalDate(Object? value) {
   final text = _optionalString(value);
   return text == null ? null : DateTime.tryParse(text)?.toUtc();
+}
+
+enum _FundingOperation { initiation, statusRead, manualCheck, mutation }
+
+class _FundingRequestProfile {
+  const _FundingRequestProfile({
+    required this.connect,
+    required this.response,
+    required this.body,
+  });
+
+  final Duration connect;
+  final Duration response;
+  final Duration body;
+}
+
+_FundingRequestProfile _requestProfile(_FundingOperation operation) {
+  return switch (operation) {
+    // Creating bank details can legitimately take longer at the provider.
+    _FundingOperation.initiation => const _FundingRequestProfile(
+      connect: Duration(seconds: 8),
+      response: Duration(seconds: 20),
+      body: Duration(seconds: 10),
+    ),
+    // Reads are intentionally short so a poor connection cannot freeze the
+    // funding screen; the retry coordinator will make another bounded attempt.
+    _FundingOperation.statusRead => const _FundingRequestProfile(
+      connect: Duration(seconds: 4),
+      response: Duration(seconds: 7),
+      body: Duration(seconds: 4),
+    ),
+    // Manual verification may wait for the server's bounded provider lookup.
+    _FundingOperation.manualCheck => const _FundingRequestProfile(
+      connect: Duration(seconds: 5),
+      response: Duration(seconds: 12),
+      body: Duration(seconds: 5),
+    ),
+    _FundingOperation.mutation => const _FundingRequestProfile(
+      connect: Duration(seconds: 5),
+      response: Duration(seconds: 10),
+      body: Duration(seconds: 5),
+    ),
+  };
 }
