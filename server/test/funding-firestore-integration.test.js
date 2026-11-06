@@ -252,6 +252,86 @@ test(
 );
 
 test(
+  "a late verified payment credits a pre-instruction failure exactly once",
+  { skip: !emulatorAvailable, timeout: 20_000 },
+  async (context) => {
+    const projectId = process.env.GCLOUD_PROJECT ?? "demo-uniride-funding";
+    const app = initializeApp(
+      { projectId },
+      `funding-late-payment-${process.pid}-${Date.now()}`
+    );
+    context.after(() => deleteApp(app));
+    const firestore = getFirestore(app);
+    const funding = createFundingStore({ firestore });
+    const wallets = createWalletStore({ firestore });
+    const created = await funding.createOrLoadIntent({
+      userId: "student_late_payment",
+      role: "student",
+      clientRequestId: "request_late_payment_1",
+      amount: 1500,
+      txRef: "DGF-late-payment-1",
+      depositId: "deposit_late_payment_1",
+      leaseOwner: "api_late_payment",
+    });
+    await funding.updateIntentState({
+      intentId: created.intent.intentId,
+      status: "FAILED",
+      initiationState: "PROVIDER_RESPONSE_INVALID",
+      failureCode: "PROVIDER_INSTRUCTIONS_INVALID",
+      failureReason: "Provider instructions were incomplete.",
+      nextVerificationAt: null,
+    });
+    const verifiedTransaction = {
+      id: 991101,
+      tx_ref: "DGF-late-payment-1",
+      currency: "NGN",
+      amount: 1400,
+      charged_amount: 1500,
+      status: "successful",
+    };
+    const flutterwave = {
+      async verifyTransactionById() {
+        return verifiedTransaction;
+      },
+      async verifyTransactionByReference() {
+        return verifiedTransaction;
+      },
+    };
+
+    const first = await confirmDeposit({
+      wallets,
+      flutterwave,
+      txRef: "DGF-late-payment-1",
+      transactionId: "991101",
+    });
+    const replay = await confirmDeposit({
+      wallets,
+      flutterwave,
+      txRef: "DGF-late-payment-1",
+      transactionId: "991101",
+    });
+
+    assert.equal(first.status, "successful");
+    assert.equal(replay.status, "successful");
+    assert.equal(replay.alreadyCredited, true);
+    const recovered = await funding.getIntentForUser({
+      intentId: created.intent.intentId,
+      userId: "student_late_payment",
+    });
+    assert.equal(recovered.status, "CREDITED");
+    assert.equal(recovered.failureCode, null);
+    assert.equal(recovered.failureReason, null);
+    const wallet = await firestore.collection("wallets").doc("student_late_payment").get();
+    assert.equal(wallet.data().availableBalance, 1400);
+    const ledger = await firestore
+      .collection("wallet_ledger")
+      .doc("ledger_deposit_late_payment_1")
+      .get();
+    assert.equal(ledger.exists, true);
+  }
+);
+
+test(
   "audited no-payment resolution cannot create wallet credit",
   { skip: !emulatorAvailable, timeout: 20_000 },
   async (context) => {
@@ -331,6 +411,59 @@ test(
       .doc(`funding_${created.intent.intentId}_failed`)
       .get();
     assert.equal(outbox.data().state, "pending");
+  }
+);
+
+test(
+  "legacy pre-instruction reviews migrate transactionally to safe retryable failures",
+  { skip: !emulatorAvailable, timeout: 20_000 },
+  async (context) => {
+    const projectId = process.env.GCLOUD_PROJECT ?? "demo-uniride-funding";
+    const app = initializeApp(
+      { projectId },
+      `funding-policy-migration-${process.pid}-${Date.now()}`
+    );
+    context.after(() => deleteApp(app));
+    const firestore = getFirestore(app);
+    const funding = createFundingStore({ firestore });
+    const created = await funding.createOrLoadIntent({
+      userId: "student_policy_migration",
+      role: "student",
+      clientRequestId: "request_policy_migration_1",
+      amount: 1500,
+      txRef: "DGF-policy-migration-1",
+      depositId: "deposit_policy_migration_1",
+      leaseOwner: "api_policy_migration",
+    });
+    await funding.updateIntentState({
+      intentId: created.intent.intentId,
+      status: "REVIEW_REQUIRED",
+      initiationState: "UNKNOWN",
+      reviewReason: "Provider initiation outcome remained unknown.",
+      reviewCode: "INITIATION_OUTCOME_UNKNOWN",
+      reviewStage: "PRE_INSTRUCTIONS",
+    });
+
+    const recovery = await funding.getRecoveryForUser({
+      userId: "student_policy_migration",
+    });
+    const migrated = await funding.getIntentForUser({
+      intentId: created.intent.intentId,
+      userId: "student_policy_migration",
+    });
+    const deposit = await firestore
+      .collection("wallet_transactions")
+      .doc("deposit_policy_migration_1")
+      .get();
+
+    assert.equal(recovery.activeIntent, null);
+    assert.equal(recovery.attentionIntent, null);
+    assert.equal(migrated.status, "FAILED");
+    assert.equal(migrated.failureCode, "INITIATION_RECOVERY_EXHAUSTED");
+    assert.equal(migrated.reviewResolution, "POLICY_RECLASSIFIED_SAFE_FAILURE");
+    assert.equal(deposit.data().status, "failed");
+    assert.equal(deposit.data().fundingStatus, "FAILED");
+    assert.match(deposit.data().failureReason, /No account details were shown/i);
   }
 );
 

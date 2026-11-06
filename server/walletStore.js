@@ -2540,6 +2540,7 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
             reconciliationLeaseOwner: null,
             reconciliationLeaseExpiresAt: null,
             reviewReason: null,
+            failureCode: null,
             failureReason: null,
             updatedAt: now,
           }

@@ -404,6 +404,103 @@ test("provider fee-adjusted payable amount creates usable instructions", async (
   assert.equal(calls[0].payableAmount, 1550);
 });
 
+test("invalid provider instructions fail safely without exposing or caching them", async () => {
+  let stored = intent();
+  const stateUpdates = [];
+  const funding = {
+    async createOrLoadIntent() {
+      return { intent: stored, created: true, ownsCreationLease: true };
+    },
+    async updateIntentState(update) {
+      stateUpdates.push(update);
+      stored = { ...stored, ...update };
+    },
+    async getIntentForUser() {
+      return stored;
+    },
+  };
+  const handler = initiateFunding({
+    funding,
+    wallets: { async getUserProfile() { return {}; } },
+    flutterwave: {
+      async createBankTransferCharge() {
+        return {
+          status: "success",
+          meta: {
+            authorization: {
+              transfer_bank: "Wema Bank",
+              transfer_account: "not-an-account",
+              transfer_amount: 1500,
+              account_expiration: "2099-10-29T10:30:00Z",
+            },
+          },
+        };
+      },
+    },
+    env: { DIRECT_BANK_TRANSFER_ENABLED: "true" },
+  });
+  const res = responseCapture();
+
+  await handler(request(), res);
+
+  assert.equal(res.statusCode, 502);
+  assert.equal(res.body.intent.status, "FAILED");
+  assert.equal(res.body.intent.paymentInstructions, null);
+  assert.equal(res.body.intent.reviewCode, null);
+  assert.equal(res.body.intent.attentionEligible, false);
+  assert.equal(
+    res.body.intent.failureReason,
+    "We couldn't create safe bank details. No account details were shown. Please try again."
+  );
+  assert.equal(stateUpdates[0].failureCode, "PROVIDER_INSTRUCTIONS_INVALID");
+  assert.match(stateUpdates[0].failureReason, /transfer_account/i);
+  assert.doesNotMatch(res.body.intent.failureReason, /transfer_account/i);
+});
+
+test("unknown initiation remains recoverable and never replays provider creation", async () => {
+  let stored = intent();
+  let providerCalls = 0;
+  const funding = {
+    async createOrLoadIntent() {
+      return { intent: stored, created: true, ownsCreationLease: true };
+    },
+    async markInitiationUnknown({ reason }) {
+      stored = {
+        ...stored,
+        status: "INITIATING",
+        initiationState: "UNKNOWN",
+        reviewReason: reason,
+      };
+    },
+    async getIntentForUser() {
+      return stored;
+    },
+  };
+  const handler = initiateFunding({
+    funding,
+    wallets: { async getUserProfile() { return {}; } },
+    flutterwave: {
+      async createBankTransferCharge() {
+        providerCalls += 1;
+        const error = new Error("Provider timed out");
+        error.statusCode = 504;
+        throw error;
+      },
+    },
+    env: { DIRECT_BANK_TRANSFER_ENABLED: "true" },
+  });
+  const res = responseCapture();
+
+  await handler(request(), res);
+
+  assert.equal(res.statusCode, 202);
+  assert.equal(res.body.intent.status, "INITIATING");
+  assert.equal(res.body.intent.initiationState, "UNKNOWN");
+  assert.equal(res.body.intent.paymentInstructions, null);
+  assert.equal(res.body.intent.attentionEligible, false);
+  assert.equal(providerCalls, 1);
+});
+
 test("feature flag fails closed without reserving a funding intent", async () => {
   let called = false;
   const handler = initiateFunding({

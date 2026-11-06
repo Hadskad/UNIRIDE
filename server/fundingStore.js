@@ -44,7 +44,13 @@ const REVIEW_CODES = Object.freeze({
   PAYMENT_CURRENCY_MISMATCH: "PAYMENT_CURRENCY_MISMATCH",
   PAYMENT_DETAILS_UNSAFE: "PAYMENT_DETAILS_UNSAFE",
   PROVIDER_TRANSACTION_CONFLICT: "PROVIDER_TRANSACTION_CONFLICT",
+  ACCOUNT_DELETION_CONFLICT: "ACCOUNT_DELETION_CONFLICT",
   PAYMENT_UNRESOLVED: "PAYMENT_UNRESOLVED",
+});
+
+const FAILURE_CODES = Object.freeze({
+  PROVIDER_INSTRUCTIONS_INVALID: "PROVIDER_INSTRUCTIONS_INVALID",
+  INITIATION_RECOVERY_EXHAUSTED: "INITIATION_RECOVERY_EXHAUSTED",
 });
 
 const REVIEW_STAGES = Object.freeze({
@@ -63,7 +69,29 @@ function safeFailureMessage(intent) {
   if (intent?.reviewResolution === "NO_PAYMENT_FOUND") {
     return "No payment was found for this top-up after review.";
   }
+  if (intent?.failureCode === FAILURE_CODES.PROVIDER_INSTRUCTIONS_INVALID) {
+    return "We couldn't create safe bank details. No account details were shown. Please try again.";
+  }
+  if (intent?.failureCode === FAILURE_CODES.INITIATION_RECOVERY_EXHAUSTED) {
+    return "We couldn't finish creating bank details. No account details were shown. Please try again.";
+  }
   return "This top-up was not completed. No money was added to your wallet.";
+}
+
+function legacyPreInstructionFailureCode(intent) {
+  if (
+    intent?.status !== "REVIEW_REQUIRED" ||
+    intent?.reviewStage !== REVIEW_STAGES.PRE_INSTRUCTIONS
+  ) {
+    return null;
+  }
+  if (intent.reviewCode === REVIEW_CODES.PROVIDER_INSTRUCTIONS_INVALID) {
+    return FAILURE_CODES.PROVIDER_INSTRUCTIONS_INVALID;
+  }
+  if (intent.reviewCode === REVIEW_CODES.INITIATION_OUTCOME_UNKNOWN) {
+    return FAILURE_CODES.INITIATION_RECOVERY_EXHAUSTED;
+  }
+  return null;
 }
 
 function nonEmptyString(value) {
@@ -163,6 +191,7 @@ function serializeIntent(snapshot) {
     reviewResolution: data.reviewResolution ?? null,
     reviewResolvedBy: data.reviewResolvedBy ?? null,
     reviewResolutionNote: data.reviewResolutionNote ?? null,
+    failureCode: data.failureCode ?? null,
     failureReason: data.failureReason ?? null,
     createdAt: data.createdAt ?? null,
     updatedAt: data.updatedAt ?? null,
@@ -356,6 +385,7 @@ function createFundingStore({ firestore } = {}) {
         reviewResolution: null,
         reviewResolvedBy: null,
         reviewResolutionNote: null,
+        failureCode: null,
         failureReason: null,
         creationLeaseOwner: worker,
         creationLeaseExpiresAt: leaseExpiresAt,
@@ -397,11 +427,64 @@ function createFundingStore({ firestore } = {}) {
     });
   }
 
+  async function migrateLegacyPreInstructionReview(intent) {
+    const failureCode = legacyPreInstructionFailureCode(intent);
+    if (failureCode == null) return false;
+    const intentRef = intents.doc(requireString(intent.intentId, "intent.intentId"));
+    return firestore.runTransaction(async (transaction) => {
+      const snapshot = await transaction.get(intentRef);
+      const current = serializeIntent(snapshot);
+      const currentFailureCode = legacyPreInstructionFailureCode(current);
+      if (currentFailureCode == null) return false;
+      const timestamp = FieldValue.serverTimestamp();
+      const initiationState =
+        currentFailureCode === FAILURE_CODES.PROVIDER_INSTRUCTIONS_INVALID
+          ? "PROVIDER_RESPONSE_INVALID"
+          : "RECOVERY_EXHAUSTED";
+      transaction.update(intentRef, {
+        status: "FAILED",
+        initiationState,
+        failureCode: currentFailureCode,
+        failureReason:
+          current.reviewReason ?? "Legacy pre-instruction review reclassified by policy.",
+        nextVerificationAt: null,
+        creationLeaseOwner: null,
+        creationLeaseExpiresAt: null,
+        reconciliationLeaseOwner: null,
+        reconciliationLeaseExpiresAt: null,
+        reviewResolvedAt: timestamp,
+        reviewResolution: "POLICY_RECLASSIFIED_SAFE_FAILURE",
+        reviewResolvedBy: "system_policy_v2",
+        reviewResolutionNote:
+          "No usable bank instructions were shown; customer can safely retry.",
+        updatedAt: timestamp,
+      });
+      transaction.set(
+        walletTransactions.doc(current.depositId),
+        {
+          status: "failed",
+          fundingStatus: "FAILED",
+          failedAt: timestamp,
+          failureReason: safeFailureMessage({ failureCode: currentFailureCode }),
+          updatedAt: timestamp,
+        },
+        { merge: true }
+      );
+      return true;
+    });
+  }
+
   async function getIntentForUser({ intentId, userId } = {}) {
     const ref = intents.doc(requireString(intentId, "intentId"));
-    const snapshot = await ref.get();
-    const intent = serializeIntent(snapshot);
-    return intent?.userId === requireString(userId, "userId") ? intent : null;
+    const uid = requireString(userId, "userId");
+    let snapshot = await ref.get();
+    let intent = serializeIntent(snapshot);
+    if (intent?.userId !== uid) return null;
+    if (await migrateLegacyPreInstructionReview(intent)) {
+      snapshot = await ref.get();
+      intent = serializeIntent(snapshot);
+    }
+    return intent;
   }
 
   async function repairCreditedIntent({ intentId, userId } = {}) {
@@ -447,6 +530,7 @@ function createFundingStore({ firestore } = {}) {
         reconciliationLeaseOwner: null,
         reconciliationLeaseExpiresAt: null,
         reviewReason: null,
+        failureCode: null,
         failureReason: null,
         updatedAt: timestamp,
       });
@@ -484,7 +568,7 @@ function createFundingStore({ firestore } = {}) {
       .slice(0, safeLimit);
   }
 
-  async function getRecoveryForUser({ userId, limit = 40 } = {}) {
+  async function getRecoveryForUser({ userId, limit = 40, repairLegacy = true } = {}) {
     const uid = requireString(userId, "userId");
     const safeLimit = Number.isInteger(limit) ? Math.min(Math.max(limit, 10), 80) : 40;
     const snapshot = await intents
@@ -493,6 +577,19 @@ function createFundingStore({ firestore } = {}) {
       .limit(safeLimit)
       .get();
     const values = snapshot.docs.map(serializeIntent).filter(Boolean);
+    if (repairLegacy) {
+      const legacyPreInstructionReviews = values.filter(
+        (intent) => legacyPreInstructionFailureCode(intent) != null
+      );
+      if (legacyPreInstructionReviews.length > 0) {
+        await Promise.all(
+          legacyPreInstructionReviews.map((intent) =>
+            migrateLegacyPreInstructionReview(intent)
+          )
+        );
+        return getRecoveryForUser({ userId: uid, limit: safeLimit, repairLegacy: false });
+      }
+    }
     const activeIntent = values.find((intent) => ACTIVE_FUNDING_STATUSES.has(intent.status)) ?? null;
     const newestCreditedAt = values.find((intent) => intent.status === "CREDITED")?.createdAt;
     const newestCreditedMs = dateOrNull(newestCreditedAt)?.getTime() ?? 0;
@@ -615,6 +712,7 @@ function createFundingStore({ firestore } = {}) {
     reviewResolution,
     reviewResolvedBy,
     reviewResolutionNote,
+    failureCode,
     failureReason,
     nextVerificationAt,
     now = Date.now,
@@ -684,6 +782,7 @@ function createFundingStore({ firestore } = {}) {
         }
       }
       if (failureReason !== undefined) update.failureReason = failureReason;
+      if (failureCode !== undefined) update.failureCode = failureCode;
       if (nextVerificationAt !== undefined) {
         update.nextVerificationAt = nextVerificationAt;
       } else if (!["CREDITED", "FAILED", "REVIEW_REQUIRED"].includes(normalizedStatus)) {
@@ -691,7 +790,15 @@ function createFundingStore({ firestore } = {}) {
       } else {
         update.nextVerificationAt = null;
       }
-      if (normalizedStatus === "CREDITED") update.creditedAt = FieldValue.serverTimestamp();
+      if (normalizedStatus === "CREDITED") {
+        update.creditedAt = FieldValue.serverTimestamp();
+        update.failureCode = null;
+        update.failureReason = null;
+      }
+      if (normalizedStatus === "REVIEW_REQUIRED") {
+        update.failureCode = null;
+        update.failureReason = null;
+      }
       transaction.update(ref, update);
       const depositUpdate = {
         fundingStatus: normalizedStatus,
@@ -699,12 +806,14 @@ function createFundingStore({ firestore } = {}) {
         updatedAt: FieldValue.serverTimestamp(),
       };
       if (normalizedStatus === "FAILED") {
+        const failedIntent = {
+          ...current,
+          ...update,
+          failureCode: failureCode ?? current.failureCode ?? null,
+        };
         depositUpdate.status = "failed";
         depositUpdate.failedAt = FieldValue.serverTimestamp();
-        depositUpdate.failureReason =
-          reviewResolution === "NO_PAYMENT_FOUND"
-            ? "No payment was found for this top-up after review."
-            : "This top-up was not completed.";
+        depositUpdate.failureReason = safeFailureMessage(failedIntent);
       } else if (normalizedStatus === "REVIEW_REQUIRED") {
         // Keep the underlying deposit pending so account deletion remains
         // fenced until operations resolves the potentially payable intent.
@@ -753,7 +862,7 @@ function createFundingStore({ firestore } = {}) {
       status: "INITIATING",
       initiationState: "UNKNOWN",
       reviewReason: nonEmptyString(reason) ?? "Provider initiation outcome is unknown.",
-      nextVerificationAt: new Date((typeof now === "function" ? now() : Date.now()) + 60_000),
+      nextVerificationAt: new Date((typeof now === "function" ? now() : Date.now()) + 5_000),
       now,
     });
   }
@@ -1096,12 +1205,14 @@ module.exports = {
   FUNDING_NOTIFICATION_OUTBOX_COLLECTION,
   ACTIVE_FUNDING_STATUSES,
   ATTENTION_FUNDING_STATUSES,
+  FAILURE_CODES,
   REVIEW_CODES,
   REVIEW_STAGES,
   UNRESOLVED_FUNDING_STATUSES,
   createFundingStore,
   intentIdFor,
   isStaleCreatingIntent,
+  legacyPreInstructionFailureCode,
   publicIntent,
   serializeIntent,
   webhookEventIdFor,

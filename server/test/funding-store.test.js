@@ -4,6 +4,7 @@ const assert = require("node:assert/strict");
 const {
   intentIdFor,
   isStaleCreatingIntent,
+  legacyPreInstructionFailureCode,
   publicIntent,
   webhookEventIdFor,
 } = require("../fundingStore");
@@ -77,6 +78,33 @@ test("only expired CREATING leases are escalated from the initiation crash windo
   );
 });
 
+test("only legacy pre-instruction policy reviews qualify for safe-failure migration", () => {
+  assert.equal(
+    legacyPreInstructionFailureCode({
+      status: "REVIEW_REQUIRED",
+      reviewStage: "PRE_INSTRUCTIONS",
+      reviewCode: "PROVIDER_INSTRUCTIONS_INVALID",
+    }),
+    "PROVIDER_INSTRUCTIONS_INVALID"
+  );
+  assert.equal(
+    legacyPreInstructionFailureCode({
+      status: "REVIEW_REQUIRED",
+      reviewStage: "PRE_INSTRUCTIONS",
+      reviewCode: "INITIATION_OUTCOME_UNKNOWN",
+    }),
+    "INITIATION_RECOVERY_EXHAUSTED"
+  );
+  assert.equal(
+    legacyPreInstructionFailureCode({
+      status: "REVIEW_REQUIRED",
+      reviewStage: "POST_INSTRUCTIONS",
+      reviewCode: "PAYMENT_UNRESOLVED",
+    }),
+    null
+  );
+});
+
 test("public funding intent omits provider references and internal leases", () => {
   const response = publicIntent({
     intentId: "fund_123",
@@ -127,4 +155,39 @@ test("public reviewed intent exposes only safe support content", () => {
   assert.equal(response.reviewCode, "PROVIDER_INSTRUCTIONS_INVALID");
   assert.doesNotMatch(response.reviewMessage, /transfer_account|secret|payload/i);
   assert.equal(response.reviewReason, response.reviewMessage);
+});
+
+test("public pre-instruction failures expose retry guidance but not diagnostics", () => {
+  const invalidInstructions = publicIntent({
+    intentId: "fund_invalid",
+    depositId: "deposit_invalid",
+    clientRequestId: "request_invalid",
+    method: "bank_transfer",
+    status: "FAILED",
+    initiationState: "PROVIDER_RESPONSE_INVALID",
+    requestedAmount: 1500,
+    currency: "NGN",
+    txRef: "DGF-invalid-123",
+    failureCode: "PROVIDER_INSTRUCTIONS_INVALID",
+    failureReason: "RAW response leaked transfer_account=secret",
+  });
+  const exhaustedRecovery = publicIntent({
+    ...invalidInstructions,
+    intentId: "fund_unknown",
+    status: "FAILED",
+    initiationState: "RECOVERY_EXHAUSTED",
+    failureCode: "INITIATION_RECOVERY_EXHAUSTED",
+    failureReason: "Internal network diagnostic",
+  });
+
+  assert.equal(
+    invalidInstructions.failureReason,
+    "We couldn't create safe bank details. No account details were shown. Please try again."
+  );
+  assert.equal(
+    exhaustedRecovery.failureReason,
+    "We couldn't finish creating bank details. No account details were shown. Please try again."
+  );
+  assert.equal(Object.hasOwn(invalidInstructions, "failureCode"), false);
+  assert.doesNotMatch(invalidInstructions.failureReason, /secret|transfer_account|raw/i);
 });

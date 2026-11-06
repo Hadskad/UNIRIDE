@@ -1335,12 +1335,19 @@ class _FundingStateStep extends StatelessWidget {
         intent.status == FundingStatus.verifying ||
         intent.status == FundingStatus.awaitingPayment;
     final (icon, accent, paleAccent, title, message) = switch (intent.status) {
+      FundingStatus.initiating when intent.initiationState == 'UNKNOWN' => (
+        Icons.account_balance_rounded,
+        const Color(0xFF0878E8),
+        const Color(0xFFE1F0FF),
+        'Checking bank details',
+        'We’re checking whether your bank details were created. Don’t make a transfer until account details appear.',
+      ),
       FundingStatus.initiating => (
         Icons.account_balance_rounded,
         const Color(0xFF0878E8),
         const Color(0xFFE1F0FF),
         'Preparing bank details',
-        'We’re securely checking whether your one-time account was created. You don’t need to start another request.',
+        'We’re securely creating your one-time bank details.',
       ),
       FundingStatus.awaitingPayment => (
         Icons.account_balance_rounded,

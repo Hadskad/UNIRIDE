@@ -1,10 +1,16 @@
 const { confirmDeposit: confirmWalletDeposit } = require("../walletDepositConfirmation");
 const { isProviderTransactionNotFoundError } = require("./walletDepositReconciler");
 const { toErrorLogFields } = require("../errorUtils");
-const { REVIEW_CODES, REVIEW_STAGES } = require("../fundingStore");
+const { FAILURE_CODES, REVIEW_CODES, REVIEW_STAGES } = require("../fundingStore");
 
 const ACTIVE_RECOVERY_WINDOW_MS = 48 * 60 * 60_000;
 const INITIATION_RECOVERY_WINDOW_MS = 60_000;
+const INITIATION_RECOVERY_CHECKPOINTS_MS = Object.freeze([
+  5_000,
+  15_000,
+  30_000,
+  INITIATION_RECOVERY_WINDOW_MS,
+]);
 
 function timestampMs(value) {
   if (value == null) return null;
@@ -81,28 +87,45 @@ async function applyFundingVerificationResult({
     return;
   }
   const createdAtMs = timestampMs(intent.createdAt) ?? currentNow;
+  const preInstructions =
+    intent.instructionsCreatedAt == null && intent.paymentInstructions == null;
   const effectiveRecoveryWindow =
-    intent.instructionsCreatedAt == null
-      ? INITIATION_RECOVERY_WINDOW_MS
-      : recoveryWindowMs;
+    preInstructions ? INITIATION_RECOVERY_WINDOW_MS : recoveryWindowMs;
   if (currentNow - createdAtMs >= effectiveRecoveryWindow) {
-    const preInstructions = intent.instructionsCreatedAt == null;
+    if (preInstructions) {
+      await funding.updateIntentState({
+        intentId: intent.intentId,
+        status: "FAILED",
+        initiationState: "RECOVERY_EXHAUSTED",
+        providerStatus: result.status ?? "not_found",
+        failureCode: FAILURE_CODES.INITIATION_RECOVERY_EXHAUSTED,
+        failureReason: "The provider initiation outcome remained unknown after recovery.",
+        nextVerificationAt: null,
+      });
+      return;
+    }
     await funding.updateIntentState({
       intentId: intent.intentId,
       status: "REVIEW_REQUIRED",
       providerStatus: result.status ?? "not_found",
-      reviewReason: preInstructions
-        ? "The provider initiation outcome remained unknown after recovery."
-        : "Payment remained unresolved after the 48-hour recovery window.",
-      reviewCode:
-        intent.initiationState === "UNKNOWN" || intent.initiationState === "CREATING"
-          ? REVIEW_CODES.INITIATION_OUTCOME_UNKNOWN
-          : REVIEW_CODES.PAYMENT_UNRESOLVED,
-      reviewStage:
-        preInstructions
-          ? REVIEW_STAGES.PRE_INSTRUCTIONS
-          : REVIEW_STAGES.POST_INSTRUCTIONS,
+      reviewReason: "Payment remained unresolved after the 48-hour recovery window.",
+      reviewCode: REVIEW_CODES.PAYMENT_UNRESOLVED,
+      reviewStage: REVIEW_STAGES.POST_INSTRUCTIONS,
       nextVerificationAt: null,
+    });
+    return;
+  }
+  if (preInstructions) {
+    const elapsedMs = Math.max(0, currentNow - createdAtMs);
+    const nextCheckpointMs =
+      INITIATION_RECOVERY_CHECKPOINTS_MS.find((checkpoint) => checkpoint > elapsedMs) ??
+      INITIATION_RECOVERY_WINDOW_MS;
+    await funding.updateIntentState({
+      intentId: intent.intentId,
+      status: "INITIATING",
+      initiationState: "UNKNOWN",
+      providerStatus: result.status ?? "pending",
+      nextVerificationAt: new Date(createdAtMs + nextCheckpointMs),
     });
     return;
   }
@@ -206,12 +229,22 @@ function createFundingReconciler({
         summary.intentsProcessed += 1;
         return;
       }
-      await funding.updateIntentState({
-        intentId: intent.intentId,
-        status: intent.status,
-        providerStatus: intent.providerStatus ?? "unknown",
-        nextVerificationAt: new Date(currentNow + 5 * 60_000),
-      });
+      if (intent.instructionsCreatedAt == null && intent.paymentInstructions == null) {
+        await applyFundingVerificationResult({
+          funding,
+          intent,
+          result: { status: "pending" },
+          currentNow,
+          recoveryWindowMs,
+        });
+      } else {
+        await funding.updateIntentState({
+          intentId: intent.intentId,
+          status: intent.status,
+          providerStatus: intent.providerStatus ?? "unknown",
+          nextVerificationAt: new Date(currentNow + 5 * 60_000),
+        });
+      }
       summary.errors += 1;
       logger?.error?.({
         event: "funding_intent_reconciliation_failed",
@@ -266,6 +299,7 @@ function createFundingReconciler({
 
 module.exports = {
   ACTIVE_RECOVERY_WINDOW_MS,
+  INITIATION_RECOVERY_CHECKPOINTS_MS,
   INITIATION_RECOVERY_WINDOW_MS,
   applyFundingVerificationResult,
   createFundingReconciler,

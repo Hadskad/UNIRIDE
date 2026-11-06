@@ -271,6 +271,7 @@ async function confirmDeposit({
       deposit,
       flutterwaveTransaction,
       reason: validation.reason,
+      reviewCode: validation.reviewCode,
     };
   }
 
@@ -298,6 +299,8 @@ async function confirmDeposit({
     const reviewCode =
       error?.code === "wallet/provider-transaction-conflict"
         ? "PROVIDER_TRANSACTION_CONFLICT"
+        : error?.code === "wallet/account-deletion-pending"
+          ? "ACCOUNT_DELETION_CONFLICT"
         : [
               "wallet/funding-intent-mismatch",
               "wallet/funding-intent-binding-invalid",

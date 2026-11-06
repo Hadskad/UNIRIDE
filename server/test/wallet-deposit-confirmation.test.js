@@ -330,6 +330,7 @@ test("confirmDeposit marks reference mismatches as review_required", async () =>
   });
 
   assert.equal(result.status, "review_required");
+  assert.equal(result.reviewCode, "PAYMENT_REFERENCE_MISMATCH");
   assert.deepEqual(wallets.credits, []);
   assert.deepEqual(wallets.updates, [
     {
@@ -423,6 +424,41 @@ test("direct funding requires a durable numeric provider transaction identity", 
 
   assert.equal(result.ok, false);
   assert.equal(result.status, "review_required");
+});
+
+test("a verified late payment enters review if account deletion already won the race", async () => {
+  const deposit = createDeposit({ fundingIntentId: "fund_123" });
+  const wallets = createWallets(deposit);
+  wallets.creditVerifiedDeposit = async () => {
+    const error = new Error("Account deletion is in progress.");
+    error.code = "wallet/account-deletion-pending";
+    throw error;
+  };
+
+  const result = await confirmDeposit({
+    wallets,
+    flutterwave: {
+      async verifyTransactionById() {
+        return {
+          id: 987654322,
+          status: "successful",
+          tx_ref: deposit.txRef,
+          amount: 1500,
+          currency: "NGN",
+        };
+      },
+      async verifyTransactionByReference() {
+        throw new Error("should not be called");
+      },
+    },
+    txRef: deposit.txRef,
+    transactionId: "987654322",
+  });
+
+  assert.equal(result.status, "review_required");
+  assert.equal(result.reviewCode, "ACCOUNT_DELETION_CONFLICT");
+  assert.equal(wallets.credits.length, 0);
+  assert.equal(wallets.updates[0].status, "review_required");
 });
 
 test("confirmDeposit marks failed provider statuses as failed", async () => {

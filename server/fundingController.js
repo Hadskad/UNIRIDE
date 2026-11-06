@@ -2,8 +2,7 @@ const crypto = require("node:crypto");
 
 const {
   publicIntent,
-  REVIEW_CODES,
-  REVIEW_STAGES,
+  FAILURE_CODES,
 } = require("./fundingStore");
 const { confirmDeposit: confirmWalletDeposit } = require("./walletDepositConfirmation");
 const { applyFundingVerificationResult } = require("./services/fundingReconciler");
@@ -276,17 +275,25 @@ function initiateFunding({ funding, wallets, flutterwave, logger, env = process.
         }
         await funding.updateIntentState({
           intentId: reservation.intent.intentId,
-          status: "REVIEW_REQUIRED",
+          status: "FAILED",
           initiationState: "PROVIDER_RESPONSE_INVALID",
-          reviewReason: normalized.reason,
-          reviewCode: REVIEW_CODES.PROVIDER_INSTRUCTIONS_INVALID,
-          reviewStage: REVIEW_STAGES.PRE_INSTRUCTIONS,
+          failureCode: FAILURE_CODES.PROVIDER_INSTRUCTIONS_INVALID,
+          failureReason: normalized.reason,
+          nextVerificationAt: null,
+        });
+        logger?.error?.({
+          event: "funding_provider_instructions_invalid",
+          userId,
+          intentId: reservation.intent.intentId,
+          txRef: reservation.intent.txRef,
+          failureCode: FAILURE_CODES.PROVIDER_INSTRUCTIONS_INVALID,
+          diagnostic: normalized.reason,
         });
         const current = await funding.getIntentForUser({
           intentId: reservation.intent.intentId,
           userId,
         });
-        return responseForIntent(res, current, 202);
+        return responseForIntent(res, current, 502);
       }
       await funding.completeInstructions({
         intentId: reservation.intent.intentId,

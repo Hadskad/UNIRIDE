@@ -140,7 +140,7 @@ test("unresolved funding enters review after the 48-hour recovery window", async
   assert.equal(funding.updates[0].nextVerificationAt, null);
 });
 
-test("ambiguous initiation becomes a pre-instruction review after one minute", async () => {
+test("ambiguous initiation fails safely after one minute without opening review", async () => {
   const createdAt = new Date("2026-10-29T00:00:00.000Z");
   const pending = intent({
     status: "INITIATING",
@@ -162,10 +162,78 @@ test("ambiguous initiation becomes a pre-instruction review after one minute", a
     now: () => createdAt.getTime() + INITIATION_RECOVERY_WINDOW_MS,
   });
 
-  assert.equal(funding.updates[0].status, "REVIEW_REQUIRED");
-  assert.equal(funding.updates[0].reviewCode, "INITIATION_OUTCOME_UNKNOWN");
-  assert.equal(funding.updates[0].reviewStage, "PRE_INSTRUCTIONS");
-  assert.match(funding.updates[0].reviewReason, /initiation outcome/i);
+  assert.equal(funding.updates[0].status, "FAILED");
+  assert.equal(funding.updates[0].initiationState, "RECOVERY_EXHAUSTED");
+  assert.equal(
+    funding.updates[0].failureCode,
+    "INITIATION_RECOVERY_EXHAUSTED"
+  );
+  assert.match(funding.updates[0].failureReason, /initiation outcome/i);
+  assert.equal(funding.updates[0].reviewCode, undefined);
+  assert.equal(funding.updates[0].nextVerificationAt, null);
+});
+
+test("ambiguous initiation follows the bounded 5, 15, 30, 60 second schedule", async () => {
+  const createdAt = new Date("2026-10-29T00:00:00.000Z");
+  for (const [elapsedMs, expectedCheckpointMs] of [
+    [1_000, 5_000],
+    [5_000, 15_000],
+    [16_000, 30_000],
+    [31_000, 60_000],
+  ]) {
+    const pending = intent({
+      status: "INITIATING",
+      initiationState: "UNKNOWN",
+      createdAt,
+      expiresAt: null,
+      instructionsCreatedAt: null,
+    });
+    const funding = fundingStore({ intents: [pending] });
+    const reconcile = createFundingReconciler({
+      funding,
+      wallets: {},
+      flutterwave: provider,
+      workerId: "worker_1",
+      confirmDeposit: async () => ({ status: "pending", deposit: {} }),
+    });
+
+    await reconcile({ now: () => createdAt.getTime() + elapsedMs });
+
+    assert.equal(funding.updates[0].status, "INITIATING");
+    assert.equal(funding.updates[0].initiationState, "UNKNOWN");
+    assert.equal(
+      funding.updates[0].nextVerificationAt.getTime(),
+      createdAt.getTime() + expectedCheckpointMs
+    );
+  }
+});
+
+test("provider errors cannot extend ambiguous initiation beyond the recovery window", async () => {
+  const createdAt = new Date("2026-10-29T00:00:00.000Z");
+  const pending = intent({
+    status: "INITIATING",
+    initiationState: "UNKNOWN",
+    createdAt,
+    expiresAt: null,
+    instructionsCreatedAt: null,
+  });
+  const funding = fundingStore({ intents: [pending] });
+  const reconcile = createFundingReconciler({
+    funding,
+    wallets: {},
+    flutterwave: provider,
+    workerId: "worker_1",
+    confirmDeposit: async () => {
+      throw new Error("Provider temporarily unavailable");
+    },
+  });
+
+  await reconcile({
+    now: () => createdAt.getTime() + INITIATION_RECOVERY_WINDOW_MS,
+  });
+
+  assert.equal(funding.updates[0].status, "FAILED");
+  assert.equal(funding.updates[0].failureCode, "INITIATION_RECOVERY_EXHAUSTED");
 });
 
 test("webhook inbox entries are acknowledged only after processing", async () => {
@@ -201,6 +269,47 @@ test("webhook inbox entries are acknowledged only after processing", async () =>
 
   assert.deepEqual(funding.completedEvents, ["event_1"]);
   assert.deepEqual(funding.retriedEvents, []);
+});
+
+test("a signed late-payment webhook recovers a safely failed initiation", async () => {
+  const failed = intent({
+    status: "FAILED",
+    initiationState: "RECOVERY_EXHAUSTED",
+    instructionsCreatedAt: null,
+    expiresAt: null,
+  });
+  const funding = fundingStore({
+    intents: [failed],
+    events: [
+      {
+        eventId: "event_late_payment",
+        txRef: failed.txRef,
+        providerTransactionId: "223344",
+      },
+    ],
+  });
+  const reconcile = createFundingReconciler({
+    funding,
+    wallets: {},
+    flutterwave: provider,
+    workerId: "worker_1",
+    confirmDeposit: async () => ({
+      status: "successful",
+      paidAmount: 1500,
+      flutterwaveTransactionId: 223344,
+      deposit: {
+        fundingIntentId: failed.intentId,
+        userId: failed.userId,
+        txRef: failed.txRef,
+      },
+    }),
+  });
+
+  await reconcile({ now: () => Date.parse("2026-10-29T00:10:00.000Z") });
+
+  assert.equal(funding.updates[0].status, "CREDITED");
+  assert.equal(funding.updates[0].providerTransactionId, 223344);
+  assert.deepEqual(funding.completedEvents, ["event_late_payment"]);
 });
 
 test("webhook retry backoff is bounded", () => {

@@ -467,6 +467,66 @@ void main() {
     expect(find.textContaining('transfer_account'), findsNothing);
   });
 
+  testWidgets('unknown initiation clearly prevents transfer while recovering', (
+    tester,
+  ) async {
+    final harness = await _harness(
+      initialValues: {
+        'wallet.funding.active:student_1':
+            '{"intentId":"fund_unknown_123","depositId":"deposit_unknown",'
+            '"clientRequestId":"request_unknown","status":"INITIATING",'
+            '"initiationState":"UNKNOWN","requestedAmount":1500,'
+            '"currency":"NGN","paymentInstructions":null}',
+      },
+    );
+    addTearDown(harness.dispose);
+
+    await tester.pumpWidget(harness.widget);
+    await tester.pump();
+
+    expect(find.text('Checking bank details'), findsOneWidget);
+    expect(
+      find.text(
+        'We’re checking whether your bank details were created. Don’t make a transfer until account details appear.',
+      ),
+      findsOneWidget,
+    );
+    expect(find.text('Transfer to this account'), findsNothing);
+    expect(find.text('I’ve made this transfer'), findsNothing);
+  });
+
+  testWidgets('safe pre-instruction failure allows an immediate fresh attempt', (
+    tester,
+  ) async {
+    final harness = await _harness(
+      initialValues: {
+        'wallet.funding.active:student_1':
+            '{"intentId":"fund_invalid_123","depositId":"deposit_invalid",'
+            '"clientRequestId":"request_invalid","status":"FAILED",'
+            '"initiationState":"PROVIDER_RESPONSE_INVALID",'
+            '"requestedAmount":1500,"currency":"NGN",'
+            '"failureReason":"We couldn’t create safe bank details. No account details were shown. Please try again."}',
+      },
+    );
+    addTearDown(harness.dispose);
+
+    await tester.pumpWidget(harness.widget);
+    await tester.pump();
+
+    expect(find.text('Top-up not completed'), findsOneWidget);
+    expect(
+      find.text(
+        'We couldn’t create safe bank details. No account details were shown. Please try again.',
+      ),
+      findsOneWidget,
+    );
+    expect(
+      find.widgetWithText(FilledButton, 'Start another top-up'),
+      findsOneWidget,
+    );
+    expect(find.text('Top-up needs review'), findsNothing);
+  });
+
   testWidgets(
     'post-instruction review uses the redesigned safe support surface',
     (tester) async {
