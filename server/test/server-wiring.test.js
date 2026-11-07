@@ -15,6 +15,14 @@ function routeBlock(route) {
   return serverSource.slice(start, end === -1 ? serverSource.length : end);
 }
 
+function manifestEnvironmentValue(source, key) {
+  const match = source.match(
+    new RegExp(`- key: ${key}\\s+value: "([^"]+)"`)
+  );
+  assert.ok(match, `Missing manifest value for ${key}`);
+  return match[1];
+}
+
 test("wallet-only API keeps every public and authenticated product route", () => {
   for (const route of [
     "/health",
@@ -128,13 +136,53 @@ test("deployment manifests contain only API and wallet-worker services", () => {
       source,
       /FUNDING_RECONCILE_INTERVAL_MS[\s\S]*value: "5000"/
     );
-    assert.match(source, /DIRECT_BANK_TRANSFER_ENABLED[\s\S]*value: "false"/);
     assert.match(
       source,
       /FUNDING_RESOLUTION_NOTIFICATIONS_ENABLED[\s\S]*value: "false"/
     );
     assert.doesNotMatch(source, /SUPABASE_|HYBRID_|student-web|campaign-worker/);
   }
+  const staging = fs.readFileSync(
+    path.join(__dirname, "..", "..", "render.staging.yaml"),
+    "utf8"
+  );
+  const production = fs.readFileSync(
+    path.join(__dirname, "..", "..", "render.production.yaml"),
+    "utf8"
+  );
+  assert.match(staging, /DIRECT_BANK_TRANSFER_ENABLED[\s\S]*value: "true"/);
+  assert.match(production, /DIRECT_BANK_TRANSFER_ENABLED[\s\S]*value: "false"/);
+});
+
+test("staging worker capacity settings match production", () => {
+  const staging = fs.readFileSync(
+    path.join(__dirname, "..", "..", "render.staging.yaml"),
+    "utf8"
+  );
+  const production = fs.readFileSync(
+    path.join(__dirname, "..", "..", "render.production.yaml"),
+    "utf8"
+  );
+  for (const key of [
+    "WALLET_RECONCILE_INTERVAL_MS",
+    "FUNDING_RECONCILE_INTERVAL_MS",
+    "WALLET_RECONCILE_BATCH_SIZE",
+    "WALLET_RECONCILE_CONCURRENCY",
+  ]) {
+    assert.equal(
+      manifestEnvironmentValue(staging, key),
+      manifestEnvironmentValue(production, key),
+      `${key} differs between staging and production`
+    );
+  }
+  assert.deepEqual(
+    [...staging.matchAll(/^\s+plan:\s+(\S+)$/gm)].map((match) => match[1]),
+    [...production.matchAll(/^\s+plan:\s+(\S+)$/gm)].map((match) => match[1])
+  );
+  assert.deepEqual(
+    [...staging.matchAll(/^\s+region:\s+(\S+)$/gm)].map((match) => match[1]),
+    [...production.matchAll(/^\s+region:\s+(\S+)$/gm)].map((match) => match[1])
+  );
 });
 
 test("new orchestration collections are backend-only", () => {

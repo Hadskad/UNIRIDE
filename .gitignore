@@ -57,3 +57,6 @@ android/build/
 /supabase/.temp/
 /.env
 /.env.*
+/load-tests/.secrets/
+/load-tests/results/*
+!/load-tests/results/.gitkeep

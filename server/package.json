@@ -17,7 +17,9 @@
     "redact:legacy-funding-reviews": "node scripts/redact-legacy-funding-review-details.js",
     "audit:wallet-summary": "node scripts/audit-wallet-summary.js",
     "audit:wallet-activity": "node scripts/audit-wallet-activity-parity.js",
-    "check:wallet-only": "node scripts/check-wallet-only-references.js"
+    "check:wallet-only": "node scripts/check-wallet-only-references.js",
+    "loadtest:seed": "node scripts/seed-funding-load-users.js",
+    "loadtest:audit": "node scripts/audit-funding-load-run.js"
   },
   "dependencies": {
     "express": "^4.22.3",
