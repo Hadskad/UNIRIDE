@@ -83,6 +83,62 @@ function createFundingReference({ now = Date.now, randomBytes = crypto.randomByt
   };
 }
 
+function parseProviderWallClock({
+  year,
+  month,
+  day,
+  hour,
+  minute,
+  second,
+  offsetMinutes,
+}) {
+  const parts = [year, month, day, hour, minute, second, offsetMinutes].map(Number);
+  const [numericYear, numericMonth, numericDay, numericHour, numericMinute,
+    numericSecond, numericOffset] = parts;
+  if (
+    parts.some((part) => !Number.isInteger(part)) ||
+    numericYear < 1000 ||
+    numericYear > 9999 ||
+    numericMonth < 1 ||
+    numericMonth > 12 ||
+    numericDay < 1 ||
+    numericDay > 31 ||
+    numericHour < 0 ||
+    numericHour > 23 ||
+    numericMinute < 0 ||
+    numericMinute > 59 ||
+    numericSecond < 0 ||
+    numericSecond > 59 ||
+    numericOffset < -840 ||
+    numericOffset > 840
+  ) {
+    return null;
+  }
+
+  const wallClockMs = Date.UTC(
+    numericYear,
+    numericMonth - 1,
+    numericDay,
+    numericHour,
+    numericMinute,
+    numericSecond
+  );
+  const wallClock = new Date(wallClockMs);
+  if (
+    wallClock.getUTCFullYear() !== numericYear ||
+    wallClock.getUTCMonth() !== numericMonth - 1 ||
+    wallClock.getUTCDate() !== numericDay ||
+    wallClock.getUTCHours() !== numericHour ||
+    wallClock.getUTCMinutes() !== numericMinute ||
+    wallClock.getUTCSeconds() !== numericSecond
+  ) {
+    return null;
+  }
+
+  const parsed = new Date(wallClockMs - numericOffset * 60_000);
+  return Number.isNaN(parsed.getTime()) ? null : parsed;
+}
+
 function parseProviderExpiry(value, { ambiguousOffsetMinutes } = {}) {
   const raw = asString(value);
   if (!raw) return null;
@@ -90,16 +146,43 @@ function parseProviderExpiry(value, { ambiguousOffsetMinutes } = {}) {
     const parsed = new Date(raw);
     return Number.isNaN(parsed.getTime()) ? null : parsed;
   }
-  const match = raw.match(
+  const offset = Number(ambiguousOffsetMinutes);
+  if (!Number.isInteger(offset) || offset < -840 || offset > 840) return null;
+
+  const twentyFourHourMatch = raw.match(
     /^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2}):(\d{2})$/
   );
-  const offset = Number(ambiguousOffsetMinutes);
-  if (!match || !Number.isInteger(offset) || offset < -840 || offset > 840) return null;
-  const [, year, month, day, hour, minute, second] = match;
-  const utcMs =
-    Date.UTC(+year, +month - 1, +day, +hour, +minute, +second) - offset * 60_000;
-  const parsed = new Date(utcMs);
-  return Number.isNaN(parsed.getTime()) ? null : parsed;
+  if (twentyFourHourMatch) {
+    const [, year, month, day, hour, minute, second] = twentyFourHourMatch;
+    return parseProviderWallClock({
+      year,
+      month,
+      day,
+      hour,
+      minute,
+      second,
+      offsetMinutes: offset,
+    });
+  }
+
+  const twelveHourMatch = raw.match(
+    /^(\d{4})-(\d{2})-(\d{2})[ T](\d{1,2}):(\d{2}):(\d{2})\s+(AM|PM)$/i
+  );
+  if (!twelveHourMatch) return null;
+  const [, year, month, day, hour, minute, second, meridiem] = twelveHourMatch;
+  const twelveHour = Number(hour);
+  if (!Number.isInteger(twelveHour) || twelveHour < 1 || twelveHour > 12) return null;
+  const twentyFourHour =
+    (twelveHour % 12) + (meridiem.toUpperCase() === "PM" ? 12 : 0);
+  return parseProviderWallClock({
+    year,
+    month,
+    day,
+    hour: twentyFourHour,
+    minute,
+    second,
+    offsetMinutes: offset,
+  });
 }
 
 function diagnosticValueType(value) {
@@ -120,6 +203,13 @@ function classifyProviderExpiration(value) {
   }
   if (/^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}$/.test(normalized)) {
     return "whole_seconds_without_timezone";
+  }
+  if (
+    /^\d{4}-\d{2}-\d{2}[ T]\d{1,2}:\d{2}:\d{2}\s+(AM|PM)$/i.test(
+      normalized
+    )
+  ) {
+    return "twelve_hour_without_timezone";
   }
   if (/^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}\.\d+$/.test(normalized)) {
     return "fractional_seconds_without_timezone";

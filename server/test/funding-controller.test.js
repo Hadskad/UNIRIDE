@@ -82,6 +82,41 @@ test("provider expiry requires a timezone or an explicitly configured offset", (
   );
 });
 
+test("provider expiry strictly parses Flutterwave twelve-hour timestamps", () => {
+  const options = { ambiguousOffsetMinutes: 60 };
+  assert.equal(
+    parseProviderExpiry("2026-11-08 6:23:56 PM", options).toISOString(),
+    "2026-11-08T17:23:56.000Z"
+  );
+  assert.equal(
+    parseProviderExpiry("2026-11-08 06:23:56 am", options).toISOString(),
+    "2026-11-08T05:23:56.000Z"
+  );
+  assert.equal(
+    parseProviderExpiry("2026-11-08 12:05:00 AM", options).toISOString(),
+    "2026-11-07T23:05:00.000Z"
+  );
+  assert.equal(
+    parseProviderExpiry("2026-11-08 12:05:00 PM", options).toISOString(),
+    "2026-11-08T11:05:00.000Z"
+  );
+});
+
+test("provider expiry rejects invalid twelve-hour timestamps", () => {
+  const options = { ambiguousOffsetMinutes: 60 };
+  for (const value of [
+    "2026-02-30 6:23:56 PM",
+    "2026-11-08 0:23:56 PM",
+    "2026-11-08 13:23:56 PM",
+    "2026-11-08 6:60:56 PM",
+    "2026-11-08 6:23:60 PM",
+    "2026-11-08 6:23:56 XM",
+  ]) {
+    assert.equal(parseProviderExpiry(value, options), null, value);
+  }
+  assert.equal(parseProviderExpiry("2026-11-08 6:23:56 PM"), null);
+});
+
 test("invalid instruction diagnostics describe shape without exposing values", () => {
   const response = {
     status: "success",
@@ -142,8 +177,9 @@ test("expiration pattern redacts values while preserving provider grammar", () =
   );
 
   assert.equal(diagnostic.expirationLength, 21);
-  assert.equal(diagnostic.expirationFormat, "unrecognized");
+  assert.equal(diagnostic.expirationFormat, "twelve_hour_without_timezone");
   assert.equal(diagnostic.expirationPattern, "####-##-## #:##:## AA");
+  assert.equal(diagnostic.expirationParseable, true);
   assert.doesNotMatch(JSON.stringify(diagnostic), /2099|10|29|23|56|PM/);
 });
 
@@ -178,6 +214,24 @@ test("bank-transfer response normalization rejects incomplete instructions", () 
   );
   assert.equal(valid.ok, true);
   assert.equal(valid.payableAmount, 1500);
+
+  const twelveHourValid = normalizeBankTransferCharge(
+    {
+      status: "success",
+      meta: {
+        authorization: {
+          transfer_bank: "Wema Bank",
+          transfer_account: "1234567890",
+          transfer_amount: "1500.00",
+          account_expiration: "2026-10-29 6:23:56 PM",
+        },
+      },
+    },
+    { FLW_ACCOUNT_EXPIRATION_OFFSET_MINUTES: "60" },
+    { now: () => Date.parse("2026-10-29T00:00:00.000Z") }
+  );
+  assert.equal(twelveHourValid.ok, true);
+  assert.equal(twelveHourValid.expiresAt.toISOString(), "2026-10-29T17:23:56.000Z");
 
   const expired = normalizeBankTransferCharge(
     {
