@@ -127,6 +127,20 @@ function classifyProviderExpiration(value) {
   return "unrecognized";
 }
 
+function redactedFormatPattern(value, maxLength = 64) {
+  if (typeof value !== "string") return null;
+  const normalized = value.trim().slice(0, Math.max(1, maxLength));
+  return [...normalized]
+    .map((character) => {
+      if (/\d/.test(character)) return "#";
+      if (/[A-Za-z]/.test(character)) return "A";
+      if (/\s/.test(character)) return " ";
+      if (/[-/:.,+]/.test(character)) return character;
+      return "?";
+    })
+    .join("");
+}
+
 function describeBankTransferInstructionShape(response, env = process.env) {
   const authorization = response?.meta?.authorization;
   const accountNumber =
@@ -171,6 +185,7 @@ function describeBankTransferInstructionShape(response, env = process.env) {
     expirationLength:
       typeof expirationValue === "string" ? expirationValue.trim().length : 0,
     expirationFormat: classifyProviderExpiration(expirationValue),
+    expirationPattern: redactedFormatPattern(expirationValue),
     expirationParseable: parsedExpiration != null,
     configuredOffsetPresent: configuredOffsetText.length > 0,
     configuredOffsetValid,
@@ -799,6 +814,7 @@ module.exports = {
   normalizeBankTransferCharge,
   parseInitiationBody,
   parseProviderExpiry,
+  redactedFormatPattern,
   MANUAL_VERIFICATION_RETRY_MS,
   MANUAL_VERIFICATION_THROTTLE_MS,
   MANUAL_VERIFICATION_TIMEOUT_MS,

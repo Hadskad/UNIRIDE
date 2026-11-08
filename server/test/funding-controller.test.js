@@ -117,6 +117,7 @@ test("invalid instruction diagnostics describe shape without exposing values", (
     expirationPresent: true,
     expirationLength: 23,
     expirationFormat: "fractional_seconds_without_timezone",
+    expirationPattern: "####-##-##A##:##:##.###",
     expirationParseable: false,
     configuredOffsetPresent: true,
     configuredOffsetValid: true,
@@ -125,6 +126,25 @@ test("invalid instruction diagnostics describe shape without exposing values", (
   const serialized = JSON.stringify(diagnostic);
   assert.doesNotMatch(serialized, /Sensitive Test Bank|0123456789|Sensitive transfer note/);
   assert.doesNotMatch(serialized, /2099-10-29/);
+});
+
+test("expiration pattern redacts values while preserving provider grammar", () => {
+  const diagnostic = describeBankTransferInstructionShape(
+    {
+      status: "success",
+      meta: {
+        authorization: {
+          account_expiration: "2099-10-29 6:23:56 PM",
+        },
+      },
+    },
+    { FLW_ACCOUNT_EXPIRATION_OFFSET_MINUTES: "60" }
+  );
+
+  assert.equal(diagnostic.expirationLength, 21);
+  assert.equal(diagnostic.expirationFormat, "unrecognized");
+  assert.equal(diagnostic.expirationPattern, "####-##-## #:##:## AA");
+  assert.doesNotMatch(JSON.stringify(diagnostic), /2099|10|29|23|56|PM/);
 });
 
 test("bank-transfer response normalization rejects incomplete instructions", () => {
