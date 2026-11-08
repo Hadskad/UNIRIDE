@@ -508,6 +508,8 @@ test("audited no-payment closure requires fresh provider not-found verification"
 test("initiateFunding creates and returns exact-amount native instructions", async () => {
   let stored = intent();
   const calls = [];
+  const infoLogs = [];
+  const monotonicTimes = [1_000, 5_123.456];
   const funding = {
     async createOrLoadIntent() {
       return { intent: stored, created: true, ownsCreationLease: true };
@@ -547,10 +549,14 @@ test("initiateFunding creates and returns exact-amount native instructions", asy
     },
     env: { DIRECT_BANK_TRANSFER_ENABLED: "true" },
     now: () => Date.parse("2026-11-08T14:30:00.000Z"),
+    monotonicNow: () => monotonicTimes.shift(),
+    logger: { info(entry) { infoLogs.push(entry); } },
   });
   const res = responseCapture();
+  const req = request();
+  req.requestId = "load_test_success_1";
 
-  await handler(request(), res);
+  await handler(req, res);
 
   assert.equal(res.statusCode, 201);
   assert.equal(res.body.intent.status, "AWAITING_PAYMENT");
@@ -561,6 +567,20 @@ test("initiateFunding creates and returns exact-amount native instructions", asy
   assert.equal(
     calls[1].expiresAt.toISOString(),
     "2026-11-08T15:30:00.000Z"
+  );
+  assert.deepEqual(
+    infoLogs.find(
+      (entry) => entry.event === "funding_flutterwave_charge_request_completed"
+    ),
+    {
+      event: "funding_flutterwave_charge_request_completed",
+      requestId: "load_test_success_1",
+      userId: "student_1",
+      intentId: "fund_123",
+      txRef: "DGF-test-123",
+      providerStatus: "success",
+      durationMs: 4_123.456,
+    }
   );
 });
 
@@ -681,6 +701,8 @@ test("invalid provider instructions fail safely without exposing or caching them
 test("unknown initiation remains recoverable and never replays provider creation", async () => {
   let stored = intent();
   let providerCalls = 0;
+  const errorLogs = [];
+  const monotonicTimes = [250, 8_500.5];
   const funding = {
     async createOrLoadIntent() {
       return { intent: stored, created: true, ownsCreationLease: true };
@@ -709,10 +731,14 @@ test("unknown initiation remains recoverable and never replays provider creation
       },
     },
     env: { DIRECT_BANK_TRANSFER_ENABLED: "true" },
+    monotonicNow: () => monotonicTimes.shift(),
+    logger: { error(entry) { errorLogs.push(entry); } },
   });
   const res = responseCapture();
+  const req = request();
+  req.requestId = "load_test_failure_1";
 
-  await handler(request(), res);
+  await handler(req, res);
 
   assert.equal(res.statusCode, 202);
   assert.equal(res.body.intent.status, "INITIATING");
@@ -720,6 +746,10 @@ test("unknown initiation remains recoverable and never replays provider creation
   assert.equal(res.body.intent.paymentInstructions, null);
   assert.equal(res.body.intent.attentionEligible, false);
   assert.equal(providerCalls, 1);
+  assert.equal(errorLogs.length, 1);
+  assert.equal(errorLogs[0].event, "funding_bank_transfer_initiation_failed");
+  assert.equal(errorLogs[0].requestId, "load_test_failure_1");
+  assert.equal(errorLogs[0].flutterwaveChargeDurationMs, 8_250.5);
 });
 
 test("feature flag fails closed without reserving a funding intent", async () => {

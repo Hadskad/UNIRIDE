@@ -1,4 +1,5 @@
 const crypto = require("node:crypto");
+const { performance } = require("node:perf_hooks");
 
 const {
   publicIntent,
@@ -37,6 +38,21 @@ function boundedDiagnostic(value, fallback, maxLength = 500) {
 function readInteger(value, fallback) {
   const parsed = Number(value);
   return Number.isInteger(parsed) ? parsed : fallback;
+}
+
+function readMonotonicMilliseconds(clock) {
+  try {
+    const value = Number(clock());
+    return Number.isFinite(value) ? value : null;
+  } catch (_) {
+    // Observability must never change a financial operation's outcome.
+    return null;
+  }
+}
+
+function elapsedMilliseconds(startedAt, endedAt) {
+  if (!Number.isFinite(startedAt) || !Number.isFinite(endedAt)) return null;
+  return Math.max(0, Number((endedAt - startedAt).toFixed(3)));
 }
 
 function fundingEnabled(env = process.env) {
@@ -415,6 +431,7 @@ function initiateFunding({
   logger,
   env = process.env,
   now = Date.now,
+  monotonicNow = () => performance.now(),
 } = {}) {
   return async (req, res) => {
     if (!fundingEnabled(env)) {
@@ -479,6 +496,7 @@ function initiateFunding({
       );
     }
 
+    let flutterwaveChargeDurationMs = null;
     try {
       const profile = await wallets.getUserProfile?.(userId);
       // Start the countdown before the provider call. This makes our deadline
@@ -487,18 +505,36 @@ function initiateFunding({
       const requestedExpiresAt = new Date(
         providerRequestStartedAt + BANK_TRANSFER_EXPIRY_SECONDS * 1_000
       );
-      const providerResponse = await flutterwave.createBankTransferCharge({
+      const providerTimingStartedAt = readMonotonicMilliseconds(monotonicNow);
+      let providerResponse;
+      try {
+        providerResponse = await flutterwave.createBankTransferCharge({
+          txRef: reservation.intent.txRef,
+          amountNaira: parsed.amount,
+          expiresSeconds: BANK_TRANSFER_EXPIRY_SECONDS,
+          customerEmail: email,
+          customerName: profile?.name ?? req.user?.name ?? null,
+          customerPhone: profile?.phone ?? req.user?.phone_number ?? null,
+          meta: {
+            purpose: "wallet_funding",
+            fundingIntentId: reservation.intent.intentId,
+            walletTransactionId: reservation.intent.depositId,
+          },
+        });
+      } finally {
+        flutterwaveChargeDurationMs = elapsedMilliseconds(
+          providerTimingStartedAt,
+          readMonotonicMilliseconds(monotonicNow)
+        );
+      }
+      logger?.info?.({
+        event: "funding_flutterwave_charge_request_completed",
+        requestId: req.requestId ?? null,
+        userId,
+        intentId: reservation.intent.intentId,
         txRef: reservation.intent.txRef,
-        amountNaira: parsed.amount,
-        expiresSeconds: BANK_TRANSFER_EXPIRY_SECONDS,
-        customerEmail: email,
-        customerName: profile?.name ?? req.user?.name ?? null,
-        customerPhone: profile?.phone ?? req.user?.phone_number ?? null,
-        meta: {
-          purpose: "wallet_funding",
-          fundingIntentId: reservation.intent.intentId,
-          walletTransactionId: reservation.intent.depositId,
-        },
+        providerStatus: asString(providerResponse?.status)?.toLowerCase() ?? "unknown",
+        durationMs: flutterwaveChargeDurationMs,
       });
       const normalized = normalizeBankTransferCharge(providerResponse, env, {
         now,
@@ -597,10 +633,12 @@ function initiateFunding({
       }
       logger?.error?.({
         event: "funding_bank_transfer_initiation_failed",
+        requestId: req.requestId ?? null,
         userId,
         intentId: reservation.intent.intentId,
         txRef: reservation.intent.txRef,
         outcome: providerRejected ? "rejected" : "unknown",
+        flutterwaveChargeDurationMs,
         ...toErrorLogFields(error),
       });
       const current = await funding.getIntentForUser({

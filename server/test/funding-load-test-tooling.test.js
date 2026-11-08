@@ -73,7 +73,38 @@ test("load workload targets confirmed staging and the real Flutterwave path", ()
   assert.match(source, /LOAD_TEST_TARGET_ENV/);
   assert.match(source, /LOAD_TEST_CONFIRM_API_BASE_URL/);
   assert.match(source, /LOAD_TEST_CONFIRM_PROJECT/);
+  assert.match(source, /'\.\/\.secrets\/users\.json'/);
+  assert.doesNotMatch(source, /'\.\/load-tests\/\.secrets\/users\.json'/);
+  assert.match(source, /wallet\/funding\/intents\?scope=unresolved&limit=1/);
   assert.doesNotMatch(source, /provider-simulator|__loadtest\/settle|FLW_API_BASE_URL/);
+});
+
+test("load workload fails closed when it cannot generate or authenticate the target load", () => {
+  const source = fs.readFileSync(
+    path.join(__dirname, "..", "..", "load-tests", "deposit-flow.js"),
+    "utf8"
+  );
+  assert.match(source, /http_req_failed:\s*\["?['"]?rate==0/);
+  assert.match(source, /dropped_iterations:\s*\["?['"]?count==0/);
+  assert.match(source, /deposit_authentication_failures_total:\s*\["?['"]?count==0/);
+  assert.match(source, /deposit_initiated_total:\s*\["?['"]?count>0/);
+  assert.match(source, /authenticationFailures\.add\(1\)/);
+  assert.match(source, /initiatedTotal\.add\(1\)/);
+});
+
+test("certification holds 5x and returns to 1x before the soak", () => {
+  const source = fs.readFileSync(
+    path.join(__dirname, "..", "..", "load-tests", "deposit-flow.js"),
+    "utf8"
+  );
+  const spikeHold = source.indexOf("{ duration: '2m', target: launchRate * 5 }");
+  const returnToLaunch = source.indexOf("{ duration: '10s', target: launchRate }");
+  const soak = source.indexOf(
+    "{ duration: __ENV.SOAK_DURATION || '2h', target: launchRate }"
+  );
+  assert.ok(spikeHold >= 0, "the 5x spike must be held");
+  assert.ok(returnToLaunch > spikeHold, "the profile must return to 1x after 5x");
+  assert.ok(soak > returnToLaunch, "the 1x transition must finish before the soak");
 });
 
 test("financial audit validates intent, deposit, ledger, and provider claim bindings", async () => {
