@@ -102,6 +102,82 @@ function parseProviderExpiry(value, { ambiguousOffsetMinutes } = {}) {
   return Number.isNaN(parsed.getTime()) ? null : parsed;
 }
 
+function diagnosticValueType(value) {
+  if (value === null) return "null";
+  if (Array.isArray(value)) return "array";
+  return typeof value;
+}
+
+function classifyProviderExpiration(value) {
+  if (value == null) return "missing";
+  if (typeof value !== "string") return "non_string";
+  const normalized = value.trim();
+  if (!normalized) return "empty";
+  if (/[zZ]$|[+-]\d{2}:?\d{2}$/.test(normalized)) {
+    return Number.isNaN(new Date(normalized).getTime())
+      ? "explicit_timezone_invalid"
+      : "explicit_timezone";
+  }
+  if (/^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}$/.test(normalized)) {
+    return "whole_seconds_without_timezone";
+  }
+  if (/^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}\.\d+$/.test(normalized)) {
+    return "fractional_seconds_without_timezone";
+  }
+  return "unrecognized";
+}
+
+function describeBankTransferInstructionShape(response, env = process.env) {
+  const authorization = response?.meta?.authorization;
+  const accountNumber =
+    typeof authorization?.transfer_account === "string"
+      ? authorization.transfer_account.trim()
+      : null;
+  const transferAmount = Number(authorization?.transfer_amount);
+  const expirationValue = authorization?.account_expiration;
+  const configuredOffsetRaw = env.FLW_ACCOUNT_EXPIRATION_OFFSET_MINUTES;
+  const configuredOffsetText =
+    configuredOffsetRaw == null ? "" : String(configuredOffsetRaw).trim();
+  const configuredOffset = Number(configuredOffsetText);
+  const configuredOffsetValid =
+    configuredOffsetText.length > 0 &&
+    Number.isInteger(configuredOffset) &&
+    configuredOffset >= -840 &&
+    configuredOffset <= 840;
+  const parsedExpiration = parseProviderExpiry(expirationValue, {
+    ambiguousOffsetMinutes: configuredOffsetRaw,
+  });
+
+  return {
+    responseStatusType: diagnosticValueType(response?.status),
+    responseStatusRecognized:
+      asString(response?.status)?.toLowerCase() === "success",
+    authorizationPresent:
+      authorization != null &&
+      typeof authorization === "object" &&
+      !Array.isArray(authorization),
+    bankNameType: diagnosticValueType(authorization?.transfer_bank),
+    bankNamePresent: asString(authorization?.transfer_bank) != null,
+    accountNumberType: diagnosticValueType(authorization?.transfer_account),
+    accountNumberDigitCount: accountNumber?.match(/\d/g)?.length ?? 0,
+    accountNumberFormatValid: /^\d{10,20}$/.test(accountNumber ?? ""),
+    transferAmountType: diagnosticValueType(authorization?.transfer_amount),
+    transferAmountFinite: Number.isFinite(transferAmount),
+    transferAmountWhole: Number.isInteger(transferAmount),
+    transferAmountPositive: Number.isFinite(transferAmount) && transferAmount > 0,
+    expirationType: diagnosticValueType(expirationValue),
+    expirationPresent:
+      typeof expirationValue === "string" && expirationValue.trim().length > 0,
+    expirationLength:
+      typeof expirationValue === "string" ? expirationValue.trim().length : 0,
+    expirationFormat: classifyProviderExpiration(expirationValue),
+    expirationParseable: parsedExpiration != null,
+    configuredOffsetPresent: configuredOffsetText.length > 0,
+    configuredOffsetValid,
+    configuredOffsetMinutes: configuredOffsetValid ? configuredOffset : null,
+  };
+}
+
 function normalizeBankTransferCharge(
   response,
   env = process.env,
@@ -288,6 +364,10 @@ function initiateFunding({ funding, wallets, flutterwave, logger, env = process.
           txRef: reservation.intent.txRef,
           failureCode: FAILURE_CODES.PROVIDER_INSTRUCTIONS_INVALID,
           diagnostic: normalized.reason,
+          providerResponseShape: describeBankTransferInstructionShape(
+            providerResponse,
+            env
+          ),
         });
         const current = await funding.getIntentForUser({
           intentId: reservation.intent.intentId,
@@ -706,7 +786,9 @@ function checkFundingIntent({
 
 module.exports = {
   checkFundingIntent,
+  classifyProviderExpiration,
   createFundingReference,
+  describeBankTransferInstructionShape,
   fundingEnabled,
   getFundingIntent,
   initiateFunding,

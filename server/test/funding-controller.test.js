@@ -4,6 +4,7 @@ const assert = require("node:assert/strict");
 const {
   acknowledgeFundingIntent,
   checkFundingIntent,
+  describeBankTransferInstructionShape,
   getFundingIntent,
   getFundingRecovery,
   initiateFunding,
@@ -79,6 +80,51 @@ test("provider expiry requires a timezone or an explicitly configured offset", (
     }).toISOString(),
     "2026-10-29T09:30:00.000Z"
   );
+});
+
+test("invalid instruction diagnostics describe shape without exposing values", () => {
+  const response = {
+    status: "success",
+    meta: {
+      authorization: {
+        transfer_bank: "Sensitive Test Bank",
+        transfer_account: "0123456789",
+        transfer_amount: "102.00",
+        account_expiration: "2099-10-29T10:30:00.123",
+        transfer_note: "Sensitive transfer note",
+      },
+    },
+  };
+
+  const diagnostic = describeBankTransferInstructionShape(response, {
+    FLW_ACCOUNT_EXPIRATION_OFFSET_MINUTES: "60",
+  });
+
+  assert.deepEqual(diagnostic, {
+    responseStatusType: "string",
+    responseStatusRecognized: true,
+    authorizationPresent: true,
+    bankNameType: "string",
+    bankNamePresent: true,
+    accountNumberType: "string",
+    accountNumberDigitCount: 10,
+    accountNumberFormatValid: true,
+    transferAmountType: "string",
+    transferAmountFinite: true,
+    transferAmountWhole: true,
+    transferAmountPositive: true,
+    expirationType: "string",
+    expirationPresent: true,
+    expirationLength: 23,
+    expirationFormat: "fractional_seconds_without_timezone",
+    expirationParseable: false,
+    configuredOffsetPresent: true,
+    configuredOffsetValid: true,
+    configuredOffsetMinutes: 60,
+  });
+  const serialized = JSON.stringify(diagnostic);
+  assert.doesNotMatch(serialized, /Sensitive Test Bank|0123456789|Sensitive transfer note/);
+  assert.doesNotMatch(serialized, /2099-10-29/);
 });
 
 test("bank-transfer response normalization rejects incomplete instructions", () => {
@@ -407,6 +453,7 @@ test("provider fee-adjusted payable amount creates usable instructions", async (
 test("invalid provider instructions fail safely without exposing or caching them", async () => {
   let stored = intent();
   const stateUpdates = [];
+  const errorLogs = [];
   const funding = {
     async createOrLoadIntent() {
       return { intent: stored, created: true, ownsCreationLease: true };
@@ -438,6 +485,7 @@ test("invalid provider instructions fail safely without exposing or caching them
       },
     },
     env: { DIRECT_BANK_TRANSFER_ENABLED: "true" },
+    logger: { error(entry) { errorLogs.push(entry); } },
   });
   const res = responseCapture();
 
@@ -455,6 +503,11 @@ test("invalid provider instructions fail safely without exposing or caching them
   assert.equal(stateUpdates[0].failureCode, "PROVIDER_INSTRUCTIONS_INVALID");
   assert.match(stateUpdates[0].failureReason, /transfer_account/i);
   assert.doesNotMatch(res.body.intent.failureReason, /transfer_account/i);
+  assert.equal(errorLogs.length, 1);
+  assert.equal(errorLogs[0].event, "funding_provider_instructions_invalid");
+  assert.equal(errorLogs[0].providerResponseShape.accountNumberFormatValid, false);
+  assert.equal(errorLogs[0].providerResponseShape.expirationFormat, "explicit_timezone");
+  assert.doesNotMatch(JSON.stringify(errorLogs[0]), /not-an-account|Wema Bank/);
 });
 
 test("unknown initiation remains recoverable and never replays provider creation", async () => {
