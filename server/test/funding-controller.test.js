@@ -255,6 +255,94 @@ test("bank-transfer response normalization rejects incomplete instructions", () 
   );
 });
 
+test("requested lifetime safely owns ambiguous provider expiration", () => {
+  const now = Date.parse("2026-11-08T14:30:00.000Z");
+  const requestedExpiresAt = new Date(now + 3_600_000);
+  const normalized = normalizeBankTransferCharge(
+    {
+      status: "success",
+      meta: {
+        authorization: {
+          transfer_bank: "Wema Bank",
+          transfer_account: "1234567890",
+          transfer_amount: 1500,
+          // Parses as past under the configured UTC+1 assumption, but the
+          // provider did not include a timezone and the request explicitly
+          // asked Flutterwave for a one-hour lifetime.
+          account_expiration: "2026-11-08 3:00:00 PM",
+        },
+      },
+    },
+    { FLW_ACCOUNT_EXPIRATION_OFFSET_MINUTES: "60" },
+    { now: () => now, requestedExpiresAt }
+  );
+
+  assert.equal(normalized.ok, true);
+  assert.equal(
+    normalized.expiresAt.toISOString(),
+    requestedExpiresAt.toISOString()
+  );
+  assert.equal(normalized.expirationSource, "requested_lifetime");
+  assert.equal(
+    normalized.expirationWarning,
+    "PROVIDER_EXPIRATION_AMBIGUOUS_PAST"
+  );
+});
+
+test("an explicit earlier provider expiration remains authoritative", () => {
+  const now = Date.parse("2026-11-08T14:30:00.000Z");
+  const normalized = normalizeBankTransferCharge(
+    {
+      status: "success",
+      meta: {
+        authorization: {
+          transfer_bank: "Wema Bank",
+          transfer_account: "1234567890",
+          transfer_amount: 1500,
+          account_expiration: "2026-11-08T15:00:00Z",
+        },
+      },
+    },
+    {},
+    {
+      now: () => now,
+      requestedExpiresAt: new Date(now + 3_600_000),
+    }
+  );
+
+  assert.equal(normalized.ok, true);
+  assert.equal(normalized.expiresAt.toISOString(), "2026-11-08T15:00:00.000Z");
+  assert.equal(normalized.expirationSource, "provider_explicit_earlier");
+  assert.equal(normalized.expirationWarning, null);
+});
+
+test("requested lifetime safely covers an omitted provider expiration", () => {
+  const now = Date.parse("2026-11-08T14:30:00.000Z");
+  const requestedExpiresAt = new Date(now + 3_600_000);
+  const normalized = normalizeBankTransferCharge(
+    {
+      status: "success",
+      meta: {
+        authorization: {
+          transfer_bank: "Wema Bank",
+          transfer_account: "1234567890",
+          transfer_amount: 1500,
+        },
+      },
+    },
+    {},
+    { now: () => now, requestedExpiresAt }
+  );
+
+  assert.equal(normalized.ok, true);
+  assert.equal(
+    normalized.expiresAt.toISOString(),
+    requestedExpiresAt.toISOString()
+  );
+  assert.equal(normalized.expirationSource, "requested_lifetime");
+  assert.equal(normalized.expirationWarning, "PROVIDER_EXPIRATION_UNUSABLE");
+});
+
 test("bank-transfer response normalization distinguishes provider rejection", () => {
   const rejected = normalizeBankTransferCharge({
     status: "error",
@@ -458,6 +546,7 @@ test("initiateFunding creates and returns exact-amount native instructions", asy
       },
     },
     env: { DIRECT_BANK_TRANSFER_ENABLED: "true" },
+    now: () => Date.parse("2026-11-08T14:30:00.000Z"),
   });
   const res = responseCapture();
 
@@ -467,7 +556,12 @@ test("initiateFunding creates and returns exact-amount native instructions", asy
   assert.equal(res.body.intent.status, "AWAITING_PAYMENT");
   assert.equal(res.body.intent.payableAmount, 1500);
   assert.equal(calls[0].amountNaira, 1500);
+  assert.equal(calls[0].expiresSeconds, 3600);
   assert.equal(calls[1].paymentInstructions.accountNumber, "1234567890");
+  assert.equal(
+    calls[1].expiresAt.toISOString(),
+    "2026-11-08T15:30:00.000Z"
+  );
 });
 
 test("provider fee-adjusted payable amount creates usable instructions", async () => {

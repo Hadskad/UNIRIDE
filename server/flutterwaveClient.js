@@ -215,6 +215,7 @@ function createFlutterwaveClient({
   async function createBankTransferCharge({
     txRef,
     amountNaira,
+    expiresSeconds,
     customerEmail,
     customerName,
     customerPhone,
@@ -223,9 +224,13 @@ function createFlutterwaveClient({
     const reference = asNonEmptyString(txRef);
     const email = asNonEmptyString(customerEmail);
     const amount = asNumber(amountNaira);
+    const expires = asNumber(expiresSeconds);
     if (reference == null) throw new Error("Invalid Flutterwave tx_ref.");
     if (amount == null || amount <= 0 || !Number.isInteger(amount)) {
       throw new Error("Invalid Flutterwave bank-transfer amount.");
+    }
+    if (expires == null || expires <= 0 || !Number.isInteger(expires)) {
+      throw new Error("Invalid Flutterwave bank-transfer expiry.");
     }
     if (email == null) throw new Error("Missing Flutterwave customer email.");
 
@@ -235,6 +240,9 @@ function createFlutterwaveClient({
       currency: "NGN",
       email,
       is_permanent: false,
+      bank_transfer_options: {
+        expires,
+      },
       meta: meta ?? undefined,
     };
     const name = asNonEmptyString(customerName);

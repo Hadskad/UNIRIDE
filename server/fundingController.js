@@ -19,6 +19,10 @@ const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const MANUAL_VERIFICATION_TIMEOUT_MS = 8_000;
 const MANUAL_VERIFICATION_THROTTLE_MS = 5_000;
 const MANUAL_VERIFICATION_RETRY_MS = 5_000;
+// Flutterwave documents `bank_transfer_options.expires` in seconds and uses
+// 3600 in its NGN bank-transfer example. This is deliberately server-owned so
+// clients cannot request longer-lived payment instructions.
+const BANK_TRANSFER_EXPIRY_SECONDS = 3_600;
 
 function asString(value) {
   if (typeof value !== "string") return null;
@@ -286,7 +290,7 @@ function describeBankTransferInstructionShape(response, env = process.env) {
 function normalizeBankTransferCharge(
   response,
   env = process.env,
-  { now = Date.now } = {}
+  { now = Date.now, requestedExpiresAt = null } = {}
 ) {
   const responseStatus = asString(response?.status)?.toLowerCase();
   if (responseStatus !== "success") {
@@ -305,10 +309,51 @@ function normalizeBankTransferCharge(
   const bankName = asString(authorization?.transfer_bank);
   const accountNumber = asString(authorization?.transfer_account);
   const payableAmount = Number(authorization?.transfer_amount);
-  const expiresAt = parseProviderExpiry(authorization?.account_expiration, {
+  const providerExpirationValue = authorization?.account_expiration;
+  const providerExpirationFormat = classifyProviderExpiration(
+    providerExpirationValue
+  );
+  const providerExpiresAt = parseProviderExpiry(providerExpirationValue, {
     ambiguousOffsetMinutes: env.FLW_ACCOUNT_EXPIRATION_OFFSET_MINUTES,
   });
   const currentNow = typeof now === "function" ? now() : Date.now();
+  const requestedExpiry =
+    requestedExpiresAt instanceof Date &&
+    Number.isFinite(requestedExpiresAt.getTime()) &&
+    requestedExpiresAt.getTime() > currentNow
+      ? requestedExpiresAt
+      : null;
+  const providerExpiryHasExplicitTimezone =
+    providerExpirationFormat === "explicit_timezone";
+  let expiresAt = providerExpiresAt;
+  let expirationSource = "provider";
+  let expirationWarning = null;
+
+  if (requestedExpiry) {
+    // Flutterwave currently returns timezone-less account_expiration values in
+    // some environments. Because the charge explicitly requested a lifetime,
+    // the request-start deadline is the reliable, conservative boundary. An
+    // unambiguous earlier provider deadline still wins to avoid displaying
+    // instructions beyond a provider-declared expiry.
+    if (providerExpiryHasExplicitTimezone && providerExpiresAt) {
+      expiresAt =
+        providerExpiresAt.getTime() < requestedExpiry.getTime()
+          ? providerExpiresAt
+          : requestedExpiry;
+      expirationSource =
+        expiresAt === providerExpiresAt
+          ? "provider_explicit_earlier"
+          : "requested_lifetime";
+    } else {
+      expiresAt = requestedExpiry;
+      expirationSource = "requested_lifetime";
+      if (!providerExpiresAt) {
+        expirationWarning = "PROVIDER_EXPIRATION_UNUSABLE";
+      } else if (providerExpiresAt.getTime() <= currentNow) {
+        expirationWarning = "PROVIDER_EXPIRATION_AMBIGUOUS_PAST";
+      }
+    }
+  }
   const instructionProblems = [];
   if (!bankName) instructionProblems.push("transfer_bank is missing");
   if (!/^\d{10,20}$/.test(accountNumber ?? "")) {
@@ -339,6 +384,8 @@ function normalizeBankTransferCharge(
     ok: true,
     payableAmount,
     expiresAt,
+    expirationSource,
+    expirationWarning,
     paymentInstructions: {
       bankName,
       accountNumber,
@@ -361,7 +408,14 @@ async function getRepairedIntent({ funding, intentId, userId }) {
   return funding.getIntentForUser({ intentId, userId });
 }
 
-function initiateFunding({ funding, wallets, flutterwave, logger, env = process.env } = {}) {
+function initiateFunding({
+  funding,
+  wallets,
+  flutterwave,
+  logger,
+  env = process.env,
+  now = Date.now,
+} = {}) {
   return async (req, res) => {
     if (!fundingEnabled(env)) {
       return res.status(503).json({
@@ -427,9 +481,16 @@ function initiateFunding({ funding, wallets, flutterwave, logger, env = process.
 
     try {
       const profile = await wallets.getUserProfile?.(userId);
+      // Start the countdown before the provider call. This makes our deadline
+      // conservative even when the provider or network adds latency.
+      const providerRequestStartedAt = Number(now());
+      const requestedExpiresAt = new Date(
+        providerRequestStartedAt + BANK_TRANSFER_EXPIRY_SECONDS * 1_000
+      );
       const providerResponse = await flutterwave.createBankTransferCharge({
         txRef: reservation.intent.txRef,
         amountNaira: parsed.amount,
+        expiresSeconds: BANK_TRANSFER_EXPIRY_SECONDS,
         customerEmail: email,
         customerName: profile?.name ?? req.user?.name ?? null,
         customerPhone: profile?.phone ?? req.user?.phone_number ?? null,
@@ -439,7 +500,10 @@ function initiateFunding({ funding, wallets, flutterwave, logger, env = process.
           walletTransactionId: reservation.intent.depositId,
         },
       });
-      const normalized = normalizeBankTransferCharge(providerResponse, env);
+      const normalized = normalizeBankTransferCharge(providerResponse, env, {
+        now,
+        requestedExpiresAt,
+      });
       if (!normalized.ok) {
         if (normalized.kind === "rejected") {
           await funding.updateIntentState({
@@ -480,9 +544,26 @@ function initiateFunding({ funding, wallets, flutterwave, logger, env = process.
         });
         return responseForIntent(res, current, 502);
       }
+      if (normalized.expirationWarning) {
+        logger?.warn?.({
+          event: "funding_provider_expiration_inconsistent",
+          userId,
+          intentId: reservation.intent.intentId,
+          txRef: reservation.intent.txRef,
+          warningCode: normalized.expirationWarning,
+          expirationSource: normalized.expirationSource,
+          requestedExpirySeconds: BANK_TRANSFER_EXPIRY_SECONDS,
+          providerResponseShape: describeBankTransferInstructionShape(
+            providerResponse,
+            env
+          ),
+        });
+      }
       await funding.completeInstructions({
         intentId: reservation.intent.intentId,
-        ...normalized,
+        payableAmount: normalized.payableAmount,
+        paymentInstructions: normalized.paymentInstructions,
+        expiresAt: normalized.expiresAt,
       });
       const current = await funding.getIntentForUser({
         intentId: reservation.intent.intentId,
@@ -496,6 +577,7 @@ function initiateFunding({ funding, wallets, flutterwave, logger, env = process.
         txRef: current.txRef,
         requestedAmount: current.requestedAmount,
         payableAmount: current.payableAmount,
+        expirationSource: normalized.expirationSource,
       });
       return responseForIntent(res, current, 201);
     } catch (error) {

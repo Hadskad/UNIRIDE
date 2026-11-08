@@ -126,6 +126,7 @@ test("createBankTransferCharge sends a non-permanent NGN direct charge", async (
   const response = await flutterwave.createBankTransferCharge({
     txRef: "DGF-test-123",
     amountNaira: 1500,
+    expiresSeconds: 3600,
     customerEmail: "student@example.com",
     customerName: "Student One",
     customerPhone: "+2348012345678",
@@ -144,12 +145,35 @@ test("createBankTransferCharge sends a non-permanent NGN direct charge", async (
         currency: "NGN",
         email: "student@example.com",
         is_permanent: false,
+        bank_transfer_options: { expires: 3600 },
         meta: { fundingIntentId: "fund_123" },
         fullname: "Student One",
         phone_number: "+2348012345678",
       },
     },
   ]);
+});
+
+test("createBankTransferCharge rejects a missing or invalid expiry", async () => {
+  const flutterwave = createFlutterwaveClient({
+    secretKey: "FLWSECK_TEST",
+    request: async () => {
+      throw new Error("should not be called");
+    },
+  });
+
+  for (const expiresSeconds of [undefined, 0, -1, 3600.5]) {
+    await assert.rejects(
+      () =>
+        flutterwave.createBankTransferCharge({
+          txRef: "DGF-test-123",
+          amountNaira: 1500,
+          expiresSeconds,
+          customerEmail: "student@example.com",
+        }),
+      /Invalid Flutterwave bank-transfer expiry/
+    );
+  }
 });
 
 test("createDirectBankTransfer uses access token and current direct-transfer payload", async () => {
