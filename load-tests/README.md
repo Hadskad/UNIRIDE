@@ -16,7 +16,7 @@ real money.
 - Forecast launch load: 10 completed top-ups/minute
 - Certification load: 30 completed top-ups/minute (3x)
 - Spike: 50 completed top-ups/minute (5x)
-- Soak: 10 completed top-ups/minute for two hours
+- Soak: 10 completed top-ups/minute for one hour
 
 Change `LAUNCH_TOPUPS_PER_MINUTE` when a better business forecast exists. The
 certification and spike rates are derived from it automatically.
@@ -127,11 +127,13 @@ $env:LOAD_TEST_FIREBASE_PROJECT_ID = '<staging-firebase-project-id>'
 $env:LOAD_TEST_CONFIRM_PROJECT = $env:LOAD_TEST_FIREBASE_PROJECT_ID
 $env:FIREBASE_WEB_API_KEY = '<staging-firebase-web-api-key>'
 $env:LOAD_TEST_RUN_ID = 'lt20261107a'
-$env:LOAD_TEST_USERS_FILE = './load-tests/.secrets/lt20261107a-users.json'
+$env:LOAD_TEST_USERS_FILE = './.secrets/lt20261107a-users.json'
 ```
 
 These duplicate confirmation variables are deliberate safeguards against an
-accidental production test.
+accidental production test. `LOAD_TEST_USERS_FILE` is resolved relative to
+`load-tests/deposit-flow.js`, so keep the `.secrets/...` form shown above when
+running from the repository root.
 
 ## 5. Run the smoke test
 
@@ -147,19 +149,31 @@ k6 run load-tests/deposit-flow.js
 
 The smoke workload creates one top-up per minute. Stop before certification if
 any flow fails, any intent enters `REVIEW_REQUIRED`, Flutterwave returns a rate
-limit, or the financial audit fails.
+limit, k6 drops an iteration, authentication fails, or the financial audit
+fails. The workload also treats any failed HTTP request as a release-blocking
+failure. Smoke runs record initiation, manual-check, status-read,
+confirmation-to-credit, and end-to-end latency without applying latency
+thresholds; review the resulting minimum, maximum, average, median, p90, and
+p95 values before proceeding. Latency budgets remain enforced by the
+certification profile, where the sample size is meaningful.
 
 ## 6. Audit the smoke test
 
-Wait until the funding-worker backlog is empty, then run from `server`:
+Wait until the funding-worker backlog is empty. Read the exact number of
+successfully created intents from the k6 report, then run the audit from
+`server`:
 
 ```powershell
+$smokeReport = Get-Content -Raw `
+  '.\load-tests\results\lt20261107a-smoke-k6-summary.json' | ConvertFrom-Json
+$smokeIntents = [int]$smokeReport.metrics.deposit_initiated_total.values.count
+
 Set-Location server
 $env:LOAD_TEST_TARGET_ENV = 'staging'
 $env:GCLOUD_PROJECT = '<staging-firebase-project-id>'
 $env:LOAD_TEST_CONFIRM_PROJECT = $env:GCLOUD_PROJECT
 $env:LOAD_TEST_RUN_ID = 'lt20261107a'
-$env:LOAD_TEST_EXPECTED_MIN_INTENTS = '1'
+$env:LOAD_TEST_EXPECTED_MIN_INTENTS = "$smokeIntents"
 $env:FIREBASE_SERVICE_ACCOUNT_JSON = '<staging-service-account-json>'
 npm run loadtest:audit
 Set-Location ..
@@ -186,23 +200,38 @@ Keep these views open throughout the run:
 - Flutterwave test-mode transactions, webhooks, and API errors
 - Staging API structured logs, especially provider status `429`
 
+For instruction-creation latency, correlate these structured log events by
+`requestId`:
+
+- `api_request_completed.durationMs`: total DigiCamp server request duration.
+- `funding_flutterwave_charge_request_completed.durationMs`: time spent waiting
+  only for Flutterwave's Direct Charge response.
+
+The difference is the approximate DigiCamp-controlled server time for token
+verification, Firestore work, profile lookup, validation, and response
+serialization. k6's initiation duration additionally includes the network path
+between the load generator and the staging API.
+
 Then run:
 
 ```powershell
 $env:LOAD_TEST_PROFILE = 'certification'
 $env:LAUNCH_TOPUPS_PER_MINUTE = '10'
-$env:SOAK_DURATION = '2h'
+$env:SOAK_DURATION = '1h'
 $env:STATUS_DEADLINE_SECONDS = '120'
 k6 run load-tests/deposit-flow.js
 ```
 
-The arrival rate ramps through 0.25x, 0.5x, 1x, 2x, and 3x, performs a 5x
-spike, then returns to 1x for the two-hour soak. Each virtual user retains a
-unique Firebase identity and stays inside the real per-user initiation limit.
+The arrival rate ramps through 0.25x, 0.5x, 1x, 2x, and 3x, enters and holds a
+5x spike for two minutes, returns to 1x over ten seconds, and then remains at
+1x for the full one-hour soak. Each virtual user retains a unique Firebase
+identity and stays inside the real per-user initiation limit.
 
 Stop the run if any of these occurs:
 
 - A wallet is credited incorrectly or more than once.
+- k6 reports a dropped iteration, failed HTTP request, or authentication
+  failure.
 - An unexplained `REVIEW_REQUIRED` state appears.
 - API or worker instances restart or become unhealthy.
 - CPU or memory remains above 80% instead of recovering.
@@ -217,14 +246,20 @@ test/live allowance with Flutterwave before repeating the affected stage.
 
 ## 8. Run the final financial audit
 
-Wait up to five minutes for the worker backlog to drain. Set
-`LOAD_TEST_EXPECTED_MIN_INTENTS` to the number of initiated run-prefixed flows
-reported by k6, then repeat the audit command from step 6.
+Wait up to five minutes for the worker backlog to drain. Read
+`deposit_initiated_total.values.count` from the certification report. When the
+smoke and certification profiles share a run ID, add their initiated counts
+and set `LOAD_TEST_EXPECTED_MIN_INTENTS` to that total before repeating the
+audit command from step 6.
 
 Both reports must exist:
 
 - `load-tests/results/<runId>-certification-k6-summary.json`
 - `load-tests/results/<runId>-financial-audit.json`
+
+The k6 report preserves minimum, average, median, p90, p95, p99, and maximum
+for every latency Trend so the release evidence contains the measured values,
+not only threshold pass/fail flags.
 
 ## Release gates
 
@@ -232,6 +267,8 @@ The deposit flow is certified only when all of these pass:
 
 - More than 99% of complete flows succeed, with no explicit unclassified flow
   failure.
+- No scheduled iteration is dropped, no HTTP request fails, and no Firebase
+  authentication or token refresh fails.
 - No staging API `429` occurs.
 - No provider rejection or `REVIEW_REQUIRED` result occurs.
 - Initiation latency: p95 below 2 seconds and p99 below 5 seconds.

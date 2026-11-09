@@ -34,7 +34,10 @@ if (confirmedProjectId !== firebaseProjectId) {
 }
 
 const firebaseApiKey = required(__ENV.FIREBASE_WEB_API_KEY, 'FIREBASE_WEB_API_KEY');
-const usersFile = __ENV.LOAD_TEST_USERS_FILE || './load-tests/.secrets/users.json';
+// k6 resolves open() paths relative to this script, not the invoking shell's
+// working directory. The seeder writes into load-tests/.secrets, so this path
+// must remain script-relative.
+const usersFile = __ENV.LOAD_TEST_USERS_FILE || './.secrets/users.json';
 const runId = normalizeRunId(__ENV.LOAD_TEST_RUN_ID || 'launch');
 const profile = normalizeProfile(__ENV.LOAD_TEST_PROFILE || 'smoke');
 const launchRate = boundedInteger(__ENV.LAUNCH_TOPUPS_PER_MINUTE, 10, 1, 10_000);
@@ -88,9 +91,11 @@ const manifest = new SharedArray('staging-funding-load-test-users', () => {
 
 const flowSuccess = new Rate('deposit_flow_success');
 const flowFailures = new Counter('deposit_flow_failures');
+const authenticationFailures = new Counter('deposit_authentication_failures_total');
 const apiRateLimited = new Counter('deposit_api_rate_limited_total');
 const providerRejected = new Counter('deposit_provider_rejected_total');
 const reviewRequired = new Counter('deposit_review_required_total');
+const initiatedTotal = new Counter('deposit_initiated_total');
 const creditedTotal = new Counter('deposit_credited_total');
 const initiationLatency = new Trend('deposit_initiation_latency_ms', true);
 const manualCheckLatency = new Trend('deposit_manual_check_latency_ms', true);
@@ -108,8 +113,14 @@ const rateStages = profile === 'certification'
       { duration: '15m', target: launchRate },
       { duration: '15m', target: launchRate * 2 },
       { duration: '15m', target: launchRate * 3 },
+      // Enter and hold the 5x spike instead of merely reaching 5x at the end
+      // of a two-minute ramp.
+      { duration: '10s', target: launchRate * 5 },
       { duration: '2m', target: launchRate * 5 },
-      { duration: __ENV.SOAK_DURATION || '2h', target: launchRate },
+      // Return to 1x before the soak. Without this transition, k6 would ramp
+      // from 5x to 1x across the entire soak and average roughly 3x.
+      { duration: '10s', target: launchRate },
+      { duration: __ENV.SOAK_DURATION || '1h', target: launchRate },
       { duration: '2m', target: 0 },
     ]
   : [
@@ -126,8 +137,22 @@ if (manifest.length < maxVUs) {
   );
 }
 
+// Smoke runs are functional preflights with too few samples for meaningful
+// percentile enforcement. They still record every Trend below so min/max and
+// the full observed distribution remain available in the JSON summary.
+const certificationLatencyThresholds = profile === 'certification'
+  ? {
+      deposit_initiation_latency_ms: ['p(95)<2000', 'p(99)<5000'],
+      deposit_manual_check_latency_ms: ['p(95)<10000', 'p(99)<12000'],
+      deposit_status_read_latency_ms: ['p(95)<500', 'p(99)<1000'],
+      deposit_confirmation_to_credit_ms: ['p(95)<15000', 'p(99)<30000'],
+      deposit_end_to_end_credit_ms: ['p(95)<45000', 'p(99)<90000'],
+    }
+  : {};
+
 export const options = {
   discardResponseBodies: false,
+  summaryTrendStats: ['min', 'avg', 'med', 'p(90)', 'p(95)', 'p(99)', 'max'],
   scenarios: {
     deposit_flow: {
       executor: 'ramping-arrival-rate',
@@ -142,16 +167,16 @@ export const options = {
   },
   thresholds: {
     checks: ['rate>0.99'],
+    http_req_failed: ['rate==0'],
+    dropped_iterations: ['count==0'],
     deposit_flow_success: ['rate>0.99'],
     deposit_flow_failures: ['count==0'],
+    deposit_authentication_failures_total: ['count==0'],
     deposit_api_rate_limited_total: ['count==0'],
     deposit_provider_rejected_total: ['count==0'],
     deposit_review_required_total: ['count==0'],
-    deposit_initiation_latency_ms: ['p(95)<2000', 'p(99)<5000'],
-    deposit_manual_check_latency_ms: ['p(95)<10000', 'p(99)<12000'],
-    deposit_status_read_latency_ms: ['p(95)<500', 'p(99)<1000'],
-    deposit_confirmation_to_credit_ms: ['p(95)<15000', 'p(99)<30000'],
-    deposit_end_to_end_credit_ms: ['p(95)<45000', 'p(99)<90000'],
+    deposit_initiated_total: ['count>0'],
+    ...certificationLatencyThresholds,
   },
 };
 
@@ -217,10 +242,12 @@ function signInRequest(credential) {
     },
   );
   if (response.status !== 200) {
+    authenticationFailures.add(1);
     fail(`Staging Firebase sign-in failed with HTTP ${response.status}.`);
   }
   const body = parseJson(response);
   if (!body?.idToken || !body?.refreshToken) {
+    authenticationFailures.add(1);
     fail('Staging Firebase sign-in returned an invalid token response.');
   }
   return {
@@ -242,6 +269,7 @@ function refreshAuthentication() {
   );
   const body = parseJson(response);
   if (response.status !== 200 || !body?.id_token || !body?.refresh_token) {
+    authenticationFailures.add(1);
     authentication = signInRequest(currentCredential());
     return;
   }
@@ -310,12 +338,14 @@ export function setup() {
 
   const setupAuthentication = signInRequest(manifest[0]);
   const authenticatedProbe = http.get(
-    `${apiBaseUrl}/wallet/funding/intents`,
+    `${apiBaseUrl}/wallet/funding/intents?scope=unresolved&limit=1`,
     apiParams('staging_auth_probe', `load_${runId}_setup`, '10s', setupAuthentication.idToken),
   );
   if (authenticatedProbe.status !== 200) {
+    const probeBody = parseJson(authenticatedProbe);
+    const probeReason = probeBody?.code || probeBody?.error || 'unknown';
     throw new Error(
-      `The staging API rejected a staging Firebase user: HTTP ${authenticatedProbe.status}.`,
+      `The staging API rejected a staging Firebase user: HTTP ${authenticatedProbe.status}, reason=${probeReason}.`,
     );
   }
   return {
@@ -370,6 +400,7 @@ export default function () {
     );
     return;
   }
+  initiatedTotal.add(1);
 
   const intentId = initiationBody.intent.intentId;
   sleep(

@@ -26,7 +26,7 @@ Firebase aliases are defined in `.firebaserc`:
 Non-release Flutter builds require an explicit environment. Release builds default to production, but production release commands should still pass the environment explicitly for clarity.
 
 ```powershell
-flutter run --flavor staging --dart-define=APP_ENV=staging --dart-define=UNIRIDE_API_BASE_URL=https://<staging-api>
+flutter run --flavor staging --dart-define=APP_ENV=staging --dart-define=UNIRIDE_API_BASE_URL=https://uniride-api-staging.onrender.com
 ```
 
 Never point a staging mobile build at production Firebase, API, Flutterwave, or payout-gateway resources.

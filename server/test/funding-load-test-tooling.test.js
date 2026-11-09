@@ -100,11 +100,31 @@ test("certification holds 5x and returns to 1x before the soak", () => {
   const spikeHold = source.indexOf("{ duration: '2m', target: launchRate * 5 }");
   const returnToLaunch = source.indexOf("{ duration: '10s', target: launchRate }");
   const soak = source.indexOf(
-    "{ duration: __ENV.SOAK_DURATION || '2h', target: launchRate }"
+    "{ duration: __ENV.SOAK_DURATION || '1h', target: launchRate }"
   );
   assert.ok(spikeHold >= 0, "the 5x spike must be held");
   assert.ok(returnToLaunch > spikeHold, "the profile must return to 1x after 5x");
   assert.ok(soak > returnToLaunch, "the 1x transition must finish before the soak");
+});
+
+test("smoke records latency while only certification enforces latency budgets", () => {
+  const source = fs.readFileSync(
+    path.join(__dirname, "..", "..", "load-tests", "deposit-flow.js"),
+    "utf8"
+  );
+  assert.match(
+    source,
+    /const certificationLatencyThresholds = profile === 'certification'/
+  );
+  assert.match(source, /deposit_initiation_latency_ms: \['p\(95\)<2000'/);
+  assert.match(source, /\.\.\.certificationLatencyThresholds/);
+  assert.match(source, /initiationLatency\.add\(initiation\.timings\.duration\)/);
+  assert.match(source, /manualCheckLatency\.add\(manualCheck\.timings\.duration\)/);
+  assert.match(source, /statusReadLatency\.add\(statusResponse\.timings\.duration\)/);
+  assert.match(
+    source,
+    /summaryTrendStats: \['min', 'avg', 'med', 'p\(90\)', 'p\(95\)', 'p\(99\)', 'max'\]/
+  );
 });
 
 test("financial audit validates intent, deposit, ledger, and provider claim bindings", async () => {

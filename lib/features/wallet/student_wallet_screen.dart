@@ -7,6 +7,7 @@ import '../../services/wallet_read_model_service.dart';
 import '../pay-receive/scan_to_pay/scan_to_pay_screen.dart';
 import '../settings/settings_screen.dart';
 import '../student/student_bottom_nav_bar.dart';
+import 'widgets/funding_method_selection_sheet.dart';
 import 'widgets/wallet_transactions_section.dart';
 import 'wallet_funding_flow.dart';
 
@@ -106,7 +107,7 @@ class _StudentWalletBodyState extends State<_StudentWalletBody> {
               balanceStatusMessage: _walletStatusMessage(snapshot),
               transactions: transactions,
               onHelp: () {},
-              onTopUp: () => startWalletFundingFlow(context),
+              onTopUp: _openFundingMethodSelection,
               onPay: _openPayWithQrFlow,
               onDetails: () {},
               onViewMore: _openTransactionHistory,
@@ -115,6 +116,14 @@ class _StudentWalletBodyState extends State<_StudentWalletBody> {
         );
       },
     );
+  }
+
+  Future<void> _openFundingMethodSelection() async {
+    final selection = await showFundingMethodSelectionSheet(context);
+    if (!mounted || selection != FundingMethodSelection.oneTimeBankTransfer) {
+      return;
+    }
+    await startWalletFundingFlow(context);
   }
 
   void _openTransactionHistory() {
