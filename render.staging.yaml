@@ -25,6 +25,26 @@ services:
         sync: false
       - key: FLW_SECRET_HASH
         sync: false
+      - key: FLW_CLIENT_ID
+        sync: false
+      - key: FLW_CLIENT_SECRET
+        sync: false
+      - key: FLW_V4_API_BASE_URL
+        value: https://developersandbox-api.flutterwave.com
+      - key: PERMANENT_FUNDING_ACTIVATION_ENABLED
+        value: "false"
+      - key: PERMANENT_FUNDING_PROCESSING_MODE
+        value: auto
+      - key: PERMANENT_FUNDING_CONSENT_VERSION
+        value: pfa-privacy-v1
+      - key: PFA_AUTO_CREDIT_MAX_NGN
+        value: "20000"
+      - key: PFA_DAILY_AUTO_CREDIT_MAX_NGN
+        sync: false
+      - key: PFA_MONTHLY_AUTO_CREDIT_MAX_NGN
+        sync: false
+      - key: PFA_PROVIDER_REQUESTS_PER_MINUTE
+        value: "400"
       - key: DIRECT_BANK_TRANSFER_ENABLED
         value: "true"
       - key: FLW_ACCOUNT_EXPIRATION_OFFSET_MINUTES
@@ -69,6 +89,24 @@ services:
         sync: false
       - key: FLW_SECRET_KEY
         sync: false
+      - key: FLW_CLIENT_ID
+        sync: false
+      - key: FLW_CLIENT_SECRET
+        sync: false
+      - key: FLW_V4_API_BASE_URL
+        value: https://developersandbox-api.flutterwave.com
+      - key: PERMANENT_FUNDING_ACTIVATION_ENABLED
+        value: "false"
+      - key: PERMANENT_FUNDING_PROCESSING_MODE
+        value: auto
+      - key: PFA_AUTO_CREDIT_MAX_NGN
+        value: "20000"
+      - key: PFA_DAILY_AUTO_CREDIT_MAX_NGN
+        sync: false
+      - key: PFA_MONTHLY_AUTO_CREDIT_MAX_NGN
+        sync: false
+      - key: PFA_PROVIDER_REQUESTS_PER_MINUTE
+        value: "400"
       - key: FLW_ACCOUNT_EXPIRATION_OFFSET_MINUTES
         value: "60"
       - key: WITHDRAWAL_PROVIDER_TRANSPORT

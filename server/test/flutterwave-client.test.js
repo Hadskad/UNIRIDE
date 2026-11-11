@@ -176,6 +176,171 @@ test("createBankTransferCharge rejects a missing or invalid expiry", async () =>
   }
 });
 
+test("V4 customer and static virtual-account requests follow Flutterwave's schema", async () => {
+  const requests = [];
+  const flutterwave = createFlutterwaveClient({
+    clientId: "client_1",
+    clientSecret: "secret_1",
+    idpBaseUrl: "https://idp.example.test",
+    transferApiBaseUrl: "https://api-v4.example.test",
+    request: async (input) => {
+      requests.push(input);
+      if (input.url === "https://idp.example.test/token") {
+        return {
+          statusCode: 200,
+          body: { access_token: "v4_token", expires_in: 600 },
+        };
+      }
+      if (input.url.endsWith("/customers")) {
+        return { statusCode: 200, body: { data: { id: "cus_123" } } };
+      }
+      return {
+        statusCode: 200,
+        body: {
+          data: {
+            id: "va_123",
+            reference: "PFA-1234567890ab",
+            account_number: "1234567890",
+          },
+        },
+      };
+    },
+  });
+
+  assert.deepEqual(
+    await flutterwave.createV4Customer({
+      firstName: "Ada",
+      lastName: "Student",
+      email: "ada@example.com",
+      idempotencyKey: "123456789012",
+      traceId: "ABCDEFGHIJKL",
+    }),
+    { id: "cus_123" }
+  );
+  assert.equal(
+    (
+      await flutterwave.createStaticVirtualAccount({
+        reference: "PFA-1234567890ab",
+        customerId: "cus_123",
+        narration: "DigiCamp - Ada Student",
+        identityType: "nin",
+        identityNumber: "12345678901",
+        idempotencyKey: "abcdefghijkl",
+        traceId: "ZYXWVUTSRQPO",
+      })
+    ).id,
+    "va_123"
+  );
+
+  assert.deepEqual(requests, [
+    {
+      method: "POST",
+      url: "https://idp.example.test/token",
+      form: {
+        client_id: "client_1",
+        client_secret: "secret_1",
+        grant_type: "client_credentials",
+      },
+    },
+    {
+      method: "POST",
+      url: "https://api-v4.example.test/customers",
+      headers: {
+        Authorization: "Bearer v4_token",
+        "X-Idempotency-Key": "123456789012",
+        "X-Trace-Id": "ABCDEFGHIJKL",
+      },
+      body: {
+        name: { first: "Ada", last: "Student" },
+        email: "ada@example.com",
+      },
+      timeoutMs: 30000,
+    },
+    {
+      method: "POST",
+      url: "https://api-v4.example.test/virtual-accounts",
+      headers: {
+        Authorization: "Bearer v4_token",
+        "X-Idempotency-Key": "abcdefghijkl",
+        "X-Trace-Id": "ZYXWVUTSRQPO",
+      },
+      body: {
+        reference: "PFA-1234567890ab",
+        customer_id: "cus_123",
+        amount: 0,
+        currency: "NGN",
+        bank_code: "090567",
+        account_type: "static",
+        narration: "DigiCamp - Ada Student",
+        nin: "12345678901",
+      },
+      timeoutMs: 30000,
+    },
+  ]);
+});
+
+test("V4 calls reject unsafe idempotency and trace headers before provider I/O", async () => {
+  let apiCalls = 0;
+  const flutterwave = createFlutterwaveClient({
+    clientId: "client_1",
+    clientSecret: "secret_1",
+    request: async (input) => {
+      if (input.form) {
+        return {
+          statusCode: 200,
+          body: { access_token: "v4_token", expires_in: 600 },
+        };
+      }
+      apiCalls += 1;
+      throw new Error("provider must not be called");
+    },
+  });
+
+  await assert.rejects(
+    flutterwave.createV4Customer({
+      firstName: "Ada",
+      lastName: "Student",
+      email: "ada@example.com",
+      idempotencyKey: "too-short",
+      traceId: "also_invalid",
+    }),
+    /12 to 255 alphanumeric/
+  );
+  assert.equal(apiCalls, 0);
+});
+
+test("concurrent V4 calls share one in-flight OAuth token request", async () => {
+  let oauthCalls = 0;
+  let releaseToken;
+  const tokenGate = new Promise((resolve) => {
+    releaseToken = resolve;
+  });
+  const flutterwave = createFlutterwaveClient({
+    clientId: "client_1",
+    clientSecret: "secret_1",
+    idpBaseUrl: "https://idp.example.test",
+    request: async (input) => {
+      assert.equal(input.url, "https://idp.example.test/token");
+      oauthCalls += 1;
+      await tokenGate;
+      return {
+        statusCode: 200,
+        body: { access_token: "shared_token", expires_in: 600 },
+      };
+    },
+  });
+
+  const requests = Promise.all([
+    flutterwave.getTransferAccessToken(),
+    flutterwave.getTransferAccessToken(),
+    flutterwave.getTransferAccessToken(),
+  ]);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(oauthCalls, 1);
+  releaseToken();
+  assert.deepEqual(await requests, ["shared_token", "shared_token", "shared_token"]);
+});
+
 test("createDirectBankTransfer uses access token and current direct-transfer payload", async () => {
   const requests = [];
   const flutterwave = createFlutterwaveClient({

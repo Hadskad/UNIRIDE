@@ -7,6 +7,9 @@ const ACTIVE_DELETION_STATUSES = new Set(["processing", "retry_scheduled"]);
 const DRIVER_REGISTRATION_OPERATIONS_COLLECTION = "driver_registration_operations";
 const DRIVER_IDENTITY_RESERVATIONS_COLLECTION = "driver_identity_reservations";
 const DRIVER_AUTH_IDENTITIES_COLLECTION = "driver_auth_identities";
+const PERMANENT_FUNDING_DEPOSITS_COLLECTION = "permanent_funding_deposits";
+const PERMANENT_FUNDING_REMAINDERS_COLLECTION = "permanent_funding_remainders";
+const PERMANENT_FUNDING_AUDIT_COLLECTION = "permanent_funding_audit";
 
 class WalletAccountNotEmptyError extends Error {
   constructor(details) {
@@ -14,6 +17,15 @@ class WalletAccountNotEmptyError extends Error {
     this.name = "WalletAccountNotEmptyError";
     this.code = "WALLET_ACCOUNT_NOT_EMPTY";
     this.details = details;
+  }
+}
+
+class FractionalRemainderConsentRequiredError extends Error {
+  constructor(amountKobo) {
+    super("Confirm forfeiture of the remaining fractional funding balance before deletion.");
+    this.name = "FractionalRemainderConsentRequiredError";
+    this.code = "FRACTIONAL_REMAINDER_CONSENT_REQUIRED";
+    this.amountKobo = amountKobo;
   }
 }
 
@@ -79,6 +91,15 @@ function createAccountDeletionStore({ firestore } = {}) {
   const paymentProfiles = firestore.collection("driver_payment_profiles");
   const bankAccounts = firestore.collection("driver_bank_accounts");
   const walletSecurity = firestore.collection("wallet_security");
+  const permanentFundingDeposits = firestore.collection(
+    PERMANENT_FUNDING_DEPOSITS_COLLECTION
+  );
+  const permanentFundingRemainders = firestore.collection(
+    PERMANENT_FUNDING_REMAINDERS_COLLECTION
+  );
+  const permanentFundingAudit = firestore.collection(
+    PERMANENT_FUNDING_AUDIT_COLLECTION
+  );
   const users = firestore.collection("users");
   const driverRegistrationOperations = firestore.collection(
     DRIVER_REGISTRATION_OPERATIONS_COLLECTION
@@ -92,7 +113,10 @@ function createAccountDeletionStore({ firestore } = {}) {
     return requests.doc(requireNonEmptyString(uid, "uid"));
   }
 
-  async function begin(uid) {
+  async function begin(
+    uid,
+    { forfeitFractionalRemainder = false, forfeitureConsentVersion = null } = {}
+  ) {
     const normalizedUid = requireNonEmptyString(uid, "uid");
     const result = await firestore.runTransaction(async (transaction) => {
       const ref = requestRef(normalizedUid);
@@ -103,16 +127,25 @@ function createAccountDeletionStore({ firestore } = {}) {
         .where("type", "==", "deposit")
         .where("status", "==", "pending")
         .limit(1);
+      const pendingPermanentFundingQuery = permanentFundingDeposits
+        .where("uid", "==", normalizedUid)
+        .where("status", "==", "review_required")
+        .limit(1);
+      const permanentFundingRemainderRef = permanentFundingRemainders.doc(normalizedUid);
       const [
         requestSnapshot,
         walletSnapshot,
         profileSnapshot,
         pendingDepositsSnapshot,
+        pendingPermanentFundingSnapshot,
+        permanentFundingRemainderSnapshot,
       ] = await Promise.all([
         transaction.get(ref),
         transaction.get(walletRef),
         transaction.get(profileRef),
         transaction.get(pendingDepositsQuery),
+        transaction.get(pendingPermanentFundingQuery),
+        transaction.get(permanentFundingRemainderRef),
       ]);
 
       const existing = serializeRequest(requestSnapshot);
@@ -133,15 +166,35 @@ function createAccountDeletionStore({ firestore } = {}) {
         pendingDepositId: pendingDepositsSnapshot.empty
           ? null
           : pendingDepositsSnapshot.docs[0].id,
+        pendingPermanentFundingChargeId: pendingPermanentFundingSnapshot.empty
+          ? null
+          : pendingPermanentFundingSnapshot.docs[0].id,
       };
       if (
         details.availableBalance !== 0 ||
         details.pendingBalance !== 0 ||
         details.pendingWithdrawalBalance !== 0 ||
         details.activeWithdrawalId != null ||
-        details.pendingDepositId != null
+        details.pendingDepositId != null ||
+        details.pendingPermanentFundingChargeId != null
       ) {
         throw new WalletAccountNotEmptyError(details);
+      }
+
+      const fractionalRemainderKobo = Number(
+        permanentFundingRemainderSnapshot.data()?.amountKobo ?? 0
+      );
+      if (
+        !Number.isSafeInteger(fractionalRemainderKobo) ||
+        fractionalRemainderKobo < 0 ||
+        fractionalRemainderKobo > 99
+      ) {
+        const error = new Error("Fractional funding balance is invalid.");
+        error.code = "WALLET_STATE_INVALID";
+        throw error;
+      }
+      if (fractionalRemainderKobo > 0 && forfeitFractionalRemainder !== true) {
+        throw new FractionalRemainderConsentRequiredError(fractionalRemainderKobo);
       }
 
       const now = FieldValue.serverTimestamp();
@@ -156,6 +209,12 @@ function createAccountDeletionStore({ firestore } = {}) {
           lastErrorCode: null,
           lastErrorMessage: null,
           requestedAt: requestSnapshot.data()?.requestedAt ?? now,
+          fractionalRemainderForfeitedKobo:
+            fractionalRemainderKobo > 0 ? fractionalRemainderKobo : 0,
+          forfeitureConsentVersion:
+            fractionalRemainderKobo > 0
+              ? requireNonEmptyString(forfeitureConsentVersion, "forfeitureConsentVersion")
+              : null,
           updatedAt: now,
         },
         { merge: false }
@@ -172,6 +231,33 @@ function createAccountDeletionStore({ firestore } = {}) {
         },
         { merge: true }
       );
+      if (fractionalRemainderKobo > 0) {
+        transaction.set(
+          permanentFundingRemainderRef,
+          {
+            uid: normalizedUid,
+            amountKobo: 0,
+            forfeitedKobo: FieldValue.increment(fractionalRemainderKobo),
+            forfeitedAt: now,
+            updatedAt: now,
+          },
+          { merge: true }
+        );
+        transaction.set(
+          permanentFundingAudit.doc(`deletion_remainder_forfeiture_${normalizedUid}`),
+          {
+            action: "fractional_remainder_forfeited_for_deletion",
+            uid: normalizedUid,
+            amountKobo: fractionalRemainderKobo,
+            consentVersion: requireNonEmptyString(
+              forfeitureConsentVersion,
+              "forfeitureConsentVersion"
+            ),
+            createdAt: now,
+          },
+          { merge: false }
+        );
+      }
       if (profileSnapshot.exists) {
         transaction.set(
           profileRef,
@@ -391,6 +477,7 @@ function createAccountDeletionStore({ firestore } = {}) {
 module.exports = {
   ACCOUNT_DELETION_REQUESTS_COLLECTION,
   WalletAccountNotEmptyError,
+  FractionalRemainderConsentRequiredError,
   createAccountDeletionStore,
   serializeRequest,
   toMillis,

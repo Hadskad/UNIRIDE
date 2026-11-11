@@ -323,6 +323,7 @@ class WalletTransactionReadModel {
     this.bankName,
     this.accountNumberLast4,
     this.fundingIntentId,
+    this.source,
     this.reviewCode,
     this.reviewMessage,
     this.updatedAt,
@@ -359,6 +360,7 @@ class WalletTransactionReadModel {
       createdAt: _readDateTime(data['createdAt']),
       updatedAt: _readDateTime(data['updatedAt']),
       fundingIntentId: _readString(data['fundingIntentId']),
+      source: _readString(data['source']) ?? _readString(data['fundingMethod']),
       reviewCode: _readString(data['reviewCode']),
       reviewMessage: _readString(data['reviewMessage']),
     );
@@ -455,6 +457,7 @@ class WalletTransactionReadModel {
   final String? bankName;
   final String? accountNumberLast4;
   final String? fundingIntentId;
+  final String? source;
   final String? reviewCode;
   final String? reviewMessage;
   final DateTime? updatedAt;

@@ -5,6 +5,7 @@
     <application
         android:label="DigiCamp"
         android:name="${applicationName}"
+        android:allowBackup="false"
         android:icon="@mipmap/playstore"
         android:roundIcon="@mipmap/playstore">
         <activity

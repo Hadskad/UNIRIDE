@@ -257,6 +257,50 @@ service cloud.firestore {
       allow read, write: if false;
     }
 
+    match /permanent_funding_accounts/{userId} {
+      allow read, write: if false;
+    }
+
+    match /permanent_funding_customer_index/{indexId} {
+      allow read, write: if false;
+    }
+
+    match /permanent_funding_virtual_account_index/{indexId} {
+      allow read, write: if false;
+    }
+
+    match /permanent_funding_reference_index/{indexId} {
+      allow read, write: if false;
+    }
+
+    match /permanent_funding_webhook_events/{eventId} {
+      allow read, write: if false;
+    }
+
+    match /permanent_funding_deposits/{chargeId} {
+      allow read, write: if false;
+    }
+
+    match /permanent_funding_remainders/{userId} {
+      allow read, write: if false;
+    }
+
+    match /permanent_funding_limit_counters/{counterId} {
+      allow read, write: if false;
+    }
+
+    match /permanent_funding_audit/{auditId} {
+      allow read, write: if false;
+    }
+
+    match /permanent_funding_runtime/{runtimeId} {
+      allow read, write: if false;
+    }
+
+    match /permanent_funding_provider_rate_limits/{limitId} {
+      allow read, write: if false;
+    }
+
     match /deposit_provider_transaction_claims/{claimId} {
       allow read, write: if false;
     }

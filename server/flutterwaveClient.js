@@ -13,7 +13,7 @@ function asNumber(value) {
   return Number.isFinite(parsed) ? parsed : null;
 }
 
-function requestJson({ method, url, headers, body, form, family }) {
+function requestJson({ method, url, headers, body, form, family, timeoutMs = 15000 }) {
   return new Promise((resolve, reject) => {
     const parsed = new URL(url);
     const payload =
@@ -79,7 +79,7 @@ function requestJson({ method, url, headers, body, form, family }) {
     );
 
     request.on("error", reject);
-    request.setTimeout(15000, () =>
+    request.setTimeout(timeoutMs, () =>
       request.destroy(new Error("Flutterwave request timed out."))
     );
     if (payload != null) request.write(payload);
@@ -105,6 +105,7 @@ function createFlutterwaveClient({
   }
 
   let transferTokenCache = null;
+  let transferTokenPromise = null;
 
   function requireSecretKey() {
     if (key == null) throw new Error("Missing Flutterwave secret key.");
@@ -128,28 +129,37 @@ function createFlutterwaveClient({
       return transferTokenCache.token;
     }
 
+    if (transferTokenPromise != null) return transferTokenPromise;
+
     const { oauthClientId: id, oauthClientSecret: secret } =
       requireTransferCredentials();
-    const response = await request({
-      method: "POST",
-      url: `${idpBaseUrl}/token`,
-      form: {
-        client_id: id,
-        client_secret: secret,
-        grant_type: "client_credentials",
-      },
-    });
+    transferTokenPromise = (async () => {
+      const response = await request({
+        method: "POST",
+        url: `${idpBaseUrl}/token`,
+        form: {
+          client_id: id,
+          client_secret: secret,
+          grant_type: "client_credentials",
+        },
+      });
 
-    const token = asNonEmptyString(response.body?.access_token);
-    if (token == null) {
-      throw new Error("Flutterwave did not return a transfer access token.");
+      const token = asNonEmptyString(response.body?.access_token);
+      if (token == null) {
+        throw new Error("Flutterwave did not return a transfer access token.");
+      }
+      const expiresInSeconds = asNumber(response.body?.expires_in) ?? 600;
+      transferTokenCache = {
+        token,
+        expiresAt: currentNow + Math.max(60, expiresInSeconds) * 1000,
+      };
+      return token;
+    })();
+    try {
+      return await transferTokenPromise;
+    } finally {
+      transferTokenPromise = null;
     }
-    const expiresInSeconds = asNumber(response.body?.expires_in) ?? 600;
-    transferTokenCache = {
-      token,
-      expiresAt: currentNow + Math.max(60, expiresInSeconds) * 1000,
-    };
-    return token;
   }
 
   async function initializeWalletDepositPayment({
@@ -426,6 +436,212 @@ function createFlutterwaveClient({
     return response.body?.data ?? response.body ?? null;
   }
 
+  function requireV4Header(value, fieldName) {
+    const normalized = asNonEmptyString(value);
+    if (normalized == null || !/^[A-Za-z0-9]{12,255}$/.test(normalized)) {
+      throw new Error(`${fieldName} must contain 12 to 255 alphanumeric characters.`);
+    }
+    return normalized;
+  }
+
+  function requireV4Reference(value) {
+    const normalized = asNonEmptyString(value);
+    if (
+      normalized == null ||
+      normalized.length < 6 ||
+      normalized.length > 42 ||
+      !/^[A-Za-z0-9-]+$/.test(normalized)
+    ) {
+      throw new Error("Invalid Flutterwave V4 reference.");
+    }
+    return normalized;
+  }
+
+  async function v4Request({
+    method,
+    path,
+    body,
+    idempotencyKey,
+    traceId,
+    timeoutMs = 30000,
+  }) {
+    const headers = {};
+    if (idempotencyKey != null) {
+      headers["X-Idempotency-Key"] = requireV4Header(
+        idempotencyKey,
+        "X-Idempotency-Key"
+      );
+    }
+    const token = await getTransferAccessToken();
+    headers.Authorization = `Bearer ${token}`;
+    if (traceId != null) {
+      headers["X-Trace-Id"] = requireV4Header(traceId, "X-Trace-Id");
+    }
+    const response = await request({
+      method,
+      url: `${transferApiBaseUrl}${path}`,
+      headers,
+      body,
+      timeoutMs,
+    });
+    return response.body;
+  }
+
+  async function createV4Customer({
+    firstName,
+    lastName,
+    email,
+    idempotencyKey,
+    traceId,
+  } = {}) {
+    const first = asNonEmptyString(firstName);
+    const last = asNonEmptyString(lastName);
+    const customerEmail = asNonEmptyString(email);
+    if (first == null || last == null) {
+      throw new Error("Flutterwave customer first and last name are required.");
+    }
+    if (customerEmail == null) throw new Error("Flutterwave customer email is required.");
+    const response = await v4Request({
+      method: "POST",
+      path: "/customers",
+      idempotencyKey,
+      traceId,
+      body: {
+        name: { first, last },
+        email: customerEmail,
+      },
+    });
+    return response?.data ?? null;
+  }
+
+  async function createStaticVirtualAccount({
+    reference,
+    customerId,
+    narration,
+    identityType,
+    identityNumber,
+    idempotencyKey,
+    traceId,
+  } = {}) {
+    const accountReference = requireV4Reference(reference);
+    const customer = asNonEmptyString(customerId);
+    const accountNarration = asNonEmptyString(narration);
+    const type = asNonEmptyString(identityType)?.toLowerCase();
+    const identity = asNonEmptyString(identityNumber);
+    if (customer == null) throw new Error("Flutterwave customer id is required.");
+    if (accountNarration == null) throw new Error("Flutterwave narration is required.");
+    if (!new Set(["nin", "bvn"]).has(type) || !/^[1-9][0-9]{10}$/.test(identity ?? "")) {
+      throw new Error("A valid NIN or BVN is required.");
+    }
+    const response = await v4Request({
+      method: "POST",
+      path: "/virtual-accounts",
+      idempotencyKey,
+      traceId,
+      body: {
+        reference: accountReference,
+        customer_id: customer,
+        amount: 0,
+        currency: "NGN",
+        bank_code: "090567",
+        account_type: "static",
+        narration: accountNarration,
+        [type]: identity,
+      },
+    });
+    return response?.data ?? null;
+  }
+
+  async function listVirtualAccounts({ reference, page = 1, size = 10, traceId } = {}) {
+    const params = new URLSearchParams();
+    const normalizedReference = asNonEmptyString(reference);
+    if (normalizedReference != null) params.set("reference", normalizedReference);
+    params.set("page", `${Math.max(1, Number(page) || 1)}`);
+    params.set("size", `${Math.max(10, Math.min(50, Number(size) || 10))}`);
+    const response = await v4Request({
+      method: "GET",
+      path: `/virtual-accounts?${params.toString()}`,
+      traceId,
+    });
+    return {
+      data: Array.isArray(response?.data) ? response.data : [],
+      pageInfo: response?.meta?.page_info ?? null,
+    };
+  }
+
+  async function retrieveVirtualAccount(virtualAccountId, { traceId } = {}) {
+    const id = asNonEmptyString(virtualAccountId);
+    if (id == null) throw new Error("Flutterwave virtual account id is required.");
+    const response = await v4Request({
+      method: "GET",
+      path: `/virtual-accounts/${encodeURIComponent(id)}`,
+      traceId,
+    });
+    return response?.data ?? null;
+  }
+
+  async function deactivateVirtualAccount(virtualAccountId, { traceId } = {}) {
+    const id = asNonEmptyString(virtualAccountId);
+    if (id == null) throw new Error("Flutterwave virtual account id is required.");
+    const response = await v4Request({
+      method: "PUT",
+      path: `/virtual-accounts/${encodeURIComponent(id)}`,
+      traceId,
+      body: { action_type: "update_status", status: "inactive" },
+    });
+    return response?.data ?? response ?? null;
+  }
+
+  async function retrieveV4Charge(chargeId, { traceId } = {}) {
+    const id = asNonEmptyString(chargeId);
+    if (id == null || !/^[A-Za-z0-9_-]{6,128}$/.test(id)) {
+      throw new Error("Invalid Flutterwave V4 charge id.");
+    }
+    const response = await v4Request({
+      method: "GET",
+      path: `/charges/${encodeURIComponent(id)}`,
+      traceId,
+    });
+    return response?.data ?? null;
+  }
+
+  async function listV4Charges({
+    status,
+    reference,
+    customerId,
+    virtualAccountId,
+    from,
+    to,
+    page = 1,
+    size = 50,
+    traceId,
+  } = {}) {
+    const params = new URLSearchParams();
+    const values = {
+      status,
+      reference,
+      customer_id: customerId,
+      virtual_account_id: virtualAccountId,
+      from,
+      to,
+    };
+    for (const [keyName, value] of Object.entries(values)) {
+      const normalized = asNonEmptyString(value);
+      if (normalized != null) params.set(keyName, normalized);
+    }
+    params.set("page", `${Math.max(1, Number(page) || 1)}`);
+    params.set("size", `${Math.max(10, Math.min(50, Number(size) || 50))}`);
+    const response = await v4Request({
+      method: "GET",
+      path: `/charges?${params.toString()}`,
+      traceId,
+    });
+    return {
+      data: Array.isArray(response?.data) ? response.data : [],
+      pageInfo: response?.meta?.page_info ?? null,
+    };
+  }
+
   logger?.info?.({ event: "flutterwave_client_ready" });
 
   return {
@@ -438,6 +654,13 @@ function createFlutterwaveClient({
     getTransferAccessToken,
     createDirectBankTransfer,
     retrieveTransfer,
+    createV4Customer,
+    createStaticVirtualAccount,
+    listVirtualAccounts,
+    retrieveVirtualAccount,
+    deactivateVirtualAccount,
+    retrieveV4Charge,
+    listV4Charges,
   };
 }
 

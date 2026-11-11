@@ -1,4 +1,7 @@
-const { WalletAccountNotEmptyError } = require("./accountDeletionStore");
+const {
+  WalletAccountNotEmptyError,
+  FractionalRemainderConsentRequiredError,
+} = require("./accountDeletionStore");
 const { toErrorLogFields } = require("./errorUtils");
 
 function asNonEmptyString(value) {
@@ -16,9 +19,26 @@ function deleteAccount({ accountDeletionService, logger }) {
     }
 
     try {
-      const result = await accountDeletionService.beginAndRun(uid);
+      const result = await accountDeletionService.beginAndRun(uid, {
+        forfeitFractionalRemainder:
+          req.body?.forfeitFractionalRemainder === true,
+        forfeitureConsentVersion: asNonEmptyString(
+          req.body?.forfeitureConsentVersion
+        ),
+      });
       return res.status(200).json({ ok: true, status: result.status });
     } catch (error) {
+      if (
+        error instanceof FractionalRemainderConsentRequiredError ||
+        error?.code === "FRACTIONAL_REMAINDER_CONSENT_REQUIRED"
+      ) {
+        return res.status(409).json({
+          error: error.message,
+          code: "FRACTIONAL_REMAINDER_CONSENT_REQUIRED",
+          amountKobo: Number(error.amountKobo ?? 0),
+          consentVersion: "pfa-remainder-forfeiture-v1",
+        });
+      }
       if (
         error instanceof WalletAccountNotEmptyError ||
         error?.code === "WALLET_ACCOUNT_NOT_EMPTY"

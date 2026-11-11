@@ -6,9 +6,19 @@ const logger = require("./logger");
 const { resolveBankAccountEncryptionKey } = require("./bankAccountCrypto");
 const { createWalletStore } = require("./walletStore");
 const { createFundingStore } = require("./fundingStore");
+const {
+  createPermanentFundingAccountStore,
+} = require("./permanentFundingAccountStore");
+const { permanentFundingConfig } = require("./permanentFundingConfig");
 const { createFcmTokenStore } = require("./fcmTokenStore");
 const { createAccountDeletionStore } = require("./accountDeletionStore");
 const { createAccountDeletionService } = require("./services/accountDeletionService");
+const {
+  createPermanentFundingAccountService,
+} = require("./services/permanentFundingAccountService");
+const {
+  createPermanentFundingAccountReconciler,
+} = require("./services/permanentFundingAccountReconciler");
 const { createFlutterwaveClient } = require("./flutterwaveClient");
 const { configureWithdrawalProvider } = require("./withdrawalProvider");
 const { createWalletDepositReconciler } = require("./services/walletDepositReconciler");
@@ -112,7 +122,8 @@ function createConfiguredFlutterwave(targetLogger) {
         secretKey: process.env.FLW_SECRET_KEY,
         clientId: process.env.FLW_CLIENT_ID,
         clientSecret: process.env.FLW_CLIENT_SECRET,
-        transferApiBaseUrl: process.env.FLW_TRANSFER_API_BASE_URL,
+        transferApiBaseUrl:
+          process.env.FLW_V4_API_BASE_URL ?? process.env.FLW_TRANSFER_API_BASE_URL,
         idpBaseUrl: process.env.FLW_IDP_BASE_URL,
         logger: targetLogger,
       })
@@ -142,18 +153,30 @@ async function main() {
   const firestore = firebase.firestore();
   const walletStore = createWalletStore({ firestore });
   const fundingStore = createFundingStore({ firestore });
+  const permanentFundingStore = createPermanentFundingAccountStore({
+    firestore,
+    wallets: walletStore,
+  });
+  const permanentFundingConfiguration = permanentFundingConfig(process.env);
   const fcmTokenStore = createFcmTokenStore({
     firestore,
     maxDevicesPerUser: config.fcmMaxDevicesPerUser,
   });
   const accountDeletionStore = createAccountDeletionStore({ firestore });
+  const flutterwave = createConfiguredFlutterwave(logger);
+  const permanentFundingService = createPermanentFundingAccountService({
+    store: permanentFundingStore,
+    flutterwave,
+    config: permanentFundingConfiguration,
+    logger,
+  });
   const accountDeletionService = createAccountDeletionService({
     accountDeletions: accountDeletionStore,
     fcmTokens: fcmTokenStore,
     auth: firebase.auth(),
+    permanentFundingAccounts: permanentFundingService,
     logger,
   });
-  const flutterwave = createConfiguredFlutterwave(logger);
 
   const depositReconciler = createWalletDepositReconciler({
     wallets: walletStore,
@@ -170,6 +193,14 @@ async function main() {
     workerId: config.workerId,
     batchSize: config.batchSize,
     concurrency: config.concurrency,
+  });
+  const permanentFundingReconciler = createPermanentFundingAccountReconciler({
+    store: permanentFundingStore,
+    service: permanentFundingService,
+    flutterwave,
+    config: permanentFundingConfiguration,
+    workerId: config.workerId,
+    logger,
   });
   const paymentReconciler = createWalletPaymentReconciler({
     wallets: walletStore,
@@ -224,6 +255,11 @@ async function main() {
         name: "funding",
         intervalMs: config.fundingReconcileIntervalMs,
         run: fundingReconciler,
+      },
+      {
+        name: "permanentFunding",
+        intervalMs: config.fundingReconcileIntervalMs,
+        run: permanentFundingReconciler,
       },
       { name: "deposits", intervalMs: config.reconcileIntervalMs, run: depositReconciler },
       { name: "payments", intervalMs: config.reconcileIntervalMs, run: paymentReconciler },

@@ -4,6 +4,7 @@ const { rateLimit } = require("express-rate-limit");
 const accountController = require("./accountController");
 const walletController = require("./walletController");
 const fundingController = require("./fundingController");
+const permanentFundingAccountController = require("./permanentFundingAccountController");
 const manualPayoutController = require("./manualPayoutController");
 const fcmTokenController = require("./fcmTokenController");
 const firebase = require("./firebase");
@@ -22,10 +23,17 @@ const { toErrorLogFields } = require("./errorUtils");
 const logger = require("./logger");
 const { createWalletStore } = require("./walletStore");
 const { createFundingStore } = require("./fundingStore");
+const {
+  createPermanentFundingAccountStore,
+} = require("./permanentFundingAccountStore");
+const { permanentFundingConfig } = require("./permanentFundingConfig");
 const { createManualPayoutStore } = require("./manualPayoutStore");
 const { createFcmTokenStore } = require("./fcmTokenStore");
 const { createAccountDeletionStore } = require("./accountDeletionStore");
 const { createAccountDeletionService } = require("./services/accountDeletionService");
+const {
+  createPermanentFundingAccountService,
+} = require("./services/permanentFundingAccountService");
 const { createFlutterwaveClient } = require("./flutterwaveClient");
 const { configureWithdrawalProvider } = require("./withdrawalProvider");
 const { apiObservability } = require("./services/apiObservability");
@@ -74,7 +82,8 @@ function createConfiguredFlutterwave(targetLogger, env = process.env) {
         secretKey: env.FLW_SECRET_KEY,
         clientId: env.FLW_CLIENT_ID,
         clientSecret: env.FLW_CLIENT_SECRET,
-        transferApiBaseUrl: env.FLW_TRANSFER_API_BASE_URL,
+        transferApiBaseUrl:
+          env.FLW_V4_API_BASE_URL ?? env.FLW_TRANSFER_API_BASE_URL,
         idpBaseUrl: env.FLW_IDP_BASE_URL,
         logger: targetLogger,
       })
@@ -91,6 +100,17 @@ function createApp({
 } = {}) {
   const walletStore = createWalletStore({ firestore });
   const fundingStore = createFundingStore({ firestore });
+  const permanentFundingStore = createPermanentFundingAccountStore({
+    firestore,
+    wallets: walletStore,
+  });
+  const permanentFundingConfiguration = permanentFundingConfig(env);
+  const permanentFundingService = createPermanentFundingAccountService({
+    store: permanentFundingStore,
+    flutterwave,
+    config: permanentFundingConfiguration,
+    logger: targetLogger,
+  });
   const manualPayoutStore = createManualPayoutStore({ firestore });
   const driverDirectory = createFirestoreDriverDirectory({ firestore });
   const fcmTokenStore = createFcmTokenStore({
@@ -102,6 +122,7 @@ function createApp({
     accountDeletions: accountDeletionStore,
     fcmTokens: fcmTokenStore,
     auth,
+    permanentFundingAccounts: permanentFundingService,
     logger: targetLogger,
   });
   const app = express();
@@ -155,6 +176,18 @@ function createApp({
       apiObservability,
       logger: targetLogger,
       withdrawalsEnabled: `${env.WITHDRAWALS_ENABLED ?? "true"}`.toLowerCase() !== "false",
+      permanentFunding: {
+        requestedActivationEnabled:
+          permanentFundingConfiguration.requestedActivationEnabled,
+        activationEnabled: permanentFundingConfiguration.activationEnabled,
+        limitsReady: permanentFundingConfiguration.limitsReady,
+        providerConfigured:
+          typeof flutterwave?.createV4Customer === "function" &&
+          typeof flutterwave?.createStaticVirtualAccount === "function",
+        oauthConfigured:
+          `${env.FLW_CLIENT_ID ?? ""}`.trim().length > 0 &&
+          `${env.FLW_CLIENT_SECRET ?? ""}`.trim().length > 0,
+      },
     })
   );
   app.get(
@@ -167,6 +200,7 @@ function createApp({
     walletController.handleFlutterwaveDepositWebhook({
       wallets: walletStore,
       funding: fundingStore,
+      permanentFunding: permanentFundingStore,
       flutterwave,
       logger: targetLogger,
     })
@@ -218,6 +252,47 @@ function createApp({
       funding: fundingStore,
       wallets: walletStore,
       flutterwave,
+      logger: targetLogger,
+    })
+  );
+  app.get(
+    "/admin/permanent-funding/deposits/review",
+    requireVerifiedToken,
+    authReadLimiter,
+    requireAdmin,
+    permanentFundingAccountController.listPermanentFundingReviews({
+      store: permanentFundingStore,
+      logger: targetLogger,
+    })
+  );
+  app.post(
+    "/admin/permanent-funding/deposits/:chargeId/approve",
+    requireRevocationCheckedToken,
+    authWriteLimiter,
+    requireAdmin,
+    permanentFundingAccountController.approvePermanentFundingReview({
+      store: permanentFundingStore,
+      config: permanentFundingConfiguration,
+      logger: targetLogger,
+    })
+  );
+  app.post(
+    "/admin/permanent-funding/accounts/:uid/suspend",
+    requireRevocationCheckedToken,
+    authWriteLimiter,
+    requireAdmin,
+    permanentFundingAccountController.suspendPermanentFundingAccount({
+      service: permanentFundingService,
+      logger: targetLogger,
+    })
+  );
+  app.post(
+    "/admin/permanent-funding/accounts/:uid/replace",
+    requireRevocationCheckedToken,
+    authWriteLimiter,
+    requireAdmin,
+    permanentFundingAccountController.replacePermanentFundingAccount({
+      service: permanentFundingService,
       logger: targetLogger,
     })
   );
@@ -380,6 +455,29 @@ function createApp({
     authReadLimiter,
     requireAuthenticated,
     walletController.getWallet({ wallets: walletStore, logger: targetLogger })
+  );
+  app.get(
+    "/wallet/permanent-funding-account",
+    authReadLimiter,
+    requireStudent,
+    permanentFundingAccountController.getPermanentFundingAccount({
+      store: permanentFundingStore,
+      wallets: walletStore,
+      config: permanentFundingConfiguration,
+      logger: targetLogger,
+    })
+  );
+  app.post(
+    "/wallet/permanent-funding-account/activate",
+    depositInitiateLimiter,
+    requireRevocationCheckedToken,
+    requireStudent,
+    permanentFundingAccountController.activatePermanentFundingAccount({
+      store: permanentFundingStore,
+      service: permanentFundingService,
+      config: permanentFundingConfiguration,
+      logger: targetLogger,
+    })
   );
   app.post(
     "/wallet/funding/intents",

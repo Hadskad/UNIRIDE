@@ -488,15 +488,54 @@ class _SettingsScreenState extends State<SettingsScreen> {
     setState(() => _busy = true);
     try {
       await accountService.deleteAccount();
-      await authService?.signOut();
-      await controller.reset();
-      if (!mounted) return;
-      Navigator.of(context).popUntil((route) => route.isFirst);
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Account deleted successfully.')),
-      );
+      await _finishAccountDeletion(controller, authService);
     } on AccountServiceException catch (e) {
       if (!mounted) return;
+      if (e.code == 'FRACTIONAL_REMAINDER_CONSENT_REQUIRED' &&
+          (e.amountKobo ?? 0) > 0) {
+        final forfeit = await showDialog<bool>(
+          context: context,
+          barrierDismissible: false,
+          builder: (dialogContext) => AlertDialog(
+            title: const Text('Forfeit fractional balance?'),
+            content: Text(
+              'Your funding account has ${e.amountKobo} kobo carried forward. '
+              'Deleting your account will permanently forfeit this amount. '
+              'This cannot be reversed.',
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.of(dialogContext).pop(false),
+                child: const Text('Keep my account'),
+              ),
+              FilledButton(
+                style: FilledButton.styleFrom(
+                  backgroundColor: const Color(0xFFD32F2F),
+                  foregroundColor: Colors.white,
+                ),
+                onPressed: () => Navigator.of(dialogContext).pop(true),
+                child: const Text('Forfeit and delete'),
+              ),
+            ],
+          ),
+        );
+        if (forfeit == true) {
+          try {
+            await accountService.deleteAccount(
+              forfeitFractionalRemainder: true,
+              forfeitureConsentVersion:
+                  e.consentVersion ?? 'pfa-remainder-forfeiture-v1',
+            );
+            await _finishAccountDeletion(controller, authService);
+          } on AccountServiceException catch (retryError) {
+            if (!mounted) return;
+            ScaffoldMessenger.of(
+              context,
+            ).showSnackBar(SnackBar(content: Text(retryError.message)));
+          }
+        }
+        return;
+      }
       ScaffoldMessenger.of(
         context,
       ).showSnackBar(SnackBar(content: Text(e.message)));
@@ -512,6 +551,19 @@ class _SettingsScreenState extends State<SettingsScreen> {
     } finally {
       if (mounted) setState(() => _busy = false);
     }
+  }
+
+  Future<void> _finishAccountDeletion(
+    AppController controller,
+    AuthService? authService,
+  ) async {
+    await authService?.signOut();
+    await controller.reset();
+    if (!mounted) return;
+    Navigator.of(context).popUntil((route) => route.isFirst);
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(content: Text('Account deleted successfully.')),
+    );
   }
 
   static bool _isPasswordAccount(User user) {

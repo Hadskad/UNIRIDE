@@ -1,0 +1,247 @@
+const test = require("node:test");
+const assert = require("node:assert/strict");
+
+const {
+  createPermanentFundingAccountService,
+  hasNextProviderPage,
+  isRetryableProviderError,
+  splitCustomerName,
+} = require("../services/permanentFundingAccountService");
+
+function config(overrides = {}) {
+  return {
+    activationEnabled: true,
+    limitsReady: true,
+    processingMode: "auto",
+    perTransactionLimitNaira: 20000,
+    dailyLimitNaira: 100000,
+    monthlyLimitNaira: 1000000,
+    providerRequestsPerMinute: 400,
+    ...overrides,
+  };
+}
+
+test("activation sends identity only to Flutterwave and persists no raw NIN/BVN", async () => {
+  const calls = [];
+  let account = null;
+  const store = {
+    async reserveActivation(input) {
+      calls.push(["reserve", input]);
+      assert.equal(Object.hasOwn(input, "identityNumber"), false);
+      account = {
+        uid: input.uid,
+        state: "PROVISIONING_CUSTOMER",
+        reference: input.reference,
+        customerIdempotencyKey: input.customerIdempotencyKey,
+        accountIdempotencyKey: input.accountIdempotencyKey,
+        traceId: input.traceId,
+        providerCustomerId: null,
+      };
+      return { account };
+    },
+    async reserveProviderCapacity() {
+      return { granted: true, retryAfterMs: 0 };
+    },
+    async markCustomerCreated({ uid, customerId }) {
+      account = { ...account, uid, providerCustomerId: customerId };
+      return account;
+    },
+    async markActive({ uid, providerAccount }) {
+      calls.push(["active", uid, providerAccount]);
+      return { ...account, state: "ACTIVE", providerAccount };
+    },
+  };
+  const flutterwave = {
+    async createV4Customer(input) {
+      calls.push(["customer", input]);
+      return { id: "cus_123" };
+    },
+    async createStaticVirtualAccount(input) {
+      calls.push(["account", input]);
+      return {
+        id: "va_123",
+        reference: input.reference,
+        account_number: "1234567890",
+      };
+    },
+    async listVirtualAccounts() {
+      return { data: [] };
+    },
+    async retrieveV4Charge() {},
+  };
+  const service = createPermanentFundingAccountService({
+    store,
+    flutterwave,
+    config: config(),
+  });
+
+  const result = await service.activate({
+    uid: "student_1",
+    clientRequestId: "request_12345",
+    fullName: "Ada Lovelace Student",
+    email: "ada@example.com",
+    identityType: "nin",
+    identityNumber: "12345678901",
+    consentVersion: "pfa-privacy-v1",
+  });
+
+  assert.equal(result.state, "ACTIVE");
+  assert.deepEqual(splitCustomerName("Ada Lovelace Student"), {
+    firstName: "Ada",
+    lastName: "Lovelace Student",
+  });
+  const accountCall = calls.find(([name]) => name === "account")[1];
+  assert.equal(accountCall.identityNumber, "12345678901");
+  assert.equal(accountCall.narration, "DigiCamp - Ada Lovelace Student");
+  const serializedStoreCalls = JSON.stringify(
+    calls.filter(([name]) => name === "reserve" || name === "active")
+  );
+  assert.equal(serializedStoreCalls.includes("12345678901"), false);
+});
+
+test("verified V4 charges are mapped by customer and credited exactly through the store", async () => {
+  let credited;
+  const account = {
+    uid: "student_1",
+    providerCustomerId: "cus_123",
+    providerVirtualAccountId: "va_123",
+  };
+  const store = {
+    hasDeposit: async () => false,
+    reserveProviderCapacity: async () => ({ granted: true }),
+    getAccountByCustomerId: async (id) => (id === "cus_123" ? account : null),
+    async creditVerifiedCharge(input) {
+      credited = input;
+      return { status: "successful", creditedAmount: 5000 };
+    },
+  };
+  const charge = {
+    id: "chg_123456",
+    status: "succeeded",
+    amount: "5000.25",
+    currency: "NGN",
+    reference: "payment-reference",
+    customer_id: "cus_123",
+    payment_method_details: { type: "bank_transfer" },
+  };
+  const service = createPermanentFundingAccountService({
+    store,
+    flutterwave: {
+      createV4Customer() {},
+      createStaticVirtualAccount() {},
+      listVirtualAccounts() {},
+      retrieveV4Charge: async () => charge,
+    },
+    config: config(),
+  });
+
+  assert.deepEqual(await service.processChargeId("chg_123456"), {
+    status: "successful",
+    creditedAmount: 5000,
+  });
+  assert.equal(credited.account, account);
+  assert.equal(credited.charge, charge);
+  assert.equal(credited.config.processingMode, "auto");
+});
+
+test("non-NGN, unsuccessful, and unknown-customer charges never reach wallet credit", async () => {
+  let credited = false;
+  const base = {
+    id: "chg_123456",
+    status: "succeeded",
+    amount: "100",
+    currency: "NGN",
+    reference: "payment-reference",
+    customer_id: "unknown_customer",
+    payment_method_details: { type: "bank_transfer" },
+  };
+  let charge = base;
+  const store = {
+    hasDeposit: async () => false,
+    reserveProviderCapacity: async () => ({ granted: true }),
+    getAccountByCustomerId: async () => null,
+    creditVerifiedCharge: async () => {
+      credited = true;
+    },
+  };
+  const service = createPermanentFundingAccountService({
+    store,
+    flutterwave: {
+      createV4Customer() {},
+      createStaticVirtualAccount() {},
+      listVirtualAccounts() {},
+      retrieveV4Charge: async () => charge,
+    },
+    config: config(),
+  });
+
+  await assert.rejects(
+    service.processChargeId(base.id),
+    (error) => error.code === "PFA_CUSTOMER_NOT_FOUND" && error.terminal === true
+  );
+  charge = { ...base, customer_id: "cus_123", currency: "USD" };
+  await assert.rejects(
+    service.processChargeId(base.id),
+    (error) =>
+      /currency is not NGN/.test(error.message) && error.terminal === true
+  );
+  charge = { ...base, customer_id: "cus_123", status: "failed" };
+  await assert.rejects(
+    service.processChargeId(base.id),
+    (error) => error.code === "PFA_CHARGE_NOT_SUCCEEDED" && !error.retryable
+  );
+  assert.equal(credited, false);
+});
+
+test("provider create timeouts reconcile and pagination trusts authoritative totals", () => {
+  assert.equal(
+    isRetryableProviderError({
+      statusCode: 400,
+      responseBody: { error: { code: "10503" } },
+    }),
+    true
+  );
+  assert.equal(
+    hasNextProviderPage(
+      { data: Array(10), pageInfo: { total_pages: 3 } },
+      1,
+      50
+    ),
+    true
+  );
+  assert.equal(
+    hasNextProviderPage(
+      { data: Array(10), pageInfo: { total_pages: 3 } },
+      3,
+      50
+    ),
+    false
+  );
+  assert.equal(hasNextProviderPage({ data: Array(50) }, 1, 50), true);
+  assert.equal(hasNextProviderPage({ data: Array(10) }, 1, 50), false);
+});
+
+test("deactivation waits for provisioning to settle instead of orphaning an account", async () => {
+  let stateChanged = false;
+  const service = createPermanentFundingAccountService({
+    store: {
+      getAccount: async () => ({
+        uid: "student_pending",
+        state: "PROVISIONING_ACCOUNT",
+        providerCustomerId: "cus_pending",
+        providerVirtualAccountId: null,
+      }),
+      markDeactivated: async () => {
+        stateChanged = true;
+      },
+    },
+    config: config(),
+  });
+
+  await assert.rejects(
+    service.deactivate("student_pending", { reason: "account_deletion" }),
+    (error) =>
+      error.code === "PFA_PROVISIONING_PENDING" && error.statusCode === 409
+  );
+  assert.equal(stateChanged, false);
+});

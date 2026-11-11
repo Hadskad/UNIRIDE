@@ -69,6 +69,7 @@ test("deep health reports Firestore, worker, withdrawal, and API-write state", a
     walletWorker: "ok",
     withdrawalDispatcher: "ok",
     apiWrites: "ok",
+    permanentFunding: "disabled",
   });
   assert.deepEqual(snapshot.apiHealth, { writes: { total: 3 } });
 });
@@ -81,6 +82,48 @@ test("deep health degrades when no fresh wallet worker exists", async () => {
   });
   assert.equal(snapshot.ok, false);
   assert.equal(snapshot.checks.walletWorker, "critical");
+});
+
+test("enabled permanent funding requires OAuth and a healthy permanent-funding job", async () => {
+  const baseOptions = {
+    firestore: firestoreReturning(
+      workerSnapshot([
+        {
+          id: "worker",
+          status: "running",
+          heartbeatAt: new Date(9_500),
+          jobHealth_permanentFunding: { ok: true },
+        },
+      ])
+    ),
+    wallets: { getWithdrawalDispatcherReadiness: async () => ({ ready: true }) },
+    now: () => 10_000,
+    workerHeartbeatStaleMs: 1_000,
+  };
+  const missingOauth = await buildHealthSnapshot({
+    ...baseOptions,
+    permanentFunding: {
+      requestedActivationEnabled: true,
+      activationEnabled: true,
+      providerConfigured: true,
+      oauthConfigured: false,
+    },
+  });
+  assert.equal(missingOauth.ok, false);
+  assert.equal(missingOauth.checks.permanentFunding, "critical");
+
+  const ready = await buildHealthSnapshot({
+    ...baseOptions,
+    permanentFunding: {
+      requestedActivationEnabled: true,
+      activationEnabled: true,
+      providerConfigured: true,
+      oauthConfigured: true,
+    },
+  });
+  assert.equal(ready.ok, true);
+  assert.equal(ready.checks.permanentFunding, "ok");
+  assert.equal(ready.permanentFunding.workerReady, true);
 });
 
 test("deep health keeps a worker degraded until the failing job recovers", async () => {

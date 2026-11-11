@@ -3,6 +3,7 @@ const assert = require("node:assert/strict");
 
 const { deleteAccount } = require("../accountController");
 const {
+  FractionalRemainderConsentRequiredError,
   WalletAccountNotEmptyError,
   createAccountDeletionStore,
 } = require("../accountDeletionStore");
@@ -147,6 +148,61 @@ test("account deletion endpoint returns a stable 409 for money still in wallet",
   assert.equal(response.statusCode, 409);
   assert.equal(response.body.code, "WALLET_ACCOUNT_NOT_EMPTY");
   assert.equal(response.body.wallet.availableBalance, 100);
+});
+
+test("account deletion explicitly requests fractional-kobo forfeiture consent", async () => {
+  const error = new FractionalRemainderConsentRequiredError(42);
+  const response = await invokeHandler(
+    deleteAccount({
+      accountDeletionService: {
+        beginAndRun: async () => {
+          throw error;
+        },
+      },
+      logger: { error() {} },
+    }),
+    { user: { uid: "user_1" } }
+  );
+  assert.equal(response.statusCode, 409);
+  assert.deepEqual(response.body, {
+    error: error.message,
+    code: "FRACTIONAL_REMAINDER_CONSENT_REQUIRED",
+    amountKobo: 42,
+    consentVersion: "pfa-remainder-forfeiture-v1",
+  });
+});
+
+test("account deletion deactivates and reconciles permanent funding before PII cleanup", async () => {
+  const steps = [];
+  const accountDeletions = {
+    get: async () => ({ status: "processing", attemptCount: 0 }),
+    disablePaymentProfile: async () => steps.push("profile"),
+    markStep: async (_uid, step) => steps.push(step),
+    deleteBankAccounts: async () => steps.push("banks"),
+    deleteWalletSecurity: async () => steps.push("security"),
+    releaseDriverIdentityReservations: async () => steps.push("identities"),
+    anonymizeUser: async () => steps.push("profile_anonymized"),
+    markCompleted: async () => steps.push("completed"),
+    scheduleRetry: async () => {
+      throw new Error("unexpected retry");
+    },
+  };
+  const service = createAccountDeletionService({
+    accountDeletions,
+    permanentFundingAccounts: {
+      prepareAccountDeletion: async () => steps.push("permanent_funding_prepared"),
+    },
+    fcmTokens: { deleteAllForUid: async () => steps.push("tokens") },
+    auth: { deleteUser: async () => steps.push("auth") },
+  });
+
+  await service.run("user_1");
+  assert.deepEqual(steps.slice(0, 3), [
+    "permanent_funding_prepared",
+    "permanent_funding_account_deactivated",
+    "profile",
+  ]);
+  assert.equal(steps.at(-1), "completed");
 });
 
 test("account deletion is blocked while a deposit checkout can still settle", async () => {

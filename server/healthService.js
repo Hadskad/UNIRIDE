@@ -71,6 +71,7 @@ async function buildHealthSnapshot({
   now = Date.now,
   workerHeartbeatStaleMs = DEFAULT_WORKER_HEARTBEAT_STALE_MS,
   withdrawalsEnabled = true,
+  permanentFunding = null,
 } = {}) {
   if (!firestore) throw new Error("firestore is required.");
   const nowMs = now();
@@ -93,7 +94,17 @@ async function buildHealthSnapshot({
       ? apiObservability.buildApiWritesCheck(apiHealth, nowMs)
       : "unknown";
   const workerReady = workers.healthyCount > 0;
-  const ok = workerReady && withdrawal.ready === true;
+  const permanentFundingWorkerReady = workers.instances.some(
+    (instance) =>
+      instance.processFresh && instance.jobHealth?.permanentFunding?.ok === true
+  );
+  const permanentFundingReady =
+    permanentFunding?.requestedActivationEnabled !== true ||
+    (permanentFunding.activationEnabled === true &&
+      permanentFunding.providerConfigured === true &&
+      permanentFunding.oauthConfigured === true &&
+      permanentFundingWorkerReady);
+  const ok = workerReady && withdrawal.ready === true && permanentFundingReady;
 
   return {
     ok,
@@ -106,10 +117,20 @@ async function buildHealthSnapshot({
       walletWorker: workerReady ? "ok" : "critical",
       withdrawalDispatcher: withdrawal.ready === true ? "ok" : "critical",
       apiWrites: apiWritesCheck,
+      permanentFunding:
+        permanentFunding?.requestedActivationEnabled !== true
+          ? "disabled"
+          : permanentFundingReady
+          ? "ok"
+          : "critical",
     },
     apiHealth,
     workers,
     withdrawalDispatcher: withdrawal,
+    permanentFunding: {
+      ...(permanentFunding ?? { requestedActivationEnabled: false }),
+      workerReady: permanentFundingWorkerReady,
+    },
   };
 }
 

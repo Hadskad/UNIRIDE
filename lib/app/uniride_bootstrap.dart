@@ -30,6 +30,7 @@ import '../services/student_qr_payment_service.dart';
 import '../services/wallet_deposit_deep_link_service.dart';
 import '../services/wallet_deposit_service.dart';
 import '../services/wallet_funding_service.dart';
+import '../services/permanent_funding_account_service.dart';
 import '../services/wallet_read_model_service.dart';
 import '../services/wallet_withdrawal_service.dart';
 import '../state/app_controller.dart';
@@ -100,6 +101,10 @@ class _UnirideBootstrapState extends State<UnirideBootstrap> {
       auth: firebase?.auth,
       storage: storage,
     );
+    final permanentFundingAccountService = PermanentFundingAccountService(
+      apiBaseUri: apiBaseUri,
+      auth: firebase?.auth,
+    );
     final walletReadModelService = WalletReadModelService(
       auth: firebase?.auth,
       firestore: firebase?.firestore,
@@ -140,6 +145,7 @@ class _UnirideBootstrapState extends State<UnirideBootstrap> {
         }
       } finally {
         await walletFundingService.clearCurrentUserCache();
+        await permanentFundingAccountService.clearCurrentUserCache();
       }
     });
     final notificationSettingsService = NotificationSettingsService();
@@ -180,6 +186,7 @@ class _UnirideBootstrapState extends State<UnirideBootstrap> {
       appUpdateService: AppUpdateService(),
       walletDepositService: walletDepositService,
       walletFundingService: walletFundingService,
+      permanentFundingAccountService: permanentFundingAccountService,
       walletReadModelService: walletReadModelService,
       walletWithdrawalService: walletWithdrawalService,
       driverPaymentQrService: driverPaymentQrService,
@@ -307,6 +314,9 @@ class _UnirideBootstrapState extends State<UnirideBootstrap> {
             Provider<WalletFundingService>.value(
               value: boot.walletFundingService,
             ),
+            Provider<PermanentFundingAccountService>.value(
+              value: boot.permanentFundingAccountService,
+            ),
             Provider<WalletReadModelService>.value(
               value: boot.walletReadModelService,
             ),
@@ -399,6 +409,7 @@ class _Bootstrapped {
     required this.appUpdateService,
     required this.walletDepositService,
     required this.walletFundingService,
+    required this.permanentFundingAccountService,
     required this.walletReadModelService,
     required this.walletWithdrawalService,
     required this.driverPaymentQrService,
@@ -423,6 +434,7 @@ class _Bootstrapped {
   final AppUpdateService appUpdateService;
   final WalletDepositService walletDepositService;
   final WalletFundingService walletFundingService;
+  final PermanentFundingAccountService permanentFundingAccountService;
   final WalletReadModelService walletReadModelService;
   final WalletWithdrawalService walletWithdrawalService;
   final DriverPaymentQrService driverPaymentQrService;
@@ -439,6 +451,7 @@ class _Bootstrapped {
     driverWalletStartupCoordinator.dispose();
     studentQrPaymentService.dispose();
     walletFundingService.dispose();
+    permanentFundingAccountService.dispose();
     controller.dispose();
     connectivity.dispose();
     unawaited(fcmService?.dispose());

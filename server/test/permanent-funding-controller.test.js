@@ -1,0 +1,182 @@
+const test = require("node:test");
+const assert = require("node:assert/strict");
+
+const {
+  activatePermanentFundingAccount,
+  approvePermanentFundingReview,
+  getPermanentFundingAccount,
+  parseActivationBody,
+} = require("../permanentFundingAccountController");
+const { invokeHandler, createTestLogger } = require("../test-support/helpers");
+
+const config = {
+  activationEnabled: true,
+  consentVersion: "pfa-privacy-v1",
+};
+
+test("activation validation requires current consent and a valid 11-digit NIN/BVN", () => {
+  const valid = {
+    clientRequestId: "request_12345",
+    fullName: "Ada Student",
+    email: "ADA@EXAMPLE.COM",
+    identityType: "NIN",
+    identityNumber: "12345678901",
+    consentAccepted: true,
+    consentVersion: "pfa-privacy-v1",
+  };
+  assert.deepEqual(parseActivationBody(valid, config), {
+    ok: true,
+    value: {
+      clientRequestId: "request_12345",
+      fullName: "Ada Student",
+      email: "ada@example.com",
+      identityType: "nin",
+      identityNumber: "12345678901",
+      consentVersion: "pfa-privacy-v1",
+    },
+  });
+  assert.equal(
+    parseActivationBody({ ...valid, consentAccepted: false }, config).code,
+    "PFA_CONSENT_REQUIRED"
+  );
+  assert.equal(
+    parseActivationBody({ ...valid, identityNumber: "01234567890" }, config).ok,
+    false
+  );
+});
+
+test("account read returns only public account data and safe profile prefill", async () => {
+  const response = await invokeHandler(
+    getPermanentFundingAccount({
+      store: {
+        getPublicAccount: async () => ({
+          status: "active",
+          account: {
+            accountNumber: "1234567890",
+            bankName: "Wema Bank",
+            accountName: "DIGICAMP / ADA STUDENT",
+          },
+        }),
+      },
+      wallets: { getUserProfile: async () => ({ name: "Ada Student" }) },
+      config,
+      logger: createTestLogger(),
+    }),
+    { user: { uid: "student_1", email: "ada@example.com" } }
+  );
+
+  assert.equal(response.statusCode, 200);
+  assert.equal(response.body.activation.enabled, true);
+  assert.deepEqual(response.body.activation.prefill, {
+    fullName: "Ada Student",
+    email: "ada@example.com",
+  });
+  assert.equal(JSON.stringify(response.body).includes("identityNumber"), false);
+});
+
+test("activation returns the existing public account and never echoes identity", async () => {
+  let received;
+  const response = await invokeHandler(
+    activatePermanentFundingAccount({
+      service: {
+        async activate(input) {
+          received = input;
+          return { state: "ACTIVE" };
+        },
+      },
+      store: {
+        getPublicAccount: async () => ({
+          status: "active",
+          account: {
+            accountNumber: "1234567890",
+            bankName: "Wema Bank",
+            accountName: "DIGICAMP / ADA STUDENT",
+          },
+        }),
+      },
+      config,
+      logger: createTestLogger(),
+    }),
+    {
+      user: { uid: "student_1" },
+      body: {
+        clientRequestId: "request_12345",
+        fullName: "Ada Student",
+        email: "ada@example.com",
+        identityType: "bvn",
+        identityNumber: "12345678901",
+        consentAccepted: true,
+        consentVersion: "pfa-privacy-v1",
+      },
+    }
+  );
+
+  assert.equal(received.uid, "student_1");
+  assert.equal(received.identityNumber, "12345678901");
+  assert.equal(response.statusCode, 200);
+  assert.equal(JSON.stringify(response.body).includes("12345678901"), false);
+});
+
+test("manual review approval requires an auditable admin reason", async () => {
+  let approval;
+  const handler = approvePermanentFundingReview({
+    store: {
+      async approveReviewDeposit(input) {
+        approval = input;
+        return { status: "successful" };
+      },
+    },
+    config,
+    logger: createTestLogger(),
+  });
+  const rejected = await invokeHandler(handler, {
+    user: { uid: "admin_1" },
+    params: { chargeId: "chg_123" },
+    body: { reason: "short" },
+  });
+  assert.equal(rejected.statusCode, 400);
+  assert.equal(rejected.body.code, "PFA_APPROVAL_REASON_REQUIRED");
+
+  const approved = await invokeHandler(handler, {
+    user: { uid: "admin_1" },
+    params: { chargeId: "chg_123" },
+    body: { reason: "Provider receipt and customer mapping verified." },
+  });
+  assert.equal(approved.statusCode, 200);
+  assert.equal(approval.adminId, "admin_1");
+  assert.equal(
+    approval.reason,
+    "Provider receipt and customer mapping verified."
+  );
+});
+
+test("blocked activation returns a stable conflict instead of a generic failure", async () => {
+  const handler = activatePermanentFundingAccount({
+    store: {},
+    service: {
+      async activate() {
+        const error = new Error("This permanent funding account is suspended.");
+        error.code = "PFA_ACCOUNT_UNAVAILABLE";
+        error.statusCode = 409;
+        throw error;
+      },
+    },
+    config: { consentVersion: "pfa-privacy-v1" },
+    logger: createTestLogger(),
+  });
+  const response = await invokeHandler(handler, {
+    auth: { uid: "student_1" },
+    body: {
+      clientRequestId: "pfa_request_12345",
+      fullName: "Ada Student",
+      email: "ada@example.com",
+      identityType: "nin",
+      identityNumber: "12345678901",
+      consentAccepted: true,
+      consentVersion: "pfa-privacy-v1",
+    },
+  });
+
+  assert.equal(response.statusCode, 409);
+  assert.equal(response.body.code, "PFA_ACCOUNT_UNAVAILABLE");
+});

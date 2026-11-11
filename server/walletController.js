@@ -2734,6 +2734,7 @@ function verifyDeposit({
 function handleFlutterwaveDepositWebhook({
   wallets,
   funding,
+  permanentFunding,
   flutterwave,
   logger,
   confirmDeposit = confirmWalletDeposit,
@@ -2833,6 +2834,39 @@ function handleFlutterwaveDepositWebhook({
           err: String(error),
         });
         return res.status(503).json({ error: "Unable to persist withdrawal webhook." });
+      }
+    }
+
+    const v4ChargeId =
+      typeof req.body?.data?.id === "string" ? req.body.data.id.trim() : "";
+    const v4EventType = `${req.body?.type ?? req.body?.event ?? ""}`
+      .trim()
+      .toLowerCase();
+    if (
+      permanentFunding?.recordWebhookEvent &&
+      v4EventType === "charge.completed" &&
+      /^chg_[A-Za-z0-9_-]+$/.test(v4ChargeId)
+    ) {
+      try {
+        const receipt = await permanentFunding.recordWebhookEvent({ body: req.body });
+        logger?.info?.({
+          event: "permanent_funding_webhook_persisted",
+          eventId: receipt.eventId,
+          chargeId: receipt.chargeId,
+        });
+        return res.status(200).json({
+          success: true,
+          queued: true,
+          eventId: receipt.eventId,
+          status: "verification_queued",
+        });
+      } catch (error) {
+        logger?.error?.({
+          event: "permanent_funding_webhook_persist_failed",
+          chargeId: v4ChargeId,
+          err: String(error),
+        });
+        return res.status(503).json({ error: "Unable to persist payment webhook." });
       }
     }
 

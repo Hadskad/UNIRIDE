@@ -144,6 +144,49 @@ test(
 );
 
 test(
+  "permanent funding operational and financial collections are server-only",
+  { skip: !emulatorAvailable },
+  async (context) => {
+    const rules = fs.readFileSync(
+      path.join(__dirname, "..", "..", "firestore.rules"),
+      "utf8"
+    );
+    const environment = await initializeTestEnvironment({
+      projectId: process.env.GCLOUD_PROJECT ?? "demo-uniride-permanent-funding",
+      firestore: { rules },
+    });
+    context.after(() => environment.cleanup());
+    const names = [
+      "permanent_funding_accounts",
+      "permanent_funding_customer_index",
+      "permanent_funding_virtual_account_index",
+      "permanent_funding_reference_index",
+      "permanent_funding_webhook_events",
+      "permanent_funding_deposits",
+      "permanent_funding_remainders",
+      "permanent_funding_limit_counters",
+      "permanent_funding_audit",
+      "permanent_funding_runtime",
+      "permanent_funding_provider_rate_limits",
+    ];
+    await environment.withSecurityRulesDisabled(async (adminContext) => {
+      await Promise.all(
+        names.map((name) =>
+          setDoc(doc(adminContext.firestore(), name, "student_1"), {
+            uid: "student_1",
+          })
+        )
+      );
+    });
+    const student = environment.authenticatedContext("student_1").firestore();
+    for (const name of names) {
+      await assertFails(getDoc(doc(student, name, "student_1")));
+      await assertFails(setDoc(doc(student, name, "client_write"), { uid: "student_1" }));
+    }
+  }
+);
+
+test(
   "driver auth internals are server-only, rider phone is immutable, and plate edits remain allowed",
   { skip: !emulatorAvailable },
   async (context) => {

@@ -5,7 +5,7 @@ const Color _blue = Color(0xFF0868C9);
 const Color _muted = Color(0xFF536078);
 const Color _outline = Color(0xFFD5DDE8);
 
-enum FundingMethodSelection { oneTimeBankTransfer }
+enum FundingMethodSelection { oneTimeBankTransfer, permanentFundingAccount }
 
 Future<FundingMethodSelection?> showFundingMethodSelectionSheet(
   BuildContext context,
@@ -90,8 +90,8 @@ class FundingMethodSelectionSheet extends StatelessWidget {
                       ).pop(FundingMethodSelection.oneTimeBankTransfer),
                     ),
                     const SizedBox(height: 16),
-                    const _FundingMethodCard(
-                      key: ValueKey('permanent-funding-account-option'),
+                    _FundingMethodCard(
+                      key: const ValueKey('permanent-funding-account-option'),
                       icon: Icons.account_balance_rounded,
                       title: 'Permanent Funding Account',
                       description:
@@ -99,7 +99,9 @@ class FundingMethodSelectionSheet extends StatelessWidget {
                           'anytime. (NIN required. Fastest option after setup).',
                       badge: 'Fastest after setup',
                       highlighted: true,
-                      onTap: _doNothing,
+                      onTap: () => Navigator.of(
+                        context,
+                      ).pop(FundingMethodSelection.permanentFundingAccount),
                     ),
                   ],
                 ),
@@ -110,8 +112,6 @@ class FundingMethodSelectionSheet extends StatelessWidget {
       ),
     );
   }
-
-  static void _doNothing() {}
 }
 
 class _SheetHandle extends StatelessWidget {

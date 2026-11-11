@@ -13,6 +13,7 @@ function createAccountDeletionService({
   accountDeletions,
   fcmTokens,
   auth,
+  permanentFundingAccounts = null,
   logger,
   now = Date.now,
 } = {}) {
@@ -26,6 +27,11 @@ function createAccountDeletionService({
     if (request == null) throw new Error("Account deletion request not found.");
 
     try {
+      if (permanentFundingAccounts?.prepareAccountDeletion) {
+        await permanentFundingAccounts.prepareAccountDeletion(uid);
+        await accountDeletions.markStep(uid, "permanent_funding_account_deactivated");
+      }
+
       await accountDeletions.disablePaymentProfile(uid);
       await accountDeletions.markStep(uid, "payment_profile_disabled");
 
@@ -69,8 +75,8 @@ function createAccountDeletionService({
     }
   }
 
-  async function beginAndRun(uid) {
-    const request = await accountDeletions.begin(uid);
+  async function beginAndRun(uid, options = {}) {
+    const request = await accountDeletions.begin(uid, options);
     if (request?.status === "completed") return { status: "completed", idempotent: true };
     return run(uid);
   }

@@ -1,14 +1,19 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 
 import '../../app/uniride_theme.dart';
 import '../../app/startup_trace.dart';
+import '../../services/permanent_funding_account_service.dart';
 import '../../services/wallet_read_model_service.dart';
 import '../pay-receive/scan_to_pay/scan_to_pay_screen.dart';
 import '../settings/settings_screen.dart';
 import '../student/student_bottom_nav_bar.dart';
 import 'widgets/funding_method_selection_sheet.dart';
 import 'widgets/wallet_transactions_section.dart';
+import 'permanent_funding_account_flow.dart';
 import 'wallet_funding_flow.dart';
 
 class StudentWalletScreen extends StatelessWidget {
@@ -69,10 +74,21 @@ class _StudentWalletBody extends StatefulWidget {
   State<_StudentWalletBody> createState() => _StudentWalletBodyState();
 }
 
-class _StudentWalletBodyState extends State<_StudentWalletBody> {
+class _StudentWalletBodyState extends State<_StudentWalletBody>
+    with WidgetsBindingObserver {
   WalletReadModelService? _walletReadModel;
+  PermanentFundingAccountService? _permanentFundingService;
   Stream<WalletBalanceReadModel>? _walletStream;
   Stream<List<WalletTransactionReadModel>>? _transactionStream;
+  PermanentFundingAccountSnapshot? _permanentFundingAccount;
+  Set<String>? _knownTransactionIds;
+  int _accountLoadGeneration = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+  }
 
   @override
   void didChangeDependencies() {
@@ -81,8 +97,87 @@ class _StudentWalletBodyState extends State<_StudentWalletBody> {
     if (!identical(_walletReadModel, nextWalletReadModel)) {
       _walletReadModel = nextWalletReadModel;
       _walletStream = nextWalletReadModel.watchCurrentUserWallet();
-      _transactionStream = nextWalletReadModel.watchRecentWalletTransactions(
-        audience: WalletTransactionAudience.student,
+      _transactionStream = nextWalletReadModel
+          .watchRecentWalletTransactions(
+            audience: WalletTransactionAudience.student,
+          )
+          .map((transactions) {
+            _handleTransactionUpdate(transactions);
+            return transactions;
+          });
+      _knownTransactionIds = null;
+    }
+    PermanentFundingAccountService? nextPermanentFundingService;
+    try {
+      nextPermanentFundingService = context
+          .read<PermanentFundingAccountService>();
+    } on ProviderNotFoundException {
+      // Keep the pre-existing wallet surface usable in isolated hosts/tests.
+      nextPermanentFundingService = null;
+    }
+    if (nextPermanentFundingService == null) return;
+    if (!identical(_permanentFundingService, nextPermanentFundingService)) {
+      _permanentFundingService = nextPermanentFundingService;
+      unawaited(_loadPermanentFundingAccount());
+    }
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      unawaited(_loadPermanentFundingAccount());
+    }
+  }
+
+  Future<void> _loadPermanentFundingAccount() async {
+    final service = _permanentFundingService;
+    if (service == null || !service.isConfigured) return;
+    final generation = ++_accountLoadGeneration;
+    try {
+      final account = await service.getAccount();
+      if (!mounted || generation != _accountLoadGeneration) return;
+      setState(
+        () => _permanentFundingAccount = account.isUsable ? account : null,
+      );
+    } on PermanentFundingAccountException catch (error) {
+      if (!mounted || generation != _accountLoadGeneration) return;
+      if (error.statusCode == 401 || error.statusCode == 403) {
+        setState(() => _permanentFundingAccount = null);
+      }
+      // The Top Up flow remains available when this optional shortcut cannot load.
+    } catch (_) {
+      // The Top Up flow remains available when this optional shortcut cannot load.
+    }
+  }
+
+  void _handleTransactionUpdate(List<WalletTransactionReadModel> transactions) {
+    final currentIds = transactions.map((item) => item.transactionId).toSet();
+    final knownIds = _knownTransactionIds;
+    _knownTransactionIds = currentIds;
+    if (knownIds == null ||
+        WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed ||
+        !mounted) {
+      return;
+    }
+    for (final transaction in transactions.reversed) {
+      if (knownIds.contains(transaction.transactionId) ||
+          transaction.source != 'permanent_funding_account' ||
+          transaction.status.toLowerCase() != 'successful') {
+        continue;
+      }
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            '₦${_formatPlainAmount(transaction.amountNaira)} added successfully\n'
+            'Your DigiCamp wallet has been credited.',
+          ),
+        ),
       );
     }
   }
@@ -106,8 +201,10 @@ class _StudentWalletBodyState extends State<_StudentWalletBody> {
               balanceKobo: wallet?.availableBalanceKobo ?? 0,
               balanceStatusMessage: _walletStatusMessage(snapshot),
               transactions: transactions,
+              permanentFundingAccount: _permanentFundingAccount,
               onHelp: () {},
               onTopUp: _openFundingMethodSelection,
+              onPermanentFundingAccount: _openPermanentFundingAccount,
               onPay: _openPayWithQrFlow,
               onDetails: () {},
               onViewMore: _openTransactionHistory,
@@ -120,10 +217,28 @@ class _StudentWalletBodyState extends State<_StudentWalletBody> {
 
   Future<void> _openFundingMethodSelection() async {
     final selection = await showFundingMethodSelectionSheet(context);
-    if (!mounted || selection != FundingMethodSelection.oneTimeBankTransfer) {
+    if (!mounted || selection == null) return;
+    switch (selection) {
+      case FundingMethodSelection.oneTimeBankTransfer:
+        await startWalletFundingFlow(context);
+        break;
+      case FundingMethodSelection.permanentFundingAccount:
+        await _openPermanentFundingAccount();
+        break;
+    }
+  }
+
+  Future<void> _openPermanentFundingAccount() async {
+    if (_permanentFundingService == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Permanent funding is unavailable in this build.'),
+        ),
+      );
       return;
     }
-    await startWalletFundingFlow(context);
+    await openPermanentFundingAccountFlow(context);
+    if (mounted) unawaited(_loadPermanentFundingAccount());
   }
 
   void _openTransactionHistory() {
@@ -153,8 +268,10 @@ class _WalletView extends StatelessWidget {
     required this.balanceKobo,
     required this.balanceStatusMessage,
     required this.transactions,
+    required this.permanentFundingAccount,
     required this.onHelp,
     required this.onTopUp,
+    required this.onPermanentFundingAccount,
     required this.onPay,
     required this.onDetails,
     required this.onViewMore,
@@ -163,8 +280,10 @@ class _WalletView extends StatelessWidget {
   final int balanceKobo;
   final String? balanceStatusMessage;
   final List<WalletTransactionReadModel> transactions;
+  final PermanentFundingAccountSnapshot? permanentFundingAccount;
   final VoidCallback onHelp;
   final VoidCallback onTopUp;
+  final VoidCallback onPermanentFundingAccount;
   final VoidCallback onPay;
   final VoidCallback onDetails;
   final VoidCallback onViewMore;
@@ -192,6 +311,13 @@ class _WalletView extends StatelessWidget {
             onTopUp: onTopUp,
             onDetails: onDetails,
           ),
+          if (permanentFundingAccount?.details case final details?) ...[
+            const SizedBox(height: 12),
+            _PermanentFundingAccountCard(
+              details: details,
+              onTap: onPermanentFundingAccount,
+            ),
+          ],
           const SizedBox(height: 26),
           _WalletQuickActions(onPay: onPay),
           const SizedBox(height: 30),
@@ -255,6 +381,117 @@ class _WalletView extends StatelessWidget {
     );
   }
 }*/
+
+class _PermanentFundingAccountCard extends StatelessWidget {
+  const _PermanentFundingAccountCard({
+    required this.details,
+    required this.onTap,
+  });
+
+  final PermanentFundingAccountDetails details;
+  final VoidCallback onTap;
+
+  Future<void> _copyAccountNumber(BuildContext context) async {
+    await Clipboard.setData(ClipboardData(text: details.accountNumber));
+    if (!context.mounted) return;
+    ScaffoldMessenger.of(
+      context,
+    ).showSnackBar(const SnackBar(content: Text('Account number copied.')));
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Material(
+      color: const Color(0xFFF7FBFF),
+      borderRadius: BorderRadius.circular(18),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: onTap,
+        child: Container(
+          padding: const EdgeInsets.fromLTRB(15, 13, 10, 13),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(18),
+            border: Border.all(color: const Color(0xFFC9DDF4)),
+          ),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Container(
+                width: 42,
+                height: 42,
+                decoration: BoxDecoration(
+                  color: const Color(0xFFDDEEFF),
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                child: const Icon(
+                  Icons.account_balance_rounded,
+                  color: Color(0xFF0868C9),
+                  size: 23,
+                ),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text(
+                      'Your Funding Account',
+                      style: TextStyle(
+                        color: Color(0xFF07172F),
+                        fontSize: 15,
+                        fontWeight: FontWeight.w800,
+                      ),
+                    ),
+                    const SizedBox(height: 5),
+                    FittedBox(
+                      fit: BoxFit.scaleDown,
+                      alignment: Alignment.centerLeft,
+                      child: Text(
+                        details.accountNumber,
+                        maxLines: 1,
+                        style: const TextStyle(
+                          color: Color(0xFF07172F),
+                          fontSize: 21,
+                          fontWeight: FontWeight.w900,
+                          letterSpacing: 1.1,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 3),
+                    Text(
+                      '${details.bankName} • ${details.accountName}',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        color: Color(0xFF536078),
+                        fontSize: 12.5,
+                        height: 1.25,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              IconButton(
+                tooltip: 'Copy account number',
+                onPressed: () => _copyAccountNumber(context),
+                icon: const Icon(Icons.copy_rounded),
+                color: const Color(0xFF0868C9),
+                visualDensity: VisualDensity.compact,
+              ),
+              const Padding(
+                padding: EdgeInsets.only(top: 10),
+                child: Icon(
+                  Icons.chevron_right_rounded,
+                  color: Color(0xFF0868C9),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
 
 class _BalanceCard extends StatelessWidget {
   const _BalanceCard({
