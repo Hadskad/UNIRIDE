@@ -30,7 +30,7 @@ function permanentFundingConfig(env = process.env) {
     monthlyLimitNaira >= dailyLimitNaira;
   const requestedActivationEnabled = readBoolean(
     env.PERMANENT_FUNDING_ACTIVATION_ENABLED,
-    false
+    true
   );
   const processingMode = `${env.PERMANENT_FUNDING_PROCESSING_MODE ?? "auto"}`
     .trim()

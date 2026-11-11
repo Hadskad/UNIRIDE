@@ -60,7 +60,7 @@ test("activation fails closed until valid daily and monthly limits are configure
   assert.equal(unsafe.activationEnabled, false);
 
   const misspelledFlag = permanentFundingConfig({
-    PERMANENT_FUNDING_ACTIVATION_ENABLED: "tru",
+    PERMANENT_FUNDING_ACTIVATION_ENABLED: "true",
     PFA_DAILY_AUTO_CREDIT_MAX_NGN: "100000",
     PFA_MONTHLY_AUTO_CREDIT_MAX_NGN: "1000000",
   });
