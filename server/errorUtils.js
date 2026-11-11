@@ -45,6 +45,9 @@ function formatErrorForLog(error) {
       details: error.details ?? null,
       hint: error.hint ?? null,
       status: error.status ?? error.statusCode ?? null,
+      provider: error.provider ?? null,
+      providerType: error.providerErrorType ?? null,
+      operation: error.providerOperation ?? null,
     };
   }
 
@@ -60,6 +63,9 @@ function formatErrorForLog(error) {
       details: error.details ?? null,
       hint: error.hint ?? null,
       status: error.status ?? error.statusCode ?? null,
+      provider: error.provider ?? null,
+      providerType: error.providerErrorType ?? null,
+      operation: error.providerOperation ?? null,
       raw: safeJsonStringify(error) ?? null,
     };
   }
@@ -79,6 +85,9 @@ function toErrorLogFields(error, prefix = "error") {
     [`${prefix}Details`]: normalized.details ?? null,
     [`${prefix}Hint`]: normalized.hint ?? null,
     [`${prefix}Status`]: normalized.status ?? null,
+    [`${prefix}Provider`]: normalized.provider ?? null,
+    [`${prefix}ProviderType`]: normalized.providerType ?? null,
+    [`${prefix}Operation`]: normalized.operation ?? null,
     [`${prefix}Name`]: normalized.name ?? null,
     [`${prefix}Stack`]: normalized.stack ?? null,
     [`${prefix}Raw`]: normalized.raw ?? null,

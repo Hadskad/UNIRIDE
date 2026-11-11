@@ -13,6 +13,104 @@ function asNumber(value) {
   return Number.isFinite(parsed) ? parsed : null;
 }
 
+function asDiagnosticString(value, maxLength = 500) {
+  if (
+    typeof value !== "string" &&
+    typeof value !== "number" &&
+    typeof value !== "boolean"
+  ) {
+    return null;
+  }
+  const normalized = String(value).replace(/\s+/g, " ").trim();
+  if (normalized.length === 0) return null;
+  return normalized.slice(0, maxLength);
+}
+
+function isRecord(value) {
+  return value != null && typeof value === "object" && !Array.isArray(value);
+}
+
+function summarizeDiagnosticDetails(value, depth = 0) {
+  if (depth > 2) return null;
+  const scalar = asDiagnosticString(value);
+  if (scalar != null) return scalar;
+
+  if (Array.isArray(value)) {
+    const items = value
+      .slice(0, 5)
+      .map((item) => summarizeDiagnosticDetails(item, depth + 1))
+      .filter(Boolean);
+    return items.length > 0 ? items.join(" | ").slice(0, 800) : null;
+  }
+
+  if (!isRecord(value)) return null;
+  const diagnosticKeys = [
+    "field",
+    "field_name",
+    "message",
+    "reason",
+    "description",
+    "detail",
+    "details",
+    "issue",
+  ];
+  const parts = [];
+  for (const key of diagnosticKeys) {
+    if (!(key in value)) continue;
+    const detail = summarizeDiagnosticDetails(value[key], depth + 1);
+    if (detail != null) parts.push(`${key}=${detail}`);
+  }
+  return parts.length > 0 ? parts.join(", ").slice(0, 800) : null;
+}
+
+function createFlutterwaveHttpError({ method, url, statusCode, responseBody }) {
+  const parsedUrl = url instanceof URL ? url : new URL(url);
+  const providerError = isRecord(responseBody?.error)
+    ? responseBody.error
+    : null;
+  const stringError = providerError == null ? responseBody?.error : null;
+  const message =
+    asDiagnosticString(providerError?.message) ??
+    asDiagnosticString(providerError?.description) ??
+    asDiagnosticString(responseBody?.message) ??
+    asDiagnosticString(stringError) ??
+    `Flutterwave request failed with HTTP ${statusCode}.`;
+  const providerCode =
+    asDiagnosticString(providerError?.code, 100) ??
+    asDiagnosticString(responseBody?.code, 100);
+  const providerType =
+    asDiagnosticString(providerError?.type, 100) ??
+    asDiagnosticString(responseBody?.type, 100);
+  const providerStatus = asDiagnosticString(responseBody?.status, 100);
+  const providerHint =
+    asDiagnosticString(providerError?.hint) ??
+    asDiagnosticString(responseBody?.hint);
+  const providerDetails =
+    summarizeDiagnosticDetails(providerError?.details) ??
+    summarizeDiagnosticDetails(responseBody?.details) ??
+    summarizeDiagnosticDetails(responseBody?.validation_errors);
+  const operation = `${String(method).toUpperCase()} ${parsedUrl.hostname}${parsedUrl.pathname}`;
+  const detailParts = [
+    `operation=${operation}`,
+    providerType == null ? null : `providerType=${providerType}`,
+    providerStatus == null ? null : `providerStatus=${providerStatus}`,
+    providerDetails == null ? null : `providerDetails=${providerDetails}`,
+  ].filter(Boolean);
+
+  const error = new Error(message);
+  error.statusCode = statusCode;
+  error.code = providerCode ?? `HTTP_${statusCode}`;
+  error.details = detailParts.join("; ");
+  error.hint = providerHint;
+  error.provider = "flutterwave";
+  error.providerErrorType = providerType;
+  error.providerOperation = operation;
+  // Retained for internal retry/classification logic. Callers must not log the
+  // full response because it may contain customer or transaction information.
+  error.responseBody = responseBody;
+  return error;
+}
+
 function requestJson({ method, url, headers, body, form, family, timeoutMs = 15000 }) {
   return new Promise((resolve, reject) => {
     const parsed = new URL(url);
@@ -60,14 +158,14 @@ function requestJson({ method, url, headers, body, form, family, timeoutMs = 150
           }
 
           if ((response.statusCode ?? 500) >= 400) {
-            const message =
-              parsedBody?.message ||
-              parsedBody?.error ||
-              `Flutterwave request failed with ${response.statusCode}.`;
-            const error = new Error(message);
-            error.statusCode = response.statusCode;
-            error.responseBody = parsedBody;
-            return reject(error);
+            return reject(
+              createFlutterwaveHttpError({
+                method,
+                url: parsed,
+                statusCode: response.statusCode ?? 500,
+                responseBody: parsedBody,
+              })
+            );
           }
 
           return resolve({
@@ -666,6 +764,7 @@ function createFlutterwaveClient({
 
 module.exports = {
   createFlutterwaveClient,
+  createFlutterwaveHttpError,
   requestJson,
   asNonEmptyString,
   asNumber,

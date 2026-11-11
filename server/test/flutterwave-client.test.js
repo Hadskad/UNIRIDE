@@ -1,7 +1,76 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 
-const { createFlutterwaveClient } = require("../flutterwaveClient");
+const {
+  createFlutterwaveClient,
+  createFlutterwaveHttpError,
+} = require("../flutterwaveClient");
+const { toErrorLogFields } = require("../errorUtils");
+
+test("Flutterwave object errors retain safe provider diagnostics", () => {
+  const error = createFlutterwaveHttpError({
+    method: "get",
+    url: "https://f4bexperience.flutterwave.com/charges?customer_id=sensitive-customer-id&page=1",
+    statusCode: 403,
+    responseBody: {
+      status: "failed",
+      error: {
+        type: "FORBIDDEN",
+        code: "10403",
+        message: "The client does not have permission to access this resource.",
+        hint: "Confirm that these credentials are enabled for this API version.",
+      },
+    },
+  });
+
+  assert.equal(
+    error.message,
+    "The client does not have permission to access this resource."
+  );
+  assert.equal(error.code, "10403");
+  assert.equal(error.statusCode, 403);
+  assert.equal(error.provider, "flutterwave");
+  assert.equal(error.providerErrorType, "FORBIDDEN");
+  assert.equal(
+    error.providerOperation,
+    "GET f4bexperience.flutterwave.com/charges"
+  );
+  assert.equal(String(error).includes("[object Object]"), false);
+
+  const logFields = toErrorLogFields(error);
+  assert.equal(logFields.errorCode, "10403");
+  assert.equal(logFields.errorProvider, "flutterwave");
+  assert.equal(logFields.errorProviderType, "FORBIDDEN");
+  assert.equal(
+    logFields.errorOperation,
+    "GET f4bexperience.flutterwave.com/charges"
+  );
+  assert.match(logFields.errorDetails, /providerStatus=failed/);
+  assert.equal(logFields.errorHint, error.hint);
+  assert.equal(logFields.errorDetails.includes("sensitive-customer-id"), false);
+  assert.equal(logFields.formattedError.includes("[object Object]"), false);
+});
+
+test("Flutterwave HTTP errors safely summarize validation details", () => {
+  const error = createFlutterwaveHttpError({
+    method: "POST",
+    url: "https://api.flutterwave.com/v3/charges?type=bank_transfer",
+    statusCode: 400,
+    responseBody: {
+      status: "error",
+      message: "Validation failed.",
+      validation_errors: [
+        { field_name: "email", message: "A valid email is required." },
+      ],
+    },
+  });
+
+  assert.equal(error.message, "Validation failed.");
+  assert.equal(error.code, "HTTP_400");
+  assert.match(error.details, /field_name=email/);
+  assert.match(error.details, /message=A valid email is required\./);
+  assert.equal(error.details.includes("type=bank_transfer"), false);
+});
 
 test("initializeWalletDepositPayment sends Flutterwave Standard checkout payload", async () => {
   const requests = [];
