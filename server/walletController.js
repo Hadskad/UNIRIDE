@@ -2741,8 +2741,13 @@ function handleFlutterwaveDepositWebhook({
   verifyWebhookSignature = verifyFlutterwaveWebhookSignature,
 } = {}) {
   return async (req, res) => {
+    const webhookReceivedAtMs = Date.now();
     try {
       if (!verifyWebhookSignature(req)) {
+        logger?.warn?.({
+          event: "flutterwave_webhook_rejected",
+          reason: "invalid_signature",
+        });
         return res.status(401).json({ error: "Invalid webhook signature." });
       }
     } catch (error) {
@@ -2847,12 +2852,20 @@ function handleFlutterwaveDepositWebhook({
       v4EventType === "charge.completed" &&
       /^chg_[A-Za-z0-9_-]+$/.test(v4ChargeId)
     ) {
+      logger?.info?.({
+        event: "permanent_funding_webhook_received",
+        providerChargeId: v4ChargeId,
+        discoverySource: "webhook_delivery",
+      });
       try {
         const receipt = await permanentFunding.recordWebhookEvent({ body: req.body });
         logger?.info?.({
           event: "permanent_funding_webhook_persisted",
           eventId: receipt.eventId,
           chargeId: receipt.chargeId,
+          providerChargeId: receipt.chargeId,
+          discoverySource: "webhook_delivery",
+          persistenceDurationMs: Math.max(0, Date.now() - webhookReceivedAtMs),
         });
         return res.status(200).json({
           success: true,
@@ -2864,6 +2877,9 @@ function handleFlutterwaveDepositWebhook({
         logger?.error?.({
           event: "permanent_funding_webhook_persist_failed",
           chargeId: v4ChargeId,
+          providerChargeId: v4ChargeId,
+          discoverySource: "webhook_delivery",
+          persistenceDurationMs: Math.max(0, Date.now() - webhookReceivedAtMs),
           err: String(error),
         });
         return res.status(503).json({ error: "Unable to persist payment webhook." });

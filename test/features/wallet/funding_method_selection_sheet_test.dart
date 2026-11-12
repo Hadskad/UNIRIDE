@@ -1,8 +1,12 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:provider/provider.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:uniride/features/wallet/student_wallet_screen.dart';
 import 'package:uniride/features/wallet/widgets/funding_method_selection_sheet.dart';
+import 'package:uniride/services/local_storage.dart';
 import 'package:uniride/services/permanent_funding_account_service.dart';
 import 'package:uniride/services/wallet_read_model_service.dart';
 
@@ -86,6 +90,80 @@ void main() {
     expect(find.text('Wema Bank • DIGICAMP / ADA STUDENT'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
+
+  testWidgets(
+    'tapping a loaded funding account opens details without lookup or refetch',
+    (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      final storage = await LocalStorage.create();
+      final permanentFunding = _FakePermanentFundingAccountService();
+      addTearDown(permanentFunding.dispose);
+      await tester.pumpWidget(
+        MultiProvider(
+          providers: [
+            Provider<LocalStorage>.value(value: storage),
+            Provider<WalletReadModelService>.value(
+              value: _FakeWalletReadModelService(),
+            ),
+            Provider<PermanentFundingAccountService>.value(
+              value: permanentFunding,
+            ),
+          ],
+          child: const MaterialApp(
+            home: StudentWalletScreen(showBottomNavigationBar: false),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(permanentFunding.getAccountCalls, 1);
+
+      await tester.tap(find.text('Your Funding Account'));
+      await tester.pump();
+
+      expect(find.text('Checking your account…'), findsNothing);
+      await tester.pumpAndSettle();
+      expect(find.text('Your funding account is ready'), findsOneWidget);
+      expect(permanentFunding.getAccountCalls, 1);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'cached funding account remains immediately accessible during refresh',
+    (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      final storage = await LocalStorage.create();
+      final permanentFunding = _RefreshingPermanentFundingAccountService();
+      addTearDown(permanentFunding.dispose);
+      await tester.pumpWidget(
+        MultiProvider(
+          providers: [
+            Provider<LocalStorage>.value(value: storage),
+            Provider<WalletReadModelService>.value(
+              value: _FakeWalletReadModelService(),
+            ),
+            Provider<PermanentFundingAccountService>.value(
+              value: permanentFunding,
+            ),
+          ],
+          child: const MaterialApp(
+            home: StudentWalletScreen(showBottomNavigationBar: false),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('Your Funding Account'), findsOneWidget);
+      expect(permanentFunding.getAccountCalls, 1);
+      await tester.tap(find.text('Your Funding Account'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Checking your account…'), findsNothing);
+      expect(find.text('Your funding account is ready'), findsOneWidget);
+      expect(permanentFunding.getAccountCalls, 1);
+      expect(tester.takeException(), isNull);
+    },
+  );
 
   testWidgets('returns one-time bank transfer and dismisses the sheet', (
     tester,
@@ -190,18 +268,57 @@ class _FakePermanentFundingAccountService
     extends PermanentFundingAccountService {
   _FakePermanentFundingAccountService() : super(apiBaseUri: null);
 
+  int getAccountCalls = 0;
+
   @override
   bool get isConfigured => true;
 
   @override
   Future<PermanentFundingAccountSnapshot> getAccount({
-    bool allowEncryptedCache = true,
-  }) async => const PermanentFundingAccountSnapshot(
+    bool allowLocalCache = true,
+    bool? allowEncryptedCache,
+  }) async {
+    getAccountCalls += 1;
+    return const PermanentFundingAccountSnapshot(
+      status: PermanentFundingAccountStatus.active,
+      details: PermanentFundingAccountDetails(
+        accountNumber: '1234567890',
+        bankName: 'Wema Bank',
+        accountName: 'DIGICAMP / ADA STUDENT',
+      ),
+    );
+  }
+}
+
+class _RefreshingPermanentFundingAccountService
+    extends PermanentFundingAccountService {
+  _RefreshingPermanentFundingAccountService() : super(apiBaseUri: null);
+
+  int getAccountCalls = 0;
+
+  static const snapshot = PermanentFundingAccountSnapshot(
     status: PermanentFundingAccountStatus.active,
+    fromLocalCache: true,
     details: PermanentFundingAccountDetails(
       accountNumber: '1234567890',
       bankName: 'Wema Bank',
       accountName: 'DIGICAMP / ADA STUDENT',
     ),
   );
+
+  @override
+  bool get isConfigured => true;
+
+  @override
+  Future<PermanentFundingAccountSnapshot?> readCachedAccount() async =>
+      snapshot;
+
+  @override
+  Future<PermanentFundingAccountSnapshot> getAccount({
+    bool allowLocalCache = true,
+    bool? allowEncryptedCache,
+  }) {
+    getAccountCalls += 1;
+    return Completer<PermanentFundingAccountSnapshot>().future;
+  }
 }

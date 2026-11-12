@@ -7,6 +7,25 @@ function retryDelayMs(attemptCount) {
   return Math.round(base * (0.8 + Math.random() * 0.4));
 }
 
+function timestampToMs(value) {
+  if (typeof value?.toMillis === "function") {
+    const parsed = Number(value.toMillis());
+    return Number.isFinite(parsed) ? parsed : null;
+  }
+  if (value instanceof Date) return value.getTime();
+  const parsed = Date.parse(`${value ?? ""}`);
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
+function elapsedMs(since, nowMs) {
+  const sinceMs = timestampToMs(since);
+  return sinceMs == null ? null : Math.max(0, nowMs - sinceMs);
+}
+
+function discoverySource(event) {
+  return event?.source === "charge_scan" ? "charge_scan" : "webhook_delivery";
+}
+
 async function mapWithConcurrency(items, concurrency, work) {
   const queue = [...items];
   const workers = Array.from(
@@ -28,6 +47,7 @@ function createPermanentFundingAccountReconciler({
   config,
   workerId,
   logger,
+  now = Date.now,
 } = {}) {
   if (!store || !service) throw new Error("Permanent funding store and service are required.");
 
@@ -62,14 +82,38 @@ function createPermanentFundingAccountReconciler({
     });
     summary.webhooksClaimed = events.length;
     await mapWithConcurrency(events, config.workerConcurrency, async (event) => {
+      const eventId = event.eventId ?? event.id;
+      const source = discoverySource(event);
+      const processingStartedAtMs = now();
+      const queueLatencyMs = elapsedMs(event.receivedAt, processingStartedAtMs);
+      logger?.info?.({
+        event: "permanent_funding_deposit_processing_started",
+        eventId,
+        providerChargeId: event.chargeId,
+        discoverySource: source,
+        attemptCount: Math.max(0, Number(event.attemptCount) || 0),
+        queueLatencyMs,
+      });
       try {
         const result = await service.processChargeId(event.chargeId);
         await store.markWebhookProcessed({
-          eventId: event.eventId ?? event.id,
+          eventId,
           leaseToken: event.leaseToken,
           outcome: result?.status ?? "processed",
         });
         summary.webhooksProcessed += 1;
+        logger?.info?.({
+          event: "permanent_funding_deposit_processing_completed",
+          eventId,
+          providerChargeId: event.chargeId,
+          discoverySource: source,
+          outcome: result?.status ?? "processed",
+          alreadyProcessed: result?.alreadyProcessed === true,
+          creditedAmountPresent:
+            Number.isSafeInteger(result?.creditedAmount) && result.creditedAmount > 0,
+          queueLatencyMs,
+          processingDurationMs: Math.max(0, now() - processingStartedAtMs),
+        });
       } catch (error) {
         const terminal =
           error?.terminal === true ||
@@ -77,24 +121,43 @@ function createPermanentFundingAccountReconciler({
           (error?.code === "PFA_CHARGE_NOT_SUCCEEDED" && error?.retryable !== true);
         if (terminal) {
           await store.markWebhookProcessed({
-            eventId: event.eventId ?? event.id,
+            eventId,
             leaseToken: event.leaseToken,
             outcome: error.code ?? "ignored",
           });
           summary.webhooksIgnored += 1;
+          logger?.warn?.({
+            event: "permanent_funding_deposit_processing_ignored",
+            eventId,
+            providerChargeId: event.chargeId,
+            discoverySource: source,
+            outcome: error.code ?? "ignored",
+            queueLatencyMs,
+            processingDurationMs: Math.max(0, now() - processingStartedAtMs),
+            ...toErrorLogFields(error),
+          });
           return;
         }
+        const delayMs = retryDelayMs(event.attemptCount);
         await store.rescheduleWebhook({
-          eventId: event.eventId ?? event.id,
+          eventId,
           leaseToken: event.leaseToken,
           error,
-          delayMs: retryDelayMs(event.attemptCount),
+          delayMs,
         });
         summary.webhooksRetried += 1;
         logger?.warn?.({
+          // Preserve the established event name so existing alerts and log
+          // queries continue to work while adding source/latency diagnostics.
           event: "permanent_funding_webhook_reconcile_failed",
-          eventId: event.eventId ?? event.id,
+          eventId,
           chargeId: event.chargeId,
+          providerChargeId: event.chargeId,
+          discoverySource: source,
+          retryScheduled: true,
+          queueLatencyMs,
+          processingDurationMs: Math.max(0, now() - processingStartedAtMs),
+          retryDelayMs: delayMs,
           ...toErrorLogFields(error),
         });
       }
@@ -131,7 +194,7 @@ function createPermanentFundingAccountReconciler({
           // concurrent webhook queue retrieve and verify the charge. Keeping
           // provider work out of this loop prevents a full page from
           // outliving its scan lease under mass usage.
-          await store.recordWebhookEvent({
+          const receipt = await store.recordWebhookEvent({
             source: "charge_scan",
             body: {
               type: "charge.completed",
@@ -143,6 +206,14 @@ function createPermanentFundingAccountReconciler({
             },
           });
           summary.chargesQueued += 1;
+          logger?.info?.({
+            event: "permanent_funding_charge_scan_recovery_queued",
+            eventId: receipt?.eventId ?? null,
+            providerChargeId: chargeId,
+            discoverySource: "charge_scan",
+            providerChargeAgeMs: elapsedMs(charge?.created_datetime, now()),
+            scanPage: page,
+          });
         }
         if (!hasNextProviderPage(response, page, 50)) {
           await store.advanceChargeScan({
@@ -189,6 +260,9 @@ function createPermanentFundingAccountReconciler({
 
 module.exports = {
   createPermanentFundingAccountReconciler,
+  discoverySource,
+  elapsedMs,
   mapWithConcurrency,
   retryDelayMs,
+  timestampToMs,
 };

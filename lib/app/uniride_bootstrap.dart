@@ -104,6 +104,7 @@ class _UnirideBootstrapState extends State<UnirideBootstrap> {
     final permanentFundingAccountService = PermanentFundingAccountService(
       apiBaseUri: apiBaseUri,
       auth: firebase?.auth,
+      storage: storage,
     );
     final walletReadModelService = WalletReadModelService(
       auth: firebase?.auth,

@@ -137,10 +137,16 @@ class _StudentWalletBodyState extends State<_StudentWalletBody>
 
   Future<void> _loadPermanentFundingAccount() async {
     final service = _permanentFundingService;
-    if (service == null || !service.isConfigured) return;
+    if (service == null) return;
     final generation = ++_accountLoadGeneration;
+    final cached = await service.readCachedAccount();
+    if (!mounted || generation != _accountLoadGeneration) return;
+    if (cached != null) {
+      setState(() => _permanentFundingAccount = cached);
+    }
+    if (!service.isConfigured) return;
     try {
-      final account = await service.getAccount();
+      final account = await service.getAccount(allowLocalCache: false);
       if (!mounted || generation != _accountLoadGeneration) return;
       setState(
         () => _permanentFundingAccount = account.isUsable ? account : null,
@@ -237,8 +243,15 @@ class _StudentWalletBodyState extends State<_StudentWalletBody>
       );
       return;
     }
-    await openPermanentFundingAccountFlow(context);
-    if (mounted) unawaited(_loadPermanentFundingAccount());
+    await openPermanentFundingAccountFlow(
+      context,
+      initialAccount: _permanentFundingAccount,
+    );
+    if (!mounted) return;
+    final cached = await _permanentFundingService?.readCachedAccount();
+    if (mounted && cached != null) {
+      setState(() => _permanentFundingAccount = cached);
+    }
   }
 
   void _openTransactionHistory() {

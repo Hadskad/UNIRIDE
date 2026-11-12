@@ -5,87 +5,78 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:uniride/services/permanent_funding_account_service.dart';
 
 void main() {
-  test(
-    'active details are encrypted-store cached without identity data',
-    () async {
-      final store = _MemorySecureStore();
-      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
-      addTearDown(() => server.close(force: true));
-      server.listen((request) async {
-        expect(request.method, 'GET');
-        expect(request.uri.path, '/wallet/permanent-funding-account');
-        expect(
-          request.headers.value(HttpHeaders.authorizationHeader),
-          'Bearer token_1',
-        );
-        request.response.headers.contentType = ContentType.json;
-        request.response.write(jsonEncode(_activeEnvelope));
-        await request.response.close();
-      });
-      final service = PermanentFundingAccountService(
-        apiBaseUri: Uri.parse('http://127.0.0.1:${server.port}'),
-        secureStore: store,
-        currentUidProvider: () => 'student_1',
-        idTokenProvider: () async => 'token_1',
+  test('active details are locally cached without identity data', () async {
+    final store = _MemoryCacheStore();
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => server.close(force: true));
+    server.listen((request) async {
+      expect(request.method, 'GET');
+      expect(request.uri.path, '/wallet/permanent-funding-account');
+      expect(
+        request.headers.value(HttpHeaders.authorizationHeader),
+        'Bearer token_1',
       );
-      addTearDown(service.dispose);
+      request.response.headers.contentType = ContentType.json;
+      request.response.write(jsonEncode(_activeEnvelope));
+      await request.response.close();
+    });
+    final service = PermanentFundingAccountService(
+      apiBaseUri: Uri.parse('http://127.0.0.1:${server.port}'),
+      cacheStore: store,
+      currentUidProvider: () => 'student_1',
+      idTokenProvider: () async => 'token_1',
+    );
+    addTearDown(service.dispose);
 
-      final snapshot = await service.getAccount();
+    final snapshot = await service.getAccount();
 
-      expect(snapshot.isUsable, isTrue);
-      expect(snapshot.details?.accountNumber, '1234567890');
-      final cached = store.values.values.single;
-      expect(cached, contains('1234567890'));
-      expect(cached, isNot(contains('identityNumber')));
-      expect(cached, isNot(contains('12345678901')));
-    },
-  );
+    expect(snapshot.isUsable, isTrue);
+    expect(snapshot.details?.accountNumber, '1234567890');
+    final cached = store.values.values.single;
+    expect(cached, contains('1234567890'));
+    expect(cached, isNot(contains('identityNumber')));
+    expect(cached, isNot(contains('12345678901')));
+  });
 
-  test(
-    'offline reads fall back to the approved encrypted account cache',
-    () async {
-      final store = _MemorySecureStore();
-      await store.write(
-        'wallet.permanentFundingAccount:student_1',
-        jsonEncode({
-          'status': 'active',
-          'accountVersion': 1,
-          'fractionalRemainderKobo': 25,
-          'account': {
-            'accountNumber': '1234567890',
-            'bankName': 'Wema Bank',
-            'accountName': 'DIGICAMP / ADA STUDENT',
-            'currency': 'NGN',
-          },
-          'updatedAt': '2026-11-09T00:00:00.000Z',
-        }),
-      );
-      final closedServer = await HttpServer.bind(
-        InternetAddress.loopbackIPv4,
-        0,
-      );
-      final port = closedServer.port;
-      await closedServer.close(force: true);
-      final service = PermanentFundingAccountService(
-        apiBaseUri: Uri.parse('http://127.0.0.1:$port'),
-        secureStore: store,
-        currentUidProvider: () => 'student_1',
-        idTokenProvider: () async => 'token_1',
-      );
-      addTearDown(service.dispose);
+  test('offline reads fall back to the approved local account cache', () async {
+    final store = _MemoryCacheStore();
+    await store.write(
+      'wallet.permanentFundingAccount:student_1',
+      jsonEncode({
+        'status': 'active',
+        'accountVersion': 1,
+        'fractionalRemainderKobo': 25,
+        'account': {
+          'accountNumber': '1234567890',
+          'bankName': 'Wema Bank',
+          'accountName': 'DIGICAMP / ADA STUDENT',
+          'currency': 'NGN',
+        },
+        'updatedAt': '2026-11-09T00:00:00.000Z',
+      }),
+    );
+    final closedServer = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    final port = closedServer.port;
+    await closedServer.close(force: true);
+    final service = PermanentFundingAccountService(
+      apiBaseUri: Uri.parse('http://127.0.0.1:$port'),
+      cacheStore: store,
+      currentUidProvider: () => 'student_1',
+      idTokenProvider: () async => 'token_1',
+    );
+    addTearDown(service.dispose);
 
-      final snapshot = await service.getAccount();
+    final snapshot = await service.getAccount();
 
-      expect(snapshot.isUsable, isTrue);
-      expect(snapshot.fromEncryptedCache, isTrue);
-      expect(snapshot.fractionalRemainderKobo, 25);
-    },
-  );
+    expect(snapshot.isUsable, isTrue);
+    expect(snapshot.fromLocalCache, isTrue);
+    expect(snapshot.fractionalRemainderKobo, 25);
+  });
 
   test(
-    'activation transmits identity once and never writes it to secure cache',
+    'activation transmits identity once and never writes it to local cache',
     () async {
-      final store = _MemorySecureStore();
+      final store = _MemoryCacheStore();
       Map<String, dynamic>? submitted;
       final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
       addTearDown(() => server.close(force: true));
@@ -97,7 +88,7 @@ void main() {
       });
       final service = PermanentFundingAccountService(
         apiBaseUri: Uri.parse('http://127.0.0.1:${server.port}'),
-        secureStore: store,
+        cacheStore: store,
         currentUidProvider: () => 'student_1',
         idTokenProvider: () async => 'token_1',
       );
@@ -125,7 +116,7 @@ void main() {
   test(
     'authorization failures never expose stale cached account details',
     () async {
-      final store = _MemorySecureStore();
+      final store = _MemoryCacheStore();
       await store.write(
         'wallet.permanentFundingAccount:student_1',
         jsonEncode({
@@ -149,7 +140,7 @@ void main() {
       });
       final service = PermanentFundingAccountService(
         apiBaseUri: Uri.parse('http://127.0.0.1:${server.port}'),
-        secureStore: store,
+        cacheStore: store,
         currentUidProvider: () => 'student_1',
         idTokenProvider: () async => 'expired_token',
       );
@@ -169,27 +160,60 @@ void main() {
     },
   );
 
+  test('local-cache failures never block authoritative account data', () async {
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => server.close(force: true));
+    server.listen((request) async {
+      request.response.headers.contentType = ContentType.json;
+      request.response.write(jsonEncode(_activeEnvelope));
+      await request.response.close();
+    });
+    final service = PermanentFundingAccountService(
+      apiBaseUri: Uri.parse('http://127.0.0.1:${server.port}'),
+      cacheStore: _FailingCacheStore(),
+      currentUidProvider: () => 'student_1',
+      idTokenProvider: () async => 'token_1',
+    );
+    addTearDown(service.dispose);
+
+    final snapshot = await service.getAccount();
+    expect(snapshot.isUsable, isTrue);
+    await expectLater(service.clearCurrentUserCache(), completes);
+  });
+
   test(
-    'secure-cache failures never block authoritative account data',
+    'legacy encrypted cache migrates once to ordinary local storage',
     () async {
-      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
-      addTearDown(() => server.close(force: true));
-      server.listen((request) async {
-        request.response.headers.contentType = ContentType.json;
-        request.response.write(jsonEncode(_activeEnvelope));
-        await request.response.close();
-      });
+      final cache = _MemoryCacheStore();
+      final legacyStore = _MemorySecureStore();
+      const key = 'wallet.permanentFundingAccount:student_1';
+      await legacyStore.write(
+        key,
+        jsonEncode({
+          'status': 'active',
+          'accountVersion': 1,
+          'account': {
+            'accountNumber': '1234567890',
+            'bankName': 'Wema Bank',
+            'accountName': 'DIGICAMP / ADA STUDENT',
+            'currency': 'NGN',
+          },
+        }),
+      );
       final service = PermanentFundingAccountService(
-        apiBaseUri: Uri.parse('http://127.0.0.1:${server.port}'),
-        secureStore: _FailingSecureStore(),
+        apiBaseUri: null,
+        cacheStore: cache,
+        secureStore: legacyStore,
         currentUidProvider: () => 'student_1',
-        idTokenProvider: () async => 'token_1',
       );
       addTearDown(service.dispose);
 
-      final snapshot = await service.getAccount();
-      expect(snapshot.isUsable, isTrue);
-      await expectLater(service.clearCurrentUserCache(), completes);
+      final snapshot = await service.readCachedAccount();
+
+      expect(snapshot?.isUsable, isTrue);
+      expect(snapshot?.fromLocalCache, isTrue);
+      expect(cache.values[key], contains('1234567890'));
+      expect(legacyStore.values, isEmpty);
     },
   );
 }
@@ -210,6 +234,19 @@ const _activeEnvelope = {
   },
 };
 
+class _MemoryCacheStore implements PermanentFundingCacheStore {
+  final Map<String, String> values = {};
+
+  @override
+  Future<void> delete(String key) async => values.remove(key);
+
+  @override
+  Future<String?> read(String key) async => values[key];
+
+  @override
+  Future<void> write(String key, String value) async => values[key] = value;
+}
+
 class _MemorySecureStore implements PermanentFundingSecureStore {
   final Map<String, String> values = {};
 
@@ -223,7 +260,7 @@ class _MemorySecureStore implements PermanentFundingSecureStore {
   Future<void> write(String key, String value) async => values[key] = value;
 }
 
-class _FailingSecureStore implements PermanentFundingSecureStore {
+class _FailingCacheStore implements PermanentFundingCacheStore {
   @override
   Future<void> delete(String key) => Future.error(StateError('unavailable'));
 

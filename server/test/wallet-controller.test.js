@@ -2225,13 +2225,14 @@ test("extractFlutterwaveWebhookDepositReference reads common webhook fields", ()
 });
 
 test("handleFlutterwaveDepositWebhook rejects invalid signatures", async () => {
+  const logger = createCapturingLogger();
   const handler = walletController.handleFlutterwaveDepositWebhook({
     wallets: {},
     flutterwave: {
       async verifyTransactionById() {},
       async verifyTransactionByReference() {},
     },
-    logger: createTestLogger(),
+    logger,
     verifyWebhookSignature: () => false,
     async confirmDeposit() {
       throw new Error("should not be called");
@@ -2254,6 +2255,68 @@ test("handleFlutterwaveDepositWebhook rejects invalid signatures", async () => {
 
   assert.equal(res.statusCode, 401);
   assert.deepEqual(res.body, { error: "Invalid webhook signature." });
+  assert.deepEqual(logger.entries, [
+    {
+      level: "warn",
+      event: "flutterwave_webhook_rejected",
+      reason: "invalid_signature",
+    },
+  ]);
+});
+
+test("handleFlutterwaveDepositWebhook logs a delivered permanent funding webhook", async () => {
+  const logger = createCapturingLogger();
+  const persisted = [];
+  const handler = walletController.handleFlutterwaveDepositWebhook({
+    wallets: {},
+    permanentFunding: {
+      async recordWebhookEvent(input) {
+        persisted.push(input);
+        return {
+          eventId: "pfa_webhook_123",
+          chargeId: "chg_permanent_123",
+        };
+      },
+    },
+    logger,
+    verifyWebhookSignature: () => true,
+  });
+  const res = createJsonResponseCapture();
+
+  await handler(
+    {
+      headers: {},
+      rawBody: '{"type":"charge.completed"}',
+      body: {
+        type: "charge.completed",
+        webhook_id: "wbk_123",
+        data: { id: "chg_permanent_123" },
+      },
+    },
+    res
+  );
+
+  assert.equal(res.statusCode, 200);
+  assert.equal(res.body.eventId, "pfa_webhook_123");
+  assert.equal(persisted.length, 1);
+  assert.equal(persisted[0].body.data.id, "chg_permanent_123");
+  const received = logger.entries.find(
+    (entry) => entry.event === "permanent_funding_webhook_received"
+  );
+  const stored = logger.entries.find(
+    (entry) => entry.event === "permanent_funding_webhook_persisted"
+  );
+  assert.deepEqual(received, {
+    level: "info",
+    event: "permanent_funding_webhook_received",
+    providerChargeId: "chg_permanent_123",
+    discoverySource: "webhook_delivery",
+  });
+  assert.equal(stored.eventId, "pfa_webhook_123");
+  assert.equal(stored.providerChargeId, "chg_permanent_123");
+  assert.equal(stored.discoverySource, "webhook_delivery");
+  assert.ok(Number.isSafeInteger(stored.persistenceDurationMs));
+  assert.ok(stored.persistenceDurationMs >= 0);
 });
 
 test("handleFlutterwaveDepositWebhook verifies and confirms valid wallet deposits", async () => {

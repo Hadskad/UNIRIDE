@@ -6,6 +6,8 @@ import 'dart:math';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
+import 'local_storage.dart';
+
 enum PermanentFundingAccountStatus {
   notActivated,
   pending,
@@ -93,8 +95,9 @@ class PermanentFundingAccountSnapshot {
     this.prefillFullName = '',
     this.prefillEmail = '',
     this.updatedAt,
-    this.fromEncryptedCache = false,
-  });
+    bool fromLocalCache = false,
+    @Deprecated('Use fromLocalCache instead.') bool? fromEncryptedCache,
+  }) : fromLocalCache = fromEncryptedCache ?? fromLocalCache;
 
   factory PermanentFundingAccountSnapshot.fromEnvelope(
     Map<String, dynamic> json,
@@ -147,7 +150,7 @@ class PermanentFundingAccountSnapshot {
       identityType: _optionalString(json['identityType']),
       fractionalRemainderKobo: _nonNegativeInt(json['fractionalRemainderKobo']),
       updatedAt: DateTime.tryParse('${json['updatedAt'] ?? ''}'),
-      fromEncryptedCache: true,
+      fromLocalCache: true,
     );
   }
 
@@ -162,13 +165,17 @@ class PermanentFundingAccountSnapshot {
   final String prefillFullName;
   final String prefillEmail;
   final DateTime? updatedAt;
-  final bool fromEncryptedCache;
+  final bool fromLocalCache;
+
+  @Deprecated('Use fromLocalCache instead.')
+  bool get fromEncryptedCache => fromLocalCache;
 
   bool get isUsable =>
       status == PermanentFundingAccountStatus.active &&
       details?.isValid == true;
 
   Map<String, dynamic> toCacheJson() => {
+    'schemaVersion': 1,
     'status': _statusToWire(status),
     'accountVersion': accountVersion,
     'identityType': identityType,
@@ -195,6 +202,30 @@ class PermanentFundingAccountException implements Exception {
   String toString() => message;
 }
 
+abstract class PermanentFundingCacheStore {
+  Future<String?> read(String key);
+  Future<void> write(String key, String value);
+  Future<void> delete(String key);
+}
+
+class LocalPermanentFundingCacheStore implements PermanentFundingCacheStore {
+  LocalPermanentFundingCacheStore(this._storage);
+
+  final LocalStorage _storage;
+
+  @override
+  Future<String?> read(String key) async => _storage.getString(key);
+
+  @override
+  Future<void> write(String key, String value) =>
+      _storage.setString(key, value);
+
+  @override
+  Future<void> delete(String key) => _storage.remove(key);
+}
+
+/// Retained temporarily so existing installations can migrate their previous
+/// encrypted account-details cache to ordinary app storage.
 abstract class PermanentFundingSecureStore {
   Future<String?> read(String key);
   Future<void> write(String key, String value);
@@ -223,13 +254,18 @@ class PermanentFundingAccountService {
   PermanentFundingAccountService({
     required Uri? apiBaseUri,
     FirebaseAuth? auth,
+    LocalStorage? storage,
+    PermanentFundingCacheStore? cacheStore,
     PermanentFundingSecureStore? secureStore,
     HttpClient? httpClient,
     String? Function()? currentUidProvider,
     Future<String?> Function()? idTokenProvider,
   }) : _apiBaseUri = apiBaseUri,
        _auth = auth,
-       _secureStore = secureStore ?? FlutterPermanentFundingSecureStore(),
+       _cacheStore =
+           cacheStore ??
+           (storage == null ? null : LocalPermanentFundingCacheStore(storage)),
+       _legacySecureStore = secureStore ?? FlutterPermanentFundingSecureStore(),
        _httpClient = httpClient ?? HttpClient(),
        _currentUidProvider = currentUidProvider,
        _idTokenProvider = idTokenProvider,
@@ -237,7 +273,8 @@ class PermanentFundingAccountService {
 
   final Uri? _apiBaseUri;
   final FirebaseAuth? _auth;
-  final PermanentFundingSecureStore _secureStore;
+  final PermanentFundingCacheStore? _cacheStore;
+  final PermanentFundingSecureStore _legacySecureStore;
   final HttpClient _httpClient;
   final String? Function()? _currentUidProvider;
   final Future<String?> Function()? _idTokenProvider;
@@ -251,23 +288,32 @@ class PermanentFundingAccountService {
     String uid,
     PermanentFundingAccountSnapshot snapshot,
   ) async {
+    final cache = _cacheStore;
+    if (cache == null) return;
     try {
-      await _secureStore.write(
-        _cacheKey(uid),
-        jsonEncode(snapshot.toCacheJson()),
-      );
+      await cache.write(_cacheKey(uid), jsonEncode(snapshot.toCacheJson()));
+      await _deleteLegacyCache(uid);
     } catch (_) {
-      // The encrypted cache is an offline convenience, never a prerequisite
+      // The local cache is an offline convenience, never a prerequisite
       // for returning an authoritative server response.
     }
   }
 
   Future<void> _deleteCache(String uid) async {
     try {
-      await _secureStore.delete(_cacheKey(uid));
+      await _cacheStore?.delete(_cacheKey(uid));
     } catch (_) {
-      // Best effort: secure-storage availability must not block sign-out or
-      // an authoritative suspended/deactivated account response.
+      // Best effort: cache availability must not block sign-out or an
+      // authoritative suspended/deactivated account response.
+    }
+    await _deleteLegacyCache(uid);
+  }
+
+  Future<void> _deleteLegacyCache(String uid) async {
+    try {
+      await _legacySecureStore.delete(_cacheKey(uid));
+    } catch (_) {
+      // Legacy secure storage may be unavailable on an upgraded device.
     }
   }
 
@@ -277,8 +323,10 @@ class PermanentFundingAccountService {
   }
 
   Future<PermanentFundingAccountSnapshot> getAccount({
-    bool allowEncryptedCache = true,
+    bool allowLocalCache = true,
+    @Deprecated('Use allowLocalCache instead.') bool? allowEncryptedCache,
   }) async {
+    final canReadCache = allowEncryptedCache ?? allowLocalCache;
     final uid = _uid;
     if (uid == null) {
       throw const PermanentFundingAccountException(
@@ -301,19 +349,19 @@ class PermanentFundingAccountService {
       if (error.statusCode == 401 || error.statusCode == 403) {
         await _deleteCache(uid);
       }
-      if (!allowEncryptedCache || !_canUseCacheFor(error)) rethrow;
+      if (!canReadCache || !_canUseCacheFor(error)) rethrow;
       final cached = await readCachedAccount();
       if (cached != null) return cached;
       rethrow;
     } on IOException {
-      if (!allowEncryptedCache) rethrow;
+      if (!canReadCache) rethrow;
       final cached = await readCachedAccount();
       if (cached != null) return cached;
       throw const PermanentFundingAccountException(
         'Connect to the internet to load your funding account.',
       );
     } on TimeoutException {
-      if (!allowEncryptedCache) rethrow;
+      if (!canReadCache) rethrow;
       final cached = await readCachedAccount();
       if (cached != null) return cached;
       throw const PermanentFundingAccountException(
@@ -357,9 +405,49 @@ class PermanentFundingAccountService {
   Future<PermanentFundingAccountSnapshot?> readCachedAccount() async {
     final uid = _uid;
     if (uid == null) return null;
+    final key = _cacheKey(uid);
+    final cache = _cacheStore;
+    if (cache != null) {
+      try {
+        final raw = await cache.read(key);
+        if (raw != null && raw.isNotEmpty) {
+          final snapshot = _decodeCachedAccount(raw);
+          if (snapshot != null) return snapshot;
+          await cache.delete(key);
+        }
+      } catch (_) {
+        // Fall through to the one-time legacy migration when local storage is
+        // unreadable or contains a malformed value.
+      }
+    }
+
+    // One-time compatibility path for users who created an account before the
+    // cache moved from encrypted storage to ordinary app preferences.
     try {
-      final raw = await _secureStore.read(_cacheKey(uid));
+      final raw = await _legacySecureStore.read(key);
       if (raw == null || raw.isEmpty) return null;
+      final snapshot = _decodeCachedAccount(raw);
+      if (snapshot == null) {
+        await _deleteLegacyCache(uid);
+        return null;
+      }
+      if (cache != null) {
+        try {
+          await cache.write(key, jsonEncode(snapshot.toCacheJson()));
+          await _deleteLegacyCache(uid);
+        } catch (_) {
+          // A valid legacy value can still serve this read when ordinary app
+          // storage is temporarily unavailable. Migration will retry later.
+        }
+      }
+      return snapshot;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  PermanentFundingAccountSnapshot? _decodeCachedAccount(String raw) {
+    try {
       final decoded = jsonDecode(raw);
       if (decoded is! Map) return null;
       final snapshot = PermanentFundingAccountSnapshot.fromCache(
@@ -367,7 +455,6 @@ class PermanentFundingAccountService {
       );
       return snapshot.isUsable ? snapshot : null;
     } catch (_) {
-      await _deleteCache(uid);
       return null;
     }
   }

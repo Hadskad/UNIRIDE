@@ -18,8 +18,26 @@ final Uri _privacyPolicyUri = Uri.parse(
   'https://docs.google.com/document/d/e/2PACX-1vSDqHQ9L4tjLhfTtic7kBMaIso_dNzM5Gt2VWbOsRDykMMoukALLp0CSBmTOCaLbM6918YXiAXydT_3/pub',
 );
 
-Future<void> openPermanentFundingAccountFlow(BuildContext context) async {
+Future<void> openPermanentFundingAccountFlow(
+  BuildContext context, {
+  PermanentFundingAccountSnapshot? initialAccount,
+}) async {
   final service = context.read<PermanentFundingAccountService>();
+  final cachedAccount = initialAccount?.isUsable == true
+      ? initialAccount
+      : await service.readCachedAccount();
+  if (!context.mounted) return;
+  if (cachedAccount?.isUsable == true) {
+    await Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) =>
+            PermanentFundingAccountDetailsScreen(snapshot: cachedAccount!),
+        fullscreenDialog: true,
+      ),
+    );
+    return;
+  }
+
   var dialogOpen = true;
   unawaited(
     showDialog<void>(
@@ -126,7 +144,7 @@ class _ActivatePermanentFundingAccountScreenState
 
   Future<void> _refreshStatus() async {
     try {
-      final snapshot = await _service.getAccount(allowEncryptedCache: false);
+      final snapshot = await _service.getAccount(allowLocalCache: false);
       if (!mounted) return;
       if (snapshot.isUsable) {
         await Navigator.of(context).pushReplacement(
@@ -538,16 +556,10 @@ class _PermanentFundingAccountDetailsScreenState
                 ),
               ),
               const SizedBox(height: 10),
-              Text(
-                widget.snapshot.fromEncryptedCache
-                    ? 'Showing your securely saved account details while offline.'
-                    : 'Transfer to this account from any Nigerian banking app.',
+              const Text(
+                'Transfer to this account from any Nigerian banking app.',
                 textAlign: TextAlign.center,
-                style: const TextStyle(
-                  color: _muted,
-                  fontSize: 15.5,
-                  height: 1.4,
-                ),
+                style: TextStyle(color: _muted, fontSize: 15.5, height: 1.4),
               ),
               const SizedBox(height: 25),
               _AccountDetailsCard(
