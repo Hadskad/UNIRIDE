@@ -3,6 +3,11 @@ const {
   FractionalRemainderConsentRequiredError,
 } = require("./accountDeletionStore");
 const { toErrorLogFields } = require("./errorUtils");
+const {
+  ACCOUNT_DELETION_CANCELLED_FUNDS_MESSAGE,
+  ACCOUNT_DELETION_CANCELLED_FUNDS_RECEIVED,
+  isAccountDeletionCancelledFundsReceivedError,
+} = require("./accountDeletionPolicy");
 
 function asNonEmptyString(value) {
   if (typeof value !== "string") return null;
@@ -28,6 +33,12 @@ function deleteAccount({ accountDeletionService, logger }) {
       });
       return res.status(200).json({ ok: true, status: result.status });
     } catch (error) {
+      if (isAccountDeletionCancelledFundsReceivedError(error)) {
+        return res.status(409).json({
+          error: ACCOUNT_DELETION_CANCELLED_FUNDS_MESSAGE,
+          code: ACCOUNT_DELETION_CANCELLED_FUNDS_RECEIVED,
+        });
+      }
       if (
         error instanceof FractionalRemainderConsentRequiredError ||
         error?.code === "FRACTIONAL_REMAINDER_CONSENT_REQUIRED"

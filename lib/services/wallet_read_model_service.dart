@@ -6,7 +6,7 @@ import 'package:flutter/foundation.dart';
 
 const String kWalletCurrencyNgn = 'NGN';
 
-enum WalletReadModelState { unavailable, signedOut, ready }
+enum WalletReadModelState { unavailable, signedOut, missing, ready }
 
 enum DriverWalletTransactionType { paymentReceived, withdrawal }
 
@@ -184,7 +184,7 @@ class WalletBalanceReadModel {
     bool isFromCache = false,
   }) {
     return WalletBalanceReadModel(
-      state: WalletReadModelState.ready,
+      state: exists ? WalletReadModelState.ready : WalletReadModelState.missing,
       userId: userId,
       exists: exists,
       currency: _readCurrency(data?['currency']),

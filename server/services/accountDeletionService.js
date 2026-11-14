@@ -1,4 +1,8 @@
 const { toErrorLogFields } = require("../errorUtils");
+const {
+  AccountDeletionCancelledFundsReceivedError,
+  isAccountDeletionCancelledFundsReceivedError,
+} = require("../accountDeletionPolicy");
 
 function retryDelayMs(attemptCount) {
   const exponent = Math.max(0, Math.min(8, Number(attemptCount) - 1 || 0));
@@ -59,12 +63,22 @@ function createAccountDeletionService({
       logger?.info?.({ event: "account_deletion_completed", uid });
       return { status: "completed", idempotent: false };
     } catch (error) {
+      if (isAccountDeletionCancelledFundsReceivedError(error)) {
+        logger?.info?.({
+          event: "account_deletion_cancelled_funds_received",
+          uid,
+        });
+        throw error;
+      }
       const attemptCount = Math.max(0, Number(request.attemptCount ?? 0)) + 1;
-      await accountDeletions.scheduleRetry(uid, {
+      const retry = await accountDeletions.scheduleRetry(uid, {
         attemptCount,
         nextAttemptAt: now() + retryDelayMs(attemptCount),
         error,
       });
+      if (retry?.scheduled === false && retry.status === "cancelled") {
+        throw new AccountDeletionCancelledFundsReceivedError();
+      }
       logger?.error?.({
         event: "account_deletion_step_failed",
         uid,
@@ -83,13 +97,17 @@ function createAccountDeletionService({
 
   async function reconcile({ limit = 25 } = {}) {
     const due = await accountDeletions.listDue({ nowMs: now(), limit });
-    const summary = { scanned: due.length, completed: 0, failed: 0 };
+    const summary = { scanned: due.length, completed: 0, cancelled: 0, failed: 0 };
     for (const request of due) {
       try {
         await run(request.uid);
         summary.completed += 1;
-      } catch (_) {
-        summary.failed += 1;
+      } catch (error) {
+        if (isAccountDeletionCancelledFundsReceivedError(error)) {
+          summary.cancelled += 1;
+        } else {
+          summary.failed += 1;
+        }
       }
     }
     return summary;

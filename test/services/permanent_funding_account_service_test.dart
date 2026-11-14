@@ -160,54 +160,57 @@ void main() {
     },
   );
 
-  test('identity conflicts always use generic non-enumerating copy', () async {
-    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
-    addTearDown(() => server.close(force: true));
-    server.listen((request) async {
-      await request.drain<void>();
-      request.response.statusCode = HttpStatus.conflict;
-      request.response.headers.contentType = ContentType.json;
-      request.response.write(
-        jsonEncode({
-          'error': 'Identity belongs to alice@example.com.',
-          'code': 'PFA_IDENTITY_UNAVAILABLE',
-        }),
+  test(
+    'linked BVN errors are explicit but never expose account details',
+    () async {
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => server.close(force: true));
+      server.listen((request) async {
+        await request.drain<void>();
+        request.response.statusCode = HttpStatus.conflict;
+        request.response.headers.contentType = ContentType.json;
+        request.response.write(
+          jsonEncode({
+            'error': 'Identity belongs to alice@example.com.',
+            'code': 'PFA_BVN_ALREADY_LINKED',
+          }),
+        );
+        await request.response.close();
+      });
+      final service = PermanentFundingAccountService(
+        apiBaseUri: Uri.parse('http://127.0.0.1:${server.port}'),
+        cacheStore: _MemoryCacheStore(),
+        currentUidProvider: () => 'student_1',
+        idTokenProvider: () async => 'token_1',
       );
-      await request.response.close();
-    });
-    final service = PermanentFundingAccountService(
-      apiBaseUri: Uri.parse('http://127.0.0.1:${server.port}'),
-      cacheStore: _MemoryCacheStore(),
-      currentUidProvider: () => 'student_1',
-      idTokenProvider: () async => 'token_1',
-    );
-    addTearDown(service.dispose);
+      addTearDown(service.dispose);
 
-    await expectLater(
-      service.activate(
-        clientRequestId: 'pfa_123456789012',
-        fullName: 'Ada Student',
-        email: 'ada@example.com',
-        identityType: 'bvn',
-        identityNumber: '12345678901',
-        consentVersion: 'pfa-privacy-v2',
-      ),
-      throwsA(
-        isA<PermanentFundingAccountException>()
-            .having((error) => error.code, 'code', 'PFA_IDENTITY_UNAVAILABLE')
-            .having(
-              (error) => error.message,
-              'message',
-              'These identification details cannot be used for this account. Check them or contact support.',
-            )
-            .having(
-              (error) => error.message.contains('alice'),
-              'sensitive details',
-              false,
-            ),
-      ),
-    );
-  });
+      await expectLater(
+        service.activate(
+          clientRequestId: 'pfa_123456789012',
+          fullName: 'Ada Student',
+          email: 'ada@example.com',
+          identityType: 'bvn',
+          identityNumber: '12345678901',
+          consentVersion: 'pfa-privacy-v2',
+        ),
+        throwsA(
+          isA<PermanentFundingAccountException>()
+              .having((error) => error.code, 'code', 'PFA_BVN_ALREADY_LINKED')
+              .having(
+                (error) => error.message,
+                'message',
+                'This BVN is already linked to another DigiCamp account. Sign in to the account that originally used it, or contact support.',
+              )
+              .having(
+                (error) => error.message.contains('alice'),
+                'sensitive details',
+                false,
+              ),
+        ),
+      );
+    },
+  );
 
   test('local-cache failures never block authoritative account data', () async {
     final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);

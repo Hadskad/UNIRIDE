@@ -449,7 +449,7 @@ class _RiderBalanceCard extends StatelessWidget {
   const _RiderBalanceCard({
     required this.balanceKobo,
     required this.statusMessage,
-    required this.onTopUp, 
+    required this.onTopUp,
     required this.onWithdraw,
     required this.withdrawalBusy,
     this.onRetry,
@@ -680,9 +680,6 @@ String? _walletStatusMessage(
 ) {
   if (snapshot.hasError) return 'Unable to load wallet balance.';
   if (!snapshot.hasData) return 'Loading wallet balance...';
-  if (wallet?.state == WalletReadModelState.ready && wallet?.exists != true) {
-    return 'Wallet account is unavailable. Please try again.';
-  }
   final latestWithdrawal = withdrawals.isEmpty ? null : withdrawals.first;
   if (_isReviewRequiredWithdrawal(latestWithdrawal)) {
     return 'Withdrawal needs review. Your funds are being checked by support.';
@@ -697,6 +694,8 @@ String? _walletStatusMessage(
   return switch (snapshot.data!.state) {
     WalletReadModelState.unavailable => 'Unable to load wallet balance.',
     WalletReadModelState.signedOut => 'Sign in to view wallet balance.',
+    WalletReadModelState.missing =>
+      'Wallet setup is incomplete. Please contact DigiCamp support.',
     WalletReadModelState.ready => null,
   };
 }

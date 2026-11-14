@@ -9,7 +9,32 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'local_storage.dart';
 
 const String _identityUnavailableMessage =
-    'These identification details cannot be used for this account. Check them or contact support.';
+    'We could not confirm the identity link for this account. Contact DigiCamp support.';
+
+String? _safePermanentFundingErrorMessage(String? code, int statusCode) {
+  return switch (code) {
+    'PFA_NIN_ALREADY_LINKED' =>
+      'This NIN is already linked to another DigiCamp account. Sign in to the account that originally used it, or contact support.',
+    'PFA_BVN_ALREADY_LINKED' =>
+      'This BVN is already linked to another DigiCamp account. Sign in to the account that originally used it, or contact support.',
+    'PFA_IDENTITY_ALREADY_LINKED' =>
+      'This identification number is already linked to another DigiCamp account. Sign in to the account that originally used it, or contact support.',
+    'PFA_IDENTITY_MISMATCH' =>
+      'This DigiCamp account is already linked to different identification details. Use the NIN or BVN originally linked to this account, or contact support.',
+    'PFA_IDENTITY_UNAVAILABLE' => _identityUnavailableMessage,
+    'PFA_IDENTITY_SECURITY_UNAVAILABLE' =>
+      'Identity verification is temporarily unavailable. Please try again later.',
+    'PFA_CONSENT_REQUIRED' =>
+      'Review and accept the current privacy notice to continue.',
+    'PFA_ACTIVATION_DISABLED' || 'PFA_LIMITS_NOT_CONFIGURED' =>
+      'Permanent funding account setup is temporarily unavailable. Please try again later.',
+    'wallet/account-deletion-pending' =>
+      'Account deletion is in progress. Permanent funding setup is unavailable until it finishes.',
+    _ when statusCode == HttpStatus.tooManyRequests =>
+      'Too many attempts. Wait a minute and try again.',
+    _ => null,
+  };
+}
 
 enum PermanentFundingAccountStatus {
   notActivated,
@@ -528,10 +553,9 @@ class PermanentFundingAccountService {
       );
       final responseCode = _optionalString(decoded['code']);
       throw PermanentFundingAccountException(
-        responseCode == 'PFA_IDENTITY_UNAVAILABLE'
-            ? _identityUnavailableMessage
-            : _optionalString(decoded['error']) ??
-                  'Request failed with status ${response.statusCode}.',
+        _safePermanentFundingErrorMessage(responseCode, response.statusCode) ??
+            _optionalString(decoded['error']) ??
+            'Request failed with status ${response.statusCode}.',
         code: responseCode,
         statusCode: response.statusCode,
         retryAfter: retryAfterSeconds == null

@@ -113,12 +113,17 @@ Keep the activation request schema unchanged:
 
 Add stable responses:
 
-- `409 PFA_IDENTITY_UNAVAILABLE`: another UID owns the claim or the current UID is attempting to change identity.
+- `409 PFA_NIN_ALREADY_LINKED`: the submitted NIN claim belongs to another UID.
+- `409 PFA_BVN_ALREADY_LINKED`: the submitted BVN claim belongs to another UID.
+- `409 PFA_IDENTITY_MISMATCH`: the current UID's funding account is already linked to different identification details.
+- `409 PFA_IDENTITY_UNAVAILABLE`: the stored claim relationship is internally inconsistent and requires support.
 - `503 PFA_IDENTITY_SECURITY_UNAVAILABLE`: fingerprint configuration is absent or invalid.
 
 Use one generic user message:
 
-> These identification details cannot be used for this account. Check them or contact support.
+> This NIN is already linked to another DigiCamp account. Sign in to the account that originally used it, or contact support.
+
+Use the equivalent BVN wording when BVN was submitted. These authenticated, rate-limited responses disclose only that the exact submitted credential is already linked. They must never include the other account's name, email, phone, UID, partial credential, or any other identifying detail. Repeated conflicts are security-monitoring signals.
 
 Do not disclose whether the identifier belongs to another DigiCamp user.
 

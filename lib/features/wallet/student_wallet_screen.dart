@@ -200,11 +200,14 @@ class _StudentWalletBodyState extends State<_StudentWalletBody>
           stream: shouldListenForTransactions ? _transactionStream : null,
           builder: (context, transactionsSnapshot) {
             final wallet = snapshot.data;
+            final walletReady =
+                wallet?.state == WalletReadModelState.ready &&
+                wallet?.exists == true;
             final transactions =
                 transactionsSnapshot.data ??
                 const <WalletTransactionReadModel>[];
             return _WalletView(
-              balanceKobo: wallet?.availableBalanceKobo ?? 0,
+              balanceKobo: walletReady ? wallet!.availableBalanceKobo : null,
               balanceStatusMessage: _walletStatusMessage(snapshot),
               transactions: transactions,
               permanentFundingAccount: _permanentFundingAccount,
@@ -290,7 +293,7 @@ class _WalletView extends StatelessWidget {
     required this.onViewMore,
   });
 
-  final int balanceKobo;
+  final int? balanceKobo;
   final String? balanceStatusMessage;
   final List<WalletTransactionReadModel> transactions;
   final PermanentFundingAccountSnapshot? permanentFundingAccount;
@@ -514,7 +517,7 @@ class _BalanceCard extends StatelessWidget {
     required this.onDetails,
   });
 
-  final int balanceKobo;
+  final int? balanceKobo;
   final String? statusMessage;
   final VoidCallback onTopUp;
   final VoidCallback onDetails;
@@ -603,12 +606,28 @@ class _BalanceCard extends StatelessWidget {
 class _WalletAmount extends StatelessWidget {
   const _WalletAmount({required this.amountKobo});
 
-  final int amountKobo;
+  final int? amountKobo;
 
   @override
   Widget build(BuildContext context) {
-    final naira = amountKobo ~/ 100;
-    final kobo = amountKobo.abs() % 100;
+    final amount = amountKobo;
+    if (amount == null) {
+      return FittedBox(
+        fit: BoxFit.scaleDown,
+        alignment: Alignment.centerLeft,
+        child: Text(
+          '—',
+          maxLines: 1,
+          style: Theme.of(context).textTheme.displayMedium?.copyWith(
+            color: Colors.white,
+            fontWeight: FontWeight.w900,
+            height: 1,
+          ),
+        ),
+      );
+    }
+    final naira = amount ~/ 100;
+    final kobo = amount.abs() % 100;
     final wholeAmount = _formatPlainAmount(naira);
     final decimalAmount = kobo.toString().padLeft(2, '0');
 
@@ -850,6 +869,8 @@ String? _walletStatusMessage(AsyncSnapshot<WalletBalanceReadModel> snapshot) {
   return switch (snapshot.data!.state) {
     WalletReadModelState.unavailable => 'Unable to load wallet balance.',
     WalletReadModelState.signedOut => 'Sign in to view wallet balance.',
+    WalletReadModelState.missing =>
+      'Wallet setup is incomplete. Please contact DigiCamp support.',
     WalletReadModelState.ready =>
       snapshot.data!.isFromCache
           ? 'Showing saved balance · reconnecting…'

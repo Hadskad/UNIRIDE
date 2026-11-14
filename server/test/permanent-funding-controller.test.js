@@ -184,3 +184,79 @@ test("blocked activation returns a stable conflict instead of a generic failure"
   assert.equal(response.statusCode, 409);
   assert.equal(response.body.code, "PFA_ACCOUNT_UNAVAILABLE");
 });
+
+test("activation reports an incomplete wallet without exposing internal details", async () => {
+  const handler = activatePermanentFundingAccount({
+    store: {},
+    service: {
+      async activate() {
+        const error = new Error("wallet_missing: internal state");
+        error.code = "PFA_WALLET_NOT_READY";
+        error.statusCode = 409;
+        throw error;
+      },
+    },
+    config: { consentVersion: "pfa-privacy-v1" },
+    logger: createTestLogger(),
+  });
+  const response = await invokeHandler(handler, {
+    auth: { uid: "student_1" },
+    body: {
+      clientRequestId: "pfa_request_12345",
+      fullName: "Ada Student",
+      email: "ada@example.com",
+      identityType: "nin",
+      identityNumber: "12345678901",
+      consentAccepted: true,
+      consentVersion: "pfa-privacy-v1",
+    },
+  });
+
+  assert.equal(response.statusCode, 409);
+  assert.deepEqual(response.body, {
+    error:
+      "Your DigiCamp wallet setup is incomplete. Contact DigiCamp support before creating a permanent funding account.",
+    code: "PFA_WALLET_NOT_READY",
+  });
+  assert.equal(JSON.stringify(response.body).includes("wallet_missing"), false);
+});
+
+test("linked identity conflicts are explicit without exposing another account", async () => {
+  const handler = activatePermanentFundingAccount({
+    store: {},
+    service: {
+      async activate() {
+        const error = new Error(
+          "BVN belongs to alice@example.com on user secret_uid."
+        );
+        error.code = "PFA_BVN_ALREADY_LINKED";
+        error.statusCode = 409;
+        throw error;
+      },
+    },
+    config: { consentVersion: "pfa-privacy-v1" },
+    logger: createTestLogger(),
+  });
+  const response = await invokeHandler(handler, {
+    auth: { uid: "student_1" },
+    body: {
+      clientRequestId: "pfa_request_12345",
+      fullName: "Ada Student",
+      email: "ada@example.com",
+      identityType: "bvn",
+      identityNumber: "12345678901",
+      consentAccepted: true,
+      consentVersion: "pfa-privacy-v1",
+    },
+  });
+
+  assert.equal(response.statusCode, 409);
+  assert.deepEqual(response.body, {
+    error:
+      "This BVN is already linked to another DigiCamp account. Sign in to the account that originally used it, or contact support.",
+    code: "PFA_BVN_ALREADY_LINKED",
+  });
+  assert.equal(JSON.stringify(response.body).includes("alice"), false);
+  assert.equal(JSON.stringify(response.body).includes("secret_uid"), false);
+  assert.equal(JSON.stringify(response.body).includes("12345678901"), false);
+});

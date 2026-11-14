@@ -6,10 +6,12 @@ This runbook covers the Flutterwave V4 static NGN virtual-account integration. T
 
 1. The authenticated student submits name, email, explicit privacy consent, and an 11-digit NIN or BVN to the DigiCamp API over TLS.
 2. The API creates a keyed, environment-scoped HMAC fingerprint of the selected identity number and atomically reserves it for one DigiCamp UID. It never stores or logs the raw NIN/BVN. It then creates a Flutterwave V4 customer and static NGN virtual account.
-3. The mobile app stores only approved account display details in platform encrypted storage.
+3. The mobile app stores only approved, non-secret account display details in its user-scoped device cache.
 4. Flutterwave sends `charge.completed` to `/webhooks/flutterwave`. The API validates the HMAC-SHA256 signature over the raw body, writes a minimal idempotent inbox record, and acknowledges it.
 5. The worker retrieves the charge from Flutterwave, validates success, NGN currency, bank-transfer method, customer ownership, and limits, then posts the wallet, ledger, accounting journal, provider claim, remainder, and counters in one Firestore transaction.
 6. A closed-window charge scan recovers events that were not delivered. Lease tokens, global provider-transaction claims, and deterministic financial IDs make processing safe across retries and multiple worker instances.
+
+Student profile completion atomically creates `users/{uid}` and the canonical zero-balance `wallets/{uid}` document. Permanent-funding activation fails closed with `PFA_WALLET_NOT_READY` when that wallet is absent, belongs to another UID, uses another currency, or has malformed core money fields. Account deletion also remains fail-closed for a missing wallet; neither path may manufacture an empty wallet over ambiguous financial history.
 
 The provider contract follows Flutterwave's official [V4 bank-transfer guide](https://developer.flutterwave.com/v4.0.0/docs/pay-with-bank-transfer), [OAuth guidance](https://developer.flutterwave.com/v4.0.0/docs/authentication), [webhook requirements](https://developer.flutterwave.com/v4.0/docs/webhooks), [charge listing API](https://developer.flutterwave.com/v4/reference/charges_list), and [virtual-account lifecycle API](https://developer.flutterwave.com/v4.0/reference/virtual_accounts_put).
 
@@ -43,23 +45,32 @@ This repository intentionally keeps the existing V3 one-time funding flow while 
 
 ### Account deletion and claim release
 
-The approved policy is immediate claim release only after the deletion saga has deactivated the provider account, verified Flutterwave reports it inactive, scanned and reconciled successful charges, confirmed that no deposits remain unresolved, and atomically purged account-display PII. Suspension and account replacement retain the claim. A provider timeout never releases a claim. This policy deliberately has no additional quarantine window; monitor late settlements and revisit it if Flutterwave's settlement guarantees change.
+The approved policy is immediate claim release only after the deletion saga has deactivated the provider account, verified Flutterwave reports it inactive, scanned and reconciled successful charges, confirmed that no deposits remain unresolved, and atomically purged account-display PII. If a verified charge is discovered while deletion is active, its idempotent financial transaction atomically cancels deletion, removes the wallet deletion fence, restores the pre-deletion driver payment profile and any fractional-kobo remainder forfeited by that deletion attempt, and then applies the normal auto-credit or review controls. Authentication, PII, and the identity claim remain intact. Because Flutterwave has already disabled the old virtual account, a cancellation changes its local deactivation reason to `account_replacement`; after resolving the balance or review, the same user can create a replacement with the retained identity claim or request deletion again. A funds-received cancellation is terminal for that deletion attempt and must never be scheduled for retry. Suspension and account replacement retain the claim. A provider timeout never releases a claim. This policy deliberately has no additional quarantine window; monitor late settlements and revisit it if Flutterwave's settlement guarantees change.
+
+### Legacy missing-wallet audit and backfill
+
+Run `npm run audit:wallet-provisioning` from `server` before enabling permanent-funding activation. The command is audit-only and exits non-zero when it finds missing wallets. It marks only active Student profiles with no wallet and no recognized financial, payout, accounting, permanent-funding, Driver-registration, wallet-security, or account-deletion artifacts as eligible. Every other missing-wallet record requires manual financial review.
+
+After reviewing and retaining the audit report, apply only the eligible repairs with `CONFIRM_WALLET_PROVISIONING_BACKFILL=1 npm run backfill:wallet-provisioning` (PowerShell: `$env:CONFIRM_WALLET_PROVISIONING_BACKFILL='1'; npm run backfill:wallet-provisioning`). The apply transaction re-reads the profile, wallet, and evidence queries before creating the canonical wallet, so concurrent changes fail closed. Re-run the audit afterward and investigate every remaining record; do not manually create a zero-balance wallet for a review-required UID.
 
 ## Deployment order
 
 1. Deploy Firestore rules, indexes, and TTL policies.
-2. Deploy the API with activation disabled. Confirm `/health/deep` reports permanent funding disabled rather than degraded.
-3. Deploy the worker and confirm fresh `wallet_worker_runtime` heartbeats for the `permanentFunding` job.
-4. Configure the Flutterwave staging webhook and enable webhook retries.
-5. Deploy the mobile build.
-6. Set approved daily/monthly limits, then enable staging activation.
-7. Complete the staging gates below.
-8. Repeat the same sequence in production. Enable production activation only after API, worker, webhook, and monitoring checks are green.
+2. Deploy the profile-completion Function that atomically provisions Student wallets.
+3. Deploy the API with activation disabled. Confirm `/health/deep` reports permanent funding disabled rather than degraded.
+4. Run the wallet-provisioning audit, review its output, apply only eligible repairs, and prove the follow-up audit has no unexplained records.
+5. Deploy the worker and confirm fresh `wallet_worker_runtime` heartbeats for the `permanentFunding` job.
+6. Configure the Flutterwave staging webhook and enable webhook retries.
+7. Deploy the mobile build.
+8. Set approved daily/monthly limits, then enable staging activation.
+9. Complete the staging gates below.
+10. Repeat the same sequence in production. Enable production activation only after API, worker, webhook, and monitoring checks are green.
 
 ## Staging release gates
 
 - Create accounts with both NIN and BVN and confirm the same account is returned after app restart.
-- Race two UIDs using the same identity and verify exactly one claim is reserved; the loser must receive `PFA_IDENTITY_UNAVAILABLE` without any details about the winning account.
+- Complete a new Student profile and verify its canonical wallet exists in the same committed lifecycle; verify a legitimate zero balance renders as zero while a deliberately missing wallet renders as setup-incomplete and does not permit permanent-funding activation.
+- Race two UIDs using the same identity and verify exactly one claim is reserved; the loser must receive `PFA_NIN_ALREADY_LINKED` or `PFA_BVN_ALREADY_LINKED` with a direct recovery message but no name, email, phone number, UID, or identity digits from the winning account.
 - Confirm that the same numeric value is independently scoped by identity type, as the approved policy enforces exact-BVN and exact-NIN uniqueness but does not correlate BVN to NIN.
 - Exercise terminal provider rejection on a first activation and verify the reserved claim is released. Repeat during account replacement and verify the previously linked claim remains owned by the same UID and is retryable. Exercise an ambiguous timeout and verify the claim remains reserved through reconciliation.
 - Confirm the approved V3/V4 account and credential arrangement with Flutterwave, including that the V3 one-time flow remains operational while V4 static accounts are exercised.
@@ -70,6 +81,7 @@ The approved policy is immediate claim release only after the deletion saga has 
 - Disable webhook delivery temporarily and confirm the charge scan recovers the payment.
 - Suspend an account, verify provider status is inactive, and confirm the app hides its details. Exercise the audited replacement endpoint and create a new account version.
 - Delete an account with a fractional remainder and verify explicit forfeiture consent, provider deactivation, late-charge reconciliation, and PII purge.
+- During deletion, deliver a verified permanent-account charge and prove in one transaction that deletion becomes `cancelled`, the wallet fence is removed, any forfeited fractional remainder is restored, and the charge is credited exactly once or enters normal risk review. Confirm Firebase Auth, user PII, and the identity claim remain intact, the cancellation is not retried, and a new deletion attempt is rejected until the balance or review is resolved.
 - Validate the approved late-settlement horizon with a transfer initiated immediately before deactivation; prove the deletion saga cannot purge PII before every such charge is durably queued or resolved.
 - Run `npm test` in `server`, the Firestore emulator suites, `flutter analyze`, and `flutter test`.
 - Run staged load and soak tests at expected peak and at least 5× peak while watching provider capacity, Firestore contention, worker lag, and API latency.

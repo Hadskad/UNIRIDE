@@ -6,6 +6,14 @@ const {
   parseNgnToKobo,
   parseProviderFeesToKobo,
 } = require("./permanentFundingMoney");
+const {
+  ACCOUNT_DELETION_CANCELLED_FUNDS_RECEIVED,
+  AccountDeletionCancelledFundsReceivedError,
+  isActiveAccountDeletionStatus,
+} = require("./accountDeletionPolicy");
+const {
+  ACCOUNT_DELETION_REQUESTS_COLLECTION,
+} = require("./accountDeletionStore");
 
 const ACCOUNTS_COLLECTION = "permanent_funding_accounts";
 const CUSTOMER_INDEX_COLLECTION = "permanent_funding_customer_index";
@@ -19,8 +27,9 @@ const AUDIT_COLLECTION = "permanent_funding_audit";
 const RUNTIME_COLLECTION = "permanent_funding_runtime";
 const PROVIDER_RATE_LIMITS_COLLECTION = "permanent_funding_provider_rate_limits";
 const IDENTITY_CLAIMS_COLLECTION = "permanent_funding_identity_claims";
+const DRIVER_PAYMENT_PROFILES_COLLECTION = "driver_payment_profiles";
 const IDENTITY_UNAVAILABLE_MESSAGE =
-  "These identification details cannot be used for this account. Check them or contact support.";
+  "We could not confirm the identity link for this account. Contact DigiCamp support.";
 
 const PENDING_ACCOUNT_STATES = new Set([
   "PROVISIONING_CUSTOMER",
@@ -45,6 +54,68 @@ function identityUnavailableError() {
   error.code = "PFA_IDENTITY_UNAVAILABLE";
   error.statusCode = 409;
   return error;
+}
+
+function identityTypeLabel(identityType) {
+  const normalized = asNonEmptyString(identityType)?.toLowerCase();
+  return normalized === "nin" ? "NIN" : normalized === "bvn" ? "BVN" : null;
+}
+
+function identityAlreadyLinkedError(identityType) {
+  const label = identityTypeLabel(identityType);
+  const error = new Error(
+    label == null
+      ? "This identification number is already linked to another DigiCamp account. Sign in to the account that originally used it, or contact support."
+      : `This ${label} is already linked to another DigiCamp account. Sign in to the account that originally used it, or contact support.`
+  );
+  error.code =
+    label == null ? "PFA_IDENTITY_ALREADY_LINKED" : `PFA_${label}_ALREADY_LINKED`;
+  error.statusCode = 409;
+  return error;
+}
+
+function identityMismatchError() {
+  const error = new Error(
+    "This DigiCamp account is already linked to different identification details. Use the NIN or BVN originally linked to this account, or contact support."
+  );
+  error.code = "PFA_IDENTITY_MISMATCH";
+  error.statusCode = 409;
+  return error;
+}
+
+function permanentFundingWalletNotReadyError(reason) {
+  const error = new Error(
+    "Your DigiCamp wallet setup is incomplete. Contact DigiCamp support before creating a permanent funding account."
+  );
+  error.code = "PFA_WALLET_NOT_READY";
+  error.statusCode = 409;
+  error.reason = reason;
+  return error;
+}
+
+function assertPermanentFundingWalletReady(snapshot, uid) {
+  if (!snapshot?.exists) {
+    throw permanentFundingWalletNotReadyError("wallet_missing");
+  }
+  const wallet = snapshot.data() ?? {};
+  if (wallet.userId !== uid) {
+    throw permanentFundingWalletNotReadyError("wallet_owner_mismatch");
+  }
+  if (wallet.currency !== "NGN") {
+    throw permanentFundingWalletNotReadyError("wallet_currency_invalid");
+  }
+  for (const field of [
+    "availableBalance",
+    "pendingBalance",
+    "pendingWithdrawalBalance",
+    "totalDeposited",
+    "totalSpent",
+  ]) {
+    if (!Number.isSafeInteger(wallet[field]) || wallet[field] < 0) {
+      throw permanentFundingWalletNotReadyError(`wallet_${field}_invalid`);
+    }
+  }
+  return wallet;
 }
 
 function normalizeIdentityClaims(value, identityType) {
@@ -259,6 +330,7 @@ function createPermanentFundingAccountStore({ firestore, wallets } = {}) {
     const currentIdentityClaim = normalizedIdentityClaims.find(
       (claim) => claim.current
     );
+    const normalizedIdentityType = currentIdentityClaim.identityType;
     const ref = accountRef(normalizedUid);
     const walletRef = wallets.walletRef(normalizedUid);
     const referenceRef = referenceIndexes.doc(normalizedReference);
@@ -274,7 +346,11 @@ function createPermanentFundingAccountStore({ firestore, wallets } = {}) {
         ...claimRefs.map((claimRef) => transaction.get(claimRef)),
       ]);
       const existing = serializeAccount(existingSnapshot);
-      if (walletSnapshot.data()?.accountDeletionPending === true) {
+      const wallet = assertPermanentFundingWalletReady(
+        walletSnapshot,
+        normalizedUid
+      );
+      if (wallet.accountDeletionPending === true) {
         const error = new Error("Account deletion is in progress.");
         error.code = "wallet/account-deletion-pending";
         error.statusCode = 409;
@@ -284,7 +360,7 @@ function createPermanentFundingAccountStore({ firestore, wallets } = {}) {
         const retainedIndex = normalizedIdentityClaims.findIndex(
           (claim) => claim.claimId === existing.identityClaimId
         );
-        if (retainedIndex < 0) throw identityUnavailableError();
+        if (retainedIndex < 0) throw identityMismatchError();
         const retainedSnapshot = claimSnapshots[retainedIndex];
         if (
           !retainedSnapshot?.exists ||
@@ -302,7 +378,12 @@ function createPermanentFundingAccountStore({ firestore, wallets } = {}) {
         const currentSnapshot = claimSnapshots.find(
           (snapshot) => snapshot.id === currentIdentityClaim.claimId
         );
-        if (currentSnapshot?.exists) throw identityUnavailableError();
+        if (currentSnapshot?.exists) {
+          if (currentSnapshot.data()?.uid !== normalizedUid) {
+            throw identityAlreadyLinkedError(normalizedIdentityType);
+          }
+          throw identityUnavailableError();
+        }
         const now = FieldValue.serverTimestamp();
         transaction.create(identityClaims.doc(currentIdentityClaim.claimId), {
           schemaVersion: 1,
@@ -335,8 +416,8 @@ function createPermanentFundingAccountStore({ firestore, wallets } = {}) {
           (claim) => claim.claimId === existing.identityClaimId
         );
         const matchingClaim = claimSnapshots[matchingIndex];
+        if (matchingIndex < 0) throw identityMismatchError();
         if (
-          matchingIndex < 0 ||
           !matchingClaim?.exists ||
           matchingClaim.data()?.uid !== normalizedUid ||
           matchingClaim.data()?.state !== "reserved" ||
@@ -378,13 +459,15 @@ function createPermanentFundingAccountStore({ firestore, wallets } = {}) {
         retainedClaimId != null &&
         !normalizedIdentityClaims.some((claim) => claim.claimId === retainedClaimId)
       ) {
-        throw identityUnavailableError();
+        throw identityMismatchError();
       }
       for (const claimSnapshot of claimSnapshots) {
         if (!claimSnapshot.exists) continue;
         const claim = claimSnapshot.data() ?? {};
+        if (claim.uid !== normalizedUid) {
+          throw identityAlreadyLinkedError(normalizedIdentityType);
+        }
         if (
-          claim.uid !== normalizedUid ||
           claimSnapshot.id !== retainedClaimId ||
           !["reserved", "active"].includes(claim.state)
         ) {
@@ -960,15 +1043,22 @@ function createPermanentFundingAccountStore({ firestore, wallets } = {}) {
     dayRef,
     monthRef,
     approvedBy = null,
+    allowDeletionPending = false,
+    restoredRemainderKobo = 0,
   }) {
     const wallet = walletSnapshot.data() ?? {};
     if (!walletSnapshot.exists) throw new Error("Wallet not found.");
-    if (wallet.accountDeletionPending === true) {
+    if (
+      wallet.accountDeletionPending === true &&
+      allowDeletionPending !== true
+    ) {
       const error = new Error("Account deletion is in progress.");
       error.code = "wallet/account-deletion-pending";
       throw error;
     }
-    const remainderBefore = Number(remainderSnapshot.data()?.amountKobo ?? 0);
+    const remainderBefore =
+      Number(remainderSnapshot.data()?.amountKobo ?? 0) +
+      Number(restoredRemainderKobo ?? 0);
     if (!Number.isSafeInteger(remainderBefore) || remainderBefore < 0 || remainderBefore > 99) {
       throw new Error("Permanent funding remainder is invalid.");
     }
@@ -1179,6 +1269,13 @@ function createPermanentFundingAccountStore({ firestore, wallets } = {}) {
     const userRemainderRef = remainderRef(uid);
     const dayRef = dayCounterRef(uid, dayKey);
     const monthRef = monthCounterRef(uid, monthKey);
+    const pfaAccountRef = accountRef(uid);
+    const accountDeletionRef = firestore
+      .collection(ACCOUNT_DELETION_REQUESTS_COLLECTION)
+      .doc(uid);
+    const deletionPaymentProfileRef = firestore
+      .collection(DRIVER_PAYMENT_PROFILES_COLLECTION)
+      .doc(uid);
 
     return firestore.runTransaction(async (transaction) => {
       const [
@@ -1189,14 +1286,18 @@ function createPermanentFundingAccountStore({ firestore, wallets } = {}) {
         remainderSnapshot,
         daySnapshot,
         monthSnapshot,
+        accountDeletionSnapshot,
+        deletionPaymentProfileSnapshot,
       ] = await Promise.all([
-        transaction.get(accountRef(uid)),
+        transaction.get(pfaAccountRef),
         transaction.get(wallets.walletRef(uid)),
         transaction.get(pfaDepositRef),
         transaction.get(claimRef),
         transaction.get(userRemainderRef),
         transaction.get(dayRef),
         transaction.get(monthRef),
+        transaction.get(accountDeletionRef),
+        transaction.get(deletionPaymentProfileRef),
       ]);
       if (claimSnapshot.exists || existingDeposit.data()?.credited === true) {
         return {
@@ -1218,9 +1319,32 @@ function createPermanentFundingAccountStore({ firestore, wallets } = {}) {
       const perLimitKobo = Number(config.perTransactionLimitNaira) * 100;
       const dailyLimitKobo = Number(config.dailyLimitNaira) * 100;
       const monthlyLimitKobo = Number(config.monthlyLimitNaira) * 100;
+      const deletionPending =
+        walletSnapshot.data()?.accountDeletionPending === true;
+      const cancelActiveDeletion =
+        deletionPending &&
+        accountDeletionSnapshot.exists &&
+        isActiveAccountDeletionStatus(accountDeletionSnapshot.data()?.status);
+      const forfeitedRemainderToRestore = cancelActiveDeletion
+        ? Number(
+            accountDeletionSnapshot.data()?.fractionalRemainderForfeitedKobo ??
+              0
+          )
+        : 0;
+      if (
+        !Number.isSafeInteger(forfeitedRemainderToRestore) ||
+        forfeitedRemainderToRestore < 0 ||
+        forfeitedRemainderToRestore > 99
+      ) {
+        const error = new Error(
+          "Account deletion fractional remainder state is invalid."
+        );
+        error.code = "WALLET_STATE_INVALID";
+        throw error;
+      }
       let reviewReason = null;
       if (providerFeeKobo > grossAmountKobo) reviewReason = "provider_fee_invalid";
-      else if (walletSnapshot.data()?.accountDeletionPending === true) {
+      else if (deletionPending && !cancelActiveDeletion) {
         reviewReason = "account_deletion_pending";
       } else if (forceApproveBy == null && config.processingMode !== "auto") {
         reviewReason = "processing_hold";
@@ -1236,6 +1360,144 @@ function createPermanentFundingAccountStore({ firestore, wallets } = {}) {
       }
 
       const now = FieldValue.serverTimestamp();
+      const writeDeletionCancellation = ({ remainderCredited = false } = {}) => {
+        if (!cancelActiveDeletion) return;
+        transaction.set(
+          accountDeletionRef,
+          {
+            status: "cancelled",
+            step: "cancelled_funds_received",
+            cancellationCode: ACCOUNT_DELETION_CANCELLED_FUNDS_RECEIVED,
+            cancellationChargeId: chargeId,
+            cancelledAt: now,
+            fractionalRemainderForfeitedKobo: 0,
+            forfeitureRestoredAt:
+              forfeitedRemainderToRestore > 0 ? now : null,
+            nextAttemptAt: null,
+            lastErrorCode: null,
+            lastErrorMessage: null,
+            paymentProfileBeforeDeletion: FieldValue.delete(),
+            updatedAt: now,
+          },
+          { merge: true }
+        );
+        transaction.set(
+          wallets.walletRef(uid),
+          {
+            accountDeletionPending: FieldValue.delete(),
+            accountDeletionRequestedAt: FieldValue.delete(),
+            updatedAt: now,
+          },
+          { merge: true }
+        );
+        if (
+          accountSnapshot.data()?.state === "DEACTIVATED" &&
+          accountSnapshot.data()?.deactivationReason === "account_deletion"
+        ) {
+          transaction.set(
+            pfaAccountRef,
+            {
+              deactivationReason: "account_replacement",
+              updatedAt: now,
+            },
+            { merge: true }
+          );
+        }
+        const profileBeforeDeletion =
+          accountDeletionSnapshot.data()?.paymentProfileBeforeDeletion;
+        if (
+          profileBeforeDeletion != null &&
+          deletionPaymentProfileSnapshot.exists &&
+          deletionPaymentProfileSnapshot.data()?.disabledReason ===
+            "account_deletion"
+        ) {
+          const restoreOptionalString = (value) =>
+            asNonEmptyString(value) ?? FieldValue.delete();
+          transaction.set(
+            deletionPaymentProfileRef,
+            {
+              isActive: profileBeforeDeletion.isActive === true,
+              canReceivePayment:
+                profileBeforeDeletion.canReceivePayment === true,
+              displayName: restoreOptionalString(
+                profileBeforeDeletion.displayName
+              ),
+              vehicleLabel: restoreOptionalString(
+                profileBeforeDeletion.vehicleLabel
+              ),
+              plateNumberLast4: restoreOptionalString(
+                profileBeforeDeletion.plateNumberLast4
+              ),
+              photoUrl: restoreOptionalString(profileBeforeDeletion.photoUrl),
+              disabledReason: restoreOptionalString(
+                profileBeforeDeletion.disabledReason
+              ),
+              updatedAt: now,
+            },
+            { merge: true }
+          );
+        }
+        if (forfeitedRemainderToRestore > 0) {
+          const remainderData = remainderSnapshot.data() ?? {};
+          const storedRemainderKobo = Number(remainderData.amountKobo ?? 0);
+          const previouslyForfeitedKobo = Number(
+            remainderData.forfeitedKobo ?? 0
+          );
+          if (
+            !Number.isSafeInteger(storedRemainderKobo) ||
+            storedRemainderKobo < 0 ||
+            storedRemainderKobo + forfeitedRemainderToRestore > 99 ||
+            !Number.isSafeInteger(previouslyForfeitedKobo) ||
+            previouslyForfeitedKobo < forfeitedRemainderToRestore
+          ) {
+            const error = new Error(
+              "Permanent funding remainder restoration is invalid."
+            );
+            error.code = "WALLET_STATE_INVALID";
+            throw error;
+          }
+          transaction.set(
+            userRemainderRef,
+            {
+              ...(remainderCredited
+                ? {}
+                : {
+                    amountKobo:
+                      storedRemainderKobo + forfeitedRemainderToRestore,
+                  }),
+              forfeitedKobo:
+                previouslyForfeitedKobo - forfeitedRemainderToRestore,
+              forfeitedAt: FieldValue.delete(),
+              forfeitureRestoredAt: now,
+              updatedAt: now,
+            },
+            { merge: true }
+          );
+          transaction.create(
+            audits.doc(`deletion_remainder_restored_${chargeId}`),
+            {
+              action: "fractional_remainder_restored_after_deletion_cancellation",
+              uid,
+              chargeId,
+              amountKobo: forfeitedRemainderToRestore,
+              createdAt: now,
+            }
+          );
+        }
+        transaction.create(
+          audits.doc(`deletion_cancelled_${chargeId}`),
+          {
+            action: "account_deletion_cancelled_funds_received",
+            uid,
+            chargeId,
+            replacementAuthorized:
+              accountSnapshot.data()?.state === "DEACTIVATED" &&
+              accountSnapshot.data()?.deactivationReason ===
+                "account_deletion",
+            createdAt: now,
+          }
+        );
+      };
       const claimData = {
         provider: "flutterwave",
         providerApiVersion: "v4",
@@ -1267,6 +1529,7 @@ function createPermanentFundingAccountStore({ firestore, wallets } = {}) {
       };
 
       if (reviewReason != null) {
+        writeDeletionCancellation();
         transaction.create(claimRef, claimData);
         transaction.create(pfaDepositRef, depositData);
         const wholeNaira = Math.floor(grossAmountKobo / 100);
@@ -1301,7 +1564,12 @@ function createPermanentFundingAccountStore({ firestore, wallets } = {}) {
             verifiedAt: now,
           });
         }
-        return { alreadyProcessed: false, status: "review_required", reviewReason };
+        return {
+          alreadyProcessed: false,
+          status: "review_required",
+          reviewReason,
+          deletionCancelled: cancelActiveDeletion,
+        };
       }
 
       const result = await writeCreditInTransaction({
@@ -1322,7 +1590,10 @@ function createPermanentFundingAccountStore({ firestore, wallets } = {}) {
         dayRef,
         monthRef,
         approvedBy: forceApproveBy,
+        allowDeletionPending: cancelActiveDeletion,
+        restoredRemainderKobo: forfeitedRemainderToRestore,
       });
+      writeDeletionCancellation({ remainderCredited: true });
       // The accounting journal helper performs transactional reads before its
       // writes. Keep the idempotency and deposit writes after it so Firestore
       // never observes a read-after-write transaction.
@@ -1347,8 +1618,26 @@ function createPermanentFundingAccountStore({ firestore, wallets } = {}) {
         },
         { merge: true }
       );
-      return { alreadyProcessed: false, status: "successful", ...result };
+      return {
+        alreadyProcessed: false,
+        status: "successful",
+        deletionCancelled: cancelActiveDeletion,
+        ...result,
+      };
     });
+  }
+
+  async function wasDeletionCancelledForFunds(uid) {
+    const snapshot = await firestore
+      .collection(ACCOUNT_DELETION_REQUESTS_COLLECTION)
+      .doc(requireString(uid, "uid"))
+      .get();
+    return (
+      snapshot.exists &&
+      snapshot.data()?.status === "cancelled" &&
+      snapshot.data()?.cancellationCode ===
+        ACCOUNT_DELETION_CANCELLED_FUNDS_RECEIVED
+    );
   }
 
   async function listReviewDeposits({ limit = 50 } = {}) {
@@ -1496,8 +1785,21 @@ function createPermanentFundingAccountStore({ firestore, wallets } = {}) {
   async function purgePiiForDeletion(uid) {
     const normalizedUid = requireString(uid, "uid");
     const ref = accountRef(normalizedUid);
+    const deletionRef = firestore
+      .collection(ACCOUNT_DELETION_REQUESTS_COLLECTION)
+      .doc(normalizedUid);
     await firestore.runTransaction(async (transaction) => {
-      const accountSnapshot = await transaction.get(ref);
+      const [accountSnapshot, deletionSnapshot] = await Promise.all([
+        transaction.get(ref),
+        transaction.get(deletionRef),
+      ]);
+      if (
+        deletionSnapshot.data()?.status === "cancelled" &&
+        deletionSnapshot.data()?.cancellationCode ===
+          ACCOUNT_DELETION_CANCELLED_FUNDS_RECEIVED
+      ) {
+        throw new AccountDeletionCancelledFundsReceivedError();
+      }
       if (!accountSnapshot.exists) return;
       const account = accountSnapshot.data() ?? {};
       if (
@@ -1694,6 +1996,7 @@ function createPermanentFundingAccountStore({ firestore, wallets } = {}) {
     creditVerifiedCharge,
     listReviewDeposits,
     hasUnresolvedDeposits,
+    wasDeletionCancelledForFunds,
     approveReviewDeposit,
     markDeactivationRequested,
     markDeactivated,
@@ -1718,6 +2021,7 @@ module.exports = {
   RUNTIME_COLLECTION,
   VIRTUAL_ACCOUNT_INDEX_COLLECTION,
   WEBHOOK_EVENTS_COLLECTION,
+  assertPermanentFundingWalletReady,
   createPermanentFundingAccountStore,
   publicAccount,
   publicStatusForState,

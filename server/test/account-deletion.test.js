@@ -14,6 +14,11 @@ const {
 } = require("../services/accountDeletionService");
 const { invokeHandler } = require("../test-support/helpers");
 const { createHash } = require("crypto");
+const {
+  ACCOUNT_DELETION_CANCELLED_FUNDS_MESSAGE,
+  ACCOUNT_DELETION_CANCELLED_FUNDS_RECEIVED,
+  AccountDeletionCancelledFundsReceivedError,
+} = require("../accountDeletionPolicy");
 
 test("account deletion saga completes every idempotent cleanup step in order", async () => {
   const steps = [];
@@ -136,6 +141,31 @@ test("transient deletion failure is persisted for bounded worker retry", async (
   assert.equal(retry.nextAttemptAt, 1000 + retryDelayMs(3));
 });
 
+test("funds received cancellation preserves the user and is never retried", async () => {
+  const steps = [];
+  const service = createAccountDeletionService({
+    accountDeletions: {
+      get: async () => ({ status: "processing", attemptCount: 0 }),
+      scheduleRetry: async () => steps.push("retry"),
+      disablePaymentProfile: async () => steps.push("profile"),
+    },
+    permanentFundingAccounts: {
+      prepareAccountDeletion: async () => {
+        throw new AccountDeletionCancelledFundsReceivedError();
+      },
+    },
+    fcmTokens: { deleteAllForUid: async () => steps.push("tokens") },
+    auth: { deleteUser: async () => steps.push("auth") },
+    logger: { info() {} },
+  });
+
+  await assert.rejects(
+    service.run("user_1"),
+    (error) => error.code === ACCOUNT_DELETION_CANCELLED_FUNDS_RECEIVED
+  );
+  assert.deepEqual(steps, []);
+});
+
 test("account deletion endpoint returns a stable 409 for money still in wallet", async () => {
   const error = new WalletAccountNotEmptyError({ availableBalance: 100 });
   const response = await invokeHandler(
@@ -148,6 +178,25 @@ test("account deletion endpoint returns a stable 409 for money still in wallet",
   assert.equal(response.statusCode, 409);
   assert.equal(response.body.code, "WALLET_ACCOUNT_NOT_EMPTY");
   assert.equal(response.body.wallet.availableBalance, 100);
+});
+
+test("account deletion endpoint reports funds-received cancellation as a stable conflict", async () => {
+  const response = await invokeHandler(
+    deleteAccount({
+      accountDeletionService: {
+        beginAndRun: async () => {
+          throw new AccountDeletionCancelledFundsReceivedError();
+        },
+      },
+      logger: { error() {} },
+    }),
+    { user: { uid: "user_1" } }
+  );
+  assert.equal(response.statusCode, 409);
+  assert.deepEqual(response.body, {
+    error: ACCOUNT_DELETION_CANCELLED_FUNDS_MESSAGE,
+    code: ACCOUNT_DELETION_CANCELLED_FUNDS_RECEIVED,
+  });
 });
 
 test("account deletion explicitly requests fractional-kobo forfeiture consent", async () => {
@@ -267,5 +316,47 @@ test("account deletion is blocked while a deposit checkout can still settle", as
     (error) =>
       error?.code === "WALLET_ACCOUNT_NOT_EMPTY" &&
       error?.details?.pendingDepositId === "deposit_pending_1"
+  );
+});
+
+test("account deletion remains fail-closed when the wallet is missing", async () => {
+  function query(path, constraints = []) {
+    return {
+      path,
+      constraints,
+      where(field, operator, value) {
+        return query(path, [...constraints, { field, operator, value }]);
+      },
+      limit(value) {
+        return { path, constraints, limit: value, isQuery: true };
+      },
+    };
+  }
+  const firestore = {
+    collection(path) {
+      return {
+        ...query(path),
+        doc(id) {
+          return { path: `${path}/${id}`, id };
+        },
+      };
+    },
+    async runTransaction(callback) {
+      return callback({
+        async get(target) {
+          if (target.isQuery) return { empty: true, docs: [] };
+          return { exists: false, id: target.id, data: () => undefined };
+        },
+      });
+    },
+  };
+  const store = createAccountDeletionStore({ firestore });
+
+  await assert.rejects(
+    store.begin("wallet_less_user"),
+    (error) =>
+      error?.code === "WALLET_STATE_INVALID" &&
+      error?.message ===
+        "Wallet is missing and must be reviewed before deletion.",
   );
 });

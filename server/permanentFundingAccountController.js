@@ -7,6 +7,40 @@ function asString(value) {
   return typeof value === "string" ? value.trim() : "";
 }
 
+function safeActivationErrorMessage(error, responseStatus) {
+  const messages = {
+    PFA_NIN_ALREADY_LINKED:
+      "This NIN is already linked to another DigiCamp account. Sign in to the account that originally used it, or contact support.",
+    PFA_BVN_ALREADY_LINKED:
+      "This BVN is already linked to another DigiCamp account. Sign in to the account that originally used it, or contact support.",
+    PFA_IDENTITY_ALREADY_LINKED:
+      "This identification number is already linked to another DigiCamp account. Sign in to the account that originally used it, or contact support.",
+    PFA_IDENTITY_MISMATCH:
+      "This DigiCamp account is already linked to different identification details. Use the NIN or BVN originally linked to this account, or contact support.",
+    PFA_IDENTITY_UNAVAILABLE:
+      "We could not confirm the identity link for this account. Contact DigiCamp support.",
+    PFA_IDENTITY_SECURITY_UNAVAILABLE:
+      "Identity verification is temporarily unavailable. Please try again later.",
+    PFA_CONSENT_REQUIRED:
+      "Review and accept the current privacy notice to continue.",
+    PFA_ACTIVATION_DISABLED:
+      "Permanent funding account setup is temporarily unavailable. Please try again later.",
+    PFA_LIMITS_NOT_CONFIGURED:
+      "Permanent funding account setup is temporarily unavailable. Please try again later.",
+    PFA_WALLET_NOT_READY:
+      "Your DigiCamp wallet setup is incomplete. Contact DigiCamp support before creating a permanent funding account.",
+    "wallet/account-deletion-pending":
+      "Account deletion is in progress. Permanent funding setup is unavailable until it finishes.",
+  };
+  if (messages[error?.code]) return messages[error.code];
+  if (responseStatus === 429) return "Too many attempts. Wait a minute and try again.";
+  if (responseStatus === 500) {
+    return "Unable to create your funding account right now.";
+  }
+  return asString(error?.message) ||
+    "Unable to create your funding account right now.";
+}
+
 function parseActivationBody(body, config) {
   const clientRequestId = asString(body?.clientRequestId);
   const fullName = asString(body?.fullName).replace(/\s+/g, " ");
@@ -107,12 +141,11 @@ function activatePermanentFundingAccount({ store, service, config, logger } = {}
         uid,
         code: error?.code ?? null,
         statusCode,
+        walletReadinessReason:
+          error?.code === "PFA_WALLET_NOT_READY" ? error?.reason ?? null : null,
       });
       return res.status(responseStatus).json({
-        error:
-          responseStatus === 500
-            ? "Unable to create your funding account right now."
-            : error.message,
+        error: safeActivationErrorMessage(error, responseStatus),
         code: error?.code ?? "PFA_ACTIVATION_FAILED",
       });
     }

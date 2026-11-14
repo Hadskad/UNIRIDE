@@ -2,6 +2,9 @@ const crypto = require("node:crypto");
 const {
   createIdentityClaimCandidates,
 } = require("../permanentFundingIdentity");
+const {
+  AccountDeletionCancelledFundsReceivedError,
+} = require("../accountDeletionPolicy");
 
 function asNonEmptyString(value) {
   if (typeof value !== "string") return null;
@@ -259,7 +262,7 @@ function createPermanentFundingAccountService({
         uid,
         code,
         message:
-          "Flutterwave could not verify those details. Check the name and identification number and try again.",
+          `Flutterwave could not verify this ${identityType.toUpperCase()}. Check that the ${identityType.toUpperCase()} and full name are correct, then try again.`,
       });
     }
   }
@@ -393,12 +396,18 @@ function createPermanentFundingAccountService({
         for (const charge of response.data) {
           const chargeId = asNonEmptyString(charge?.id);
           if (chargeId != null && !(await store.hasDeposit(chargeId))) {
-            await processChargeId(chargeId);
+            const result = await processChargeId(chargeId);
+            if (result?.deletionCancelled === true) {
+              throw new AccountDeletionCancelledFundsReceivedError();
+            }
           }
         }
         if (!hasNextProviderPage(response, page, 50)) break;
         page += 1;
       }
+    }
+    if (await store.wasDeletionCancelledForFunds(uid)) {
+      throw new AccountDeletionCancelledFundsReceivedError();
     }
     if (await store.hasUnresolvedDeposits(uid)) {
       const error = new Error(

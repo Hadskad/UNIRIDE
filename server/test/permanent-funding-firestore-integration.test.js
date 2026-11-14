@@ -6,6 +6,7 @@ const { initializeApp, deleteApp } = require("firebase-admin/app");
 const { getFirestore } = require("firebase-admin/firestore");
 
 const { createWalletStore } = require("../walletStore");
+const { createAccountDeletionStore } = require("../accountDeletionStore");
 const {
   createPermanentFundingAccountStore,
 } = require("../permanentFundingAccountStore");
@@ -29,14 +30,14 @@ function identityClaims(claimId = "a".repeat(64), identityType = "nin") {
   }];
 }
 
-function reservationInput({ uid, claimId, reference }) {
+function reservationInput({ uid, claimId, reference, identityType = "nin" }) {
   return {
     uid,
     clientRequestId: `request_${uid}`,
     fullName: "Ada Test Student",
     email: `${uid}@example.com`,
-    identityType: "nin",
-    identityClaims: identityClaims(claimId),
+    identityType,
+    identityClaims: identityClaims(claimId, identityType),
     consentVersion: "pfa-privacy-v2",
     reference,
     customerIdempotencyKey: `customer_${uid}`,
@@ -70,6 +71,48 @@ function charge(id, amount) {
     payment_method_details: { type: "bank_transfer" },
   };
 }
+
+test(
+  "activation transaction leaves no reservation when the wallet is missing",
+  { skip: !emulatorAvailable, timeout: 30_000 },
+  async (context) => {
+    const projectId = process.env.GCLOUD_PROJECT ?? "demo-uniride-funding";
+    const app = initializeApp(
+      { projectId },
+      `pfa-wallet-gate-${process.pid}-${Date.now()}`
+    );
+    context.after(() => deleteApp(app));
+    const firestore = getFirestore(app);
+    const wallets = createWalletStore({ firestore });
+    const store = createPermanentFundingAccountStore({ firestore, wallets });
+    const suffix = `${process.pid}_${Date.now()}`;
+    const uid = `wallet_less_${suffix}`;
+    const claimId = crypto.createHash("sha256").update(uid).digest("hex");
+
+    await assert.rejects(
+      store.reserveActivation(
+        reservationInput({
+          uid,
+          claimId,
+          reference: `PFA-wallet-less-${suffix}`,
+        })
+      ),
+      (error) =>
+        error.code === "PFA_WALLET_NOT_READY" &&
+        error.reason === "wallet_missing"
+    );
+
+    const [account, claim] = await Promise.all([
+      firestore.collection("permanent_funding_accounts").doc(uid).get(),
+      firestore
+        .collection("permanent_funding_identity_claims")
+        .doc(claimId)
+        .get(),
+    ]);
+    assert.equal(account.exists, false);
+    assert.equal(claim.exists, false);
+  }
+);
 
 test(
   "identity claims are exclusive across concurrent users and follow the safe lifecycle",
@@ -107,8 +150,47 @@ test(
     const failures = raced.filter((result) => result.status === "rejected");
     assert.equal(successes.length, 1);
     assert.equal(failures.length, 1);
-    assert.equal(failures[0].reason.code, "PFA_IDENTITY_UNAVAILABLE");
+    assert.equal(failures[0].reason.code, "PFA_NIN_ALREADY_LINKED");
     assert.equal(failures[0].reason.statusCode, 409);
+    assert.equal(
+      failures[0].reason.message,
+      "This NIN is already linked to another DigiCamp account. Sign in to the account that originally used it, or contact support."
+    );
+    assert.equal(failures[0].reason.message.includes(firstUid), false);
+    assert.equal(failures[0].reason.message.includes(secondUid), false);
+
+    const firstBvnUid = `identity_bvn_first_${suffix}`;
+    const secondBvnUid = `identity_bvn_second_${suffix}`;
+    const bvnClaimId = crypto
+      .createHash("sha256")
+      .update(`${suffix}_bvn`)
+      .digest("hex");
+    await Promise.all([
+      createTestWallet(firestore, firstBvnUid),
+      createTestWallet(firestore, secondBvnUid),
+    ]);
+    await store.reserveActivation(
+      reservationInput({
+        uid: firstBvnUid,
+        claimId: bvnClaimId,
+        reference: `PFA-bvn-first-${suffix}`,
+        identityType: "bvn",
+      })
+    );
+    await assert.rejects(
+      store.reserveActivation(
+        reservationInput({
+          uid: secondBvnUid,
+          claimId: bvnClaimId,
+          reference: `PFA-bvn-second-${suffix}`,
+          identityType: "bvn",
+        })
+      ),
+      (error) =>
+        error.code === "PFA_BVN_ALREADY_LINKED" &&
+        error.message ===
+          "This BVN is already linked to another DigiCamp account. Sign in to the account that originally used it, or contact support."
+    );
 
     const winner = successes[0].value.account.uid;
     const loser = winner === firstUid ? secondUid : firstUid;
@@ -225,7 +307,7 @@ test(
           reference: `PFA-wrong-active-${suffix}`,
         })
       ),
-      (error) => error.code === "PFA_IDENTITY_UNAVAILABLE"
+      (error) => error.code === "PFA_IDENTITY_MISMATCH"
     );
 
     await firestore.collection("wallets").doc(loser).update({
@@ -262,7 +344,7 @@ test(
           reference: `PFA-wrong-replacement-${suffix}`,
         })
       ),
-      (error) => error.code === "PFA_IDENTITY_UNAVAILABLE"
+      (error) => error.code === "PFA_IDENTITY_MISMATCH"
     );
 
     const replacementReference = `PFA-replacement-${suffix}`;
@@ -310,7 +392,7 @@ test(
           reference: `PFA-third-${suffix}`,
         })
       ),
-      (error) => error.code === "PFA_IDENTITY_UNAVAILABLE"
+      (error) => error.code === "PFA_NIN_ALREADY_LINKED"
     );
 
     const replacementRetry = await store.reserveActivation(
@@ -475,6 +557,280 @@ test(
     assert.equal(depositTwo.data().creditedAmount, 1);
     assert.equal(depositTwo.data().remainderBeforeKobo, 25);
     assert.equal(depositTwo.data().remainderAfterKobo, 0);
+  }
+);
+
+test(
+  "a verified deposit atomically cancels deletion and remains exactly-once creditable",
+  { skip: !emulatorAvailable, timeout: 30_000 },
+  async (context) => {
+    const projectId = process.env.GCLOUD_PROJECT ?? "demo-uniride-funding";
+    const app = initializeApp(
+      { projectId },
+      `pfa-deletion-cancel-${process.pid}-${Date.now()}`
+    );
+    context.after(() => deleteApp(app));
+    const firestore = getFirestore(app);
+    const wallets = createWalletStore({ firestore });
+    const store = createPermanentFundingAccountStore({ firestore, wallets });
+    const deletionStore = createAccountDeletionStore({ firestore });
+    const uid = `student_pfa_deleting_${Date.now()}`;
+    const account = {
+      uid,
+      providerCustomerId: "cus_pfa_deleting",
+      providerVirtualAccountId: "van_pfa_deleting",
+    };
+    await Promise.all([
+      firestore.collection("wallets").doc(uid).set({
+        userId: uid,
+        availableBalance: 0,
+        pendingBalance: 0,
+        pendingWithdrawalBalance: 0,
+        totalDeposited: 0,
+        totalSpent: 0,
+        currency: "NGN",
+      }),
+      firestore.collection("permanent_funding_remainders").doc(uid).set({
+        uid,
+        amountKobo: 42,
+        forfeitedKobo: 0,
+        currency: "NGN",
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      }),
+      firestore.collection("permanent_funding_accounts").doc(uid).set({
+        uid,
+        state: "DEACTIVATED",
+        deactivationReason: "account_deletion",
+        providerStatus: "inactive",
+        accountVersion: 1,
+        providerCustomerId: account.providerCustomerId,
+        providerVirtualAccountId: account.providerVirtualAccountId,
+        reference: "PFA-deleting-reference",
+        fullName: "Driver Restored",
+        accountNumber: "0123456789",
+      }),
+      firestore.collection("driver_payment_profiles").doc(uid).set({
+        driverId: uid,
+        isActive: true,
+        canReceivePayment: true,
+        displayName: "Driver Restored",
+        vehicleLabel: "Blue Sedan",
+        plateNumberLast4: "1234",
+        photoUrl: "https://example.test/driver.png",
+      }),
+    ]);
+    await deletionStore.begin(uid, {
+      forfeitFractionalRemainder: true,
+      forfeitureConsentVersion: "account-deletion-fraction-v1",
+    });
+
+    const disabledProfile = await firestore
+      .collection("driver_payment_profiles")
+      .doc(uid)
+      .get();
+    assert.equal(disabledProfile.data().isActive, false);
+    assert.equal(disabledProfile.data().canReceivePayment, false);
+    assert.equal(disabledProfile.data().disabledReason, "account_deletion");
+
+    const verifiedCharge = {
+      ...charge("chg_pfa_deletion_cancel", "125.50"),
+      customer_id: account.providerCustomerId,
+    };
+    const first = await store.creditVerifiedCharge({
+      account,
+      charge: verifiedCharge,
+      config: limits,
+    });
+    assert.equal(first.status, "successful");
+    assert.equal(first.deletionCancelled, true);
+    assert.equal(first.creditedAmount, 125);
+
+    const replay = await store.creditVerifiedCharge({
+      account,
+      charge: verifiedCharge,
+      config: limits,
+    });
+    assert.equal(replay.alreadyProcessed, true);
+
+    const [
+      wallet,
+      deletion,
+      deposit,
+      remainder,
+      paymentProfile,
+      fundingAccount,
+      cancellationAudit,
+    ] = await Promise.all([
+      firestore.collection("wallets").doc(uid).get(),
+      firestore.collection("account_deletion_requests").doc(uid).get(),
+      firestore
+        .collection("permanent_funding_deposits")
+        .doc(verifiedCharge.id)
+        .get(),
+      firestore.collection("permanent_funding_remainders").doc(uid).get(),
+      firestore.collection("driver_payment_profiles").doc(uid).get(),
+      firestore.collection("permanent_funding_accounts").doc(uid).get(),
+      firestore
+        .collection("permanent_funding_audit")
+        .doc(`deletion_cancelled_${verifiedCharge.id}`)
+        .get(),
+    ]);
+    assert.equal(wallet.data().availableBalance, 125);
+    assert.equal(wallet.data().accountDeletionPending, undefined);
+    assert.equal(wallet.data().accountDeletionRequestedAt, undefined);
+    assert.equal(deletion.data().status, "cancelled");
+    assert.equal(deletion.data().step, "cancelled_funds_received");
+    assert.equal(
+      deletion.data().cancellationCode,
+      "ACCOUNT_DELETION_CANCELLED_FUNDS_RECEIVED"
+    );
+    assert.equal(deletion.data().cancellationChargeId, verifiedCharge.id);
+    assert.equal(deletion.data().fractionalRemainderForfeitedKobo, 0);
+    assert.equal(deletion.data().paymentProfileBeforeDeletion, undefined);
+    assert.equal(deposit.data().status, "successful");
+    assert.equal(deposit.data().credited, true);
+    assert.equal(deposit.data().remainderBeforeKobo, 42);
+    assert.equal(deposit.data().remainderAfterKobo, 92);
+    assert.equal(remainder.data().amountKobo, 92);
+    assert.equal(remainder.data().forfeitedKobo, 0);
+    assert.equal(paymentProfile.data().isActive, true);
+    assert.equal(paymentProfile.data().canReceivePayment, true);
+    assert.equal(paymentProfile.data().displayName, "Driver Restored");
+    assert.equal(paymentProfile.data().vehicleLabel, "Blue Sedan");
+    assert.equal(paymentProfile.data().plateNumberLast4, "1234");
+    assert.equal(paymentProfile.data().disabledReason, undefined);
+    assert.equal(fundingAccount.data().state, "DEACTIVATED");
+    assert.equal(
+      fundingAccount.data().deactivationReason,
+      "account_replacement"
+    );
+    assert.equal(cancellationAudit.data().uid, uid);
+    assert.equal(cancellationAudit.data().replacementAuthorized, true);
+
+    await assert.rejects(
+      deletionStore.markStep(uid, "payment_profile_disabled"),
+      (error) =>
+        error.code === "ACCOUNT_DELETION_CANCELLED_FUNDS_RECEIVED"
+    );
+    await assert.rejects(
+      deletionStore.markCompleted(uid),
+      (error) =>
+        error.code === "ACCOUNT_DELETION_CANCELLED_FUNDS_RECEIVED"
+    );
+    await assert.rejects(
+      store.purgePiiForDeletion(uid),
+      (error) =>
+        error.code === "ACCOUNT_DELETION_CANCELLED_FUNDS_RECEIVED"
+    );
+    assert.equal(
+      (
+        await firestore
+          .collection("permanent_funding_accounts")
+          .doc(uid)
+          .get()
+      ).data().fullName,
+      "Driver Restored"
+    );
+    const retry = await deletionStore.scheduleRetry(uid, {
+      attemptCount: 2,
+      nextAttemptAt: Date.now() + 5_000,
+      error: new Error("must not overwrite cancellation"),
+    });
+    assert.deepEqual(retry, { scheduled: false, status: "cancelled" });
+    assert.equal(
+      (await firestore.collection("account_deletion_requests").doc(uid).get())
+        .data().status,
+      "cancelled"
+    );
+  }
+);
+
+test(
+  "an over-limit deposit cancels deletion and can then be approved normally",
+  { skip: !emulatorAvailable, timeout: 30_000 },
+  async (context) => {
+    const projectId = process.env.GCLOUD_PROJECT ?? "demo-uniride-funding";
+    const app = initializeApp(
+      { projectId },
+      `pfa-deletion-review-${process.pid}-${Date.now()}`
+    );
+    context.after(() => deleteApp(app));
+    const firestore = getFirestore(app);
+    const wallets = createWalletStore({ firestore });
+    const store = createPermanentFundingAccountStore({ firestore, wallets });
+    const uid = `student_pfa_deletion_review_${Date.now()}`;
+    const account = {
+      uid,
+      providerCustomerId: "cus_pfa_deletion_review",
+      providerVirtualAccountId: "van_pfa_deletion_review",
+    };
+    await Promise.all([
+      firestore.collection("wallets").doc(uid).set({
+        userId: uid,
+        availableBalance: 0,
+        pendingBalance: 0,
+        pendingWithdrawalBalance: 0,
+        totalDeposited: 0,
+        totalSpent: 0,
+        currency: "NGN",
+        accountDeletionPending: true,
+      }),
+      firestore.collection("account_deletion_requests").doc(uid).set({
+        uid,
+        status: "retry_scheduled",
+        step: "permanent_funding_deactivation",
+        attemptCount: 1,
+        requestedAt: new Date(),
+        updatedAt: new Date(),
+      }),
+      firestore.collection("permanent_funding_accounts").doc(uid).set({
+        uid,
+        state: "DEACTIVATED",
+        deactivationReason: "account_deletion",
+        providerStatus: "inactive",
+        accountVersion: 1,
+        providerCustomerId: account.providerCustomerId,
+        providerVirtualAccountId: account.providerVirtualAccountId,
+        reference: "PFA-deletion-review-reference",
+      }),
+    ]);
+
+    const verifiedCharge = {
+      ...charge("chg_pfa_deletion_review", "20000.01"),
+      customer_id: account.providerCustomerId,
+    };
+    const held = await store.creditVerifiedCharge({
+      account,
+      charge: verifiedCharge,
+      config: limits,
+    });
+    assert.equal(held.status, "review_required");
+    assert.equal(held.reviewReason, "per_transaction_limit");
+    assert.equal(held.deletionCancelled, true);
+
+    const beforeApproval = await firestore.collection("wallets").doc(uid).get();
+    assert.equal(beforeApproval.data().accountDeletionPending, undefined);
+    assert.equal(beforeApproval.data().availableBalance, 0);
+
+    const approved = await store.approveReviewDeposit({
+      chargeId: verifiedCharge.id,
+      adminId: "admin_pfa_deletion_review",
+      reason: "Verified late deposit after deletion cancellation.",
+    });
+    assert.equal(approved.status, "successful");
+    const [wallet, deletion, deposit] = await Promise.all([
+      firestore.collection("wallets").doc(uid).get(),
+      firestore.collection("account_deletion_requests").doc(uid).get(),
+      firestore
+        .collection("permanent_funding_deposits")
+        .doc(verifiedCharge.id)
+        .get(),
+    ]);
+    assert.equal(wallet.data().availableBalance, 20000);
+    assert.equal(deletion.data().status, "cancelled");
+    assert.equal(deposit.data().status, "successful");
+    assert.equal(deposit.data().credited, true);
   }
 );
 

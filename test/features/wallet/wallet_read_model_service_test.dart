@@ -153,6 +153,27 @@ void main() {
   });
 
   test(
+    'WalletBalanceReadModel distinguishes a missing wallet from zero balance',
+    () {
+      final missing = WalletBalanceReadModel.fromMap(
+        userId: 'missing_user',
+        exists: false,
+      );
+      final zeroBalance = WalletBalanceReadModel.fromMap(
+        userId: 'zero_user',
+        exists: true,
+        data: const {'currency': 'NGN', 'availableBalance': 0},
+      );
+
+      expect(missing.state, WalletReadModelState.missing);
+      expect(missing.exists, isFalse);
+      expect(zeroBalance.state, WalletReadModelState.ready);
+      expect(zeroBalance.exists, isTrue);
+      expect(zeroBalance.availableBalanceNaira, 0);
+    },
+  );
+
+  test(
     'QrPaymentReadModel keeps paid amount separate from received amount',
     () {
       final payment = QrPaymentReadModel.fromMap(
@@ -382,6 +403,35 @@ void main() {
     expect(find.text('Wallet Transactions'), findsOneWidget);
     expect(find.text('Payment to Musa Driver'), findsOneWidget);
     expect(find.text('-\u20A6300'), findsOneWidget);
+  });
+
+  testWidgets('StudentWalletScreen does not present a missing wallet as zero', (
+    tester,
+  ) async {
+    final walletController = StreamController<WalletBalanceReadModel>();
+    addTearDown(walletController.close);
+
+    await tester.pumpWidget(
+      Provider<WalletReadModelService>.value(
+        value: _FakeWalletReadModelService(walletController.stream),
+        child: const MaterialApp(home: StudentWalletScreen()),
+      ),
+    );
+
+    walletController.add(
+      WalletBalanceReadModel.fromMap(
+        userId: 'student_without_wallet',
+        exists: false,
+      ),
+    );
+    await tester.pump();
+
+    expect(find.text('\u2014'), findsOneWidget);
+    expect(
+      find.text('Wallet setup is incomplete. Please contact DigiCamp support.'),
+      findsOneWidget,
+    );
+    expect(find.text('\u20A60.00'), findsNothing);
   });
 
   testWidgets('WalletTransactionsSection omits plus sign for failed top ups', (

@@ -7,6 +7,9 @@ const {
   isRetryableProviderError,
   splitCustomerName,
 } = require("../services/permanentFundingAccountService");
+const {
+  ACCOUNT_DELETION_CANCELLED_FUNDS_RECEIVED,
+} = require("../accountDeletionPolicy");
 
 function config(overrides = {}) {
   return {
@@ -105,6 +108,58 @@ test("activation sends identity only to Flutterwave and persists no raw NIN/BVN"
     calls.filter(([name]) => name === "reserve" || name === "active")
   );
   assert.equal(serializedStoreCalls.includes("12345678901"), false);
+});
+
+test("provider rejection names the selected credential without echoing it", async () => {
+  let actionRequired;
+  const account = {
+    uid: "student_1",
+    state: "PROVISIONING_ACCOUNT",
+    reference: "PFA-provider-rejection",
+    accountIdempotencyKey: "account_student_1",
+    traceId: "trace_student_1",
+    providerCustomerId: "cus_student_1",
+  };
+  const store = {
+    reserveActivation: async () => ({ account }),
+    reserveProviderCapacity: async () => ({ granted: true }),
+    async markActionRequired(input) {
+      actionRequired = input;
+      return { ...account, state: "ACTION_REQUIRED" };
+    },
+  };
+  const providerError = new Error("provider validation failed");
+  providerError.statusCode = 400;
+  providerError.code = "INVALID_IDENTITY";
+  const service = createPermanentFundingAccountService({
+    store,
+    flutterwave: {
+      createV4Customer: async () => ({ id: "unused" }),
+      createStaticVirtualAccount: async () => {
+        throw providerError;
+      },
+      listVirtualAccounts: async () => ({ data: [] }),
+      retrieveV4Charge: async () => ({}),
+    },
+    config: config(),
+  });
+
+  const result = await service.activate({
+    uid: "student_1",
+    clientRequestId: "request_12345",
+    fullName: "Ada Lovelace",
+    email: "ada@example.com",
+    identityType: "bvn",
+    identityNumber: "12345678901",
+    consentVersion: "pfa-privacy-v1",
+  });
+
+  assert.equal(result.state, "ACTION_REQUIRED");
+  assert.equal(
+    actionRequired.message,
+    "Flutterwave could not verify this BVN. Check that the BVN and full name are correct, then try again."
+  );
+  assert.equal(actionRequired.message.includes("12345678901"), false);
 });
 
 test("verified V4 charges are mapped by customer and credited exactly through the store", async () => {
@@ -289,4 +344,63 @@ test("account deletion converts a previously replaced account before claim purge
     },
   });
   assert.equal(result.deactivationReason, "account_deletion");
+});
+
+test("account deletion stops before PII purge when a verified charge cancels it", async () => {
+  let purged = false;
+  const account = {
+    uid: "student_deleting",
+    state: "ACTIVE",
+    providerCustomerId: "cus_deleting",
+    providerVirtualAccountId: "van_deleting",
+  };
+  const store = {
+    getAccount: async () => account,
+    markDeactivationRequested: async () => {},
+    markDeactivated: async () => {},
+    reserveProviderCapacity: async () => ({ granted: true }),
+    hasDeposit: async () => false,
+    getAccountByCustomerId: async () => account,
+    creditVerifiedCharge: async () => ({
+      status: "successful",
+      deletionCancelled: true,
+    }),
+    wasDeletionCancelledForFunds: async () => true,
+    hasUnresolvedDeposits: async () => false,
+    purgePiiForDeletion: async () => {
+      purged = true;
+    },
+  };
+  const flutterwave = {
+    createV4Customer() {},
+    createStaticVirtualAccount() {},
+    listVirtualAccounts() {},
+    deactivateVirtualAccount: async () => ({}),
+    retrieveVirtualAccount: async () => ({ status: "inactive" }),
+    listV4Charges: async () => ({
+      data: [{ id: "chg_deleting" }],
+      pageInfo: { total_pages: 1 },
+    }),
+    retrieveV4Charge: async () => ({
+      id: "chg_deleting",
+      status: "succeeded",
+      amount: "50",
+      fees: [],
+      currency: "NGN",
+      reference: "deletion-reference",
+      customer_id: "cus_deleting",
+      payment_method_details: { type: "bank_transfer" },
+    }),
+  };
+  const service = createPermanentFundingAccountService({
+    store,
+    flutterwave,
+    config: config(),
+  });
+
+  await assert.rejects(
+    service.prepareAccountDeletion(account.uid),
+    (error) => error.code === ACCOUNT_DELETION_CANCELLED_FUNDS_RECEIVED
+  );
+  assert.equal(purged, false);
 });

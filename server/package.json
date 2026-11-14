@@ -18,6 +18,8 @@
     "audit:wallet-summary": "node scripts/audit-wallet-summary.js",
     "audit:wallet-activity": "node scripts/audit-wallet-activity-parity.js",
     "audit:pfa-identity-claims": "node scripts/audit-permanent-funding-identity-claims.js",
+    "audit:wallet-provisioning": "node scripts/audit-wallet-provisioning.js",
+    "backfill:wallet-provisioning": "node scripts/audit-wallet-provisioning.js --apply",
     "check:wallet-only": "node scripts/check-wallet-only-references.js",
     "loadtest:seed": "node scripts/seed-funding-load-users.js",
     "loadtest:audit": "node scripts/audit-funding-load-run.js"

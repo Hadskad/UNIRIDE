@@ -1,0 +1,118 @@
+const { HttpsError } = require("firebase-functions/v2/https");
+
+// Keep this contract aligned with buildWalletDocument in server/walletStore.js.
+// Functions are deployed independently and cannot import the server package.
+const WALLET_COLLECTION = "wallets";
+const WALLET_CURRENCY = "NGN";
+const STUDENT_WALLET_ROLE = "student";
+const WITHDRAWAL_CONCURRENCY_VERSION = 2;
+const WALLET_MONEY_FIELDS = Object.freeze([
+  "availableBalance",
+  "pendingBalance",
+  "pendingWithdrawalBalance",
+  "totalDeposited",
+  "totalDepositFees",
+  "totalSpent",
+  "totalWithdrawn",
+]);
+
+function asNonEmptyString(value) {
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : null;
+}
+
+function isTimestamp(value) {
+  if (value instanceof Date) return Number.isFinite(value.getTime());
+  if (value == null || typeof value.toMillis !== "function") return false;
+  return Number.isFinite(value.toMillis());
+}
+
+function invalidExistingWallet(reason) {
+  const error = new HttpsError(
+    "failed-precondition",
+    "The existing Student wallet is incompatible with profile completion.",
+    { reason: "STUDENT_WALLET_REVIEW_REQUIRED" },
+  );
+  error.provisioningReason = reason;
+  return error;
+}
+
+function buildStudentWalletDocument({ uid, timestamp }) {
+  const normalizedUid = asNonEmptyString(uid);
+  if (normalizedUid == null) {
+    throw new TypeError("A Student uid is required to provision a wallet.");
+  }
+  if (timestamp == null) {
+    throw new TypeError("A server timestamp is required to provision a wallet.");
+  }
+
+  return {
+    userId: normalizedUid,
+    role: STUDENT_WALLET_ROLE,
+    currency: WALLET_CURRENCY,
+    availableBalance: 0,
+    pendingBalance: 0,
+    pendingWithdrawalBalance: 0,
+    activeWithdrawalId: null,
+    activeWithdrawalStartedAt: null,
+    withdrawalConcurrencyVersion: WITHDRAWAL_CONCURRENCY_VERSION,
+    totalDeposited: 0,
+    totalDepositFees: 0,
+    totalSpent: 0,
+    totalWithdrawn: 0,
+    createdAt: timestamp,
+    updatedAt: timestamp,
+  };
+}
+
+function assertValidExistingStudentWallet({ uid, data }) {
+  if (data == null || typeof data !== "object" || Array.isArray(data)) {
+    throw invalidExistingWallet("document_invalid");
+  }
+  if (data.userId !== uid) throw invalidExistingWallet("owner_mismatch");
+  if (data.role !== STUDENT_WALLET_ROLE) {
+    throw invalidExistingWallet("role_mismatch");
+  }
+  if (data.currency !== WALLET_CURRENCY) {
+    throw invalidExistingWallet("currency_mismatch");
+  }
+  if (data.accountDeletionPending === true) {
+    throw invalidExistingWallet("account_deletion_pending");
+  }
+  if (data.withdrawalConcurrencyVersion !== WITHDRAWAL_CONCURRENCY_VERSION) {
+    throw invalidExistingWallet("withdrawal_schema_mismatch");
+  }
+
+  for (const field of WALLET_MONEY_FIELDS) {
+    if (!Number.isSafeInteger(data[field]) || data[field] < 0) {
+      throw invalidExistingWallet(`${field}_invalid`);
+    }
+  }
+
+  const activeWithdrawalId = asNonEmptyString(data.activeWithdrawalId);
+  if (data.activeWithdrawalId !== null && activeWithdrawalId == null) {
+    throw invalidExistingWallet("active_withdrawal_id_invalid");
+  }
+  if (activeWithdrawalId == null && data.activeWithdrawalStartedAt !== null) {
+    throw invalidExistingWallet("active_withdrawal_marker_inconsistent");
+  }
+  if (
+    activeWithdrawalId != null &&
+    !isTimestamp(data.activeWithdrawalStartedAt)
+  ) {
+    throw invalidExistingWallet("active_withdrawal_started_at_invalid");
+  }
+  if (!isTimestamp(data.createdAt) || !isTimestamp(data.updatedAt)) {
+    throw invalidExistingWallet("timestamps_invalid");
+  }
+
+  return data;
+}
+
+module.exports = {
+  STUDENT_WALLET_ROLE,
+  WALLET_COLLECTION,
+  assertValidExistingStudentWallet,
+  buildStudentWalletDocument,
+};

@@ -55,6 +55,8 @@ async function handleCompleteUserProfile(request) {
         uid: authContext.uid,
         code: error.code,
         message: error.message,
+        reason:
+          error.provisioningReason ?? error.details?.reason ?? null,
       });
       throw error;
     }

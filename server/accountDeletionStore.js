@@ -1,9 +1,13 @@
 const { createHash } = require("crypto");
 
 const { FieldValue } = require("firebase-admin/firestore");
+const {
+  ACCOUNT_DELETION_CANCELLED_FUNDS_RECEIVED,
+  AccountDeletionCancelledFundsReceivedError,
+  isActiveAccountDeletionStatus,
+} = require("./accountDeletionPolicy");
 
 const ACCOUNT_DELETION_REQUESTS_COLLECTION = "account_deletion_requests";
-const ACTIVE_DELETION_STATUSES = new Set(["processing", "retry_scheduled"]);
 const DRIVER_REGISTRATION_OPERATIONS_COLLECTION = "driver_registration_operations";
 const DRIVER_IDENTITY_RESERVATIONS_COLLECTION = "driver_identity_reservations";
 const DRIVER_AUTH_IDENTITIES_COLLECTION = "driver_auth_identities";
@@ -78,8 +82,25 @@ function serializeRequest(snapshot) {
     requestedAt: data.requestedAt ?? null,
     updatedAt: data.updatedAt ?? null,
     completedAt: data.completedAt ?? null,
+    cancelledAt: data.cancelledAt ?? null,
+    cancellationCode: data.cancellationCode ?? null,
+    cancellationChargeId: data.cancellationChargeId ?? null,
     lastErrorCode: data.lastErrorCode ?? null,
     lastErrorMessage: data.lastErrorMessage ?? null,
+  };
+}
+
+function paymentProfileRestoreSnapshot(snapshot) {
+  if (!snapshot.exists) return null;
+  const data = snapshot.data() ?? {};
+  return {
+    isActive: data.isActive === true,
+    canReceivePayment: data.canReceivePayment === true,
+    displayName: asNonEmptyString(data.displayName),
+    vehicleLabel: asNonEmptyString(data.vehicleLabel),
+    plateNumberLast4: asNonEmptyString(data.plateNumberLast4),
+    photoUrl: asNonEmptyString(data.photoUrl),
+    disabledReason: asNonEmptyString(data.disabledReason),
   };
 }
 
@@ -150,7 +171,7 @@ function createAccountDeletionStore({ firestore } = {}) {
 
       const existing = serializeRequest(requestSnapshot);
       if (existing?.status === "completed") return existing;
-      if (ACTIVE_DELETION_STATUSES.has(existing?.status)) return existing;
+      if (isActiveAccountDeletionStatus(existing?.status)) return existing;
 
       if (!walletSnapshot.exists) {
         const error = new Error("Wallet is missing and must be reviewed before deletion.");
@@ -208,13 +229,15 @@ function createAccountDeletionStore({ firestore } = {}) {
           nextAttemptAt: null,
           lastErrorCode: null,
           lastErrorMessage: null,
-          requestedAt: requestSnapshot.data()?.requestedAt ?? now,
+          requestedAt: now,
           fractionalRemainderForfeitedKobo:
             fractionalRemainderKobo > 0 ? fractionalRemainderKobo : 0,
           forfeitureConsentVersion:
             fractionalRemainderKobo > 0
               ? requireNonEmptyString(forfeitureConsentVersion, "forfeitureConsentVersion")
               : null,
+          paymentProfileBeforeDeletion:
+            paymentProfileRestoreSnapshot(profileSnapshot),
           updatedAt: now,
         },
         { merge: false }
@@ -284,17 +307,34 @@ function createAccountDeletionStore({ firestore } = {}) {
   }
 
   async function markStep(uid, step) {
-    await requestRef(uid).set(
-      {
-        status: "processing",
-        step: requireNonEmptyString(step, "step"),
-        nextAttemptAt: null,
-        lastErrorCode: null,
-        lastErrorMessage: null,
-        updatedAt: FieldValue.serverTimestamp(),
-      },
-      { merge: true }
-    );
+    const ref = requestRef(uid);
+    await firestore.runTransaction(async (transaction) => {
+      const snapshot = await transaction.get(ref);
+      const data = snapshot.data() ?? {};
+      if (
+        data.status === "cancelled" &&
+        data.cancellationCode === ACCOUNT_DELETION_CANCELLED_FUNDS_RECEIVED
+      ) {
+        throw new AccountDeletionCancelledFundsReceivedError();
+      }
+      if (!snapshot.exists || !isActiveAccountDeletionStatus(data.status)) {
+        const error = new Error("Account deletion is no longer active.");
+        error.code = "ACCOUNT_DELETION_NOT_ACTIVE";
+        throw error;
+      }
+      transaction.set(
+        ref,
+        {
+          status: "processing",
+          step: requireNonEmptyString(step, "step"),
+          nextAttemptAt: null,
+          lastErrorCode: null,
+          lastErrorMessage: null,
+          updatedAt: FieldValue.serverTimestamp(),
+        },
+        { merge: true }
+      );
+    });
   }
 
   async function disablePaymentProfile(uid) {
@@ -410,34 +450,62 @@ function createAccountDeletionStore({ firestore } = {}) {
   }
 
   async function markCompleted(uid) {
-    await requestRef(uid).set(
-      {
-        status: "completed",
-        step: "completed",
-        nextAttemptAt: null,
-        lastErrorCode: null,
-        lastErrorMessage: null,
-        completedAt: FieldValue.serverTimestamp(),
-        updatedAt: FieldValue.serverTimestamp(),
-      },
-      { merge: true }
-    );
+    const ref = requestRef(uid);
+    await firestore.runTransaction(async (transaction) => {
+      const snapshot = await transaction.get(ref);
+      const data = snapshot.data() ?? {};
+      if (
+        data.status === "cancelled" &&
+        data.cancellationCode === ACCOUNT_DELETION_CANCELLED_FUNDS_RECEIVED
+      ) {
+        throw new AccountDeletionCancelledFundsReceivedError();
+      }
+      if (!snapshot.exists || !isActiveAccountDeletionStatus(data.status)) {
+        const error = new Error("Account deletion is no longer active.");
+        error.code = "ACCOUNT_DELETION_NOT_ACTIVE";
+        throw error;
+      }
+      transaction.set(
+        ref,
+        {
+          status: "completed",
+          step: "completed",
+          nextAttemptAt: null,
+          lastErrorCode: null,
+          lastErrorMessage: null,
+          paymentProfileBeforeDeletion: FieldValue.delete(),
+          completedAt: FieldValue.serverTimestamp(),
+          updatedAt: FieldValue.serverTimestamp(),
+        },
+        { merge: true }
+      );
+    });
   }
 
   async function scheduleRetry(uid, { attemptCount, nextAttemptAt, error } = {}) {
     const safeMessage = `${error?.message ?? error ?? "Unknown error"}`.slice(0, 300);
     const safeCode = asNonEmptyString(error?.code)?.slice(0, 100) ?? "ACCOUNT_DELETION_FAILED";
-    await requestRef(uid).set(
-      {
-        status: "retry_scheduled",
-        attemptCount: Math.max(1, Number(attemptCount) || 1),
-        nextAttemptAt: new Date(nextAttemptAt),
-        lastErrorCode: safeCode,
-        lastErrorMessage: safeMessage,
-        updatedAt: FieldValue.serverTimestamp(),
-      },
-      { merge: true }
-    );
+    const ref = requestRef(uid);
+    return firestore.runTransaction(async (transaction) => {
+      const snapshot = await transaction.get(ref);
+      const status = snapshot.data()?.status;
+      if (!snapshot.exists || !isActiveAccountDeletionStatus(status)) {
+        return { scheduled: false, status: status ?? null };
+      }
+      transaction.set(
+        ref,
+        {
+          status: "retry_scheduled",
+          attemptCount: Math.max(1, Number(attemptCount) || 1),
+          nextAttemptAt: new Date(nextAttemptAt),
+          lastErrorCode: safeCode,
+          lastErrorMessage: safeMessage,
+          updatedAt: FieldValue.serverTimestamp(),
+        },
+        { merge: true }
+      );
+      return { scheduled: true, status: "retry_scheduled" };
+    });
   }
 
   async function listDue({ nowMs = Date.now(), limit = 25 } = {}) {
