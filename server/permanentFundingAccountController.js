@@ -26,7 +26,7 @@ function parseActivationBody(body, config) {
   if (!new Set(["nin", "bvn"]).has(identityType)) {
     return { ok: false, error: "Choose NIN or BVN for verification." };
   }
-  if (!/^[1-9][0-9]{10}$/.test(identityNumber)) {
+  if (!/^[0-9]{11}$/.test(identityNumber)) {
     return { ok: false, error: `Enter a valid 11-digit ${identityType.toUpperCase()}.` };
   }
   if (body?.consentAccepted !== true || consentVersion !== config.consentVersion) {

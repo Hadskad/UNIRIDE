@@ -11,6 +11,12 @@ const {
 function config(overrides = {}) {
   return {
     activationEnabled: true,
+    identityClaimsReady: true,
+    releaseEnv: "test",
+    identityKeyring: {
+      current: "v1",
+      keys: new Map([["v1", Buffer.alloc(32, 7)]]),
+    },
     limitsReady: true,
     processingMode: "auto",
     perTransactionLimitNaira: 20000,
@@ -28,6 +34,8 @@ test("activation sends identity only to Flutterwave and persists no raw NIN/BVN"
     async reserveActivation(input) {
       calls.push(["reserve", input]);
       assert.equal(Object.hasOwn(input, "identityNumber"), false);
+      assert.equal(input.identityClaims.length, 1);
+      assert.match(input.identityClaims[0].claimId, /^[a-f0-9]{64}$/);
       account = {
         uid: input.uid,
         state: "PROVISIONING_CUSTOMER",
@@ -244,4 +252,41 @@ test("deactivation waits for provisioning to settle instead of orphaning an acco
       error.code === "PFA_PROVISIONING_PENDING" && error.statusCode === 409
   );
   assert.equal(stateChanged, false);
+});
+
+test("account deletion converts a previously replaced account before claim purge", async () => {
+  let account = {
+    uid: "student_replaced",
+    state: "DEACTIVATED",
+    deactivationReason: "account_replacement",
+    providerStatus: "inactive",
+    providerVirtualAccountId: "va_replaced",
+  };
+  let transition;
+  const service = createPermanentFundingAccountService({
+    store: {
+      getAccount: async () => account,
+      async markDeactivated(uid, options) {
+        transition = { uid, options };
+        account = {
+          ...account,
+          deactivationReason: options.reason,
+        };
+      },
+    },
+    config: config(),
+  });
+
+  const result = await service.deactivate("student_replaced", {
+    reason: "account_deletion",
+  });
+  assert.deepEqual(transition, {
+    uid: "student_replaced",
+    options: {
+      reason: "account_deletion",
+      actorId: null,
+      actorReason: null,
+    },
+  });
+  assert.equal(result.deactivationReason, "account_deletion");
 });

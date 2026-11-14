@@ -293,7 +293,7 @@ test("V4 customer and static virtual-account requests follow Flutterwave's schem
         customerId: "cus_123",
         narration: "DigiCamp - Ada Student",
         identityType: "nin",
-        identityNumber: "12345678901",
+        identityNumber: "01234567890",
         idempotencyKey: "abcdefghijkl",
         traceId: "ZYXWVUTSRQPO",
       })
@@ -341,7 +341,7 @@ test("V4 customer and static virtual-account requests follow Flutterwave's schem
         bank_code: "090567",
         account_type: "static",
         narration: "DigiCamp - Ada Student",
-        nin: "12345678901",
+        nin: "01234567890",
       },
       timeoutMs: 30000,
     },

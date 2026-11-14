@@ -628,7 +628,7 @@ function createFlutterwaveClient({
     const identity = asNonEmptyString(identityNumber);
     if (customer == null) throw new Error("Flutterwave customer id is required.");
     if (accountNarration == null) throw new Error("Flutterwave narration is required.");
-    if (!new Set(["nin", "bvn"]).has(type) || !/^[1-9][0-9]{10}$/.test(identity ?? "")) {
+    if (!new Set(["nin", "bvn"]).has(type) || !/^[0-9]{11}$/.test(identity ?? "")) {
       throw new Error("A valid NIN or BVN is required.");
     }
     const response = await v4Request({

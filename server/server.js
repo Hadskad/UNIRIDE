@@ -181,6 +181,8 @@ function createApp({
           permanentFundingConfiguration.requestedActivationEnabled,
         activationEnabled: permanentFundingConfiguration.activationEnabled,
         limitsReady: permanentFundingConfiguration.limitsReady,
+        identityClaimsReady:
+          permanentFundingConfiguration.identityClaimsReady,
         providerConfigured:
           typeof flutterwave?.createV4Customer === "function" &&
           typeof flutterwave?.createStaticVirtualAccount === "function",

@@ -5,13 +5,15 @@ This runbook covers the Flutterwave V4 static NGN virtual-account integration. T
 ## Runtime architecture
 
 1. The authenticated student submits name, email, explicit privacy consent, and an 11-digit NIN or BVN to the DigiCamp API over TLS.
-2. The API stores the provisioning identity and consent record, but never stores or logs the raw NIN/BVN. It creates a Flutterwave V4 customer, then a static NGN virtual account with `amount: 0`, `bank_code: 090567`, and an idempotency key.
+2. The API creates a keyed, environment-scoped HMAC fingerprint of the selected identity number and atomically reserves it for one DigiCamp UID. It never stores or logs the raw NIN/BVN. It then creates a Flutterwave V4 customer and static NGN virtual account.
 3. The mobile app stores only approved account display details in platform encrypted storage.
 4. Flutterwave sends `charge.completed` to `/webhooks/flutterwave`. The API validates the HMAC-SHA256 signature over the raw body, writes a minimal idempotent inbox record, and acknowledges it.
 5. The worker retrieves the charge from Flutterwave, validates success, NGN currency, bank-transfer method, customer ownership, and limits, then posts the wallet, ledger, accounting journal, provider claim, remainder, and counters in one Firestore transaction.
 6. A closed-window charge scan recovers events that were not delivered. Lease tokens, global provider-transaction claims, and deterministic financial IDs make processing safe across retries and multiple worker instances.
 
 The provider contract follows Flutterwave's official [V4 bank-transfer guide](https://developer.flutterwave.com/v4.0.0/docs/pay-with-bank-transfer), [OAuth guidance](https://developer.flutterwave.com/v4.0.0/docs/authentication), [webhook requirements](https://developer.flutterwave.com/v4.0/docs/webhooks), [charge listing API](https://developer.flutterwave.com/v4/reference/charges_list), and [virtual-account lifecycle API](https://developer.flutterwave.com/v4.0/reference/virtual_accounts_put).
+
+This control prevents one exact BVN or NIN from being linked to multiple DigiCamp UIDs. It does not prove that the submitter owns the identity, does not correlate a person's BVN with their NIN, and does not establish that the entered display name matches the identity. Those remain explicit residual risks until an authoritative consent-based identity verification flow is introduced. Publish the `pfa-privacy-v2` notice at the app's linked privacy-policy URL before enabling production activation.
 
 ## Required configuration
 
@@ -27,17 +29,21 @@ Configure both API and worker with environment-matched credentials:
 - `PFA_MONTHLY_AUTO_CREDIT_MAX_NGN` set to the approved risk limit and not lower than the daily limit
 - `PFA_PROVIDER_REQUESTS_PER_MINUTE=400`
 - `PERMANENT_FUNDING_PROCESSING_MODE=auto`
-- `PERMANENT_FUNDING_CONSENT_VERSION=pfa-privacy-v1`
+- `PERMANENT_FUNDING_CONSENT_VERSION=pfa-privacy-v2`
+- `PFA_IDENTITY_HMAC_KEYRING_JSON={"current":"v1","keys":{"v1":"<base64-encoded-random-32-byte-or-longer-key>"}}`
+- `RELEASE_ENV=staging` or `production` exactly; unrecognized or misspelled environments fail closed, and staging and production must use different HMAC keys
 
-Keep `PERMANENT_FUNDING_ACTIVATION_ENABLED=false` until all staging gates pass. Activation fails closed if either aggregate limit is absent or invalid. `PERMANENT_FUNDING_PROCESSING_MODE=hold_all` is the incident switch that keeps verified deposits in review without auto-crediting.
+Keep `PERMANENT_FUNDING_ACTIVATION_ENABLED=false` until all staging gates pass. Activation fails closed if either aggregate limit is absent or invalid, the release environment is invalid, or the identity HMAC keyring is missing or invalid. Store the keyring only as a protected Render secret on both the API and worker. `PERMANENT_FUNDING_PROCESSING_MODE=hold_all` is the incident switch that keeps verified deposits in review without auto-crediting.
+
+To rotate the HMAC key, add the new key without removing the old key, change `current`, and deploy both services. New reservations use the current key while every configured legacy key remains part of duplicate detection. Run `npm run audit:pfa-identity-claims` before and after rotation. Remove an old key only after every retained claim using it has been migrated or released; never rotate by replacing the sole key in one step.
 
 ### Mandatory Flutterwave API-version gate
 
 This repository intentionally keeps the existing V3 one-time funding flow while the permanent-account path uses V4. Flutterwave's current public FAQ says an account cannot use V3 and V4 APIs at the same time. Before enabling permanent funding in either environment, obtain written Flutterwave confirmation for the exact DigiCamp account/credential arrangement. If coexistence is not supported, use separately approved Flutterwave accounts/credentials or complete a separately reviewed V3-to-V4 migration. Do not enable the feature merely because both credential sets are present.
 
-### Mandatory late-settlement deletion gate
+### Account deletion and claim release
 
-Obtain Flutterwave's written maximum settlement horizon for a transfer initiated before a virtual account becomes inactive. The deletion saga currently deactivates the account, verifies that Flutterwave reports it inactive, scans and reconciles its successful charges, then purges account-display PII. Before production activation, either obtain confirmation that no additional charge can settle after that scan or approve and implement a delayed-purge quiet period based on Flutterwave's stated horizon. Keep activation disabled until this decision is closed; silently choosing a retention delay would affect both financial correctness and the user-facing deletion promise.
+The approved policy is immediate claim release only after the deletion saga has deactivated the provider account, verified Flutterwave reports it inactive, scanned and reconciled successful charges, confirmed that no deposits remain unresolved, and atomically purged account-display PII. Suspension and account replacement retain the claim. A provider timeout never releases a claim. This policy deliberately has no additional quarantine window; monitor late settlements and revisit it if Flutterwave's settlement guarantees change.
 
 ## Deployment order
 
@@ -53,6 +59,9 @@ Obtain Flutterwave's written maximum settlement horizon for a transfer initiated
 ## Staging release gates
 
 - Create accounts with both NIN and BVN and confirm the same account is returned after app restart.
+- Race two UIDs using the same identity and verify exactly one claim is reserved; the loser must receive `PFA_IDENTITY_UNAVAILABLE` without any details about the winning account.
+- Confirm that the same numeric value is independently scoped by identity type, as the approved policy enforces exact-BVN and exact-NIN uniqueness but does not correlate BVN to NIN.
+- Exercise terminal provider rejection on a first activation and verify the reserved claim is released. Repeat during account replacement and verify the previously linked claim remains owned by the same UID and is retryable. Exercise an ambiguous timeout and verify the claim remains reserved through reconciliation.
 - Confirm the approved V3/V4 account and credential arrangement with Flutterwave, including that the V3 one-time flow remains operational while V4 static accounts are exercised.
 - Confirm NIN/BVN does not appear in Firestore, logs, analytics, secure cache, error reporting, or API responses.
 - Exercise an ambiguous provider timeout and verify reconciliation finds the existing account without creating another.
@@ -73,6 +82,7 @@ Alert on:
 - permanent-funding deep-health failures, including missing OAuth configuration or a missing/failing `permanentFunding` worker job;
 - oldest ready/retry webhook age, webhook retry growth, or expired processing leases;
 - provisioning records stuck in `RECONCILING_CREATE` or `ACTION_REQUIRED` growth;
+- identity-claim audit failures, duplicate-conflict rate, and unusually old `reserved` claims;
 - charge-scan cursor age and scan failures;
 - provider 401/403, 429, timeout, or 5xx rates;
 - review queue age/count and approval audit failures;
@@ -86,6 +96,7 @@ Logs must contain internal IDs and provider error codes only. Never log identity
 - Provider instability: set `PERMANENT_FUNDING_ACTIVATION_ENABLED=false`; existing one-time funding remains available. Keep the worker running so already-created accounts and delayed payments reconcile.
 - Verification or accounting concern: set `PERMANENT_FUNDING_PROCESSING_MODE=hold_all`. Do not stop webhook ingestion or charge scanning.
 - Credential exposure: rotate the Flutterwave credentials and webhook secret, update both services, redeploy, then verify OAuth and signed webhook traffic.
+- Identity HMAC key exposure: disable activation, retain the compromised key in the keyring for duplicate detection, add a new current key, deploy both services, run the identity-claim audit, and follow an approved migration before removing the old key.
 - Stuck deposit: compare the Flutterwave charge with the customer index and deposit/claim records. Approve only through `POST /admin/permanent-funding/deposits/:chargeId/approve` with a 10–500 character reason.
 - Compromised/reassigned account: use `POST /admin/permanent-funding/accounts/:uid/suspend` with a reason. Use `/replace` only after review; it deactivates the provider account and permits a new account version.
 

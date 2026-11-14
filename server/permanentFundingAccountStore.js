@@ -18,6 +18,9 @@ const LIMIT_COUNTERS_COLLECTION = "permanent_funding_limit_counters";
 const AUDIT_COLLECTION = "permanent_funding_audit";
 const RUNTIME_COLLECTION = "permanent_funding_runtime";
 const PROVIDER_RATE_LIMITS_COLLECTION = "permanent_funding_provider_rate_limits";
+const IDENTITY_CLAIMS_COLLECTION = "permanent_funding_identity_claims";
+const IDENTITY_UNAVAILABLE_MESSAGE =
+  "These identification details cannot be used for this account. Check them or contact support.";
 
 const PENDING_ACCOUNT_STATES = new Set([
   "PROVISIONING_CUSTOMER",
@@ -35,6 +38,66 @@ function requireString(value, fieldName) {
   const normalized = asNonEmptyString(value);
   if (normalized == null) throw new Error(`${fieldName} is required.`);
   return normalized;
+}
+
+function identityUnavailableError() {
+  const error = new Error(IDENTITY_UNAVAILABLE_MESSAGE);
+  error.code = "PFA_IDENTITY_UNAVAILABLE";
+  error.statusCode = 409;
+  return error;
+}
+
+function normalizeIdentityClaims(value, identityType) {
+  if (!Array.isArray(value) || value.length === 0 || value.length > 10) {
+    const error = new Error("Permanent funding identity security is unavailable.");
+    error.code = "PFA_IDENTITY_SECURITY_UNAVAILABLE";
+    error.statusCode = 503;
+    throw error;
+  }
+  const normalizedType = requireString(identityType, "identityType").toLowerCase();
+  const seen = new Set();
+  const claims = value.map((candidate) => {
+    const claimId = requireString(candidate?.claimId, "identityClaims.claimId");
+    const keyVersion = requireString(
+      candidate?.keyVersion,
+      "identityClaims.keyVersion"
+    );
+    const namespace = requireString(
+      candidate?.namespace,
+      "identityClaims.namespace"
+    );
+    const candidateType = requireString(
+      candidate?.identityType,
+      "identityClaims.identityType"
+    ).toLowerCase();
+    if (
+      !/^[a-f0-9]{64}$/.test(claimId) ||
+      !/^[A-Za-z0-9_-]{1,32}$/.test(keyVersion) ||
+      !/^[a-z0-9_-]{2,32}$/.test(namespace) ||
+      candidateType !== normalizedType ||
+      seen.has(claimId)
+    ) {
+      const error = new Error("Permanent funding identity security is unavailable.");
+      error.code = "PFA_IDENTITY_SECURITY_UNAVAILABLE";
+      error.statusCode = 503;
+      throw error;
+    }
+    seen.add(claimId);
+    return {
+      claimId,
+      keyVersion,
+      namespace,
+      identityType: candidateType,
+      current: candidate?.current === true,
+    };
+  });
+  if (claims.filter((claim) => claim.current).length !== 1) {
+    const error = new Error("Permanent funding identity security is unavailable.");
+    error.code = "PFA_IDENTITY_SECURITY_UNAVAILABLE";
+    error.statusCode = 503;
+    throw error;
+  }
+  return claims;
 }
 
 function safeMessage(value) {
@@ -73,6 +136,8 @@ function serializeAccount(snapshot) {
     fullName: data.fullName ?? null,
     email: data.email ?? null,
     identityType: data.identityType ?? null,
+    identityClaimId: data.identityClaimId ?? null,
+    identityClaimKeyVersion: data.identityClaimKeyVersion ?? null,
     consentVersion: data.consentVersion ?? null,
     consentedAt: data.consentedAt ?? null,
     reference: data.reference ?? null,
@@ -95,6 +160,7 @@ function serializeAccount(snapshot) {
     activatedAt: data.activatedAt ?? null,
     suspendedAt: data.suspendedAt ?? null,
     deactivatedAt: data.deactivatedAt ?? null,
+    deactivationReason: data.deactivationReason ?? null,
   };
 }
 
@@ -144,6 +210,7 @@ function createPermanentFundingAccountStore({ firestore, wallets } = {}) {
   const audits = firestore.collection(AUDIT_COLLECTION);
   const runtime = firestore.collection(RUNTIME_COLLECTION);
   const providerRateLimits = firestore.collection(PROVIDER_RATE_LIMITS_COLLECTION);
+  const identityClaims = firestore.collection(IDENTITY_CLAIMS_COLLECTION);
 
   const accountRef = (uid) => accounts.doc(requireString(uid, "uid"));
   const depositRef = (chargeId) => deposits.doc(requireString(chargeId, "chargeId"));
@@ -175,6 +242,7 @@ function createPermanentFundingAccountStore({ firestore, wallets } = {}) {
     fullName,
     email,
     identityType,
+    identityClaims: identityClaimCandidates,
     consentVersion,
     reference,
     customerIdempotencyKey,
@@ -184,18 +252,100 @@ function createPermanentFundingAccountStore({ firestore, wallets } = {}) {
     const normalizedUid = requireString(uid, "uid");
     const normalizedRequestId = requireString(clientRequestId, "clientRequestId");
     const normalizedReference = requireString(reference, "reference");
+    const normalizedIdentityClaims = normalizeIdentityClaims(
+      identityClaimCandidates,
+      identityType
+    );
+    const currentIdentityClaim = normalizedIdentityClaims.find(
+      (claim) => claim.current
+    );
     const ref = accountRef(normalizedUid);
     const walletRef = wallets.walletRef(normalizedUid);
     const referenceRef = referenceIndexes.doc(normalizedReference);
+    const claimRefs = normalizedIdentityClaims.map((claim) =>
+      identityClaims.doc(claim.claimId)
+    );
 
     const reservation = await firestore.runTransaction(async (transaction) => {
-      const [existingSnapshot, walletSnapshot, referenceSnapshot] = await Promise.all([
+      const [existingSnapshot, walletSnapshot, referenceSnapshot, ...claimSnapshots] = await Promise.all([
         transaction.get(ref),
         transaction.get(walletRef),
         transaction.get(referenceRef),
+        ...claimRefs.map((claimRef) => transaction.get(claimRef)),
       ]);
       const existing = serializeAccount(existingSnapshot);
-      if (existing?.state === "ACTIVE" || PENDING_ACCOUNT_STATES.has(existing?.state)) {
+      if (walletSnapshot.data()?.accountDeletionPending === true) {
+        const error = new Error("Account deletion is in progress.");
+        error.code = "wallet/account-deletion-pending";
+        error.statusCode = 409;
+        throw error;
+      }
+      if (existing?.state === "ACTIVE") {
+        const retainedIndex = normalizedIdentityClaims.findIndex(
+          (claim) => claim.claimId === existing.identityClaimId
+        );
+        if (retainedIndex < 0) throw identityUnavailableError();
+        const retainedSnapshot = claimSnapshots[retainedIndex];
+        if (
+          !retainedSnapshot?.exists ||
+          retainedSnapshot.data()?.uid !== normalizedUid ||
+          retainedSnapshot.data()?.state !== "active" ||
+          Number(retainedSnapshot.data()?.accountVersion ?? 0) !==
+            existing.accountVersion ||
+          retainedSnapshot.data()?.accountReference !== existing.reference
+        ) {
+          throw identityUnavailableError();
+        }
+        if (existing.identityClaimId === currentIdentityClaim.claimId) {
+          return { created: false, account: existing };
+        }
+        const currentSnapshot = claimSnapshots.find(
+          (snapshot) => snapshot.id === currentIdentityClaim.claimId
+        );
+        if (currentSnapshot?.exists) throw identityUnavailableError();
+        const now = FieldValue.serverTimestamp();
+        transaction.create(identityClaims.doc(currentIdentityClaim.claimId), {
+          schemaVersion: 1,
+          keyVersion: currentIdentityClaim.keyVersion,
+          namespace: currentIdentityClaim.namespace,
+          identityType: currentIdentityClaim.identityType,
+          uid: normalizedUid,
+          state: "active",
+          accountVersion: existing.accountVersion,
+          accountReference: existing.reference,
+          clientRequestId: existing.clientRequestId,
+          createdAt: now,
+          activatedAt: retainedSnapshot.data()?.activatedAt ?? now,
+          updatedAt: now,
+        });
+        transaction.set(
+          ref,
+          {
+            identityClaimId: currentIdentityClaim.claimId,
+            identityClaimKeyVersion: currentIdentityClaim.keyVersion,
+            updatedAt: now,
+          },
+          { merge: true }
+        );
+        transaction.delete(retainedSnapshot.ref);
+        return { created: false, account: existing };
+      }
+      if (PENDING_ACCOUNT_STATES.has(existing?.state)) {
+        const matchingIndex = normalizedIdentityClaims.findIndex(
+          (claim) => claim.claimId === existing.identityClaimId
+        );
+        const matchingClaim = claimSnapshots[matchingIndex];
+        if (
+          matchingIndex < 0 ||
+          !matchingClaim?.exists ||
+          matchingClaim.data()?.uid !== normalizedUid ||
+          matchingClaim.data()?.state !== "reserved" ||
+          Number(matchingClaim.data()?.accountVersion ?? 0) !==
+            existing.accountVersion ||
+          matchingClaim.data()?.accountReference !== existing.reference
+        ) {
+          throw identityUnavailableError();
+        }
         return { created: false, account: existing };
       }
       if (
@@ -211,15 +361,35 @@ function createPermanentFundingAccountStore({ firestore, wallets } = {}) {
         error.statusCode = 409;
         throw error;
       }
-      if (walletSnapshot.data()?.accountDeletionPending === true) {
-        const error = new Error("Account deletion is in progress.");
-        error.code = "wallet/account-deletion-pending";
-        throw error;
-      }
       if (referenceSnapshot.exists) {
         const error = new Error("Permanent funding reference already exists.");
         error.code = "pfa/reference-conflict";
         throw error;
+      }
+
+      const retainedClaimId =
+        (existing?.state === "DEACTIVATED" &&
+          existing.deactivationReason === "account_replacement") ||
+        (existing?.state === "ACTION_REQUIRED" &&
+          existing.deactivationReason === "account_replacement")
+          ? existing.identityClaimId
+          : null;
+      if (
+        retainedClaimId != null &&
+        !normalizedIdentityClaims.some((claim) => claim.claimId === retainedClaimId)
+      ) {
+        throw identityUnavailableError();
+      }
+      for (const claimSnapshot of claimSnapshots) {
+        if (!claimSnapshot.exists) continue;
+        const claim = claimSnapshot.data() ?? {};
+        if (
+          claim.uid !== normalizedUid ||
+          claimSnapshot.id !== retainedClaimId ||
+          !["reserved", "active"].includes(claim.state)
+        ) {
+          throw identityUnavailableError();
+        }
       }
 
       const accountVersion = Number(existing?.accountVersion ?? 0) + 1;
@@ -232,6 +402,10 @@ function createPermanentFundingAccountStore({ firestore, wallets } = {}) {
         fullName: requireString(fullName, "fullName"),
         email: requireString(email, "email"),
         identityType: requireString(identityType, "identityType"),
+        identityClaimId: currentIdentityClaim.claimId,
+        identityClaimKeyVersion: currentIdentityClaim.keyVersion,
+        deactivationReason:
+          retainedClaimId == null ? null : "account_replacement",
         consentVersion: requireString(consentVersion, "consentVersion"),
         consentedAt: now,
         reference: normalizedReference,
@@ -273,6 +447,31 @@ function createPermanentFundingAccountStore({ firestore, wallets } = {}) {
         reference: normalizedReference,
         createdAt: now,
       });
+      if (retainedClaimId != null && retainedClaimId !== currentIdentityClaim.claimId) {
+        transaction.delete(identityClaims.doc(retainedClaimId));
+      }
+      const currentClaimSnapshot = claimSnapshots.find(
+        (snapshot) => snapshot.id === currentIdentityClaim.claimId
+      );
+      const claimDocument = {
+        schemaVersion: 1,
+        keyVersion: currentIdentityClaim.keyVersion,
+        namespace: currentIdentityClaim.namespace,
+        identityType: currentIdentityClaim.identityType,
+        uid: normalizedUid,
+        state: "reserved",
+        accountVersion,
+        accountReference: normalizedReference,
+        clientRequestId: normalizedRequestId,
+        activatedAt: null,
+        createdAt: currentClaimSnapshot?.data()?.createdAt ?? now,
+        updatedAt: now,
+      };
+      if (currentClaimSnapshot?.exists) {
+        transaction.set(currentClaimSnapshot.ref, claimDocument, { merge: false });
+      } else {
+        transaction.create(identityClaims.doc(currentIdentityClaim.claimId), claimDocument);
+      }
       return { created: true, account: { ...document, publicStatus: "pending" } };
     });
 
@@ -287,14 +486,12 @@ function createPermanentFundingAccountStore({ firestore, wallets } = {}) {
     await firestore.runTransaction(async (transaction) => {
       const ref = accountRef(normalizedUid);
       const indexRef = customerIndexes.doc(normalizedCustomerId);
-      const [accountSnapshot, indexSnapshot] = await Promise.all([
-        transaction.get(ref),
-        transaction.get(indexRef),
-      ]);
+      const accountSnapshot = await transaction.get(ref);
       if (!accountSnapshot.exists) throw new Error("Permanent funding account not found.");
+      const account = accountSnapshot.data() ?? {};
       if (
         !new Set(["PROVISIONING_CUSTOMER", "PROVISIONING_ACCOUNT"]).has(
-          accountSnapshot.data()?.state
+          account.state
         )
       ) {
         const error = new Error(
@@ -304,10 +501,27 @@ function createPermanentFundingAccountStore({ firestore, wallets } = {}) {
         error.statusCode = 409;
         throw error;
       }
+      const claimId = requireString(account.identityClaimId, "identityClaimId");
+      const claimRef = identityClaims.doc(claimId);
+      const [indexSnapshot, claimSnapshot] = await Promise.all([
+        transaction.get(indexRef),
+        transaction.get(claimRef),
+      ]);
       if (indexSnapshot.exists && indexSnapshot.data()?.uid !== normalizedUid) {
         const error = new Error("Flutterwave customer is already assigned.");
         error.code = "pfa/customer-conflict";
         throw error;
+      }
+      if (
+        !claimSnapshot.exists ||
+        claimSnapshot.data()?.uid !== normalizedUid ||
+        claimSnapshot.data()?.state !==
+          (account.state === "ACTIVE" ? "active" : "reserved") ||
+        Number(claimSnapshot.data()?.accountVersion ?? 0) !==
+          Number(account.accountVersion ?? 0) ||
+        claimSnapshot.data()?.accountReference !== account.reference
+      ) {
+        throw identityUnavailableError();
       }
       const data = accountSnapshot.data() ?? {};
       const now = FieldValue.serverTimestamp();
@@ -358,15 +572,10 @@ function createPermanentFundingAccountStore({ firestore, wallets } = {}) {
     await firestore.runTransaction(async (transaction) => {
       const ref = accountRef(normalizedUid);
       const indexRef = virtualAccountIndexes.doc(providerVirtualAccountId);
-      const [accountSnapshot, indexSnapshot] = await Promise.all([
-        transaction.get(ref),
-        transaction.get(indexRef),
-      ]);
+      const accountSnapshot = await transaction.get(ref);
       if (!accountSnapshot.exists) throw new Error("Permanent funding account not found.");
-      if (
-        accountSnapshot.data()?.state !== "ACTIVE" &&
-        !PENDING_ACCOUNT_STATES.has(accountSnapshot.data()?.state)
-      ) {
+      const account = accountSnapshot.data() ?? {};
+      if (account.state !== "ACTIVE" && !PENDING_ACCOUNT_STATES.has(account.state)) {
         const error = new Error(
           "Permanent funding account provisioning is no longer active."
         );
@@ -374,12 +583,28 @@ function createPermanentFundingAccountStore({ firestore, wallets } = {}) {
         error.statusCode = 409;
         throw error;
       }
+      const claimId = requireString(account.identityClaimId, "identityClaimId");
+      const claimRef = identityClaims.doc(claimId);
+      const [indexSnapshot, claimSnapshot] = await Promise.all([
+        transaction.get(indexRef),
+        transaction.get(claimRef),
+      ]);
       if (indexSnapshot.exists && indexSnapshot.data()?.uid !== normalizedUid) {
         const error = new Error("Flutterwave virtual account is already assigned.");
         error.code = "pfa/virtual-account-conflict";
         throw error;
       }
-      const account = accountSnapshot.data() ?? {};
+      if (
+        !claimSnapshot.exists ||
+        claimSnapshot.data()?.uid !== normalizedUid ||
+        claimSnapshot.data()?.state !==
+          (account.state === "ACTIVE" ? "active" : "reserved") ||
+        Number(claimSnapshot.data()?.accountVersion ?? 0) !==
+          Number(account.accountVersion ?? 0) ||
+        claimSnapshot.data()?.accountReference !== account.reference
+      ) {
+        throw identityUnavailableError();
+      }
       if (asNonEmptyString(providerAccount?.reference) !== asNonEmptyString(account.reference)) {
         throw new Error("Flutterwave account reference does not match the reservation.");
       }
@@ -407,6 +632,16 @@ function createPermanentFundingAccountStore({ firestore, wallets } = {}) {
           leaseExpiresAt: null,
           lastErrorCode: null,
           lastErrorMessage: null,
+          deactivationReason: FieldValue.delete(),
+          activatedAt: now,
+          updatedAt: now,
+        },
+        { merge: true }
+      );
+      transaction.set(
+        claimRef,
+        {
+          state: "active",
           activatedAt: now,
           updatedAt: now,
         },
@@ -457,6 +692,24 @@ function createPermanentFundingAccountStore({ firestore, wallets } = {}) {
       const snapshot = await transaction.get(ref);
       if (!snapshot.exists) throw new Error("Permanent funding account not found.");
       if (!PENDING_ACCOUNT_STATES.has(snapshot.data()?.state)) return;
+      const data = snapshot.data() ?? {};
+      const claimId = asNonEmptyString(data.identityClaimId);
+      let claimSnapshot = null;
+      if (claimId != null) {
+        claimSnapshot = await transaction.get(identityClaims.doc(claimId));
+        if (
+          !claimSnapshot.exists ||
+          claimSnapshot.data()?.uid !== data.uid ||
+            claimSnapshot.data()?.state !== "reserved" ||
+            Number(claimSnapshot.data()?.accountVersion ?? 0) !==
+              Number(data.accountVersion ?? 0)
+        ) {
+          throw identityUnavailableError();
+        }
+      }
+      const releaseClaim =
+        data.deactivationReason !== "account_replacement";
+      const now = FieldValue.serverTimestamp();
       transaction.set(
         ref,
         {
@@ -469,10 +722,25 @@ function createPermanentFundingAccountStore({ firestore, wallets } = {}) {
           lastErrorMessage:
             safeMessage(message) ??
             "Please re-enter your verification details and try again.",
-          updatedAt: FieldValue.serverTimestamp(),
+          identityClaimId: releaseClaim
+            ? FieldValue.delete()
+            : data.identityClaimId,
+          identityClaimKeyVersion: releaseClaim
+            ? FieldValue.delete()
+            : data.identityClaimKeyVersion,
+          updatedAt: now,
         },
         { merge: true }
       );
+      if (claimSnapshot?.exists && releaseClaim) {
+        transaction.delete(claimSnapshot.ref);
+      } else if (claimSnapshot?.exists) {
+        transaction.set(
+          claimSnapshot.ref,
+          { state: "active", updatedAt: now },
+          { merge: true }
+        );
+      }
     });
     return getAccount(uid);
   }
@@ -1226,18 +1494,49 @@ function createPermanentFundingAccountStore({ firestore, wallets } = {}) {
   }
 
   async function purgePiiForDeletion(uid) {
-    await accountRef(uid).set(
-      {
-        fullName: FieldValue.delete(),
-        email: FieldValue.delete(),
-        accountNumber: FieldValue.delete(),
-        bankName: FieldValue.delete(),
-        accountName: FieldValue.delete(),
-        piiPurgedAt: FieldValue.serverTimestamp(),
-        updatedAt: FieldValue.serverTimestamp(),
-      },
-      { merge: true }
-    );
+    const normalizedUid = requireString(uid, "uid");
+    const ref = accountRef(normalizedUid);
+    await firestore.runTransaction(async (transaction) => {
+      const accountSnapshot = await transaction.get(ref);
+      if (!accountSnapshot.exists) return;
+      const account = accountSnapshot.data() ?? {};
+      if (
+        account.state !== "DEACTIVATED" ||
+        account.deactivationReason !== "account_deletion" ||
+        account.providerStatus !== "inactive"
+      ) {
+        const error = new Error(
+          "Permanent funding account must be deactivated before deletion."
+        );
+        error.code = "PFA_DEACTIVATION_REQUIRED";
+        error.statusCode = 409;
+        throw error;
+      }
+      const claimId = asNonEmptyString(account.identityClaimId);
+      let claimSnapshot = null;
+      if (claimId != null) {
+        claimSnapshot = await transaction.get(identityClaims.doc(claimId));
+        if (claimSnapshot.exists && claimSnapshot.data()?.uid !== normalizedUid) {
+          throw identityUnavailableError();
+        }
+      }
+      transaction.set(
+        ref,
+        {
+          fullName: FieldValue.delete(),
+          email: FieldValue.delete(),
+          accountNumber: FieldValue.delete(),
+          bankName: FieldValue.delete(),
+          accountName: FieldValue.delete(),
+          identityClaimId: FieldValue.delete(),
+          identityClaimKeyVersion: FieldValue.delete(),
+          piiPurgedAt: FieldValue.serverTimestamp(),
+          updatedAt: FieldValue.serverTimestamp(),
+        },
+        { merge: true }
+      );
+      if (claimSnapshot?.exists) transaction.delete(claimSnapshot.ref);
+    });
   }
 
   async function reserveProviderCapacity({ permits = 1, limit = 400 } = {}) {
@@ -1374,6 +1673,7 @@ function createPermanentFundingAccountStore({ firestore, wallets } = {}) {
       audits: AUDIT_COLLECTION,
       runtime: RUNTIME_COLLECTION,
       providerRateLimits: PROVIDER_RATE_LIMITS_COLLECTION,
+      identityClaims: IDENTITY_CLAIMS_COLLECTION,
     },
     accountRef,
     getAccount,
@@ -1411,6 +1711,7 @@ module.exports = {
   CUSTOMER_INDEX_COLLECTION,
   DEPOSITS_COLLECTION,
   LIMIT_COUNTERS_COLLECTION,
+  IDENTITY_CLAIMS_COLLECTION,
   PROVIDER_RATE_LIMITS_COLLECTION,
   REFERENCE_INDEX_COLLECTION,
   REMAINDERS_COLLECTION,

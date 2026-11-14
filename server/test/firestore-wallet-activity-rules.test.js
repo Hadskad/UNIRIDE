@@ -158,6 +158,7 @@ test(
     context.after(() => environment.cleanup());
     const names = [
       "permanent_funding_accounts",
+      "permanent_funding_identity_claims",
       "permanent_funding_customer_index",
       "permanent_funding_virtual_account_index",
       "permanent_funding_reference_index",

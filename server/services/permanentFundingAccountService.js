@@ -1,4 +1,7 @@
 const crypto = require("node:crypto");
+const {
+  createIdentityClaimCandidates,
+} = require("../permanentFundingIdentity");
 
 function asNonEmptyString(value) {
   if (typeof value !== "string") return null;
@@ -161,12 +164,15 @@ function createPermanentFundingAccountService({
     consentVersion,
   } = {}) {
     if (!config.activationEnabled) {
-      const error = new Error(
-        config.limitsReady
-          ? "Permanent funding activation is temporarily unavailable."
-          : "Permanent funding limits are not configured."
-      );
-      error.code = config.limitsReady
+      const identityUnavailable = config.identityClaimsReady !== true;
+      const error = new Error(identityUnavailable
+        ? "Permanent funding identity security is temporarily unavailable."
+        : config.limitsReady
+        ? "Permanent funding activation is temporarily unavailable."
+        : "Permanent funding limits are not configured.");
+      error.code = identityUnavailable
+        ? "PFA_IDENTITY_SECURITY_UNAVAILABLE"
+        : config.limitsReady
         ? "PFA_ACTIVATION_DISABLED"
         : "PFA_LIMITS_NOT_CONFIGURED";
       error.statusCode = 503;
@@ -175,12 +181,19 @@ function createPermanentFundingAccountService({
     const provider = requireProvider();
     const name = splitCustomerName(fullName);
     const identity = providerIdentity(uid);
+    const identityClaims = createIdentityClaimCandidates({
+      keyring: config.identityKeyring,
+      releaseEnv: config.releaseEnv,
+      identityType,
+      identityNumber,
+    });
     const reservation = await store.reserveActivation({
       uid,
       clientRequestId,
       fullName,
       email,
       identityType,
+      identityClaims,
       consentVersion,
       ...identity,
     });
@@ -316,7 +329,14 @@ function createPermanentFundingAccountService({
     { reason = "suspension", actorId = null, actorReason = null } = {}
   ) {
     const account = await store.getAccount(uid);
-    if (account == null || account.state === "DEACTIVATED") return account;
+    if (account == null) return account;
+    if (account.state === "DEACTIVATED") {
+      if (reason !== "account_deletion" || account.deactivationReason === reason) {
+        return account;
+      }
+      await store.markDeactivated(uid, { reason, actorId, actorReason });
+      return store.getAccount(uid);
+    }
     if (
       new Set([
         "PROVISIONING_CUSTOMER",

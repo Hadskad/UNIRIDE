@@ -261,6 +261,10 @@ service cloud.firestore {
       allow read, write: if false;
     }
 
+    match /permanent_funding_identity_claims/{claimId} {
+      allow read, write: if false;
+    }
+
     match /permanent_funding_customer_index/{indexId} {
       allow read, write: if false;
     }

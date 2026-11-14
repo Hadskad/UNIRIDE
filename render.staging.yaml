@@ -36,7 +36,9 @@ services:
       - key: PERMANENT_FUNDING_PROCESSING_MODE
         value: auto
       - key: PERMANENT_FUNDING_CONSENT_VERSION
-        value: pfa-privacy-v1
+        value: pfa-privacy-v2
+      - key: PFA_IDENTITY_HMAC_KEYRING_JSON
+        sync: false
       - key: PFA_AUTO_CREDIT_MAX_NGN
         value: "20000"
       - key: PFA_DAILY_AUTO_CREDIT_MAX_NGN
@@ -99,6 +101,10 @@ services:
         value: "false"
       - key: PERMANENT_FUNDING_PROCESSING_MODE
         value: auto
+      - key: PERMANENT_FUNDING_CONSENT_VERSION
+        value: pfa-privacy-v2
+      - key: PFA_IDENTITY_HMAC_KEYRING_JSON
+        sync: false
       - key: PFA_AUTO_CREDIT_MAX_NGN
         value: "20000"
       - key: PFA_DAILY_AUTO_CREDIT_MAX_NGN

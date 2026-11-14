@@ -105,6 +105,7 @@ test("enabled permanent funding requires OAuth and a healthy permanent-funding j
     permanentFunding: {
       requestedActivationEnabled: true,
       activationEnabled: true,
+      identityClaimsReady: true,
       providerConfigured: true,
       oauthConfigured: false,
     },
@@ -117,6 +118,7 @@ test("enabled permanent funding requires OAuth and a healthy permanent-funding j
     permanentFunding: {
       requestedActivationEnabled: true,
       activationEnabled: true,
+      identityClaimsReady: true,
       providerConfigured: true,
       oauthConfigured: true,
     },

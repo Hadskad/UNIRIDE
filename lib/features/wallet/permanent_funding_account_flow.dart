@@ -406,7 +406,7 @@ class _ActivatePermanentFundingAccountScreenState
                       maxLength: 11,
                       inputFormatters: [FilteringTextInputFormatter.digitsOnly],
                       validator: (value) =>
-                          RegExp(r'^[1-9][0-9]{10}$').hasMatch(value ?? '')
+                          RegExp(r'^[0-9]{11}$').hasMatch(value ?? '')
                           ? null
                           : 'Enter a valid 11-digit ${_identityType.toUpperCase()}.',
                     ),
@@ -916,7 +916,7 @@ class _PrivacyCard extends StatelessWidget {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   const Text(
-                    'I consent to DigiCamp securely sending my selected identification number and contact details to Flutterwave for permanent account creation.',
+                    'I consent to DigiCamp securely sending my selected identification number and contact details to Flutterwave for permanent account creation. DigiCamp stores a protected, keyed pseudonymous fingerprint to prevent the same BVN or NIN from being linked to multiple accounts.',
                     style: TextStyle(color: _navy, height: 1.4, fontSize: 13.5),
                   ),
                   TextButton(

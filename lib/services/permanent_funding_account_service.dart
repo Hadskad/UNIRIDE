@@ -8,6 +8,9 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
 import 'local_storage.dart';
 
+const String _identityUnavailableMessage =
+    'These identification details cannot be used for this account. Check them or contact support.';
+
 enum PermanentFundingAccountStatus {
   notActivated,
   pending,
@@ -91,7 +94,7 @@ class PermanentFundingAccountSnapshot {
     this.fractionalRemainderKobo = 0,
     this.message,
     this.activationEnabled = false,
-    this.consentVersion = 'pfa-privacy-v1',
+    this.consentVersion = 'pfa-privacy-v2',
     this.prefillFullName = '',
     this.prefillEmail = '',
     this.updatedAt,
@@ -130,7 +133,7 @@ class PermanentFundingAccountSnapshot {
       message: _optionalString(account['message']),
       activationEnabled: activation['enabled'] == true,
       consentVersion:
-          _optionalString(activation['consentVersion']) ?? 'pfa-privacy-v1',
+          _optionalString(activation['consentVersion']) ?? 'pfa-privacy-v2',
       prefillFullName: _optionalString(prefill['fullName']) ?? '',
       prefillEmail: _optionalString(prefill['email']) ?? '',
       updatedAt: DateTime.tryParse('${account['updatedAt'] ?? ''}'),
@@ -523,10 +526,13 @@ class PermanentFundingAccountService {
       final retryAfterSeconds = int.tryParse(
         response.headers.value(HttpHeaders.retryAfterHeader) ?? '',
       );
+      final responseCode = _optionalString(decoded['code']);
       throw PermanentFundingAccountException(
-        _optionalString(decoded['error']) ??
-            'Request failed with status ${response.statusCode}.',
-        code: _optionalString(decoded['code']),
+        responseCode == 'PFA_IDENTITY_UNAVAILABLE'
+            ? _identityUnavailableMessage
+            : _optionalString(decoded['error']) ??
+                  'Request failed with status ${response.statusCode}.',
+        code: responseCode,
         statusCode: response.statusCode,
         retryAfter: retryAfterSeconds == null
             ? null

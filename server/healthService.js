@@ -101,6 +101,7 @@ async function buildHealthSnapshot({
   const permanentFundingReady =
     permanentFunding?.requestedActivationEnabled !== true ||
     (permanentFunding.activationEnabled === true &&
+      permanentFunding.identityClaimsReady === true &&
       permanentFunding.providerConfigured === true &&
       permanentFunding.oauthConfigured === true &&
       permanentFundingWorkerReady);
@@ -128,7 +129,13 @@ async function buildHealthSnapshot({
     workers,
     withdrawalDispatcher: withdrawal,
     permanentFunding: {
-      ...(permanentFunding ?? { requestedActivationEnabled: false }),
+      requestedActivationEnabled:
+        permanentFunding?.requestedActivationEnabled === true,
+      activationEnabled: permanentFunding?.activationEnabled === true,
+      identityClaimsReady: permanentFunding?.identityClaimsReady === true,
+      limitsReady: permanentFunding?.limitsReady === true,
+      providerConfigured: permanentFunding?.providerConfigured === true,
+      oauthConfigured: permanentFunding?.oauthConfigured === true,
       workerReady: permanentFundingWorkerReady,
     },
   };

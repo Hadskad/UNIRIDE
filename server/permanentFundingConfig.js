@@ -1,5 +1,9 @@
 const DEFAULT_PER_TRANSACTION_LIMIT_NAIRA = 20_000;
 const DEFAULT_PROVIDER_REQUESTS_PER_MINUTE = 400;
+const {
+  parseIdentityKeyring,
+  requireReleaseEnv,
+} = require("./permanentFundingIdentity");
 
 function readBoolean(value, fallback = false) {
   if (value == null || `${value}`.trim().length === 0) return fallback;
@@ -32,18 +36,39 @@ function permanentFundingConfig(env = process.env) {
     env.PERMANENT_FUNDING_ACTIVATION_ENABLED,
     true
   );
+  let identityKeyring = null;
+  let identityConfigErrorCode = null;
+  try {
+    identityKeyring = parseIdentityKeyring(env.PFA_IDENTITY_HMAC_KEYRING_JSON);
+  } catch (error) {
+    identityConfigErrorCode = error?.code ?? "PFA_IDENTITY_CONFIG_INVALID";
+  }
+  let releaseEnv = `${env.RELEASE_ENV ?? ""}`.trim().toLowerCase();
+  let releaseEnvReady = false;
+  try {
+    releaseEnv = requireReleaseEnv(releaseEnv);
+    releaseEnvReady = true;
+  } catch (error) {
+    identityConfigErrorCode ??= error?.code ?? "PFA_IDENTITY_CONFIG_INVALID";
+  }
+  const identityClaimsReady = identityKeyring != null && releaseEnvReady;
   const processingMode = `${env.PERMANENT_FUNDING_PROCESSING_MODE ?? "auto"}`
     .trim()
     .toLowerCase();
 
   return {
     requestedActivationEnabled,
-    activationEnabled: requestedActivationEnabled && limitsReady,
+    activationEnabled:
+      requestedActivationEnabled && limitsReady && identityClaimsReady,
     limitsReady,
+    releaseEnv,
+    identityKeyring,
+    identityClaimsReady,
+    identityConfigErrorCode,
     processingMode: processingMode === "auto" ? "auto" : "hold_all",
     consentVersion:
-      `${env.PERMANENT_FUNDING_CONSENT_VERSION ?? "pfa-privacy-v1"}`.trim() ||
-      "pfa-privacy-v1",
+      `${env.PERMANENT_FUNDING_CONSENT_VERSION ?? "pfa-privacy-v2"}`.trim() ||
+      "pfa-privacy-v2",
     perTransactionLimitNaira,
     dailyLimitNaira,
     monthlyLimitNaira,

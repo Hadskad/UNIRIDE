@@ -41,6 +41,10 @@ test("activation validation requires current consent and a valid 11-digit NIN/BV
   );
   assert.equal(
     parseActivationBody({ ...valid, identityNumber: "01234567890" }, config).ok,
+    true
+  );
+  assert.equal(
+    parseActivationBody({ ...valid, identityNumber: "1234567890" }, config).ok,
     false
   );
 });
