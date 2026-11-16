@@ -12,11 +12,14 @@ class _FakeStudentQrPaymentService extends StudentQrPaymentService {
     this.cachedPinSet = true,
     this.payDriverError,
     this.recoveryResult,
+    this.cancelResult,
   }) : super(apiBaseUri: null);
 
   final bool? cachedPinSet;
   final StudentQrPaymentException? payDriverError;
   final QrPaymentRecoveryResult? recoveryResult;
+  final QrPaymentRecoveryResult? cancelResult;
+  String? cancelledRequestId;
   int pinStatusRequestCount = 0;
   int payDriverRequestCount = 0;
   final setupPins = <String>[];
@@ -44,6 +47,14 @@ class _FakeStudentQrPaymentService extends StudentQrPaymentService {
   Future<QrPaymentRecoveryResult?> recoverPendingQrPayment({
     QrPaymentRecipient? recipient,
   }) async => recoveryResult;
+
+  @override
+  Future<QrPaymentRecoveryResult?> cancelPendingQrPayment(
+    String clientRequestId,
+  ) async {
+    cancelledRequestId = clientRequestId;
+    return cancelResult;
+  }
 
   @override
   String createClientRequestId() => 'qrpay_student_123';
@@ -83,6 +94,7 @@ class _FakeStudentQrPaymentService extends StudentQrPaymentService {
     required QrPaymentRecipient recipient,
     required int amountNaira,
     required String pin,
+    String? retryRequestId,
   }) async {
     return payDriver(
       recipient: recipient,
@@ -166,6 +178,108 @@ void main() {
       expect(paymentService.payments.single.recipient.value, 'a1b2c');
       expect(paymentService.payments.single.amountNaira, 300);
       expect(paymentService.payments.single.pin, '1234');
+    },
+  );
+
+  testWidgets(
+    'pending stays unresolved until the server confirms cancellation',
+    (tester) async {
+      final recipient = QrPaymentRecipient.driverId('driver_1');
+      final attempt = PendingQrPaymentAttempt(
+        clientRequestId: 'qrpay_student_123',
+        recipient: recipient,
+        amountNaira: 300,
+        createdAtMs: 1000,
+        updatedAtMs: 1000,
+        requestSentAtMs: 1000,
+        serviceChargeAmountNaira: 10,
+        walletDebitAmountNaira: 310,
+      );
+      final service = _FakeStudentQrPaymentService(
+        recoveryResult: QrPaymentRecoveryResult(
+          attempt: attempt,
+          status: 'pending',
+        ),
+        cancelResult: QrPaymentRecoveryResult(
+          attempt: attempt,
+          status: 'not_completed',
+        ),
+      );
+      await tester.pumpWidget(
+        MultiProvider(
+          providers: [
+            Provider<StudentQrPaymentService>.value(value: service),
+            Provider<WalletReadModelService>.value(
+              value: _FakeWalletReadModelService(
+                Stream.value(
+                  WalletBalanceReadModel.fromMap(
+                    userId: 'student_1',
+                    exists: true,
+                    data: const {'currency': 'NGN', 'availableBalance': 1500},
+                  ),
+                ),
+              ),
+            ),
+          ],
+          child: MaterialApp(home: PayDriverScreen(recipient: recipient)),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.textContaining('is still being checked'), findsOneWidget);
+      expect(find.textContaining('did not go through'), findsNothing);
+      await tester.ensureVisible(find.text('Cancel if unpaid'));
+      await tester.tap(find.text('Cancel if unpaid'));
+      await tester.pumpAndSettle();
+      expect(service.cancelledRequestId, attempt.clientRequestId);
+      expect(find.textContaining('did not go through'), findsOneWidget);
+      expect(find.text('Cancel if unpaid'), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'a stale low balance allows the API to decide whether payment can proceed',
+    (tester) async {
+      final service = _FakeStudentQrPaymentService(
+        payDriverError: const StudentQrPaymentException(
+          'Insufficient wallet balance.',
+          code: 'INSUFFICIENT_BALANCE',
+        ),
+      );
+      await tester.pumpWidget(
+        MultiProvider(
+          providers: [
+            Provider<StudentQrPaymentService>.value(value: service),
+            Provider<WalletReadModelService>.value(
+              value: _FakeWalletReadModelService(
+                Stream.value(
+                  WalletBalanceReadModel.fromMap(
+                    userId: 'student_1',
+                    exists: true,
+                    isFromCache: true,
+                    data: const {'currency': 'NGN', 'availableBalance': 100},
+                  ),
+                ),
+              ),
+            ),
+          ],
+          child: MaterialApp(
+            home: PayDriverScreen(
+              recipient: QrPaymentRecipient.paymentCode('a1b2c'),
+              initialAmountNaira: 300,
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Last known wallet balance'), findsOneWidget);
+      await tester.ensureVisible(find.text('Pay Now'));
+      await tester.tap(find.text('Pay Now'));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextField).last, '1234');
+      await tester.tap(find.text('Pay Now').last);
+      await tester.pumpAndSettle();
+      expect(service.payDriverRequestCount, 1);
+      expect(find.text('Insufficient wallet balance.'), findsOneWidget);
     },
   );
 

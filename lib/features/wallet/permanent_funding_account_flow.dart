@@ -100,7 +100,6 @@ class _ActivatePermanentFundingAccountScreenState
   late final TextEditingController _emailController;
   final _identityController = TextEditingController();
   late PermanentFundingAccountSnapshot _snapshot;
-  String _identityType = 'nin';
   bool _consentAccepted = false;
   bool _submitting = false;
   String? _error;
@@ -117,7 +116,6 @@ class _ActivatePermanentFundingAccountScreenState
     _snapshot = widget.initialSnapshot;
     _nameController = TextEditingController(text: _snapshot.prefillFullName);
     _emailController = TextEditingController(text: _snapshot.prefillEmail);
-    _identityType = _snapshot.identityType ?? 'nin';
     if (_snapshot.status == PermanentFundingAccountStatus.pending) {
       _schedulePoll();
     }
@@ -187,7 +185,7 @@ class _ActivatePermanentFundingAccountScreenState
         clientRequestId: PermanentFundingAccountService.createClientRequestId(),
         fullName: _nameController.text,
         email: _emailController.text,
-        identityType: _identityType,
+        identityType: 'nin',
         identityNumber: identityNumber,
         consentVersion: _snapshot.consentVersion,
       );
@@ -371,32 +369,12 @@ class _ActivatePermanentFundingAccountScreenState
                       ),
                     ),
                     const SizedBox(height: 10),
-                    SegmentedButton<String>(
-                      segments: const [
-                        ButtonSegment(
-                          value: 'nin',
-                          label: Text('NIN'),
-                          icon: Icon(Icons.badge_outlined),
-                        ),
-                        ButtonSegment(
-                          value: 'bvn',
-                          label: Text('BVN'),
-                          icon: Icon(Icons.account_balance_outlined),
-                        ),
-                      ],
-                      selected: {_identityType},
-                      onSelectionChanged: _submitting
-                          ? null
-                          : (values) {
-                              _identityController.clear();
-                              setState(() => _identityType = values.first);
-                            },
-                    ),
+                    const _IdentityMethodTile(),
                     const SizedBox(height: 18),
                     _FundingTextField(
                       controller: _identityController,
-                      label: '${_identityType.toUpperCase()} number',
-                      hint: '11-digit ${_identityType.toUpperCase()}',
+                      label: 'NIN number',
+                      hint: '11-digit NIN',
                       icon: Icons.verified_user_outlined,
                       keyboardType: TextInputType.number,
                       obscureText: true,
@@ -408,7 +386,7 @@ class _ActivatePermanentFundingAccountScreenState
                       validator: (value) =>
                           RegExp(r'^[0-9]{11}$').hasMatch(value ?? '')
                           ? null
-                          : 'Enter a valid 11-digit ${_identityType.toUpperCase()}.',
+                          : 'Enter a valid 11-digit NIN.',
                     ),
                   ],
                 ),
@@ -467,6 +445,52 @@ class _ActivatePermanentFundingAccountScreenState
           'This account is unavailable. Contact DigiCamp support for recovery help.',
       actionLabel: 'Check again',
       onAction: _refreshStatus,
+    );
+  }
+}
+
+class _IdentityMethodTile extends StatelessWidget {
+  const _IdentityMethodTile();
+
+  @override
+  Widget build(BuildContext context) {
+    return Semantics(
+      label: 'Verification method: National Identification Number',
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          color: const Color(0xFFF5F9FE),
+          borderRadius: BorderRadius.circular(14),
+          border: Border.all(color: const Color(0xFFC9DDF4)),
+        ),
+        child: const Padding(
+          padding: EdgeInsets.symmetric(horizontal: 14, vertical: 13),
+          child: Row(
+            children: [
+              Icon(Icons.badge_outlined, color: _blue, size: 22),
+              SizedBox(width: 11),
+              Expanded(
+                child: Text(
+                  'National Identification Number',
+                  style: TextStyle(
+                    color: _navy,
+                    fontSize: 14.5,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ),
+              SizedBox(width: 10),
+              Text(
+                'NIN',
+                style: TextStyle(
+                  color: _blue,
+                  fontSize: 14,
+                  fontWeight: FontWeight.w900,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
     );
   }
 }
@@ -916,7 +940,7 @@ class _PrivacyCard extends StatelessWidget {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   const Text(
-                    'I consent to DigiCamp securely sending my selected identification number and contact details to Flutterwave for permanent account creation. DigiCamp stores a protected, keyed pseudonymous fingerprint to prevent the same BVN or NIN from being linked to multiple accounts.',
+                    'I consent to DigiCamp securely sending my NIN and contact details to Flutterwave for permanent account creation. DigiCamp stores a protected, keyed pseudonymous fingerprint to prevent the same NIN from being linked to multiple accounts.',
                     style: TextStyle(color: _navy, height: 1.4, fontSize: 13.5),
                   ),
                   TextButton(

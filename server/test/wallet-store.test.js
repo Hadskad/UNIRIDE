@@ -1800,7 +1800,7 @@ test("terminal payment failures are recorded once without intermediate states", 
       amount: 300,
     }),
     {
-      status: "not_found",
+      status: "not_completed",
       clientRequestId: "qrpay_failed_123",
     }
   );
@@ -2050,7 +2050,7 @@ test("getPayDriverPaymentStatus rejects a payment owned by another student", asy
   });
 });
 
-test("getPayDriverPaymentStatus returns not_found for unknown client request", async () => {
+test("getPayDriverPaymentStatus keeps an unknown client request pending", async () => {
   const firestore = createFakeFirestore();
   const store = createWalletStore({ firestore });
 
@@ -2060,9 +2060,41 @@ test("getPayDriverPaymentStatus returns not_found for unknown client request", a
   });
 
   assert.deepEqual(result, {
-    status: "not_found",
+    status: "pending",
     clientRequestId: "qrpay_student_123",
   });
+});
+
+test("closing an unpaid code-based request prevents a late transfer", async () => {
+  const firestore = createFakeFirestore({ enforceReadBeforeWrite: true });
+  const store = createWalletStore({ firestore });
+  const input = { studentId: "student_1", clientRequestId: "qrpay_cancel_123", amount: 300 };
+  const cancelled = await store.closePayDriverPayment(input);
+  assert.equal(cancelled.status, "not_completed");
+  assert.deepEqual(await store.closePayDriverPayment(input), cancelled);
+  assert.deepEqual(await store.getPayDriverPaymentStatus(input), cancelled);
+  await assert.rejects(
+    store.payDriverWithWallet({ ...input, txId: "wtx_late", driverId: "driver_1" }),
+    { code: "wallet/idempotency-conflict" }
+  );
+  assert.equal(firestore.documents.size, 1);
+});
+
+test("closing a legacy committed payment returns the original receipt", async () => {
+  const firestore = createFakeFirestore({ enforceReadBeforeWrite: true });
+  const store = createWalletStore({ firestore });
+  const input = { studentId: "student_1", clientRequestId: "qrpay_legacy_123", amount: 300 };
+  firestore.documents.set("payment_idempotency/student_1_qrpay_legacy_123", {
+    userId: "student_1",
+    driverId: "driver_1",
+    amount: 300,
+    transactionId: "wtx_existing",
+    walletBalanceAfter: 1200,
+  });
+  const result = await store.closePayDriverPayment(input);
+  assert.equal(result.status, "successful");
+  assert.equal(result.txId, "wtx_existing");
+  assert.equal(firestore.operationCounts.documentWrites, 0);
 });
 
 test("payDriverWithWallet rejects disabled drivers and insufficient balance", async () => {

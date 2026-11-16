@@ -628,6 +628,13 @@ function createApp({
     walletController.getPayDriverStatus({ wallets: walletStore, logger: targetLogger })
   );
   app.post(
+    "/wallet/pay-driver/status/:clientRequestId/cancel",
+    walletPayDriverLimiter,
+    requireRevocationCheckedToken,
+    requireStudent,
+    walletController.getPayDriverStatus({ wallets: walletStore, logger: targetLogger, close: true })
+  );
+  app.post(
     "/wallet/pin/setup",
     walletPinSetupLimiter,
     requireAuthenticated,

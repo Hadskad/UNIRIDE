@@ -41,7 +41,8 @@ void main() {
     expect(find.text('Full name'), findsOneWidget);
     expect(find.text('Email address'), findsOneWidget);
     expect(find.text('NIN'), findsOneWidget);
-    expect(find.text('BVN'), findsOneWidget);
+    expect(find.text('NIN number'), findsOneWidget);
+    expect(find.text('BVN'), findsNothing);
     expect(find.text('Create My Funding Account'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
@@ -121,6 +122,7 @@ void main() {
     await tester.tap(submit);
     await tester.pump();
 
+    expect(service.submittedIdentityType, 'nin');
     expect(
       find.byKey(const ValueKey('permanent-account-generating')),
       findsOneWidget,
@@ -161,6 +163,8 @@ void main() {
 class _PendingActivationService extends PermanentFundingAccountService {
   _PendingActivationService() : super(apiBaseUri: null);
 
+  String? submittedIdentityType;
+
   @override
   Future<PermanentFundingAccountSnapshot> activate({
     required String clientRequestId,
@@ -169,5 +173,8 @@ class _PendingActivationService extends PermanentFundingAccountService {
     required String identityType,
     required String identityNumber,
     required String consentVersion,
-  }) => Completer<PermanentFundingAccountSnapshot>().future;
+  }) {
+    submittedIdentityType = identityType;
+    return Completer<PermanentFundingAccountSnapshot>().future;
+  }
 }

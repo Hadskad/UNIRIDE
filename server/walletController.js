@@ -1542,13 +1542,14 @@ function payDriver({
   };
 }
 
-function getPayDriverStatus({ wallets, logger } = {}) {
+function getPayDriverStatus({ wallets, logger, close = false } = {}) {
   return async (req, res) => {
     const userId = req.auth?.uid;
     if (!userId) {
       return res.status(401).json({ error: "Authentication required." });
     }
-    if (!wallets?.getPayDriverPaymentStatus) {
+    const method = close ? "closePayDriverPayment" : "getPayDriverPaymentStatus";
+    if (!wallets?.[method]) {
       logger?.error?.({
         event: "wallet_pay_driver_status_store_missing",
         userId,
@@ -1561,13 +1562,19 @@ function getPayDriverStatus({ wallets, logger } = {}) {
       return res.status(400).json({ error: parsed.error });
     }
 
+    if (close && (parsed.amount == null ||
+      parsed.amount < MIN_QR_PAYMENT_NGN || parsed.amount > MAX_QR_PAYMENT_NGN)) {
+      return res.status(400).json({ error: "Payment amount is outside the allowed range." });
+    }
+
     try {
-      const result = await wallets.getPayDriverPaymentStatus({
+      const result = await wallets[method]({
         studentId: userId,
         clientRequestId: parsed.clientRequestId,
         driverId: parsed.driverId,
         amount: parsed.amount,
       });
+      res.set?.("Cache-Control", "private, no-store, max-age=0");
       return res.status(200).json(result);
     } catch (error) {
       const [statusCode, code, message] = qrPaymentErrorResponse(error);

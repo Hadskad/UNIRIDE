@@ -139,11 +139,13 @@ class WalletBalanceReadModel {
     required this.totalSpentNaira,
     required this.totalWithdrawnNaira,
     this.isFromCache = false,
+    this.hasAvailableBalance = true,
   });
 
   factory WalletBalanceReadModel.unavailable() {
     return const WalletBalanceReadModel(
       state: WalletReadModelState.unavailable,
+      hasAvailableBalance: false,
       userId: null,
       exists: false,
       currency: kWalletCurrencyNgn,
@@ -162,6 +164,7 @@ class WalletBalanceReadModel {
   factory WalletBalanceReadModel.signedOut() {
     return const WalletBalanceReadModel(
       state: WalletReadModelState.signedOut,
+      hasAvailableBalance: false,
       userId: null,
       exists: false,
       currency: kWalletCurrencyNgn,
@@ -183,12 +186,15 @@ class WalletBalanceReadModel {
     Map<String, Object?>? data,
     bool isFromCache = false,
   }) {
+    final availableBalance = _parseWholeNaira(data?['availableBalance']);
     return WalletBalanceReadModel(
+      hasAvailableBalance:
+          exists && availableBalance != null && availableBalance >= 0,
       state: exists ? WalletReadModelState.ready : WalletReadModelState.missing,
       userId: userId,
       exists: exists,
       currency: _readCurrency(data?['currency']),
-      availableBalanceNaira: _readWholeNaira(data?['availableBalance']),
+      availableBalanceNaira: availableBalance ?? 0,
       pendingBalanceNaira: _readWholeNaira(data?['pendingBalance']),
       pendingWithdrawalBalanceNaira: _readWholeNaira(
         data?['pendingWithdrawalBalance'],
@@ -219,6 +225,7 @@ class WalletBalanceReadModel {
   final int totalSpentNaira;
   final int totalWithdrawnNaira;
   final bool isFromCache;
+  final bool hasAvailableBalance;
 
   int get availableBalanceKobo => availableBalanceNaira * 100;
   int get pendingWithdrawalBalanceKobo => pendingWithdrawalBalanceNaira * 100;
@@ -1844,13 +1851,12 @@ String _readCurrency(Object? value) {
       : normalized;
 }
 
-int _readWholeNaira(Object? value) {
+int _readWholeNaira(Object? value) => _parseWholeNaira(value) ?? 0;
+
+int? _parseWholeNaira(Object? value) {
   if (value is int) return value;
   if (value is num && value.isFinite) return value.truncate();
-
-  final parsed = int.tryParse(value?.toString().trim() ?? '');
-  if (parsed == null) return 0;
-  return parsed;
+  return int.tryParse(value?.toString().trim() ?? '');
 }
 
 String? _readString(Object? value) {

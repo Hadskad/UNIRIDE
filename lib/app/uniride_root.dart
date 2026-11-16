@@ -31,6 +31,7 @@ class _UnirideRootState extends State<UnirideRoot> with WidgetsBindingObserver {
   StreamSubscription<RemoteMessage>? _openedNotificationSub;
   StreamSubscription<Map<String, dynamic>>? _localNotificationSub;
   StreamSubscription? _authSub;
+  StreamSubscription<QrPaymentRecoveryResult>? _qrRecoverySub;
   ConnectivityService? _connectivity;
   DriverWalletStartupCoordinator? _driverWalletStartup;
   StudentQrPaymentService? _studentQrPaymentService;
@@ -43,7 +44,7 @@ class _UnirideRootState extends State<UnirideRoot> with WidgetsBindingObserver {
   bool _notificationsInitializing = false;
   bool _registeringToken = false;
   bool _refreshingRegistration = false;
-  bool _recoveringQrPayment = false;
+  bool _foreground = true;
   int? _homeGeneration;
   Timer? _registrationRetryTimer;
   FundingResolutionNotification? _pendingFundingNotification;
@@ -85,11 +86,18 @@ class _UnirideRootState extends State<UnirideRoot> with WidgetsBindingObserver {
       }
       if (previousGeneration != _startup?.generation) {
         _resetRegistrationState();
+        _studentQrPaymentService?.setAutomaticRecoveryAvailable(false);
       }
       if (user != null) _queueTokenRegistration();
     });
     _connectivity = context.read<ConnectivityService>();
     _connectivity?.addListener(_handleConnectivityChange);
+    _qrRecoverySub = _studentQrPaymentService?.recoveryUpdates.listen((result) {
+      if (!mounted || !_foreground || !result.isSuccessful) return;
+      ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+        const SnackBar(content: Text('A previous QR payment was confirmed.')),
+      );
+    });
   }
 
   void _handleStartupChanged() {
@@ -119,9 +127,7 @@ class _UnirideRootState extends State<UnirideRoot> with WidgetsBindingObserver {
     });
     if (!mounted || !startup.isCurrent(generation)) return;
 
-    if (controller.userType == UserType.student) {
-      unawaited(_recoverPendingQrPaymentQuietly());
-    }
+    _updateQrRecoveryAvailability();
     startup.enqueueOptional(
       'notification registration',
       _initializeNotificationsIfAllowed,
@@ -326,6 +332,7 @@ class _UnirideRootState extends State<UnirideRoot> with WidgetsBindingObserver {
   }
 
   void _handleConnectivityChange() {
+    _updateQrRecoveryAvailability();
     if (_connectivity?.isOnline != true) return;
     _refreshDriverQrIfNeeded();
     _queueTokenRegistration();
@@ -344,40 +351,24 @@ class _UnirideRootState extends State<UnirideRoot> with WidgetsBindingObserver {
     walletStartup.refreshQr();
   }
 
-  Future<void> _recoverPendingQrPaymentQuietly() async {
-    if (!mounted ||
-        context.read<AppController>().userType != UserType.student) {
-      return;
-    }
-    final service = _studentQrPaymentService;
-    if (service == null || _recoveringQrPayment) return;
-    _recoveringQrPayment = true;
-    final generation = _startup?.generation;
-    final releasePaymentActivity = _startup?.acquirePaymentActivity();
-    try {
-      final recovery = await service.recoverPendingQrPayment();
-      if (!mounted || _startup?.generation != generation) return;
-      if (recovery == null || !recovery.isSuccessful) return;
-      ScaffoldMessenger.maybeOf(context)?.showSnackBar(
-        const SnackBar(content: Text('A previous QR payment was confirmed.')),
-      );
-    } catch (_) {
-      // Recovery remains available from Scan to Pay and is safe to retry.
-    } finally {
-      _recoveringQrPayment = false;
-      releasePaymentActivity?.call();
-    }
+  void _updateQrRecoveryAvailability() {
+    if (!mounted) return;
+    _studentQrPaymentService?.setAutomaticRecoveryAvailable(
+      _foreground &&
+          _startup?.hasHome == true &&
+          _connectivity?.isOnline != false &&
+          context.read<AppController>().userType == UserType.student,
+    );
   }
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    _startup?.setForeground(state == AppLifecycleState.resumed);
-    if (state != AppLifecycleState.resumed || !mounted) return;
+    _foreground = state == AppLifecycleState.resumed;
+    _startup?.setForeground(_foreground);
+    _updateQrRecoveryAvailability();
+    if (!_foreground || !mounted) return;
     _refreshDriverQrIfNeeded();
     _queueTokenRegistration();
-    if (context.read<AppController>().userType == UserType.student) {
-      unawaited(_recoverPendingQrPaymentQuietly());
-    }
   }
 
   @override
@@ -390,6 +381,8 @@ class _UnirideRootState extends State<UnirideRoot> with WidgetsBindingObserver {
     _openedNotificationSub?.cancel();
     _localNotificationSub?.cancel();
     _authSub?.cancel();
+    _qrRecoverySub?.cancel();
+    _studentQrPaymentService?.setAutomaticRecoveryAvailable(false);
     _registrationRetryTimer?.cancel();
     super.dispose();
   }

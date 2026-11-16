@@ -864,14 +864,14 @@ test("getPayDriverStatus returns an idempotent successful QR payment", async () 
   });
 });
 
-test("getPayDriverStatus returns not_found for unresolved QR payment attempts", async () => {
+test("getPayDriverStatus returns pending for unresolved QR payment attempts", async () => {
   const handler = walletController.getPayDriverStatus({
     wallets: {
       async getPayDriverPaymentStatus(input) {
         assert.equal(input.studentId, "student_1");
         assert.equal(input.clientRequestId, "qrpay_student_123");
         return {
-          status: "not_found",
+          status: "pending",
           clientRequestId: "qrpay_student_123",
         };
       },
@@ -891,7 +891,7 @@ test("getPayDriverStatus returns not_found for unresolved QR payment attempts", 
 
   assert.equal(res.statusCode, 200);
   assert.deepEqual(res.body, {
-    status: "not_found",
+    status: "pending",
     clientRequestId: "qrpay_student_123",
   });
 });

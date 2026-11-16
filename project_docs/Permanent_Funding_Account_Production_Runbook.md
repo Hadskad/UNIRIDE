@@ -4,8 +4,8 @@ This runbook covers the Flutterwave V4 static NGN virtual-account integration. T
 
 ## Runtime architecture
 
-1. The authenticated student submits name, email, explicit privacy consent, and an 11-digit NIN or BVN to the DigiCamp API over TLS.
-2. The API creates a keyed, environment-scoped HMAC fingerprint of the selected identity number and atomically reserves it for one DigiCamp UID. It never stores or logs the raw NIN/BVN. It then creates a Flutterwave V4 customer and static NGN virtual account.
+1. The authenticated student submits name, email, explicit privacy consent, and an 11-digit NIN to the DigiCamp API over TLS.
+2. The API creates a keyed, environment-scoped HMAC fingerprint of the NIN and atomically reserves it for one DigiCamp UID. It never stores or logs the raw NIN. It then creates a Flutterwave V4 customer and static NGN virtual account. BVN handling remains available only for compatibility with previously released clients and existing account lifecycles.
 3. The mobile app stores only approved, non-secret account display details in its user-scoped device cache.
 4. Flutterwave sends `charge.completed` to `/webhooks/flutterwave`. The API validates the HMAC-SHA256 signature over the raw body, writes a minimal idempotent inbox record, and acknowledges it.
 5. The worker retrieves the charge from Flutterwave, validates success, NGN currency, bank-transfer method, customer ownership, and limits, then posts the wallet, ledger, accounting journal, provider claim, remainder, and counters in one Firestore transaction.
@@ -15,7 +15,7 @@ Student profile completion atomically creates `users/{uid}` and the canonical ze
 
 The provider contract follows Flutterwave's official [V4 bank-transfer guide](https://developer.flutterwave.com/v4.0.0/docs/pay-with-bank-transfer), [OAuth guidance](https://developer.flutterwave.com/v4.0.0/docs/authentication), [webhook requirements](https://developer.flutterwave.com/v4.0/docs/webhooks), [charge listing API](https://developer.flutterwave.com/v4/reference/charges_list), and [virtual-account lifecycle API](https://developer.flutterwave.com/v4.0/reference/virtual_accounts_put).
 
-This control prevents one exact BVN or NIN from being linked to multiple DigiCamp UIDs. It does not prove that the submitter owns the identity, does not correlate a person's BVN with their NIN, and does not establish that the entered display name matches the identity. Those remain explicit residual risks until an authoritative consent-based identity verification flow is introduced. Publish the `pfa-privacy-v2` notice at the app's linked privacy-policy URL before enabling production activation.
+For new account creation, this control prevents one exact NIN from being linked to multiple DigiCamp UIDs. The retained backend compatibility also continues enforcing uniqueness for legacy BVN requests. It does not prove that the submitter owns the identity or establish that the entered display name matches it. Those remain explicit residual risks until an authoritative consent-based identity verification flow is introduced. Publish the `pfa-privacy-v2` notice at the app's linked privacy-policy URL before enabling production activation.
 
 ## Required configuration
 
@@ -68,13 +68,13 @@ After reviewing and retaining the audit report, apply only the eligible repairs 
 
 ## Staging release gates
 
-- Create accounts with both NIN and BVN and confirm the same account is returned after app restart.
+- Create an account with NIN and confirm the same account is returned after app restart. Confirm the app exposes no BVN selection or BVN input.
 - Complete a new Student profile and verify its canonical wallet exists in the same committed lifecycle; verify a legitimate zero balance renders as zero while a deliberately missing wallet renders as setup-incomplete and does not permit permanent-funding activation.
-- Race two UIDs using the same identity and verify exactly one claim is reserved; the loser must receive `PFA_NIN_ALREADY_LINKED` or `PFA_BVN_ALREADY_LINKED` with a direct recovery message but no name, email, phone number, UID, or identity digits from the winning account.
-- Confirm that the same numeric value is independently scoped by identity type, as the approved policy enforces exact-BVN and exact-NIN uniqueness but does not correlate BVN to NIN.
+- Race two UIDs using the same NIN and verify exactly one claim is reserved; the loser must receive `PFA_NIN_ALREADY_LINKED` with a direct recovery message but no name, email, phone number, UID, or identity digits from the winning account.
+- Retain an automated backend compatibility test proving that legacy BVN requests remain isolated from NIN claims and continue enforcing exact-BVN uniqueness for older clients.
 - Exercise terminal provider rejection on a first activation and verify the reserved claim is released. Repeat during account replacement and verify the previously linked claim remains owned by the same UID and is retryable. Exercise an ambiguous timeout and verify the claim remains reserved through reconciliation.
 - Confirm the approved V3/V4 account and credential arrangement with Flutterwave, including that the V3 one-time flow remains operational while V4 static accounts are exercised.
-- Confirm NIN/BVN does not appear in Firestore, logs, analytics, secure cache, error reporting, or API responses.
+- Confirm NIN does not appear in Firestore, logs, analytics, local cache, error reporting, or API responses. Apply the same check to the retained legacy BVN compatibility path.
 - Exercise an ambiguous provider timeout and verify reconciliation finds the existing account without creating another.
 - Send successful deposits containing whole naira and fractional kobo; verify exact balance, carried remainder, ledger, journal balance, and duplicate-webhook idempotency.
 - Confirm deposits above the per-transfer, daily, and monthly limits enter `review_required` and cannot be approved without an admin reason.

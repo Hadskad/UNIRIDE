@@ -1,7 +1,11 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:flutter/material.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 import 'package:provider/provider.dart';
 import 'package:uniride/app/app_startup_coordinator.dart';
 import 'package:uniride/features/pay-receive/scan_to_pay/pay_driver_screen.dart';
@@ -288,49 +292,90 @@ void main() {
     },
   );
 
-  testWidgets('Android Google scanner result reuses the payment flow', (
-    tester,
-  ) async {
-    final scanner = _FakeGoogleCodeScannerGateway(
-      scanResults: const ['uniride://pay/code/a1b2c'],
-    );
-    final paymentService = _FakeStudentQrPaymentService(
-      profile: const DriverPaymentProfile(
-        driverId: 'driver_1',
-        displayName: 'Ada Driver',
-        paymentCode: 'a1b2c',
-        canReceivePayment: true,
-      ),
-    );
+  for (final (payload, recipientField, recipientValue) in [
+    ('uniride://pay/code/a1b2c', 'paymentCode', 'a1b2c'),
+    ('uniride://pay/driver/driver_1', 'driverId', 'driver_1'),
+  ]) {
+    testWidgets('scanned $recipientField makes only the payment API call', (
+      tester,
+    ) async {
+      FlutterSecureStorage.setMockInitialValues({});
+      final requests = <http.Request>[];
+      final service = StudentQrPaymentService(
+        apiBaseUri: Uri.parse('https://example.test'),
+        currentUidProvider: () => 'student_1',
+        idTokenProvider: () async => 'test-token',
+        httpClient: MockClient((request) async {
+          requests.add(request);
+          return http.Response(
+            jsonEncode({
+              'success': true,
+              'txId': 'payment_1',
+              'driverId': 'driver_1',
+              'driverDisplayName': 'Ada Driver',
+              'amount': 300,
+              'driverAmount': 300,
+              'commissionAmount': 0,
+              'serviceChargeAmount': 10,
+              'walletDebitAmount': 310,
+              'walletBalance': 1200,
+              'currency': 'NGN',
+            }),
+            200,
+          );
+        }),
+      );
+      addTearDown(service.dispose);
+      final scanner = _FakeGoogleCodeScannerGateway(scanResults: [payload]);
 
-    await tester.pumpWidget(
-      MultiProvider(
-        providers: [
-          Provider<StudentQrPaymentService>.value(value: paymentService),
-          Provider<WalletReadModelService>.value(
-            value: _FakeWalletReadModelService(
-              const Stream<WalletBalanceReadModel>.empty(),
+      await tester.pumpWidget(
+        MultiProvider(
+          providers: [
+            Provider<StudentQrPaymentService>.value(value: service),
+            Provider<WalletReadModelService>.value(
+              value: _FakeWalletReadModelService(const Stream.empty()),
+            ),
+          ],
+          child: MaterialApp(
+            home: ScanToPayScreen(
+              walletBuilder: (_) => const SizedBox.shrink(),
+              googleCodeScannerGateway: scanner,
             ),
           ),
-        ],
-        child: MaterialApp(
-          home: ScanToPayScreen(
-            walletBuilder: (_) => const SizedBox.shrink(),
-            googleCodeScannerGateway: scanner,
-          ),
         ),
-      ),
-    );
+      );
 
-    await tester.tap(find.text('Pay with QR Code'));
-    await tester.pumpAndSettle();
+      await tester.tap(find.text('Pay with QR Code'));
+      await tester.pumpAndSettle();
+      expect(scanner.scanCount, 1);
+      expect(find.text('Pay Driver'), findsOneWidget);
+      expect(requests, isEmpty);
 
-    expect(scanner.scanCount, 1);
-    expect(paymentService.resolveCount, 1);
-    expect(paymentService.lastResolvedEntry, 'uniride://pay/code/a1b2c');
-    expect(paymentService.fetchCount, 0);
-    expect(find.text('Pay Driver'), findsOneWidget);
-  });
+      await tester.enterText(find.byType(TextField), '300');
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(find.text('Pay Now'));
+      await tester.tap(find.text('Pay Now'));
+      await tester.pumpAndSettle();
+      expect(find.text('Confirm Payment'), findsOneWidget);
+      expect(requests, isEmpty);
+
+      await tester.enterText(find.byType(TextField).last, '1234');
+      await tester.tap(find.text('Pay Now').last);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 350));
+
+      final request = requests.single;
+      expect(request.method, 'POST');
+      expect(request.url.path, '/wallet/pay-driver');
+      final input = jsonDecode(request.body) as Map<String, dynamic>;
+      final otherRecipientField = recipientField == 'paymentCode'
+          ? 'driverId'
+          : 'paymentCode';
+      expect(input[recipientField], recipientValue);
+      expect(input.containsKey(otherRecipientField), isFalse);
+      expect(find.text('Payment Successful'), findsOneWidget);
+    });
+  }
 
   testWidgets('Android Google scanner cancellation stays on Pay', (
     tester,

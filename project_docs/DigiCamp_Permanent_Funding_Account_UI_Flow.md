@@ -113,8 +113,8 @@ This screen appears **only for users who have not yet activated** a Permanent Fu
 
 1. **Full name** — Pre-filled from the DigiCamp profile where available.
 2. **Email address** — Enter an email address if one is not already available.
-3. **Verify using** — Select **NIN** or **BVN**.
-4. **Identification number** — Enter the selected NIN or BVN.
+3. **Verify using** — **NIN** is the supported verification method.
+4. **NIN number** — Enter the 11-digit NIN.
 
 **Privacy reassurance:**
 
@@ -124,12 +124,12 @@ This screen appears **only for users who have not yet activated** a Permanent Fu
 
 ### Provider requirements
 
-Flutterwave's NGN permanent virtual-account documentation requires customer information including an email and either NIN or BVN. Name and phone information may also be required or supported by the provider integration. You must confirm the current exact request schema and use existing, verified profile data where appropriate instead of asking for the same details twice.
+Flutterwave's NGN permanent virtual-account documentation requires customer information including an email and an accepted identity credential. DigiCamp's new-account UI uses NIN only. The backend retains BVN compatibility for previously released app versions and existing account lifecycles. Name and phone information may also be required or supported by the provider integration. You must confirm the current exact request schema and use existing, verified profile data where appropriate instead of asking for the same details twice.
 
 ### Critical implementation details
 
 - Request only missing or required information.
-- Never store raw NIN/BVN in ordinary Firestore user documents, local caches, analytics, or application logs.
+- Never store raw NIN in ordinary Firestore user documents, local caches, analytics, or application logs. The same protection remains mandatory for legacy BVN traffic.
 - Submit sensitive information securely through the backend to the authorized provider.
 - Prevent duplicate account-provisioning requests.
 

@@ -37,8 +37,7 @@ function createWalletPaymentReconciler({
     };
     if (
       !wallets?.listStaleWalletPaymentAttempts ||
-      !wallets?.getPayDriverPaymentStatus ||
-      !wallets?.markWalletPaymentAttemptFailed ||
+      !wallets?.closePayDriverPayment ||
       !wallets?.recordWalletPaymentReconciliation
     ) {
       logger?.error?.({ event: "wallet_payment_reconciler_store_missing" });
@@ -54,11 +53,12 @@ function createWalletPaymentReconciler({
 
     for (const attempt of attempts) {
       try {
-        const status = await wallets.getPayDriverPaymentStatus({
+        const status = await wallets.closePayDriverPayment({
           studentId: attempt.studentId,
           clientRequestId: attempt.clientRequestId,
           driverId: attempt.driverId,
           amount: attempt.amount,
+          failureCode: "PAYMENT_NOT_COMMITTED",
         });
         if (status.status === "successful") {
           await wallets.recordWalletPaymentReconciliation({
@@ -71,14 +71,7 @@ function createWalletPaymentReconciler({
           result.successful += 1;
           continue;
         }
-        if (status.status === "not_found") {
-          await wallets.markWalletPaymentAttemptFailed({
-            studentId: attempt.studentId,
-            clientRequestId: attempt.clientRequestId,
-            failureCode: "PAYMENT_NOT_COMMITTED",
-            failureMessage:
-              "No committed wallet payment was found after the reconciliation window.",
-          });
+        if (status.status === "not_completed") {
           result.notCompleted += 1;
           continue;
         }

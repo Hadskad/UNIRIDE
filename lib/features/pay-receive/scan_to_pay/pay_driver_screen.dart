@@ -47,7 +47,11 @@ class _PayDriverScreenState extends State<PayDriverScreen> {
   bool _paying = false;
   bool _preparingPayment = false;
   bool _recoveringPayment = false;
-  bool _pendingPaymentBlocksNewPayment = false;
+  bool _cancellingPayment = false;
+  bool _showingRecoveredReceipt = false;
+  PendingQrPaymentAttempt? _pendingAttempt;
+  QrPaymentRecoveryResult? _deferredRecovery;
+  StreamSubscription<QrPaymentRecoveryResult>? _recoverySub;
   String? _errorMessage;
 
   @override
@@ -70,6 +74,15 @@ class _PayDriverScreenState extends State<PayDriverScreen> {
     if (!identical(_paymentService, nextPaymentService)) {
       _paymentService = nextPaymentService;
       _pinSet = nextPaymentService.readCachedWalletPinSet();
+      _recoverySub?.cancel();
+      _recoverySub = nextPaymentService.recoveryUpdates.listen((result) {
+        if (!mounted || _cancellingPayment) return;
+        if (_paying || _preparingPayment) {
+          _deferredRecovery = result;
+          return;
+        }
+        unawaited(_showRecovery(result));
+      });
       unawaited(_recoverPendingPayment());
     }
 
@@ -91,6 +104,7 @@ class _PayDriverScreenState extends State<PayDriverScreen> {
 
   @override
   void dispose() {
+    _recoverySub?.cancel();
     _releasePaymentActivity?.call();
     _amountController
       ..removeListener(_handleAmountChanged)
@@ -113,53 +127,62 @@ class _PayDriverScreenState extends State<PayDriverScreen> {
       final recovery = await service.recoverPendingQrPayment(
         recipient: widget.recipient,
       );
-      if (!mounted) return;
-      if (recovery == null) {
-        setState(() {
-          _recoveringPayment = false;
-          _pendingPaymentBlocksNewPayment = false;
-        });
-        return;
-      }
+      if (!mounted || !identical(service, _paymentService)) return;
+      if (recovery != null) await _showRecovery(recovery);
+    } finally {
+      if (mounted) setState(() => _recoveringPayment = false);
+    }
+  }
 
-      final sameRecipient = recovery.attempt.recipient.matches(
-        widget.recipient,
-      );
-      if (sameRecipient && _amountController.text.trim().isEmpty) {
-        _amountController.text = recovery.attempt.amountNaira.toString();
-      }
-
-      if (recovery.isSuccessful && recovery.payment != null) {
-        setState(() {
-          _recoveringPayment = false;
-          _errorMessage = null;
-        });
-        await _showSuccess(recovery.payment!);
-        if (mounted) Navigator.of(context).pop();
-        return;
-      }
-
-      if (recovery.isNotFound) {
-        setState(() {
-          _recoveringPayment = false;
-          _pendingPaymentBlocksNewPayment = false;
-          _errorMessage = sameRecipient
-              ? 'Previous payment was not completed. You can try again.'
-              : null;
-        });
-        return;
-      }
-
-      setState(() {
-        _recoveringPayment = false;
-        _pendingPaymentBlocksNewPayment = !sameRecipient;
+  Future<void> _showRecovery(QrPaymentRecoveryResult result) async {
+    final sameRecipient = result.attempt.recipient.matches(widget.recipient);
+    setState(() {
+      _pendingAttempt = result.isSuccessful || result.isNotCompleted
+          ? null
+          : result.attempt;
+      if (result.isNotCompleted) {
+        _errorMessage =
+            'The previous payment did not go through. You can make a new payment.';
+      } else if (result.isSuccessful) {
         _errorMessage = sameRecipient
-            ? 'A previous payment is still being checked. Retry from this screen to safely reuse the same payment request.'
-            : 'A previous QR payment is still being checked. Finish that payment before starting another.';
-      });
-    } catch (_) {
+            ? null
+            : 'The previous payment was confirmed.';
+      }
+    });
+    if (_pendingAttempt != null &&
+        sameRecipient &&
+        _amountController.text.trim().isEmpty) {
+      _amountController.text = result.attempt.amountNaira.toString();
+    }
+    if (result.isSuccessful && sameRecipient && !_showingRecoveredReceipt) {
+      _showingRecoveredReceipt = true;
+      await _showSuccess(result.payment!);
+      if (mounted) Navigator.of(context).pop();
+    }
+  }
+
+  Future<void> _cancelPendingPayment(PendingQrPaymentAttempt attempt) async {
+    final service = _paymentService;
+    if (service == null || _cancellingPayment) return;
+    setState(() => _cancellingPayment = true);
+    try {
+      final result = await service.cancelPendingQrPayment(
+        attempt.clientRequestId,
+      );
       if (!mounted) return;
-      setState(() => _recoveringPayment = false);
+      if (result == null) {
+        setState(() {
+          _pendingAttempt = null;
+          _errorMessage =
+              'This payment has already been resolved. Check your wallet activity.';
+        });
+      } else {
+        await _showRecovery(result);
+      }
+    } on StudentQrPaymentException catch (error) {
+      if (mounted) setState(() => _errorMessage = error.message);
+    } finally {
+      if (mounted) setState(() => _cancellingPayment = false);
     }
   }
 
@@ -174,6 +197,7 @@ class _PayDriverScreenState extends State<PayDriverScreen> {
       return;
     }
     final paymentAmount = amount;
+    final retryRequestId = _pendingAttempt?.clientRequestId;
     setState(() {
       _preparingPayment = true;
       _errorMessage = null;
@@ -185,7 +209,6 @@ class _PayDriverScreenState extends State<PayDriverScreen> {
 
       final totalWalletDebit = paymentAmount + kQrPaymentServiceChargeNaira;
 
-      setState(() => _preparingPayment = false);
       final confirmedPin = await _promptForPin(
         title: 'Confirm Payment',
         actionLabel: 'Pay Now',
@@ -194,7 +217,12 @@ class _PayDriverScreenState extends State<PayDriverScreen> {
             'Service charge: ${formatNaira(kQrPaymentServiceChargeNaira)}\n'
             'Total wallet debit: ${formatNaira(totalWalletDebit)}',
       );
-      if (confirmedPin == null) return;
+      if (confirmedPin == null || !mounted) return;
+      final deferred = _deferredRecovery;
+      if (deferred != null &&
+          (deferred.isSuccessful || deferred.isNotCompleted)) {
+        return;
+      }
 
       setState(() {
         _preparingPayment = false;
@@ -206,8 +234,10 @@ class _PayDriverScreenState extends State<PayDriverScreen> {
         recipient: widget.recipient,
         amountNaira: paymentAmount,
         pin: confirmedPin,
+        retryRequestId: retryRequestId,
       );
       if (!mounted) return;
+      _deferredRecovery = null;
       await _showSuccess(result);
       if (mounted) Navigator.of(context).pop();
     } on QrPaymentStatusUnknownException catch (error) {
@@ -217,6 +247,7 @@ class _PayDriverScreenState extends State<PayDriverScreen> {
         _paying = false;
         _errorMessage = error.message;
       });
+      unawaited(_recoverPendingPayment());
     } on StudentQrPaymentException catch (error) {
       if (!mounted) return;
       if (error.code == 'WALLET_PIN_NOT_SET') {
@@ -227,6 +258,7 @@ class _PayDriverScreenState extends State<PayDriverScreen> {
         _preparingPayment = false;
         _paying = false;
         _errorMessage = error.message;
+        if (error.code == 'QR_PAYMENT_ALREADY_RESOLVED') _pendingAttempt = null;
       });
     } catch (_) {
       if (!mounted) return;
@@ -236,8 +268,11 @@ class _PayDriverScreenState extends State<PayDriverScreen> {
         _errorMessage = 'Unable to pay driver.';
       });
     } finally {
-      if (mounted && _preparingPayment) {
-        setState(() => _preparingPayment = false);
+      if (mounted) {
+        if (_preparingPayment) setState(() => _preparingPayment = false);
+        final deferred = _deferredRecovery;
+        _deferredRecovery = null;
+        if (deferred != null && !_paying) await _showRecovery(deferred);
       }
     }
   }
@@ -245,13 +280,12 @@ class _PayDriverScreenState extends State<PayDriverScreen> {
   Future<bool> _setupWalletPinIfNeeded(StudentQrPaymentService service) async {
     if (_pinSet != false) return true;
 
-    setState(() => _preparingPayment = false);
+    setState(() => _preparingPayment = true);
     final setupPin = await _promptForPin(
       title: 'Set Wallet PIN',
       actionLabel: 'Set PIN',
     );
-    if (setupPin == null) return false;
-    setState(() => _preparingPayment = true);
+    if (setupPin == null || !mounted) return false;
     await service.setupWalletPin(setupPin);
     if (!mounted) return false;
     setState(() => _pinSet = true);
@@ -406,15 +440,23 @@ class _PayDriverScreenState extends State<PayDriverScreen> {
       body: StreamBuilder<WalletBalanceReadModel>(
         stream: _walletStream,
         builder: (context, snapshot) {
-          final wallet = snapshot.data;
+          final wallet = snapshot.hasError ? null : snapshot.data;
+          final hasBalance = _hasBalance(wallet);
           final amount = _readAmount();
           final amountError = _amountValidationError(amount, wallet);
+          final pending = _pendingAttempt;
+          final canRetry =
+              pending != null &&
+              pending.recipient.matches(widget.recipient) &&
+              pending.amountNaira == amount;
           final canPay =
               !_paying &&
               !_preparingPayment &&
               !_recoveringPayment &&
-              !_pendingPaymentBlocksNewPayment &&
+              !_cancellingPayment &&
+              (pending == null || canRetry) &&
               (widget.previewProfile?.canReceivePayment ?? true) &&
+              wallet?.state != WalletReadModelState.signedOut &&
               amount != null &&
               amountError == null;
 
@@ -424,7 +466,9 @@ class _PayDriverScreenState extends State<PayDriverScreen> {
               _DriverPaymentHeader(profile: widget.previewProfile),
               const SizedBox(height: 24),
               Text(
-                'Wallet balance',
+                wallet?.isFromCache == true && hasBalance
+                    ? 'Last known wallet balance'
+                    : 'Wallet balance',
                 style: Theme.of(context).textTheme.labelLarge?.copyWith(
                   color: const Color(0xFF64748B),
                   fontWeight: FontWeight.w800,
@@ -432,12 +476,16 @@ class _PayDriverScreenState extends State<PayDriverScreen> {
               ),
               const SizedBox(height: 6),
               Text(
-                formatNaira(wallet?.availableBalanceNaira ?? 0),
+                hasBalance
+                    ? formatNaira(wallet!.availableBalanceNaira)
+                    : 'Unavailable',
                 style: Theme.of(context).textTheme.headlineSmall?.copyWith(
                   color: Colors.black,
                   fontWeight: FontWeight.w900,
                 ),
               ),
+              if (!hasBalance || wallet!.isFromCache)
+                const Text('Your balance will be checked when you pay.'),
               const SizedBox(height: 24),
               TextField(
                 controller: _amountController,
@@ -469,6 +517,18 @@ class _PayDriverScreenState extends State<PayDriverScreen> {
                   ),
                 ),
               ],
+              if (pending != null) ...[
+                const SizedBox(height: 18),
+                Text(
+                  'A previous payment of ${formatNaira(pending.amountNaira)} is still being checked.',
+                ),
+                TextButton(
+                  onPressed: _cancellingPayment || _paying || _preparingPayment
+                      ? null
+                      : () => unawaited(_cancelPendingPayment(pending)),
+                  child: const Text('Cancel if unpaid'),
+                ),
+              ],
               const SizedBox(height: 28),
               SizedBox(
                 height: 58,
@@ -478,7 +538,7 @@ class _PayDriverScreenState extends State<PayDriverScreen> {
                     backgroundColor: UnirideTheme.splashBlueTop,
                     foregroundColor: Colors.white,
                   ),
-                  child: _paying || _preparingPayment
+                  child: _paying
                       ? const SizedBox(
                           width: 24,
                           height: 24,
@@ -487,7 +547,7 @@ class _PayDriverScreenState extends State<PayDriverScreen> {
                             color: Colors.white,
                           ),
                         )
-                      : const Text('Pay Now'),
+                      : Text(canRetry ? 'Retry Payment' : 'Pay Now'),
                 ),
               ),
               if (widget.onTopUp != null) ...[
@@ -518,7 +578,8 @@ class _PayDriverScreenState extends State<PayDriverScreen> {
     if (amount > kMaxQrPaymentNaira) {
       return 'Maximum payment is ${formatNaira(kMaxQrPaymentNaira)}.';
     }
-    final balance = wallet?.availableBalanceNaira ?? 0;
+    if (!_hasBalance(wallet) || wallet!.isFromCache) return null;
+    final balance = wallet.availableBalanceNaira;
     final requiredBalance = amount + kQrPaymentServiceChargeNaira;
     if (requiredBalance > balance) {
       return 'Insufficient balance to cover service charge. The total debit is '
@@ -527,6 +588,10 @@ class _PayDriverScreenState extends State<PayDriverScreen> {
     }
     return null;
   }
+
+  bool _hasBalance(WalletBalanceReadModel? wallet) =>
+      wallet?.state == WalletReadModelState.ready &&
+      wallet!.hasAvailableBalance;
 }
 
 class _DriverPaymentHeader extends StatelessWidget {

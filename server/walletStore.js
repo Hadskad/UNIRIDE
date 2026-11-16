@@ -5630,7 +5630,7 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
         throw new Error("Wallet payment attempt not found.");
       }
       const attempt = serializeWalletPaymentAttempt(snapshot);
-      if (attempt?.status === "successful") return;
+      if (["successful", "failed", "review_required"].includes(attempt?.status)) return;
       const now = FieldValue.serverTimestamp();
       transaction.set(
         ref,
@@ -5687,7 +5687,7 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
     await firestore.runTransaction(async (transaction) => {
       const snapshot = await transaction.get(ref);
       const attempt = serializeWalletPaymentAttempt(snapshot);
-      if (attempt?.status === "successful") return;
+      if (["successful", "failed", "review_required"].includes(attempt?.status)) return;
       if (
         attempt &&
         ((normalizedDriverId != null && attempt.driverId !== normalizedDriverId) ||
@@ -5699,7 +5699,6 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
         error.code = "wallet/idempotency-conflict";
         throw error;
       }
-      if (["failed", "review_required"].includes(attempt?.status)) return;
 
       // Legacy reconciliation can still close an existing received/authorized
       // record without supplying payment details. New terminal failures always
@@ -5804,7 +5803,8 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
       if (
         paymentOperation &&
         (paymentOperation.studentId !== normalizedStudentId ||
-          paymentOperation.driverId !== normalizedDriverId ||
+          (paymentOperation.driverId != null &&
+            paymentOperation.driverId !== normalizedDriverId) ||
           paymentOperation.amount !== normalizedAmount)
       ) {
         const error = new Error(
@@ -6471,25 +6471,39 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
     return getWalletPaymentAttemptForAdmin(normalizedAttemptId);
   }
 
-  async function getPayDriverPaymentStatus({
+  async function getPayDriverPaymentStatus(input = {}) {
+    return readPayDriverPaymentStatus(input);
+  }
+
+  async function closePayDriverPayment(input = {}) {
+    return firestore.runTransaction((transaction) =>
+      readPayDriverPaymentStatus(input, transaction)
+    );
+  }
+
+  async function readPayDriverPaymentStatus({
     studentId,
     clientRequestId,
     driverId = null,
     amount = null,
-  } = {}) {
+    failureCode = "PAYMENT_CANCELLED",
+  }, transaction = null) {
     const normalizedStudentId = requireNonEmptyString(studentId, "studentId");
     const normalizedClientRequestId = normalizeClientRequestId(clientRequestId);
     const expectedDriverId = asNonEmptyString(driverId);
     const expectedAmount = amount == null ? null : normalizeMoneyAmount(amount);
-    const operationSnapshot = await walletPaymentAttemptRef({
+    const ref = walletPaymentAttemptRef({
       studentId: normalizedStudentId,
       clientRequestId: normalizedClientRequestId,
-    }).get();
+    });
+    const read = (doc) => transaction ? transaction.get(doc) : doc.get();
+    const operationSnapshot = await read(ref);
     const operation = serializeWalletPaymentAttempt(operationSnapshot);
     if (
       operation &&
       (operation.studentId !== normalizedStudentId ||
-        (expectedDriverId != null && operation.driverId !== expectedDriverId) ||
+        (expectedDriverId != null && operation.driverId != null &&
+          operation.driverId !== expectedDriverId) ||
         (expectedAmount != null && operation.amount !== expectedAmount))
     ) {
       const error = new Error(
@@ -6498,32 +6512,49 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
       error.code = "wallet/idempotency-conflict";
       throw error;
     }
-    if (["failed", "review_required"].includes(operation?.status)) {
-      return {
-        // The mobile recovery contract distinguishes committed money from no
-        // committed money. Failure detail remains available to the admin API.
-        status: "not_found",
-        clientRequestId: normalizedClientRequestId,
-      };
-    }
 
     let recoveryRecord =
-      operation?.status === "successful"
-        ? operationSnapshot.data() ?? {}
+      operation?.status === "successful" && operation.walletBalanceAfter != null
+        ? operationSnapshot.data()
         : null;
-    if (recoveryRecord == null || operation?.walletBalanceAfter == null) {
-      const legacySnapshot = await paymentIdempotencyRef({
+    if (recoveryRecord == null) {
+      const legacySnapshot = await read(paymentIdempotencyRef({
         userId: normalizedStudentId,
         clientRequestId: normalizedClientRequestId,
-      }).get();
-      if (legacySnapshot.exists) {
-        recoveryRecord = legacySnapshot.data() ?? {};
-      }
+      }));
+      if (legacySnapshot.exists) recoveryRecord = legacySnapshot.data();
     }
 
     if (recoveryRecord == null) {
+      if (operation?.status === "successful") {
+        const error = new Error("Successful payment is missing its recovery snapshot.");
+        error.code = "wallet/data-integrity";
+        throw error;
+      }
+      const alreadyClosed = ["failed", "review_required"].includes(operation?.status);
+      if (!alreadyClosed && transaction) {
+        // The payment transaction reads the same document. Whichever commits
+        // first determines whether this request ID paid or was closed unpaid.
+        const now = FieldValue.serverTimestamp();
+        transaction.set(ref, {
+          recordType: "wallet_payment",
+          schemaVersion: WALLET_PAYMENT_OPERATION_SCHEMA_VERSION,
+          attemptId: ref.id,
+          clientRequestId: normalizedClientRequestId,
+          studentId: normalizedStudentId,
+          ...(expectedDriverId == null ? {} : { driverId: expectedDriverId }),
+          ...(expectedAmount == null ? {} : { amount: expectedAmount }),
+          currency: WALLET_CURRENCY,
+          status: "failed",
+          adminResolutionBucket: ADMIN_PAYMENT_BUCKETS.NOT_COMPLETED,
+          failureCode,
+          failedAt: now,
+          updatedAt: now,
+          ...(operationSnapshot.exists ? {} : { createdAt: now }),
+        }, { merge: true });
+      }
       return {
-        status: "not_found",
+        status: alreadyClosed || transaction ? "not_completed" : "pending",
         clientRequestId: normalizedClientRequestId,
       };
     }
@@ -6700,6 +6731,7 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
     getPaymentIdempotencyForAdmin,
     recordWalletPaymentReconciliation,
     getPayDriverPaymentStatus,
+    closePayDriverPayment,
     buildWalletDocument,
     buildPendingDepositTransaction,
     calculateDepositCommission,

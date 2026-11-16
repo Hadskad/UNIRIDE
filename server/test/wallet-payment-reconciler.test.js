@@ -7,7 +7,7 @@ const {
 
 test("payment reconciler resolves committed and uncommitted stale attempts", async () => {
   const reconciled = [];
-  const failed = [];
+  const closed = [];
   const reconcile = createWalletPaymentReconciler({
     now: () => Date.parse("2026-07-20T10:10:00.000Z"),
     pendingAgeMs: 120_000,
@@ -35,16 +35,14 @@ test("payment reconciler resolves committed and uncommitted stale attempts", asy
           },
         ];
       },
-      async getPayDriverPaymentStatus({ clientRequestId }) {
+      async closePayDriverPayment({ clientRequestId, failureCode }) {
+        closed.push({ clientRequestId, failureCode });
         return clientRequestId === "qrpay_success_123"
           ? { status: "successful", txId: "wtx_qr_123" }
-          : { status: "not_found" };
+          : { status: "not_completed" };
       },
       async recordWalletPaymentReconciliation(input) {
         reconciled.push(input);
-      },
-      async markWalletPaymentAttemptFailed(input) {
-        failed.push(input);
       },
     },
   });
@@ -60,7 +58,10 @@ test("payment reconciler resolves committed and uncommitted stale attempts", asy
   });
   assert.equal(reconciled[0].attemptId, "attempt_success");
   assert.equal(reconciled[0].transactionId, "wtx_qr_123");
-  assert.equal(failed[0].failureCode, "PAYMENT_NOT_COMMITTED");
+  assert.deepEqual(closed[1], {
+    clientRequestId: "qrpay_missing_123",
+    failureCode: "PAYMENT_NOT_COMMITTED",
+  });
 });
 
 test("payment reconciler isolates a failing attempt", async () => {
@@ -78,11 +79,10 @@ test("payment reconciler isolates a failing attempt", async () => {
           },
         ];
       },
-      async getPayDriverPaymentStatus() {
+      async closePayDriverPayment() {
         throw new Error("temporary Firestore error");
       },
       async recordWalletPaymentReconciliation() {},
-      async markWalletPaymentAttemptFailed() {},
     },
   });
 

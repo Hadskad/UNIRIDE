@@ -4,6 +4,7 @@ import 'dart:io';
 import 'dart:math';
 
 import 'package:firebase_auth/firebase_auth.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/io_client.dart';
 
@@ -306,7 +307,7 @@ class QrPaymentStatusResult {
   final QrPaymentResult? payment;
 
   bool get isSuccessful => status == 'successful' && payment != null;
-  bool get isNotFound => status == 'not_found';
+  bool get isNotCompleted => status == 'not_completed';
 
   static QrPaymentStatusResult? fromJson(Map<String, dynamic> json) {
     final status = _readString(json['status'])?.toLowerCase();
@@ -342,7 +343,7 @@ class QrPaymentRecoveryResult {
   final QrPaymentResult? payment;
 
   bool get isSuccessful => status == 'successful' && payment != null;
-  bool get isNotFound => status == 'not_found';
+  bool get isNotCompleted => status == 'not_completed';
 }
 
 class StudentQrPaymentService {
@@ -359,6 +360,8 @@ class StudentQrPaymentService {
     String? Function()? currentUidProvider,
     Future<String?> Function()? idTokenProvider,
     http.Client? httpClient,
+    FlutterSecureStorage pendingStorage = const FlutterSecureStorage(),
+    Duration requestTimeout = const Duration(seconds: 20),
   }) : _apiBaseUri = apiBaseUri,
        _auth = auth,
        _random = random ?? Random.secure(),
@@ -366,25 +369,66 @@ class StudentQrPaymentService {
        _nowMsProvider = nowMsProvider,
        _currentUidProvider = currentUidProvider,
        _idTokenProvider = idTokenProvider,
-       _httpClient = httpClient;
+       _httpClient = httpClient,
+       _requestTimeout = requestTimeout,
+       _pendingStorage = pendingStorage;
 
   static const qrPayloadPrefix = 'uniride://pay/driver/';
   static const qrPaymentCodePayloadPrefix = 'uniride://pay/code/';
-  static const _pendingAttemptPrefix = 'student_qr_payment_pending_v2';
+  static const _pendingAttemptPrefix = 'student_qr_payment_pending_v3';
+  static const _previousPendingAttemptPrefix = 'student_qr_payment_pending_v2';
   static const _legacyPendingAttemptPrefix = 'student_qr_payment_pending_v1';
   static const _pinExistenceHintPrefix = 'student_wallet_pin_hint_v1';
-  static const _sentAttemptNotFoundClearGraceMs = 2 * 60 * 1000;
   static const _connectionTimeout = Duration(seconds: 8);
-  static const _responseHeaderTimeout = Duration(seconds: 20);
+  final Duration _requestTimeout;
   final Uri? _apiBaseUri;
   final FirebaseAuth? _auth;
   final Random _random;
   final LocalStorage? _storage;
+  final FlutterSecureStorage _pendingStorage;
   final int Function()? _nowMsProvider;
   final String? Function()? _currentUidProvider;
   final Future<String?> Function()? _idTokenProvider;
   http.Client? _httpClient;
   bool _disposed = false;
+
+  final _recoveryUpdates =
+      StreamController<QrPaymentRecoveryResult>.broadcast();
+  Future<QrPaymentRecoveryResult?>? _recoveryInFlight;
+  String? _recoveryUid;
+  Timer? _recoveryTimer;
+  bool _automaticRecoveryAvailable = false;
+  bool _paymentBusy = false;
+  int _recoveryDelaySeconds = 1;
+
+  Stream<QrPaymentRecoveryResult> get recoveryUpdates =>
+      _recoveryUpdates.stream;
+
+  void setAutomaticRecoveryAvailable(bool available) {
+    _automaticRecoveryAvailable = available;
+    _recoveryTimer?.cancel();
+    _recoveryTimer = null;
+    _recoveryDelaySeconds = 1;
+    if (available) _scheduleRecovery(immediate: true);
+  }
+
+  void _scheduleRecovery({bool immediate = false}) {
+    if (_disposed ||
+        !_automaticRecoveryAvailable ||
+        _recoveryTimer != null ||
+        _paymentBusy) {
+      return;
+    }
+    final delay = immediate
+        ? Duration.zero
+        : Duration(
+            milliseconds: _recoveryDelaySeconds * (750 + _random.nextInt(501)),
+          );
+    _recoveryTimer = Timer(delay, () {
+      _recoveryTimer = null;
+      unawaited(recoverPendingQrPayment());
+    });
+  }
 
   bool get isConfigured => _apiBaseUri != null;
 
@@ -587,7 +631,9 @@ class StudentQrPaymentService {
     }
 
     final result = QrPaymentResult.fromJson(Map<String, dynamic>.from(decoded));
-    if (result == null) {
+    if (result == null ||
+        result.amountNaira != amountNaira ||
+        (recipient.isDriverId && result.driverId != recipient.value)) {
       throw const StudentQrPaymentException('Payment response was invalid.');
     }
     await _cacheWalletPinSet(true);
@@ -598,118 +644,210 @@ class StudentQrPaymentService {
     required QrPaymentRecipient recipient,
     required int amountNaira,
     required String pin,
+    String? retryRequestId,
   }) async {
-    final existingAttempt = await readPendingQrPaymentAttempt();
-    // A previously sent request is resolved through the read-only status path
-    // before PIN validation or another call to the money-moving endpoint.
-    if (existingAttempt?.requestSentAtMs != null &&
-        existingAttempt!.recipient.matches(recipient) &&
-        existingAttempt.amountNaira == amountNaira) {
-      final recoveredPayment = await _recoverCompletedPayment(existingAttempt);
-      if (recoveredPayment != null) return recoveredPayment;
-    }
-
-    _validatePin(pin);
-    final attempt = await _createOrReusePendingAttempt(
-      recipient: recipient,
-      amountNaira: amountNaira,
-      existingAttempt: existingAttempt,
-    );
-    await _savePendingAttempt(attempt.markRequestSent(_nowMs));
-
+    if (_paymentBusy) throw const QrPaymentStatusUnknownException();
+    _paymentBusy = true;
+    final uid = _currentUid;
     try {
-      final result = await payDriver(
+      final inFlight = _recoveryUid == uid ? _recoveryInFlight : null;
+      final alreadyChecked = await inFlight;
+      _requireSameUser(uid);
+      final existingAttempt = await readPendingQrPaymentAttempt();
+      final matches =
+          alreadyChecked != null &&
+          (retryRequestId == null ||
+              alreadyChecked.attempt.clientRequestId == retryRequestId) &&
+          alreadyChecked.attempt.recipient.matches(recipient) &&
+          alreadyChecked.attempt.amountNaira == amountNaira;
+      if (matches && alreadyChecked.isSuccessful) {
+        return alreadyChecked.payment!;
+      }
+      if (matches && alreadyChecked.isNotCompleted) {
+        throw const StudentQrPaymentException(
+          'The previous payment did not go through. You can make a new payment.',
+          code: 'QR_PAYMENT_ALREADY_RESOLVED',
+        );
+      }
+
+      if (retryRequestId != null &&
+          existingAttempt?.clientRequestId != retryRequestId) {
+        throw const StudentQrPaymentException(
+          'This payment has already been resolved. Check your wallet activity.',
+          code: 'QR_PAYMENT_ALREADY_RESOLVED',
+        );
+      }
+
+      if (existingAttempt != null &&
+          existingAttempt.recipient.matches(recipient) &&
+          existingAttempt.amountNaira == amountNaira) {
+        final status = matches
+            ? alreadyChecked
+            : await _checkPayment(uid, existingAttempt);
+        if (status == null || status.status == 'unavailable') {
+          throw const QrPaymentStatusUnknownException();
+        }
+        if (status.isSuccessful) return status.payment!;
+        if (status.isNotCompleted) {
+          throw const StudentQrPaymentException(
+            'The previous payment did not go through. You can make a new payment.',
+            code: 'QR_PAYMENT_ALREADY_RESOLVED',
+          );
+        }
+      }
+
+      _validatePin(pin);
+      final attempt = _createOrReusePendingAttempt(
         recipient: recipient,
         amountNaira: amountNaira,
-        clientRequestId: attempt.clientRequestId,
-        pin: pin,
-      );
-      await _clearPendingAttempt(attempt);
-      return result;
-    } on StudentQrPaymentException catch (error) {
-      if (_canClearPendingAttemptForError(error.code)) {
-        await _clearPendingAttempt(attempt);
-      }
-      rethrow;
-    } on TimeoutException {
-      throw const QrPaymentStatusUnknownException();
-    } on SocketException {
-      throw const QrPaymentStatusUnknownException();
-    } on http.ClientException {
-      throw const QrPaymentStatusUnknownException();
-    } on FormatException {
-      throw const QrPaymentStatusUnknownException();
-    } on HttpException {
-      throw const QrPaymentStatusUnknownException();
-    }
-  }
+        existingAttempt: existingAttempt,
+      ).markRequestSent(_nowMs);
+      _requireSameUser(uid);
+      await _savePendingAttempt(uid, attempt);
+      _requireSameUser(uid);
 
-  Future<QrPaymentResult?> _recoverCompletedPayment(
-    PendingQrPaymentAttempt attempt,
-  ) async {
-    try {
-      final status = await fetchPayDriverStatus(attempt);
-      if (status.isSuccessful) {
-        await _clearPendingAttempt(attempt);
-        return status.payment;
+      try {
+        final result = await payDriver(
+          recipient: recipient,
+          amountNaira: amountNaira,
+          clientRequestId: attempt.clientRequestId,
+          pin: pin,
+        );
+        _requireSameUser(uid);
+        await _clearPendingAttempt(uid, attempt);
+        return result;
+      } on StudentQrPaymentException catch (error) {
+        if (_isDefinitiveRejection(error.code)) {
+          // A rejection of a retry does not resolve an earlier submission.
+          if (existingAttempt == null) await _clearPendingAttempt(uid, attempt);
+          rethrow;
+        }
+        throw const QrPaymentStatusUnknownException();
+      } on Exception {
+        throw const QrPaymentStatusUnknownException();
       }
-      if (status.isNotFound) return null;
-      throw const QrPaymentStatusUnknownException();
-    } on TimeoutException {
-      throw const QrPaymentStatusUnknownException();
-    } on SocketException {
-      throw const QrPaymentStatusUnknownException();
-    } on http.ClientException {
-      throw const QrPaymentStatusUnknownException();
-    } on FormatException {
-      throw const QrPaymentStatusUnknownException();
-    } on HttpException {
-      throw const QrPaymentStatusUnknownException();
+    } finally {
+      _paymentBusy = false;
+      _scheduleRecovery(immediate: true);
     }
   }
 
   Future<QrPaymentRecoveryResult?> recoverPendingQrPayment({
     QrPaymentRecipient? recipient,
-  }) async {
-    final attempt = await readPendingQrPaymentAttempt();
-    if (attempt == null) return null;
-    if (recipient != null && !attempt.recipient.matches(recipient)) {
-      return QrPaymentRecoveryResult(attempt: attempt, status: 'pending');
+  }) {
+    final uid = _currentUid;
+    if (_disposed || uid == null) return Future.value(null);
+    final inFlight = _recoveryInFlight;
+    if (inFlight != null) {
+      return _recoveryUid == uid
+          ? inFlight
+          : inFlight.then((_) => recoverPendingQrPayment());
     }
+    if (_paymentBusy) return Future.value(null);
 
+    _recoveryTimer?.cancel();
+    _recoveryTimer = null;
+    _recoveryUid = uid;
+    return _recoveryInFlight = _recover(uid).whenComplete(() {
+      if (_recoveryUid != uid) return;
+      _recoveryInFlight = null;
+      _recoveryUid = null;
+    });
+  }
+
+  Future<QrPaymentRecoveryResult?> _recover(String uid) async {
+    final PendingQrPaymentAttempt? attempt;
     try {
-      final status = await fetchPayDriverStatus(attempt);
-      if (status.isSuccessful) {
-        await _clearPendingAttempt(attempt);
-        return QrPaymentRecoveryResult(
-          attempt: attempt,
-          status: status.status,
-          payment: status.payment,
-        );
+      attempt = await readPendingQrPaymentAttempt();
+    } on Exception {
+      if (_currentUid == uid) _retryRecovery();
+      return null;
+    }
+    if (attempt == null || _currentUid != uid || _disposed) {
+      _recoveryDelaySeconds = 1;
+      return null;
+    }
+    final result =
+        await _checkPayment(uid, attempt) ??
+        QrPaymentRecoveryResult(attempt: attempt, status: 'unavailable');
+    if (_disposed || _currentUid != uid) return null;
+    _recoveryUpdates.add(result);
+    if (result.isSuccessful || result.isNotCompleted) {
+      _recoveryDelaySeconds = 1;
+    } else {
+      _retryRecovery();
+    }
+    return result;
+  }
+
+  void _retryRecovery() {
+    _scheduleRecovery();
+    _recoveryDelaySeconds = min(30, _recoveryDelaySeconds * 2);
+  }
+
+  Future<QrPaymentRecoveryResult?> cancelPendingQrPayment(
+    String clientRequestId,
+  ) async {
+    if (_paymentBusy) throw const QrPaymentStatusUnknownException();
+    _paymentBusy = true;
+    final uid = _currentUid;
+    try {
+      final alreadyChecked = await (_recoveryUid == uid
+          ? _recoveryInFlight
+          : null);
+      _requireSameUser(uid);
+      if (alreadyChecked?.attempt.clientRequestId == clientRequestId &&
+          (alreadyChecked!.isSuccessful || alreadyChecked.isNotCompleted)) {
+        return alreadyChecked;
       }
-      if (status.isNotFound && _canClearNotFoundAttempt(attempt)) {
-        await _clearPendingAttempt(attempt);
+      final attempt = await readPendingQrPaymentAttempt();
+      if (attempt?.clientRequestId != clientRequestId) return null;
+      final result = await _checkPayment(uid, attempt!, cancel: true);
+      if (result == null || !result.isSuccessful && !result.isNotCompleted) {
+        throw const QrPaymentStatusUnknownException();
       }
-      return QrPaymentRecoveryResult(attempt: attempt, status: status.status);
-    } on StudentQrPaymentException {
-      return QrPaymentRecoveryResult(attempt: attempt, status: 'pending');
-    } on TimeoutException {
-      return QrPaymentRecoveryResult(attempt: attempt, status: 'pending');
-    } on SocketException {
-      return QrPaymentRecoveryResult(attempt: attempt, status: 'pending');
-    } on http.ClientException {
-      return QrPaymentRecoveryResult(attempt: attempt, status: 'pending');
+      _requireSameUser(uid);
+      _recoveryUpdates.add(result);
+      return result;
+    } finally {
+      _paymentBusy = false;
+      _scheduleRecovery(immediate: true);
+    }
+  }
+
+  Future<QrPaymentRecoveryResult?> _checkPayment(
+    String? uid,
+    PendingQrPaymentAttempt attempt, {
+    bool cancel = false,
+  }) async {
+    try {
+      _requireSameUser(uid);
+      final status = await fetchPayDriverStatus(attempt, cancel: cancel);
+      _requireSameUser(uid);
+      if (status.isSuccessful || status.isNotCompleted) {
+        await _clearPendingAttempt(uid, attempt);
+      }
+      return QrPaymentRecoveryResult(
+        attempt: attempt,
+        status: status.isSuccessful || status.isNotCompleted
+            ? status.status
+            : 'pending',
+        payment: status.payment,
+      );
+    } on Exception {
+      return null;
     }
   }
 
   Future<QrPaymentStatusResult> fetchPayDriverStatus(
-    PendingQrPaymentAttempt attempt,
-  ) async {
+    PendingQrPaymentAttempt attempt, {
+    bool cancel = false,
+  }) async {
     final base = _requireBase();
     final endpoint =
         _endpoint(
           base,
-          '/wallet/pay-driver/status/${Uri.encodeComponent(attempt.clientRequestId)}',
+          '/wallet/pay-driver/status/${Uri.encodeComponent(attempt.clientRequestId)}${cancel ? '/cancel' : ''}',
         ).replace(
           queryParameters: {
             if (attempt.recipient.isDriverId)
@@ -718,7 +856,7 @@ class StudentQrPaymentService {
           },
         );
     final decoded = await _readResponse(
-      method: 'GET',
+      method: cancel ? 'POST' : 'GET',
       endpoint: endpoint,
       fallbackError: 'Unable to check payment status.',
     );
@@ -733,7 +871,9 @@ class StudentQrPaymentService {
     if (status == null ||
         status.clientRequestId != attempt.clientRequestId ||
         (status.payment != null &&
-            status.payment!.amountNaira != attempt.amountNaira)) {
+            (status.payment!.amountNaira != attempt.amountNaira ||
+                (attempt.recipient.isDriverId &&
+                    status.payment!.driverId != attempt.recipient.value)))) {
       throw const StudentQrPaymentException(
         'Payment status response was invalid.',
       );
@@ -742,35 +882,43 @@ class StudentQrPaymentService {
   }
 
   Future<PendingQrPaymentAttempt?> readPendingQrPaymentAttempt() async {
-    final storage = _storage;
-    if (storage == null) return null;
     final uid = _currentUid;
     if (uid == null) return null;
-    try {
-      final pendingKey = _pendingAttemptKey(uid);
-      final raw = storage.getJsonMap(pendingKey);
-      if (raw != null) {
-        final attempt = PendingQrPaymentAttempt.fromJson(raw);
-        if (attempt == null) await storage.remove(pendingKey);
-        return attempt;
-      }
 
-      final legacyKey = _legacyPendingAttemptKey(uid);
-      final legacyRaw = storage.getJsonMap(legacyKey);
-      if (legacyRaw == null) return null;
-      final migrated = PendingQrPaymentAttempt.fromV1Json(legacyRaw);
-      if (migrated == null) {
-        await storage.remove(legacyKey);
-        return null;
-      }
-      await storage.setJsonMap(pendingKey, migrated.toJson());
-      await storage.remove(legacyKey);
-      return migrated;
-    } on FormatException {
-      await storage.remove(_pendingAttemptKey(uid));
-      await storage.remove(_legacyPendingAttemptKey(uid));
-      return null;
+    final saved = await _pendingStorage.read(key: _pendingAttemptKey(uid));
+    if (saved != null) return _decodePendingAttempt(saved);
+
+    final storage = _storage;
+    if (storage == null) return null;
+    final suffix = _safeIdSegment(uid);
+    final previousKey = '$_previousPendingAttemptPrefix.$suffix';
+    final legacyKey = '$_legacyPendingAttemptPrefix.$suffix';
+    final previous = storage.getString(previousKey);
+    final legacy = storage.getString(legacyKey);
+    if (previous == null && legacy == null) return null;
+
+    final attempt = _decodePendingAttempt(
+      previous ?? legacy!,
+      legacy: previous == null,
+    );
+    await _savePendingAttempt(uid, attempt);
+    await storage.remove(previousKey);
+    await storage.remove(legacyKey);
+    return attempt;
+  }
+
+  PendingQrPaymentAttempt _decodePendingAttempt(
+    String saved, {
+    bool legacy = false,
+  }) {
+    final data = jsonDecode(saved);
+    if (data is Map<String, dynamic>) {
+      final attempt = legacy
+          ? PendingQrPaymentAttempt.fromV1Json(data)
+          : PendingQrPaymentAttempt.fromJson(data);
+      if (attempt != null) return attempt;
     }
+    throw const FormatException('Invalid saved payment attempt.');
   }
 
   String createClientRequestId() {
@@ -783,11 +931,11 @@ class StudentQrPaymentService {
     return 'qrpay_${_safeIdSegment(uid)}_${timestamp}_$token';
   }
 
-  Future<PendingQrPaymentAttempt> _createOrReusePendingAttempt({
+  PendingQrPaymentAttempt _createOrReusePendingAttempt({
     required QrPaymentRecipient recipient,
     required int amountNaira,
     required PendingQrPaymentAttempt? existingAttempt,
-  }) async {
+  }) {
     if (amountNaira < kMinQrPaymentNaira || amountNaira > kMaxQrPaymentNaira) {
       throw const StudentQrPaymentException(
         'Payment amount is outside the allowed range.',
@@ -826,27 +974,50 @@ class StudentQrPaymentService {
       serviceChargeAmountNaira: kQrPaymentServiceChargeNaira,
       walletDebitAmountNaira: amountNaira + kQrPaymentServiceChargeNaira,
     );
-    await _savePendingAttempt(attempt);
     return attempt;
   }
 
-  Future<void> _savePendingAttempt(PendingQrPaymentAttempt attempt) async {
-    final storage = _storage;
-    final uid = _currentUid;
-    if (storage == null || uid == null) return;
-    await storage.setJsonMap(_pendingAttemptKey(uid), attempt.toJson());
+  Future<void> _savePendingAttempt(
+    String? uid,
+    PendingQrPaymentAttempt attempt,
+  ) async {
+    if (uid == null) {
+      throw const StudentQrPaymentException('Sign in before making a payment.');
+    }
+    await _pendingStorage.write(
+      key: _pendingAttemptKey(uid),
+      value: jsonEncode(attempt.toJson()),
+    );
   }
 
-  Future<void> _clearPendingAttempt(PendingQrPaymentAttempt attempt) async {
-    final storage = _storage;
-    final uid = _currentUid;
-    if (storage == null || uid == null) return;
-    final current = await readPendingQrPaymentAttempt();
-    if (current?.clientRequestId != attempt.clientRequestId) return;
-    await storage.remove(_pendingAttemptKey(uid));
+  Future<void> _clearPendingAttempt(
+    String? uid,
+    PendingQrPaymentAttempt attempt,
+  ) async {
+    if (uid == null) return;
+    final key = _pendingAttemptKey(uid);
+    final raw = await _pendingStorage.read(key: key);
+    if (raw != null &&
+        _decodePendingAttempt(raw).clientRequestId == attempt.clientRequestId) {
+      final storage = _storage;
+      if (storage != null) {
+        final suffix = _safeIdSegment(uid);
+        await storage.remove('$_previousPendingAttemptPrefix.$suffix');
+        await storage.remove('$_legacyPendingAttemptPrefix.$suffix');
+      }
+      await _pendingStorage.delete(key: key);
+    }
   }
 
-  bool _canClearPendingAttemptForError(String? code) {
+  void _requireSameUser(String? uid) {
+    if (_disposed || _currentUid != uid) {
+      throw const StudentQrPaymentException(
+        'Your session changed. Please reopen this payment.',
+      );
+    }
+  }
+
+  bool _isDefinitiveRejection(String? code) {
     return const {
       'INVALID_WALLET_PIN',
       'WALLET_PIN_LOCKED',
@@ -855,22 +1026,13 @@ class StudentQrPaymentService {
       'DRIVER_PAYMENT_DISABLED',
       'DRIVER_PROFILE_NOT_FOUND',
       'SELF_PAYMENT_NOT_ALLOWED',
-      'IDEMPOTENCY_CONFLICT',
+      'WALLET_NOT_FOUND',
+      'ACCOUNT_DELETION_PENDING',
     }.contains(code);
-  }
-
-  bool _canClearNotFoundAttempt(PendingQrPaymentAttempt attempt) {
-    final requestSentAtMs = attempt.requestSentAtMs;
-    if (requestSentAtMs == null) return true;
-    return _nowMs - requestSentAtMs >= _sentAttemptNotFoundClearGraceMs;
   }
 
   String _pendingAttemptKey(String uid) {
     return '$_pendingAttemptPrefix.${_safeIdSegment(uid)}';
-  }
-
-  String _legacyPendingAttemptKey(String uid) {
-    return '$_legacyPendingAttemptPrefix.${_safeIdSegment(uid)}';
   }
 
   String _pinExistenceHintKey(String uid) {
@@ -932,19 +1094,34 @@ class StudentQrPaymentService {
     required String fallbackError,
   }) async {
     final client = _requireHttpClient();
-    final request = http.Request(method, endpoint);
+    final uid = _currentUid;
+    final abort = Completer<void>();
+    final request = http.AbortableRequest(
+      method,
+      endpoint,
+      abortTrigger: abort.future,
+    );
     request.headers[HttpHeaders.acceptHeader] = ContentType.json.mimeType;
     if (body != null) {
       request.headers[HttpHeaders.contentTypeHeader] =
           ContentType.json.mimeType;
       request.bodyBytes = utf8.encode(jsonEncode(body));
     }
-    await _attachAuth(request);
-
-    final response = await client.send(request).timeout(_responseHeaderTimeout);
-    final bodyBytes = await response.stream.fold<List<int>>(
-      <int>[],
-      (acc, e) => acc..addAll(e),
+    final (
+      response,
+      bodyBytes,
+    ) = await (() async {
+      await _attachAuth(request);
+      _requireSameUser(uid);
+      if (abort.isCompleted) throw TimeoutException('Payment request expired.');
+      final response = await client.send(request);
+      return (response, await response.stream.toBytes());
+    })().timeout(
+      _requestTimeout,
+      onTimeout: () {
+        abort.complete();
+        throw TimeoutException('Payment request expired.', _requestTimeout);
+      },
     );
     final decoded = _decodeBody(bodyBytes);
     if (response.statusCode < 200 || response.statusCode >= 300) {
@@ -968,6 +1145,8 @@ class StudentQrPaymentService {
   void dispose() {
     if (_disposed) return;
     _disposed = true;
+    _recoveryTimer?.cancel();
+    unawaited(_recoveryUpdates.close());
     _httpClient?.close();
     _httpClient = null;
   }
