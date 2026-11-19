@@ -1,3 +1,4 @@
+const { assertMoneyRuntime } = require("./money");
 const express = require("express");
 const { rateLimit } = require("express-rate-limit");
 
@@ -5,7 +6,6 @@ const accountController = require("./accountController");
 const walletController = require("./walletController");
 const fundingController = require("./fundingController");
 const permanentFundingAccountController = require("./permanentFundingAccountController");
-const manualPayoutController = require("./manualPayoutController");
 const fcmTokenController = require("./fcmTokenController");
 const firebase = require("./firebase");
 const {
@@ -22,12 +22,12 @@ const { createHealthHandler, createProcessHealthHandler } = require("./healthSer
 const { toErrorLogFields } = require("./errorUtils");
 const logger = require("./logger");
 const { createWalletStore } = require("./walletStore");
+const { loadWalletSeal } = require("./walletSeal");
 const { createFundingStore } = require("./fundingStore");
 const {
   createPermanentFundingAccountStore,
 } = require("./permanentFundingAccountStore");
 const { permanentFundingConfig } = require("./permanentFundingConfig");
-const { createManualPayoutStore } = require("./manualPayoutStore");
 const { createFcmTokenStore } = require("./fcmTokenStore");
 const { createAccountDeletionStore } = require("./accountDeletionStore");
 const { createAccountDeletionService } = require("./services/accountDeletionService");
@@ -38,7 +38,6 @@ const { createFlutterwaveClient } = require("./flutterwaveClient");
 const { configureWithdrawalProvider } = require("./withdrawalProvider");
 const { apiObservability } = require("./services/apiObservability");
 const { createRequestObservabilityMiddleware } = require("./services/requestObservability");
-const { createFirestoreDriverDirectory } = require("./services/driverDirectory");
 
 const ONE_MINUTE_MS = 60_000;
 
@@ -111,13 +110,11 @@ function createApp({
     config: permanentFundingConfiguration,
     logger: targetLogger,
   });
-  const manualPayoutStore = createManualPayoutStore({ firestore });
-  const driverDirectory = createFirestoreDriverDirectory({ firestore });
   const fcmTokenStore = createFcmTokenStore({
     firestore,
     maxDevicesPerUser: env.FCM_MAX_DEVICES_PER_USER,
   });
-  const accountDeletionStore = createAccountDeletionStore({ firestore });
+  const accountDeletionStore = createAccountDeletionStore({ firestore, walletStore });
   const accountDeletionService = createAccountDeletionService({
     accountDeletions: accountDeletionStore,
     fcmTokens: fcmTokenStore,
@@ -273,8 +270,7 @@ function createApp({
     authWriteLimiter,
     requireAdmin,
     permanentFundingAccountController.approvePermanentFundingReview({
-      store: permanentFundingStore,
-      config: permanentFundingConfiguration,
+      service: permanentFundingService,
       logger: targetLogger,
     })
   );
@@ -318,72 +314,6 @@ function createApp({
     authWriteLimiter,
     requireAdmin,
     walletController.reconcileAdminPayment({ wallets: walletStore, logger: targetLogger })
-  );
-  app.get(
-    "/admin/manual-payout-candidates",
-    requireVerifiedToken,
-    authReadLimiter,
-    requireAdmin,
-    manualPayoutController.listCandidates({
-      driverDirectory,
-      wallets: walletStore,
-      manualPayouts: manualPayoutStore,
-      logger: targetLogger,
-    })
-  );
-  app.get(
-    "/admin/payout-banks",
-    requireVerifiedToken,
-    authReadLimiter,
-    requireAdmin,
-    walletController.listBanks({ flutterwave, logger: targetLogger })
-  );
-  app.post(
-    "/admin/drivers/:driverId/bank-account",
-    requireRevocationCheckedToken,
-    authWriteLimiter,
-    requireAdmin,
-    walletController.saveAdminDriverBankAccount({
-      wallets: walletStore,
-      flutterwave,
-      logger: targetLogger,
-    })
-  );
-  app.post(
-    "/admin/manual-payout-intents",
-    requireRevocationCheckedToken,
-    authWriteLimiter,
-    requireAdmin,
-    manualPayoutController.startIntent({
-      wallets: walletStore,
-      manualPayouts: manualPayoutStore,
-      logger: targetLogger,
-    })
-  );
-  app.get(
-    "/admin/manual-payout-intents/:id",
-    requireRevocationCheckedToken,
-    authReadLimiter,
-    requireAdmin,
-    manualPayoutController.getIntent({
-      wallets: walletStore,
-      manualPayouts: manualPayoutStore,
-      logger: targetLogger,
-    })
-  );
-  app.post(
-    "/admin/manual-payout-intents/:id/confirm",
-    requireRevocationCheckedToken,
-    authWriteLimiter,
-    requireAdmin,
-    manualPayoutController.confirmIntent({ manualPayouts: manualPayoutStore, logger: targetLogger })
-  );
-  app.post(
-    "/admin/manual-payout-intents/:id/cancel",
-    requireRevocationCheckedToken,
-    authWriteLimiter,
-    requireAdmin,
-    manualPayoutController.cancelIntent({ manualPayouts: manualPayoutStore, logger: targetLogger })
   );
   app.get(
     "/admin/withdrawals",
@@ -672,6 +602,8 @@ function createApp({
 }
 
 async function main() {
+  assertMoneyRuntime();
+  loadWalletSeal(firebase.firestore().projectId);
   const app = createApp();
   const port = Number(process.env.PORT) || 3000;
   const server = app.listen(port, () => {

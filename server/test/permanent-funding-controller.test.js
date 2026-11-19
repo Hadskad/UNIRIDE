@@ -124,7 +124,7 @@ test("activation returns the existing public account and never echoes identity",
 test("manual review approval requires an auditable admin reason", async () => {
   let approval;
   const handler = approvePermanentFundingReview({
-    store: {
+    service: {
       async approveReviewDeposit(input) {
         approval = input;
         return { status: "successful" };

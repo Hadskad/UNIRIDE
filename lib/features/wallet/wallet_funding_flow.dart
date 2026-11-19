@@ -1890,7 +1890,9 @@ class _FundedSuccessStep extends StatelessWidget {
         ),
         const SizedBox(height: 12),
         Text(
-          '₦${_formatNaira(creditedAmount)} has been added to your DigiCamp Wallet.',
+          creditedAmount == 0 && (intent.remainderAfterKobo ?? 0) > 0
+              ? 'Your transfer is confirmed. ${intent.remainderAfterKobo} kobo is carried forward toward your next ₦1.'
+              : '₦${_formatNaira(creditedAmount)} has been added to your DigiCamp Wallet.',
           textAlign: TextAlign.center,
           style: Theme.of(context).textTheme.titleMedium?.copyWith(
             color: _fundingMuted,
@@ -1920,6 +1922,23 @@ class _FundedSuccessStep extends StatelessWidget {
                 label: 'Amount Added',
                 value: '₦${_formatNaira(creditedAmount)}',
               ),
+              if (intent.grossAmountKobo case final int received) ...[
+                const _BankDetailDivider(),
+                _SuccessDetailRow(
+                  icon: Icons.payments_outlined,
+                  label: 'Received',
+                  value:
+                      '₦${_formatNaira(received ~/ 100)}.${(received % 100).toString().padLeft(2, '0')}',
+                ),
+              ],
+              if (intent.remainderAfterKobo case final int carried) ...[
+                const _BankDetailDivider(),
+                _SuccessDetailRow(
+                  icon: Icons.savings_outlined,
+                  label: 'Carried forward',
+                  value: '$carried kobo',
+                ),
+              ],
               const _BankDetailDivider(),
               const _SuccessDetailRow(
                 icon: Icons.account_balance_rounded,

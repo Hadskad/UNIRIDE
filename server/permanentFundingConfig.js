@@ -1,3 +1,4 @@
+const { MAX_WHOLE_NAIRA } = require("./money");
 const DEFAULT_PER_TRANSACTION_LIMIT_NAIRA = 20_000;
 const DEFAULT_PROVIDER_REQUESTS_PER_MINUTE = 400;
 const {
@@ -21,20 +22,20 @@ function readPositiveInteger(value, fallback = null) {
 
 function permanentFundingConfig(env = process.env) {
   const perTransactionLimitNaira =
-    readPositiveInteger(env.PFA_AUTO_CREDIT_MAX_NGN) ??
-    DEFAULT_PER_TRANSACTION_LIMIT_NAIRA;
+    readPositiveInteger(env.PFA_AUTO_CREDIT_MAX_NGN, DEFAULT_PER_TRANSACTION_LIMIT_NAIRA);
   const dailyLimitNaira = readPositiveInteger(env.PFA_DAILY_AUTO_CREDIT_MAX_NGN);
   const monthlyLimitNaira = readPositiveInteger(
     env.PFA_MONTHLY_AUTO_CREDIT_MAX_NGN
   );
   const limitsReady =
-    dailyLimitNaira != null &&
+    perTransactionLimitNaira != null &&
+    dailyLimitNaira != null && monthlyLimitNaira <= MAX_WHOLE_NAIRA &&
     monthlyLimitNaira != null &&
     dailyLimitNaira >= perTransactionLimitNaira &&
     monthlyLimitNaira >= dailyLimitNaira;
   const requestedActivationEnabled = readBoolean(
     env.PERMANENT_FUNDING_ACTIVATION_ENABLED,
-    true
+    false
   );
   let identityKeyring = null;
   let identityConfigErrorCode = null;
@@ -47,6 +48,9 @@ function permanentFundingConfig(env = process.env) {
   let releaseEnvReady = false;
   try {
     releaseEnv = requireReleaseEnv(releaseEnv);
+    if (env.NODE_ENV === "production" && !["staging", "production"].includes(releaseEnv)) {
+      throw new Error("Deployed services require a staging or production identity namespace.");
+    }
     releaseEnvReady = true;
   } catch (error) {
     identityConfigErrorCode ??= error?.code ?? "PFA_IDENTITY_CONFIG_INVALID";

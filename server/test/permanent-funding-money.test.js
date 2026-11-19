@@ -16,8 +16,8 @@ test("NGN values are converted to exact integer kobo without float drift", () =>
     parseProviderFeesToKobo([{ amount: "10.25" }, { amount: 2 }]),
     1225
   );
-  for (const invalid of [0, -1, "1.001", "1e3", "NGN 20", NaN]) {
-    assert.throws(() => parseNgnToKobo(invalid), /NGN amount|valid NGN/);
+  for (const invalid of [0, -1, "1e3", "NGN 20", NaN]) {
+    assert.throws(() => parseNgnToKobo(invalid), /money amount/);
   }
 });
 

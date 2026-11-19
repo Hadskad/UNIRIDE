@@ -31,6 +31,9 @@ async function persistUserProfile({ uid, profile, firestore = getFirestore() }) 
     if (walletSnapshot.exists) {
       assertValidExistingStudentWallet({ uid, data: walletSnapshot.data() });
     } else {
+      transaction.create(firestore.collection("wallet_provisioning").doc(uid), {
+        userId: uid, createdAt: FieldValue.serverTimestamp(),
+      });
       transaction.create(
         walletRef,
         buildStudentWalletDocument({

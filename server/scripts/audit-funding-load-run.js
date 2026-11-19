@@ -1,3 +1,4 @@
+const money = require("../money");
 const fs = require("node:fs");
 const path = require("node:path");
 
@@ -127,7 +128,27 @@ async function auditIntent({ firestore, snapshot }) {
     errors.push(`${label}: provider transaction claim binding is invalid.`);
   }
 
+  if (deposit?.grossAmountKobo != null) {
+    try {
+      const normalized = money.validateFundingNormalization(deposit.normalization);
+      const net = money.subtract(money.kobo(deposit.grossAmountKobo), money.kobo(deposit.digiCampFeeKobo));
+      const combined = money.add(net, money.kobo(deposit.remainderBeforeKobo));
+      if (normalized.principal.amountKobo !== deposit.grossAmountKobo ||
+          normalized.providerFees.amountKobo !== deposit.providerFeeKobo || net <= 0 ||
+          deposit.netDepositKobo !== net || deposit.remainderBeforeKobo > 99 ||
+          money.floorNaira(combined) !== deposit.creditedAmount ||
+          combined % 100 !== deposit.remainderAfterKobo ||
+          ["grossAmountKobo", "digiCampFeeKobo", "netDepositKobo", "providerFeeKobo",
+            "remainderBeforeKobo", "remainderAfterKobo"].some((field) => ledger?.[field] !== deposit[field]) ||
+          JSON.stringify(money.validateFundingNormalization(ledger?.normalization)) !== JSON.stringify(normalized)) {
+        errors.push(label + ": exact deposit amounts or remainder disagree.");
+      }
+    } catch {
+      errors.push(label + ": invalid exact money evidence.");
+    }
+  }
   return {
+    grossAmountKobo: deposit?.grossAmountKobo ?? money.wholeNairaToKobo(numberOrNull(deposit?.grossAmount) ?? 0),
     intentId: intent.intentId,
     userId: intent.userId,
     providerTransactionId:
@@ -177,15 +198,15 @@ async function main() {
     }
     expectedBalanceByUser.set(
       item.userId,
-      (expectedBalanceByUser.get(item.userId) ?? 0) + item.creditedAmount
+      money.add(expectedBalanceByUser.get(item.userId) ?? 0, item.creditedAmount)
     );
     expectedGrossByUser.set(
       item.userId,
-      (expectedGrossByUser.get(item.userId) ?? 0) + item.grossAmount
+      money.add(expectedGrossByUser.get(item.userId) ?? 0, item.grossAmount)
     );
     expectedFeesByUser.set(
       item.userId,
-      (expectedFeesByUser.get(item.userId) ?? 0) + item.commissionAmount
+      money.add(expectedFeesByUser.get(item.userId) ?? 0, item.commissionAmount)
     );
   }
 
@@ -219,7 +240,7 @@ async function main() {
     passed: errors.length === 0,
     intentCount: audited.length,
     userCount: expectedBalanceByUser.size,
-    creditedTotal: audited.reduce((sum, item) => sum + item.creditedAmount, 0),
+    creditedTotal: audited.reduce((sum, item) => money.add(sum, item.creditedAmount), 0),
     uniqueProviderTransactionCount: providerIds.size,
     errors,
   };

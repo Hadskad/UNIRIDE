@@ -78,6 +78,11 @@ class FundingIntent {
     required this.currency,
     this.payableAmountNaira,
     this.creditedAmountNaira,
+    this.grossAmountKobo,
+    this.digiCampFeeKobo,
+    this.netDepositKobo,
+    this.remainderBeforeKobo,
+    this.remainderAfterKobo,
     this.instructions,
     this.reviewReason,
     this.reviewCode,
@@ -108,6 +113,11 @@ class FundingIntent {
       requestedAmountNaira: _requiredInt(json['requestedAmount']),
       payableAmountNaira: _optionalInt(json['payableAmount']),
       creditedAmountNaira: _optionalInt(json['creditedAmount']),
+      grossAmountKobo: _optionalKobo(json['grossAmountKobo']),
+      digiCampFeeKobo: _optionalKobo(json['digiCampFeeKobo']),
+      netDepositKobo: _optionalKobo(json['netDepositKobo']),
+      remainderBeforeKobo: _optionalKobo(json['remainderBeforeKobo'], max: 99),
+      remainderAfterKobo: _optionalKobo(json['remainderAfterKobo'], max: 99),
       currency: (json['currency'] ?? 'NGN').toString().trim(),
       instructions: instructionsRaw is Map
           ? FundingInstructions.fromJson(
@@ -143,6 +153,11 @@ class FundingIntent {
   final int requestedAmountNaira;
   final int? payableAmountNaira;
   final int? creditedAmountNaira;
+  final int? grossAmountKobo;
+  final int? digiCampFeeKobo;
+  final int? netDepositKobo;
+  final int? remainderBeforeKobo;
+  final int? remainderAfterKobo;
   final String currency;
   final FundingInstructions? instructions;
   final String? reviewReason;
@@ -184,6 +199,11 @@ class FundingIntent {
     'requestedAmount': requestedAmountNaira,
     'payableAmount': payableAmountNaira,
     'creditedAmount': creditedAmountNaira,
+    'grossAmountKobo': grossAmountKobo,
+    'digiCampFeeKobo': digiCampFeeKobo,
+    'netDepositKobo': netDepositKobo,
+    'remainderBeforeKobo': remainderBeforeKobo,
+    'remainderAfterKobo': remainderAfterKobo,
     'currency': currency,
     'paymentInstructions': instructions?.toJson(),
     'reviewReason': reviewReason,
@@ -728,6 +748,9 @@ class WalletFundingService {
     return 'fund_${base64Url.encode(bytes).replaceAll('=', '')}';
   }
 }
+
+int? _optionalKobo(Object? value, {int max = 9007199254740991}) =>
+    value is int && value >= 0 && value <= max ? value : null;
 
 int _requiredInt(Object? value) {
   final parsed = _optionalInt(value);

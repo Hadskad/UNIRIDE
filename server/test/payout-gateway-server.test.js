@@ -139,6 +139,7 @@ test("gateway creates only a validated NGN transfer and returns no bank details"
     reference: "UNIRIDEWDdriver120260815abc123",
     status: "NEW",
     amount: 990,
+    amountNormalization: { policyVersion: "ngn_half_up_v1", reportedNgn: "990", amountKobo: 99000, roundingDifferenceNgn: "0.00" },
     currency: "NGN",
   });
   assert.equal(response.body.transfer.accountNumber, undefined);
@@ -352,11 +353,18 @@ test("gateway distinguishes provider rejection from an ambiguous provider outcom
     body: rawBody,
     headers: signedHeaders(path, rawBody, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"),
   });
+  const repeatedUnknown = await requestHandler(handler, {
+    path,
+    body: secondBody,
+    headers: signedHeaders(path, secondBody, "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"),
+  });
 
   assert.equal(rejected.statusCode, 422);
   assert.equal(rejected.body.error.dispatchOutcome, "provider_rejected");
   assert.equal(unknown.statusCode, 502);
   assert.equal(unknown.body.error.dispatchOutcome, "outcome_unknown");
+  assert.equal(repeatedUnknown.statusCode, 409);
+  assert.equal(repeatedUnknown.body.error.code, "DISPATCH_REPLAY_UNRESOLVED");
   assert.equal(replayedRejection.statusCode, 422);
   assert.equal(replayedRejection.body.replayed, true);
   assert.equal(calls, 2);
@@ -441,4 +449,46 @@ test("gateway does not expose a transfer retry operation", async () => {
 
   assert.equal(response.statusCode, 404);
   assert.equal(retryCalls, 0);
+});
+
+test("gateway recovery against an older journal never sends a new transfer", async () => {
+  const { mkdtemp, rm } = require("node:fs/promises");
+  const os = require("node:os");
+  const pathModule = require("node:path");
+  const { createSqliteGatewayJournal } = require("../../payout-gateway/journal");
+  const { backupJournal } = require("../../payout-gateway/backup-journal");
+  const directory = await mkdtemp(pathModule.join(os.tmpdir(), "digicamp-dispatch-restore-"));
+  let calls = 0;
+  const flutterwave = {
+    async getTransferAccessToken() {},
+    async createDirectBankTransfer(input) {
+      calls += 1;
+      return { id: "trf_backup_test", reference: input.reference, status: "NEW",
+        amount: { value: input.amountNaira }, destination_currency: "NGN" };
+    },
+  };
+  const livePath = pathModule.join(directory, "live.sqlite");
+  const restorePath = pathModule.join(directory, "restore.sqlite");
+  const journal = createSqliteGatewayJournal({ path: livePath, hmacSecret: HMAC_SECRET });
+  let restoredJournal;
+  const rawBody = JSON.stringify(validCreateBody());
+  try {
+    await backupJournal(livePath, restorePath);
+    const send = (handler, path, nonce) => requestHandler(handler,
+      { path, body: rawBody, headers: signedHeaders(path, rawBody, nonce.repeat(32)) });
+    assert.equal((await send(createHandler(flutterwave, { journal }),
+      "/internal/v1/transfers:create", "1")).statusCode, 201);
+    assert.equal((await send(createHandler(flutterwave, { journal, submissionsPaused: true }),
+      "/internal/v1/transfers:replay", "2")).body.replayed, true);
+    restoredJournal = createSqliteGatewayJournal({ path: restorePath, hmacSecret: HMAC_SECRET });
+    const replay = await send(createHandler(flutterwave, { journal: restoredJournal }),
+      "/internal/v1/transfers:replay", "3");
+    assert.equal(replay.body.error.code, "DISPATCH_REPLAY_UNRESOLVED");
+    assert.equal(replay.body.error.dispatchOutcome, "outcome_unknown");
+    assert.equal(calls, 1);
+  } finally {
+    journal.close();
+    restoredJournal?.close();
+    await rm(directory, { recursive: true, force: true });
+  }
 });

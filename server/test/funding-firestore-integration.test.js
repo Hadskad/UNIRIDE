@@ -138,6 +138,14 @@ test(
       .get();
     assert.equal(walletAfterReplay.data().availableBalance, 1400);
 
+    const journal = await firestore.doc("accounting_journals/deposit_deposit_funding_e2e_1").get();
+    const entries = await firestore.collection("accounting_entries")
+      .where("journalId", "==", journal.id).get();
+    assert.equal(journal.data().totalDebitsMinor, 140_000);
+    assert.equal(journal.data().totalCreditsMinor, 140_000);
+    assert.equal(journal.data().metadata.providerTransactionId, "991001");
+    assert.equal(entries.size, 2);
+
     const second = await funding.createOrLoadIntent({
       userId: "student_funding_e2e",
       role: "student",
@@ -509,6 +517,10 @@ test(
       txRef: "DGF-recovery-priority-new",
       depositId: "deposit_recovery_priority_new",
       leaseOwner: "api_recovery_priority_new",
+    });
+    await createWalletStore({ firestore }).creditVerifiedDeposit({
+      txId: newer.intent.depositId, fundingIntentId: newer.intent.intentId,
+      creditedPrincipalAmount: 2000, flutterwaveTransactionId: 993450,
     });
     await funding.updateIntentState({
       intentId: newer.intent.intentId,

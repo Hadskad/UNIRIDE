@@ -1,4 +1,4 @@
-const { createHash } = require("crypto");
+const { createHash, randomUUID } = require("crypto");
 
 const { FieldValue } = require("firebase-admin/firestore");
 const {
@@ -6,6 +6,14 @@ const {
   AccountDeletionCancelledFundsReceivedError,
   isActiveAccountDeletionStatus,
 } = require("./accountDeletionPolicy");
+
+const {
+  createWalletStore,
+  buildUserFractionalLiabilityAccountId,
+  buildPlatformFeeRevenueAccountId,
+  userAccountingLine,
+  platformAccountingLine,
+} = require("./walletStore");
 
 const ACCOUNT_DELETION_REQUESTS_COLLECTION = "account_deletion_requests";
 const DRIVER_REGISTRATION_OPERATIONS_COLLECTION = "driver_registration_operations";
@@ -47,8 +55,9 @@ function asNonEmptyString(value) {
 }
 
 function moneyValue(data, field) {
-  const value = Number(data?.[field] ?? 0);
-  if (!Number.isSafeInteger(value) || value < 0) {
+  const value = data?.[field] ?? 0;
+  if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0 ||
+      value > Math.floor(Number.MAX_SAFE_INTEGER / 100)) {
     const error = new Error(`Wallet ${field} is invalid.`);
     error.code = "WALLET_STATE_INVALID";
     throw error;
@@ -104,7 +113,7 @@ function paymentProfileRestoreSnapshot(snapshot) {
   };
 }
 
-function createAccountDeletionStore({ firestore } = {}) {
+function createAccountDeletionStore({ firestore, walletStore = createWalletStore({ firestore }) } = {}) {
   if (!firestore) throw new Error("firestore is required.");
   const requests = firestore.collection(ACCOUNT_DELETION_REQUESTS_COLLECTION);
   const wallets = firestore.collection("wallets");
@@ -139,6 +148,7 @@ function createAccountDeletionStore({ firestore } = {}) {
     { forfeitFractionalRemainder = false, forfeitureConsentVersion = null } = {}
   ) {
     const normalizedUid = requireNonEmptyString(uid, "uid");
+    const requestId = randomUUID();
     const result = await firestore.runTransaction(async (transaction) => {
       const ref = requestRef(normalizedUid);
       const walletRef = wallets.doc(normalizedUid);
@@ -178,7 +188,10 @@ function createAccountDeletionStore({ firestore } = {}) {
         error.code = "WALLET_STATE_INVALID";
         throw error;
       }
-      const wallet = walletSnapshot.data() ?? {};
+      const wallet = walletSnapshot.data();
+      const before = walletStore.requireProjection(normalizedUid, wallet, {
+        fractionalMirror: permanentFundingRemainderSnapshot.data()?.amountKobo ?? 0,
+      });
       const details = {
         availableBalance: moneyValue(wallet, "availableBalance"),
         pendingBalance: moneyValue(wallet, "pendingBalance"),
@@ -202,27 +215,45 @@ function createAccountDeletionStore({ firestore } = {}) {
         throw new WalletAccountNotEmptyError(details);
       }
 
-      const fractionalRemainderKobo = Number(
-        permanentFundingRemainderSnapshot.data()?.amountKobo ?? 0
-      );
-      if (
-        !Number.isSafeInteger(fractionalRemainderKobo) ||
-        fractionalRemainderKobo < 0 ||
-        fractionalRemainderKobo > 99
-      ) {
-        const error = new Error("Fractional funding balance is invalid.");
-        error.code = "WALLET_STATE_INVALID";
-        throw error;
-      }
+      const fractionalRemainderKobo = before.fractionalKobo;
       if (fractionalRemainderKobo > 0 && forfeitFractionalRemainder !== true) {
         throw new FractionalRemainderConsentRequiredError(fractionalRemainderKobo);
       }
 
       const now = FieldValue.serverTimestamp();
+      let projection;
+      if (fractionalRemainderKobo > 0) {
+        const journalId = "deletion_remainder_" + requestId;
+        const posting = await walletStore.postAccountingJournalInTransaction({
+          transaction,
+          journal: {
+            journalId,
+            sourceType: "fractional_remainder_forfeited",
+            sourceId: requestId,
+            idempotencyKey: journalId,
+            currency: "NGN",
+            metadata: { uid: normalizedUid },
+          },
+          entries: [
+            userAccountingLine(buildUserFractionalLiabilityAccountId(normalizedUid),
+              normalizedUid, fractionalRemainderKobo, 0),
+            platformAccountingLine(buildPlatformFeeRevenueAccountId("fractional_forfeiture"),
+              "revenue", 0, fractionalRemainderKobo),
+          ],
+        });
+        projection = walletStore.projectJournal(normalizedUid, before, posting);
+        const ledger = walletStore.ledgerRef("ledger_" + journalId);
+        transaction.create(ledger, {
+          ledgerId: ledger.id, userId: normalizedUid, currency: "NGN",
+          type: "fractional_remainder_forfeited", ...projection.ledger, createdAt: now,
+        });
+      }
+
       transaction.set(
         ref,
         {
           uid: normalizedUid,
+          requestId,
           status: "processing",
           step: "eligibility_confirmed",
           attemptCount: 0,
@@ -248,6 +279,7 @@ function createAccountDeletionStore({ firestore } = {}) {
       transaction.set(
         walletRef,
         {
+          ...projection?.fields,
           accountDeletionPending: true,
           accountDeletionRequestedAt: now,
           updatedAt: now,

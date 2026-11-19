@@ -53,6 +53,9 @@ function contradictionCode(error) {
   if (error?.code === "wallet/withdrawal-dispatch-identity-mismatch") {
     return "DISPATCH_PAYLOAD_FINGERPRINT_MISMATCH";
   }
+  if (error?.code === "DISPATCH_REPLAY_UNRESOLVED") {
+    return "DISPATCH_REPLAY_UNRESOLVED";
+  }
   if (error?.code === "IDEMPOTENCY_PAYLOAD_MISMATCH") {
     return "PROVIDER_IDEMPOTENCY_MISMATCH";
   }
@@ -93,6 +96,7 @@ function createWalletWithdrawalJobRunner({
   heartbeatMs = DEFAULT_HEARTBEAT_MS,
   now = Date.now,
   random = Math.random,
+  submissionsPaused = false,
   randomToken = () => crypto.randomBytes(18).toString("hex"),
 } = {}) {
   if (!wallets?.claimDueWithdrawalJobs) {
@@ -189,12 +193,20 @@ function createWalletWithdrawalJobRunner({
 
     let recoveryClaimToken = null;
     if (attempt.dispatchStatus === "pending") {
+      if (submissionsPaused) {
+        await reschedule(job, "dispatch", new Error("Payout submissions are paused."), 30_000);
+        return "rescheduled";
+      }
       attempt = await wallets.markWithdrawalDispatchStarted({
         withdrawalId: withdrawal.withdrawalId,
         driverId: withdrawal.driverId,
         attemptId: attempt.attemptId,
       });
     } else {
+      if (!flutterwave.replayDirectBankTransfer) {
+        await markReview(job, "Verify the original provider transfer reference.", "DISPATCH_REPLAY_UNRESOLVED");
+        return "review_required";
+      }
       if (attempt.dispatchStatus === "dispatch_started") {
         await wallets.markWithdrawalAttemptDispatchFailed({
           withdrawalId: withdrawal.withdrawalId,
@@ -232,7 +244,10 @@ function createWalletWithdrawalJobRunner({
         throw error;
       }
       await validateDispatchIdentity(withdrawal, attempt, bankAccount);
-      const providerTransfer = await flutterwave.createDirectBankTransfer({
+      const submit = recoveryClaimToken
+        ? flutterwave.replayDirectBankTransfer
+        : flutterwave.createDirectBankTransfer;
+      const providerTransfer = await submit({
         accountBank: bankAccount.bankCode,
         accountNumber: decryptBankAccountNumber(bankAccount.encryptedAccountNumber),
         amountNaira: withdrawalProviderAmount(withdrawal),
@@ -411,6 +426,7 @@ function createWalletWithdrawalJobRunner({
         providerReference: fields.reference,
         providerStatus,
         amount: fields.amount,
+        amountNormalization: fields.amountNormalization,
         currency: fields.currency,
         providerResponse: sanitizeProviderTransferData(transfer),
         failureReason: fields.status === "failed" ? "Flutterwave transfer failed." : null,
@@ -426,6 +442,7 @@ function createWalletWithdrawalJobRunner({
         providerTransferId: fields.transferId,
         providerStatus,
         amount: fields.amount,
+        amountNormalization: fields.amountNormalization,
         currency: fields.currency,
         failureReason: fields.status === "failed" ? "Flutterwave transfer failed." : null,
       });

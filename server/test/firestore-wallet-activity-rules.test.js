@@ -22,6 +22,33 @@ const {
 
 const emulatorAvailable = Boolean(process.env.FIRESTORE_EMULATOR_HOST);
 
+test("wallet owners cannot change balances or write integrity and close records", { skip: !emulatorAvailable }, async (context) => {
+  const rules = fs.readFileSync(path.join(__dirname, "..", "..", "firestore.rules"), "utf8");
+  const environment = await initializeTestEnvironment({
+    projectId: process.env.GCLOUD_PROJECT ?? "demo-uniride-wallet-integrity",
+    firestore: { rules },
+  });
+  context.after(() => environment.cleanup());
+  const collections = ["wallet_provisioning", "wallet_integrity_queue", "wallet_integrity_checkpoints",
+    "wallet_integrity_audit", "wallet_integrity_cases", "wallet_integrity_provider_evidence", "wallet_close_state"];
+  const uid = "wallet_rules_student";
+  await environment.withSecurityRulesDisabled(async (adminContext) => {
+    const firestore = adminContext.firestore();
+    await Promise.all([
+      setDoc(doc(firestore, "wallets", uid), { userId: uid, availableBalance: 0 }),
+      ...collections.map((name) => setDoc(doc(firestore, name, uid), { userId: uid })),
+    ]);
+  });
+  const owner = environment.authenticatedContext(uid, { app_role: "student" }).firestore();
+  await assertSucceeds(getDoc(doc(owner, "wallets", uid)));
+  await assertFails(updateDoc(doc(owner, "wallets", uid), { availableBalance: 1000, walletVersion: 42 }));
+  for (const name of collections) {
+    const ref = doc(owner, name, uid);
+    await assertFails(getDoc(ref));
+    await assertFails(setDoc(ref, { userId: uid }));
+  }
+});
+
 test(
   "wallet activity rules enforce owner-scoped reads and deny client writes",
   { skip: !emulatorAvailable },

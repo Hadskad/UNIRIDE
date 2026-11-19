@@ -1015,8 +1015,8 @@ bool _isDefinitiveWithdrawalRejection(WalletWithdrawalException error) {
   return const {
     'BANK_ACCOUNT_NOT_VERIFIED',
     'INSUFFICIENT_BALANCE',
+    'WALLET_INTEGRITY_HOLD',
     'DAILY_WITHDRAWAL_LIMIT',
-    'MANUAL_PAYOUT_ACTIVE',
     'WALLET_PIN_NOT_SET',
   }.contains(error.code);
 }

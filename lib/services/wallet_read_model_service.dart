@@ -321,6 +321,8 @@ class WalletTransactionReadModel {
     required this.direction,
     required this.amountNaira,
     this.grossAmountNaira,
+    this.receivedAmountKobo,
+    this.remainderAfterKobo,
     this.commissionAmountNaira,
     this.netAmountNaira,
     required this.currency,
@@ -349,18 +351,27 @@ class WalletTransactionReadModel {
       _ => _readString(data['status']) ?? 'pending',
     };
     final credited = data['credited'] == true;
-    final creditedAmount = _readWholeNaira(data['creditedAmount']);
+    final creditedAmount = _parseWholeNaira(data['creditedAmount']);
     final grossAmount = _readWholeNaira(data['grossAmount'] ?? data['amount']);
-    final displayAmount = credited && creditedAmount > 0
+    final displayAmount =
+        credited && creditedAmount != null && creditedAmount >= 0
         ? creditedAmount
         : grossAmount;
-    if (displayAmount <= 0) return _invalid(transactionId);
+    final receivedKobo = _readExactKobo(data['grossAmountKobo']);
+    if (displayAmount <= 0 && (receivedKobo == null || receivedKobo <= 0)) {
+      return _invalid(transactionId);
+    }
     return WalletTransactionReadModel(
       transactionId: transactionId,
       kind: WalletTransactionKind.deposit,
       direction: WalletTransactionDirection.credit,
       amountNaira: displayAmount,
       grossAmountNaira: grossAmount > 0 ? grossAmount : null,
+      receivedAmountKobo: receivedKobo,
+      remainderAfterKobo: switch (_readExactKobo(data['remainderAfterKobo'])) {
+        final int amount when amount < 100 => amount,
+        _ => null,
+      },
       commissionAmountNaira: _readWholeNaira(data['commissionAmount']),
       currency: _readCurrency(data['currency']),
       status: status,
@@ -455,6 +466,8 @@ class WalletTransactionReadModel {
   final WalletTransactionDirection direction;
   final int amountNaira;
   final int? grossAmountNaira;
+  final int? receivedAmountKobo;
+  final int? remainderAfterKobo;
   final int? commissionAmountNaira;
   final int? netAmountNaira;
   final String currency;
@@ -471,7 +484,7 @@ class WalletTransactionReadModel {
 
   int get amountKobo => amountNaira * 100;
 
-  bool get isValid => amountNaira > 0;
+  bool get isValid => amountNaira > 0 || (receivedAmountKobo ?? 0) > 0;
 
   static WalletTransactionReadModel _invalid(String transactionId) {
     return WalletTransactionReadModel(
@@ -1849,6 +1862,11 @@ String _readCurrency(Object? value) {
   return normalized == null || normalized.isEmpty
       ? kWalletCurrencyNgn
       : normalized;
+}
+
+int? _readExactKobo(Object? value) {
+  if (value is int && value >= 0 && value <= 9007199254740991) return value;
+  return null;
 }
 
 int _readWholeNaira(Object? value) => _parseWholeNaira(value) ?? 0;

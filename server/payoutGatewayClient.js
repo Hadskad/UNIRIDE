@@ -1,3 +1,4 @@
+const { normalizeTransferMoney } = require("./money");
 const crypto = require("crypto");
 const https = require("https");
 const { URL } = require("url");
@@ -93,17 +94,13 @@ function defaultRequest({ url, method, headers, rawBody, timeoutMs = DEFAULT_TIM
 
 function transferToProviderShape(transfer, gatewayRequestId) {
   const amountRaw = transfer?.amount;
-  const amount =
-    amountRaw == null || amountRaw?.toString?.().trim?.() === ""
-      ? null
-      : Number.isFinite(Number(amountRaw))
-        ? Number(amountRaw)
-        : null;
+  const { amount, normalization } = normalizeTransferMoney(amountRaw, transfer?.amountNormalization);
   return {
     id: asNonEmptyString(transfer?.id),
     reference: asNonEmptyString(transfer?.reference),
     status: asNonEmptyString(transfer?.status) ?? "processing",
     amount: amount == null ? null : { value: amount, applies_to: "destination_currency" },
+    amountNormalization: normalization,
     destination_currency: asNonEmptyString(transfer?.currency),
     gatewayRequestId: asNonEmptyString(gatewayRequestId),
   };
@@ -219,9 +216,9 @@ function createPayoutGatewayClient({
     return response.body;
   }
 
-  async function createDirectBankTransfer(input = {}) {
+  async function submitTransfer(input, replayOnly) {
     const result = await call(
-      "/internal/v1/transfers:create",
+      replayOnly ? "/internal/v1/transfers:replay" : "/internal/v1/transfers:create",
       {
         bankCode: input.accountBank,
         accountNumber: input.accountNumber,
@@ -235,7 +232,7 @@ function createPayoutGatewayClient({
         withdrawalId: input.meta?.withdrawalId,
         attemptId: input.meta?.attemptId,
       },
-      { moneyMoving: true }
+      { moneyMoving: !replayOnly }
     );
     return transferToProviderShape(result.transfer, result.gatewayRequestId);
   }
@@ -260,7 +257,8 @@ function createPayoutGatewayClient({
     providerKeyVersion: GATEWAY_KEY_VERSION,
     canDispatchTransfer,
     checkReadiness,
-    createDirectBankTransfer,
+    createDirectBankTransfer: (input) => submitTransfer(input, false),
+    replayDirectBankTransfer: (input) => submitTransfer(input, true),
     retrieveTransfer,
   };
 }

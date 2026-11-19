@@ -1,9 +1,10 @@
 const crypto = require("node:crypto");
 const { FieldValue } = require("firebase-admin/firestore");
+const money = require("./money");
 
 const {
   buildPendingDepositTransaction,
-  buildWalletDocument,
+  provisionWalletInTransaction,
   DEPOSIT_PROVIDER_TRANSACTION_CLAIMS_COLLECTION,
   WALLET_CURRENCY,
   WALLET_LEDGER_COLLECTION,
@@ -177,6 +178,11 @@ function serializeIntent(snapshot) {
     requestedAmount: Number(data.requestedAmount ?? 0),
     payableAmount: data.payableAmount == null ? null : Number(data.payableAmount),
     creditedAmount: data.creditedAmount == null ? null : Number(data.creditedAmount),
+    grossAmountKobo: data.grossAmountKobo ?? null,
+    digiCampFeeKobo: data.digiCampFeeKobo ?? null,
+    netDepositKobo: data.netDepositKobo ?? null,
+    remainderBeforeKobo: data.remainderBeforeKobo ?? null,
+    remainderAfterKobo: data.remainderAfterKobo ?? null,
     currency: data.currency ?? WALLET_CURRENCY,
     paymentInstructions: data.paymentInstructions ?? null,
     providerTransactionId: data.providerTransactionId ?? null,
@@ -222,6 +228,11 @@ function publicIntent(intent) {
     expectedWalletCreditAmount: intent.requestedAmount,
     payableAmount: intent.payableAmount,
     creditedAmount: intent.creditedAmount,
+    ...(intent.grossAmountKobo == null ? {} : {
+      grossAmountKobo: intent.grossAmountKobo, digiCampFeeKobo: intent.digiCampFeeKobo,
+      netDepositKobo: intent.netDepositKobo, remainderBeforeKobo: intent.remainderBeforeKobo,
+      remainderAfterKobo: intent.remainderAfterKobo,
+    }),
     currency: intent.currency,
     paymentInstructions: intent.paymentInstructions,
     reviewCode: hasReview ? intent.reviewCode : null,
@@ -416,7 +427,7 @@ function createFundingStore({ firestore } = {}) {
       };
 
       if (!walletSnapshot.exists) {
-        transaction.create(walletRef, buildWalletDocument({ userId: uid, role, timestamp }));
+        await provisionWalletInTransaction({ firestore, transaction, walletRef, userId: uid, role, timestamp });
       }
       transaction.create(depositRef, deposit);
       transaction.create(intentRef, intentData);
@@ -509,9 +520,10 @@ function createFundingStore({ firestore } = {}) {
         (deposit.credited === true || deposit.status === "successful");
       if (!isBoundCreditedDeposit) return { found: true, repaired: false };
 
-      const creditedAmount = Number(
+      const creditedAmount = (
         deposit.creditedAmount ?? deposit.settledAmount ?? deposit.amount
       );
+      money.wholeNairaToKobo(creditedAmount);
       const timestamp = FieldValue.serverTimestamp();
       transaction.update(intentRef, {
         status: "CREDITED",
@@ -519,10 +531,12 @@ function createFundingStore({ firestore } = {}) {
         providerStatus: "successful",
         providerTransactionId:
           deposit.flutterwaveTransactionId ?? intent.providerTransactionId ?? null,
-        creditedAmount:
-          Number.isInteger(creditedAmount) && creditedAmount > 0
-            ? creditedAmount
-            : intent.requestedAmount,
+        creditedAmount,
+        ...(deposit.grossAmountKobo == null ? {} : {
+          grossAmountKobo: deposit.grossAmountKobo, digiCampFeeKobo: deposit.digiCampFeeKobo,
+          netDepositKobo: deposit.netDepositKobo, remainderBeforeKobo: deposit.remainderBeforeKobo,
+          remainderAfterKobo: deposit.remainderAfterKobo,
+        }),
         creditedAt: deposit.creditedAt ?? timestamp,
         lastProviderVerifiedAt: deposit.verifiedAt ?? timestamp,
         nextVerificationAt: null,
@@ -726,6 +740,23 @@ function createFundingStore({ firestore } = {}) {
       if (!snapshot.exists) throw new Error("Funding intent not found.");
       const current = snapshot.data() ?? {};
       if (current.status === "CREDITED" && normalizedStatus !== "CREDITED") return;
+      const depositRef = walletTransactions.doc(current.depositId);
+      const depositSnapshot = await transaction.get(depositRef);
+      const deposit = depositSnapshot.data();
+      const committed = deposit?.credited === true;
+      if (committed && normalizedStatus !== "CREDITED") return;
+      let acceptedCredit;
+      let acceptedProviderId = providerTransactionId;
+      if (normalizedStatus === "CREDITED") {
+        if (!committed || deposit.userId !== current.userId || deposit.fundingIntentId !== ref.id) {
+          throw new Error("A committed, bound deposit is required to mark funding credited.");
+        }
+        acceptedCredit = deposit.creditedAmount;
+        money.wholeNairaToKobo(acceptedCredit);
+        acceptedProviderId = deposit.flutterwaveTransactionId;
+      } else if (creditedAmount !== undefined) {
+        throw new Error("Only a committed deposit can supply the credited amount.");
+      }
       const shouldQueueResolutionNotification =
         ["CREDITED", "FAILED"].includes(normalizedStatus) &&
         Number(current.reviewPresentationVersion ?? 0) ===
@@ -746,10 +777,10 @@ function createFundingStore({ firestore } = {}) {
       };
       if (initiationState !== undefined) update.initiationState = initiationState;
       if (providerStatus !== undefined) update.providerStatus = providerStatus;
-      if (providerTransactionId !== undefined) {
-        update.providerTransactionId = providerTransactionId;
+      if (acceptedProviderId !== undefined) {
+        update.providerTransactionId = acceptedProviderId;
       }
-      if (creditedAmount !== undefined) update.creditedAmount = creditedAmount;
+      if (acceptedCredit !== undefined) update.creditedAmount = acceptedCredit;
       if (reviewReason !== undefined) update.reviewReason = reviewReason;
       if (reviewCode !== undefined) update.reviewCode = reviewCode;
       if (reviewStage !== undefined) update.reviewStage = reviewStage;
@@ -803,7 +834,6 @@ function createFundingStore({ firestore } = {}) {
       transaction.update(ref, update);
       const depositUpdate = {
         fundingStatus: normalizedStatus,
-        ...(creditedAmount === undefined ? {} : { settledAmount: creditedAmount }),
         updatedAt: FieldValue.serverTimestamp(),
       };
       if (normalizedStatus === "FAILED") {

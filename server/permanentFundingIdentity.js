@@ -45,6 +45,9 @@ function decodeKey(value) {
   if (key.length < 32) {
     throw new Error("Identity HMAC keys must decode to at least 32 bytes.");
   }
+  if (key.every((byte) => byte === 0)) {
+    throw new Error("Identity HMAC keys must be generated from secure random bytes.");
+  }
   return key;
 }
 

@@ -35,6 +35,9 @@ jobs:
         run: |
           node --check server.js
           node --check worker.js
+          cmp money.js ../functions/src/money.js
+          cmp walletSeal.js ../functions/src/walletSeal.js
+          cmp walletIntegrityQueue.js ../functions/src/walletIntegrityQueue.js
 
       - name: Enforce wallet-only repository boundary
         run: npm run check:wallet-only
@@ -54,8 +57,8 @@ jobs:
       - name: Install pinned Firebase CLI
         run: npm install --global firebase-tools@15.34.0
 
-      - name: Run Firestore rules tests
-        run: npm run test:wallet-activity-rules
+      - name: Run Firestore rules and wallet integration tests
+        run: npm run test:firestore-emulator
 
   firebase-functions:
     runs-on: ubuntu-latest

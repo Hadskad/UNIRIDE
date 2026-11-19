@@ -1,6 +1,7 @@
 const { initializeApp, getApps } = require("firebase-admin/app");
 const { getAuth } = require("firebase-admin/auth");
 const { getFirestore } = require("firebase-admin/firestore");
+const { defineSecret } = require("firebase-functions/params");
 const { HttpsError, onCall } = require("firebase-functions/v2/https");
 const logger = require("firebase-functions/logger");
 
@@ -93,7 +94,7 @@ async function handleCompleteUserProfile(request) {
   };
 }
 
-const completeUserProfile = onCall(handleCompleteUserProfile);
+const completeUserProfile = onCall({ secrets: [defineSecret("WALLET_INTEGRITY_KEYRING")] }, handleCompleteUserProfile);
 
 module.exports = {
   completeUserProfile,

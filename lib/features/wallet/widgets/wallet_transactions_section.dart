@@ -716,6 +716,14 @@ String _depositTitle(String status) {
 }
 
 String _depositSubtitle(WalletTransactionReadModel transaction) {
+  final receivedKobo = transaction.receivedAmountKobo;
+  if (receivedKobo != null) {
+    final whole = receivedKobo ~/ 100;
+    final fraction = (receivedKobo % 100).toString().padLeft(2, '0');
+    final carried = transaction.remainderAfterKobo;
+    return 'Received ₦${_formatPlainAmount(whole)}.$fraction'
+        '${carried != null && carried > 0 ? ' | $carried kobo carried forward' : ''}';
+  }
   final grossAmount = transaction.grossAmountNaira;
   final feeAmount = transaction.commissionAmountNaira ?? 0;
   if (grossAmount != null && grossAmount > transaction.amountNaira) {

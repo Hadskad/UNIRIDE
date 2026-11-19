@@ -1,3 +1,4 @@
+const { MAX_WHOLE_NAIRA } = require("./money");
 const crypto = require("node:crypto");
 
 const DISPATCH_FINGERPRINT_VERSION = "withdrawal_dispatch_v1";
@@ -24,7 +25,7 @@ function createWithdrawalDispatchFingerprint({
   traceId,
 } = {}) {
   const amount = Number(amountNaira);
-  if (!Number.isInteger(amount) || amount <= 0) {
+  if (!Number.isSafeInteger(amount) || amount <= 0 || amount > MAX_WHOLE_NAIRA) {
     throw new Error("amountNaira is invalid for withdrawal dispatch identity.");
   }
   const identity = {

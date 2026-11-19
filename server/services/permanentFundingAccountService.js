@@ -267,11 +267,8 @@ function createPermanentFundingAccountService({
     }
   }
 
-  async function processChargeId(chargeId) {
+  async function retrieveVerifiedCharge(chargeId, { expectedCustomerId = null } = {}) {
     const provider = requireProvider();
-    if (await store.hasDeposit(chargeId)) {
-      return { alreadyProcessed: true, status: "processed" };
-    }
     await reserveCapacity(1);
     const traceId = crypto.randomBytes(24).toString("hex");
     const charge = await provider.retrieveV4Charge(chargeId, { traceId });
@@ -311,6 +308,11 @@ function createPermanentFundingAccountService({
         "PFA_CHARGE_CUSTOMER_MISSING"
       );
     }
+    if (expectedCustomerId != null && customerId !== expectedCustomerId) {
+      const error = new Error("Flutterwave returned a charge belonging to a different customer.");
+      error.code = "PFA_CUSTOMER_BINDING_CONFLICT";
+      throw error;
+    }
     const account = await store.getAccountByCustomerId(customerId);
     if (account == null) {
       const error = new Error("Flutterwave customer is not a DigiCamp funding account.");
@@ -318,6 +320,24 @@ function createPermanentFundingAccountService({
       error.terminal = true;
       throw error;
     }
+    if (charge.refunded === true || charge.disputed === true) {
+      const error = new Error("Flutterwave reports a refund or dispute for this charge.");
+      error.code = "PFA_CHARGE_REFUNDED_OR_DISPUTED";
+      throw error;
+    }
+    return { account, charge };
+  }
+
+  async function approveReviewDeposit({ chargeId, adminId, reason }) {
+    const { charge } = await retrieveVerifiedCharge(chargeId);
+    return store.approveReviewDeposit({ chargeId, adminId, reason, reverifiedCharge: charge });
+  }
+
+  async function processChargeId(chargeId, { expectedCustomerId = null } = {}) {
+    if (await store.hasDeposit(chargeId)) {
+      return { alreadyProcessed: true, status: "processed" };
+    }
+    const { account, charge } = await retrieveVerifiedCharge(chargeId, { expectedCustomerId });
     return store.creditVerifiedCharge({
       account,
       charge,
@@ -371,7 +391,8 @@ function createPermanentFundingAccountService({
     const verified = await provider.retrieveVirtualAccount(account.providerVirtualAccountId, {
       traceId: crypto.randomBytes(24).toString("hex"),
     });
-    if (`${verified?.status ?? ""}`.toLowerCase() !== "inactive") {
+    if (verified?.id !== account.providerVirtualAccountId ||
+        `${verified?.status ?? ""}`.toLowerCase() !== "inactive") {
       const error = new Error("Flutterwave has not confirmed account deactivation.");
       error.code = "PFA_DEACTIVATION_PENDING";
       throw error;
@@ -381,29 +402,39 @@ function createPermanentFundingAccountService({
   }
 
   async function prepareAccountDeletion(uid) {
+    if (await store.hasFinalizedFundingDeletion(uid)) return;
     const account = await deactivate(uid, { reason: "account_deletion" });
-    if (account?.providerVirtualAccountId && flutterwave?.listV4Charges) {
-      let page = 1;
-      while (page <= 10) {
+    const customerIds = await store.listCustomerIdsForDeletion(uid);
+    if (account?.providerCustomerId && !customerIds.includes(account.providerCustomerId)) {
+      throw new Error("Current permanent funding customer is missing from the deletion scan.");
+    }
+    for (const customerId of customerIds) {
+      if (!flutterwave?.listV4Charges) throw new Error("Flutterwave charge scanning is unavailable.");
+      for (let page = 1; ; page += 1) {
         await reserveCapacity(1);
         const response = await flutterwave.listV4Charges({
-          virtualAccountId: account.providerVirtualAccountId,
+          customerId,
           status: "succeeded",
           page,
           size: 50,
           traceId: crypto.randomBytes(24).toString("hex"),
         });
+        if (!Array.isArray(response?.data)) throw new Error("Flutterwave returned an invalid charge page.");
         for (const charge of response.data) {
           const chargeId = asNonEmptyString(charge?.id);
           if (chargeId != null && !(await store.hasDeposit(chargeId))) {
-            const result = await processChargeId(chargeId);
+            const result = await processChargeId(chargeId, { expectedCustomerId: customerId });
             if (result?.deletionCancelled === true) {
               throw new AccountDeletionCancelledFundsReceivedError();
             }
           }
         }
         if (!hasNextProviderPage(response, page, 50)) break;
-        page += 1;
+        if (page === 10) {
+          const error = new Error("Permanent funding deletion scan requires operator review.");
+          error.code = "PFA_DELETION_SCAN_INCOMPLETE";
+          throw error;
+        }
       }
     }
     if (await store.wasDeletionCancelledForFunds(uid)) {
@@ -421,6 +452,7 @@ function createPermanentFundingAccountService({
 
   return {
     activate,
+    approveReviewDeposit,
     deactivate,
     findProvisionedAccount,
     prepareAccountDeletion,

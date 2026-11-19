@@ -191,3 +191,15 @@ test("public pre-instruction failures expose retry guidance but not diagnostics"
   assert.equal(Object.hasOwn(invalidInstructions, "failureCode"), false);
   assert.doesNotMatch(invalidInstructions.failureReason, /secret|transfer_account|raw/i);
 });
+
+test("public funding receipts retain exact amounts and zero immediate credit", () => {
+  const result = publicIntent({ intentId: "fractional", status: "CREDITED", requestedAmount: 1500,
+    creditedAmount: 0, grossAmountKobo: 50, digiCampFeeKobo: 0, netDepositKobo: 50,
+    remainderBeforeKobo: 25, remainderAfterKobo: 75, currency: "NGN" });
+  assert.equal(result.creditedAmount, 0);
+  assert.equal(result.grossAmountKobo, 50);
+  assert.equal(result.digiCampFeeKobo, 0);
+  assert.equal(result.netDepositKobo, 50);
+  assert.equal(result.remainderBeforeKobo, 25);
+  assert.equal(result.remainderAfterKobo, 75);
+});

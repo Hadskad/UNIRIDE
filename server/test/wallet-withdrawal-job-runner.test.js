@@ -306,7 +306,7 @@ test("withdrawal job runner reverses the first durably journaled provider reject
         async completeWithdrawalJob() { calls.push(["complete"]); return true; },
       },
       flutterwave: {
-        async createDirectBankTransfer() {
+        async replayDirectBankTransfer() {
           const error = new Error("Provider rejected transfer.");
           error.code = "PROVIDER_REJECTED";
           error.statusCode = 422;
@@ -377,7 +377,7 @@ test("withdrawal job runner keeps a correctable recovery rejection processing", 
         },
       },
       flutterwave: {
-        async createDirectBankTransfer() {
+        async replayDirectBankTransfer() {
           const error = new Error("Gateway callback configuration changed.");
           error.code = "INVALID_REQUEST";
           error.statusCode = 400;

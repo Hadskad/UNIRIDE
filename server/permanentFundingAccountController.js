@@ -164,7 +164,7 @@ function listPermanentFundingReviews({ store, logger } = {}) {
   };
 }
 
-function approvePermanentFundingReview({ store, config, logger } = {}) {
+function approvePermanentFundingReview({ service, logger } = {}) {
   return async (req, res) => {
     const chargeId = asString(req.params?.chargeId);
     const adminId = asString(req.auth?.uid ?? req.user?.uid);
@@ -176,11 +176,10 @@ function approvePermanentFundingReview({ store, config, logger } = {}) {
       });
     }
     try {
-      const result = await store.approveReviewDeposit({
+      const result = await service.approveReviewDeposit({
         chargeId,
         adminId,
         reason,
-        config,
       });
       return res.status(200).json({ ok: true, result });
     } catch (error) {

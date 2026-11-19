@@ -1,3 +1,4 @@
+const { add } = require("./money");
 const QR_PAYMENT_SERVICE_CHARGE_NGN = 10;
 const MIN_QR_PAYMENT_NGN = 50;
 const MAX_QR_PAYMENT_NGN = 5000;
@@ -22,7 +23,7 @@ function buildQrPaymentPricing({ amount } = {}) {
   return {
     amount: normalizedAmount,
     serviceChargeAmount: QR_PAYMENT_SERVICE_CHARGE_NGN,
-    walletDebitAmount: normalizedAmount + QR_PAYMENT_SERVICE_CHARGE_NGN,
+    walletDebitAmount: add(normalizedAmount, QR_PAYMENT_SERVICE_CHARGE_NGN),
     driverAmount: normalizedAmount,
     commissionAmount: 0,
     totalPlatformFeeAmount: QR_PAYMENT_SERVICE_CHARGE_NGN,

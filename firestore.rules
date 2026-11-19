@@ -205,22 +205,6 @@ service cloud.firestore {
       allow write: if false;
     }
 
-    match /manual_payout_intents/{intentId} {
-      allow read, write: if false;
-    }
-
-    match /manual_payout_locks/{driverId} {
-      allow read, write: if false;
-    }
-
-    match /manual_payout_idempotency/{idempotencyId} {
-      allow read, write: if false;
-    }
-
-    match /manual_payout_reference_index/{referenceId} {
-      allow read, write: if false;
-    }
-
     match /wallet_security/{userId} {
       allow read, write: if false;
     }
@@ -342,6 +326,14 @@ service cloud.firestore {
     }
 
     match /provider_settlements/{settlementId} {
+      allow read, write: if false;
+    }
+
+    match /wallet_close_cases/{caseId} {
+      allow read, write: if false;
+    }
+
+    match /wallet_close_bank_claims/{bankClaimId} {
       allow read, write: if false;
     }
 

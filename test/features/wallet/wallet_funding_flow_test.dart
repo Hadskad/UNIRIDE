@@ -11,6 +11,32 @@ import 'package:uniride/services/wallet_funding_service.dart';
 import 'package:uniride/services/wallet_read_model_service.dart';
 
 void main() {
+  testWidgets(
+    'a fractional-only credit shows the received amount and carried kobo',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(390, 844));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final harness = await _harness(
+        initialValues: {
+          'wallet.funding.active:student_1':
+              '{"intentId":"fund_fractional","depositId":"deposit_fractional",'
+              '"clientRequestId":"request_fractional","status":"CREDITED",'
+              '"initiationState":"COMPLETE","requestedAmount":1500,'
+              '"creditedAmount":0,"grossAmountKobo":50,"netDepositKobo":50,'
+              '"remainderBeforeKobo":0,"remainderAfterKobo":50,"currency":"NGN"}',
+        },
+      );
+      addTearDown(harness.dispose);
+      await tester.pumpWidget(harness.widget);
+      await tester.pumpAndSettle();
+      expect(find.textContaining('50 kobo is carried forward'), findsOneWidget);
+      expect(find.text('Received'), findsOneWidget);
+      expect(find.text('₦0.50'), findsOneWidget);
+      expect(find.text('50 kobo'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
   testWidgets('funding flow validates the whole-naira limits', (tester) async {
     final harness = await _harness();
     addTearDown(harness.dispose);

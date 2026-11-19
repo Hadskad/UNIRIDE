@@ -58,7 +58,6 @@ async function inspectUnprovisionedResources(firestore, uid) {
     "driver_auth_identities",
     "driver_payment_profiles",
     "wallet_security",
-    "manual_payout_locks",
     "account_deletion_requests",
   ];
   const directSnapshots = await firestore.getAll(
@@ -76,7 +75,6 @@ async function inspectUnprovisionedResources(firestore, uid) {
     ["wallet_transactions", "activityOwnerId"],
     ["wallet_payment_attempts", "driverId"],
     ["wallet_payment_attempts", "studentId"],
-    ["manual_payout_intents", "driverId"],
   ];
   const querySnapshots = await Promise.all(queryChecks.map(([collection, field]) =>
     firestore.collection(collection).where(field, "==", uid).limit(1).get(),

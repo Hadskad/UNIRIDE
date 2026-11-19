@@ -1,3 +1,4 @@
+const { signedWallet } = require("../test-support/wallet-fixtures.cjs");
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const crypto = require("node:crypto");
@@ -47,7 +48,7 @@ function reservationInput({ uid, claimId, reference, identityType = "nin" }) {
 }
 
 async function createTestWallet(firestore, uid) {
-  await firestore.collection("wallets").doc(uid).set({
+  await firestore.collection("wallets").doc(uid).set(signedWallet(uid, {
     userId: uid,
     availableBalance: 0,
     pendingBalance: 0,
@@ -55,7 +56,16 @@ async function createTestWallet(firestore, uid) {
     totalDeposited: 0,
     totalSpent: 0,
     currency: "NGN",
-  });
+  }, firestore));
+}
+
+async function seedFundingBinding(firestore, account, accountVersion = 1) {
+  const { uid, providerCustomerId, providerVirtualAccountId } = account;
+  const binding = { uid, providerCustomerId, providerVirtualAccountId, accountVersion };
+  await Promise.all([
+    firestore.collection("permanent_funding_customer_index").doc(providerCustomerId).set(binding),
+    firestore.collection("permanent_funding_virtual_account_index").doc(providerVirtualAccountId).set(binding),
+  ]);
 }
 
 function charge(id, amount) {
@@ -71,6 +81,43 @@ function charge(id, amount) {
     payment_method_details: { type: "bank_transfer" },
   };
 }
+
+test("a charge verified after funding data purge stays in review without cancelling deletion",
+  { skip: !emulatorAvailable, timeout: 30_000 }, async (context) => {
+    const projectId = process.env.GCLOUD_PROJECT ?? "demo-uniride-funding";
+    const app = initializeApp({ projectId }, "pfa-finalizing-" + Date.now());
+    context.after(() => deleteApp(app));
+    const firestore = getFirestore(app);
+    const wallets = createWalletStore({ firestore });
+    const store = createPermanentFundingAccountStore({ firestore, wallets });
+    const uid = "pfa_finalizing_student";
+    const account = { uid, providerCustomerId: "cus_finalizing", providerVirtualAccountId: "van_finalizing" };
+    const request = firestore.collection("account_deletion_requests").doc(uid);
+    await Promise.all([
+      seedFundingBinding(firestore, account),
+      wallets.walletRef(uid).set(signedWallet(uid, { accountDeletionPending: true }, firestore)),
+      request.set({ uid, status: "processing" }),
+      store.accountRef(uid).set({ ...account, accountVersion: 1, state: "DEACTIVATED",
+        providerStatus: "inactive", deactivationReason: "account_deletion", fullName: "Test Student" }),
+    ]);
+    const deferred = firestore.collection("wallet_integrity_provider_evidence").doc("deletion_evidence");
+    await deferred.set({ uid, dueAt: new Date() });
+    await assert.rejects(store.purgePiiForDeletion(uid), { code: "PFA_DEPOSIT_REVIEW_REQUIRED" });
+    assert.equal(await store.hasFinalizedFundingDeletion(uid), false);
+    await deferred.update({ dueAt: null });
+    await store.purgePiiForDeletion(uid);
+    assert.equal(await store.hasFinalizedFundingDeletion(uid), true);
+    const receipt = await store.creditVerifiedCharge({ account, config: limits,
+      charge: { ...charge("chg_after_purge", "25.00"), customer_id: account.providerCustomerId } });
+    assert.equal(receipt.status, "review_required");
+    assert.equal(receipt.reviewReason, "account_deletion_finalized");
+    assert.equal(receipt.deletionCancelled, false);
+    assert.equal((await request.get()).get("status"), "processing");
+    assert.equal((await wallets.walletRef(uid).get()).get("availableBalance"), 0);
+    assert.equal((await store.accountRef(uid).get()).get("fullName"), undefined);
+    assert.ok(await store.hasUnresolvedDeposits(uid));
+  }
+);
 
 test(
   "activation transaction leaves no reservation when the wallet is missing",
@@ -422,6 +469,7 @@ test(
         .get()).exists,
       true
     );
+    await firestore.collection("account_deletion_requests").doc(loser).set({ status: "processing" });
     await store.purgePiiForDeletion(loser);
     assert.equal(
       (await firestore
@@ -456,7 +504,7 @@ test(
       providerVirtualAccountId: "van_pfa_e2e",
     };
     await Promise.all([
-      firestore.collection("wallets").doc(uid).set({
+      firestore.collection("wallets").doc(uid).set(signedWallet(uid, {
         userId: uid,
         availableBalance: 0,
         pendingBalance: 0,
@@ -464,7 +512,7 @@ test(
         totalDeposited: 0,
         totalSpent: 0,
         currency: "NGN",
-      }),
+      }, firestore)),
       firestore.collection("permanent_funding_accounts").doc(uid).set({
         uid,
         state: "ACTIVE",
@@ -479,6 +527,7 @@ test(
       }),
     ]);
 
+    await seedFundingBinding(firestore, account);
     const first = await store.creditVerifiedCharge({
       account,
       charge: charge("chg_pfa_e2e_1", "100.25"),
@@ -502,6 +551,18 @@ test(
     });
     assert.equal(second.creditedAmount, 1);
     assert.equal(second.remainderAfter, 0);
+
+    for (const [chargeId, debit, credit] of [
+      ["chg_pfa_e2e_1", 0, 25],
+      ["chg_pfa_e2e_2", 25, 0],
+    ]) {
+      const lines = await firestore.collection("accounting_entries")
+        .where("journalId", "==", "pfa_" + chargeId).get();
+      const fractionalLine = lines.docs.map((doc) => doc.data())
+        .find((line) => line.accountId.endsWith(":fractional:NGN"));
+      assert.equal(fractionalLine.debitMinor, debit);
+      assert.equal(fractionalLine.creditMinor, credit);
+    }
 
     const [
       wallet,
@@ -557,6 +618,28 @@ test(
     assert.equal(depositTwo.data().creditedAmount, 1);
     assert.equal(depositTwo.data().remainderBeforeKobo, 25);
     assert.equal(depositTwo.data().remainderAfterKobo, 0);
+
+    const oldAccountRef = firestore.collection("permanent_funding_accounts").doc(uid);
+    await oldAccountRef.update({
+      accountVersion: 2, providerCustomerId: "cus_replaced", providerVirtualAccountId: "va_replaced",
+    });
+    const historical = await store.getAccountByCustomerId(account.providerCustomerId);
+    assert.equal(historical.accountVersion, 1);
+    let late = charge("chg_historical_after_replacement", "10.00");
+    const linked = await store.creditVerifiedCharge({ account: historical, charge: late, config: limits });
+    assert.equal(linked.status, "successful");
+    const confirmed = await firestore.collection("permanent_funding_deposits").doc(late.id).get();
+    assert.equal(confirmed.get("providerVirtualAccountId"), account.providerVirtualAccountId);
+    assert.equal((await wallets.walletRef(uid).get()).get("availableBalance"), 111);
+
+    // A contradictory provider mapping must fail before any wallet or ledger write.
+    await firestore.collection("permanent_funding_virtual_account_index").doc(account.providerVirtualAccountId)
+      .update({ uid: "different_user" });
+    late = charge("chg_conflicting_customer_mapping", "20.00");
+    await assert.rejects(store.creditVerifiedCharge({ account: historical, charge: late, config: limits }),
+      { code: "PFA_CUSTOMER_BINDING_CONFLICT" });
+    assert.equal((await wallets.walletRef(uid).get()).get("availableBalance"), 111);
+    assert.equal(await store.hasDeposit(late.id), false);
   }
 );
 
@@ -581,15 +664,16 @@ test(
       providerVirtualAccountId: "van_pfa_deleting",
     };
     await Promise.all([
-      firestore.collection("wallets").doc(uid).set({
+      firestore.collection("wallets").doc(uid).set(signedWallet(uid, {
         userId: uid,
         availableBalance: 0,
+        fractionalRemainderKobo: 42,
         pendingBalance: 0,
         pendingWithdrawalBalance: 0,
         totalDeposited: 0,
         totalSpent: 0,
         currency: "NGN",
-      }),
+      }, firestore)),
       firestore.collection("permanent_funding_remainders").doc(uid).set({
         uid,
         amountKobo: 42,
@@ -633,6 +717,7 @@ test(
     assert.equal(disabledProfile.data().canReceivePayment, false);
     assert.equal(disabledProfile.data().disabledReason, "account_deletion");
 
+    await seedFundingBinding(firestore, account);
     const verifiedCharge = {
       ...charge("chg_pfa_deletion_cancel", "125.50"),
       customer_id: account.providerCustomerId,
@@ -766,7 +851,7 @@ test(
       providerVirtualAccountId: "van_pfa_deletion_review",
     };
     await Promise.all([
-      firestore.collection("wallets").doc(uid).set({
+      firestore.collection("wallets").doc(uid).set(signedWallet(uid, {
         userId: uid,
         availableBalance: 0,
         pendingBalance: 0,
@@ -775,7 +860,7 @@ test(
         totalSpent: 0,
         currency: "NGN",
         accountDeletionPending: true,
-      }),
+      }, firestore)),
       firestore.collection("account_deletion_requests").doc(uid).set({
         uid,
         status: "retry_scheduled",
@@ -800,6 +885,7 @@ test(
       ...charge("chg_pfa_deletion_review", "20000.01"),
       customer_id: account.providerCustomerId,
     };
+    await seedFundingBinding(firestore, account);
     const held = await store.creditVerifiedCharge({
       account,
       charge: verifiedCharge,
@@ -854,7 +940,7 @@ test(
       providerVirtualAccountId: "van_pfa_review",
     };
     await Promise.all([
-      firestore.collection("wallets").doc(uid).set({
+      firestore.collection("wallets").doc(uid).set(signedWallet(uid, {
         userId: uid,
         availableBalance: 0,
         pendingBalance: 0,
@@ -862,7 +948,7 @@ test(
         totalDeposited: 0,
         totalSpent: 0,
         currency: "NGN",
-      }),
+      }, firestore)),
       firestore.collection("permanent_funding_accounts").doc(uid).set({
         uid,
         state: "ACTIVE",
@@ -872,6 +958,7 @@ test(
         reference: "PFA-review-reference",
       }),
     ]);
+    await seedFundingBinding(firestore, account);
     const result = await store.creditVerifiedCharge({
       account,
       charge: {
@@ -910,7 +997,7 @@ test(
     const store = createPermanentFundingAccountStore({ firestore, wallets });
     const uid = `student_pfa_suspended_${Date.now()}`;
     await Promise.all([
-      firestore.collection("wallets").doc(uid).set({
+      firestore.collection("wallets").doc(uid).set(signedWallet(uid, {
         userId: uid,
         availableBalance: 0,
         pendingBalance: 0,
@@ -918,7 +1005,7 @@ test(
         totalDeposited: 0,
         totalSpent: 0,
         currency: "NGN",
-      }),
+      }, firestore)),
       firestore.collection("permanent_funding_accounts").doc(uid).set({
         uid,
         state: "SUSPENDED",

@@ -1,5 +1,6 @@
 const { asNonEmptyString, asNumber } = require("./flutterwaveClient");
 const { WALLET_CURRENCY } = require("./walletStore");
+const money = require("./money");
 
 const SUCCESSFUL_FLUTTERWAVE_STATUS = "successful";
 const TERMINAL_FAILURE_STATUSES = new Set(["failed", "cancelled", "canceled"]);
@@ -17,10 +18,7 @@ function normalizeProviderStatus(value) {
 }
 
 function flutterwaveAmount(transaction) {
-  return (
-    asNumber(transaction?.charged_amount) ??
-    asNumber(transaction?.amount)
-  );
+  return asNumber(transaction?.amount);
 }
 
 function flutterwavePrincipalAmount(transaction) {
@@ -62,35 +60,35 @@ function validateSuccessfulFlutterwaveTransaction({
 
   const isDirectFunding = asNonEmptyString(deposit.fundingIntentId) != null;
   const safeDirectFundingMaximum =
-    Number.isInteger(Number(maxDirectFundingAmount)) && Number(maxDirectFundingAmount) > 0
+    Number.isSafeInteger(Number(maxDirectFundingAmount)) && Number(maxDirectFundingAmount) > 0 &&
+      Number(maxDirectFundingAmount) <= money.MAX_WHOLE_NAIRA
       ? Number(maxDirectFundingAmount)
       : 20_000;
-  const paidAmount = isDirectFunding
-    ? flutterwavePrincipalAmount(transaction)
-    : flutterwaveAmount(transaction);
-  if (isDirectFunding) {
-    const providerTransactionId = flutterwaveTransactionId(transaction);
-    if (
-      paidAmount == null ||
-      !Number.isInteger(paidAmount) ||
-      paidAmount <= 0 ||
-      paidAmount > safeDirectFundingMaximum ||
-      !Number.isInteger(providerTransactionId) ||
-      providerTransactionId <= 0
-    ) {
-      return reviewRequired(
-        "Verified funding principal or provider identity is outside the automatic-credit policy.",
-        "PAYMENT_DETAILS_UNSAFE"
-      );
+  let normalization;
+  try {
+    normalization = money.normalizeFunding(transaction?.amount,
+      transaction?.app_fee == null ? [] : [{ amount: transaction.app_fee }]);
+    if (money.compareDecimalToKobo(normalization.principal.reportedNgn,
+      money.wholeNairaToKobo(safeDirectFundingMaximum)) > 0) {
+      return reviewRequired("Verified funding principal exceeds the automatic-credit limit.", "PAYMENT_DETAILS_UNSAFE");
     }
-  } else if (paidAmount == null || paidAmount < Number(deposit.amount)) {
-    return reviewRequired("Amount mismatch.", "PAYMENT_DETAILS_UNSAFE");
+    if (!isDirectFunding && money.compareDecimalToKobo(normalization.principal.reportedNgn,
+      money.wholeNairaToKobo(deposit.requestedAmount ?? deposit.amount)) < 0) {
+      return reviewRequired("Amount mismatch.", "PAYMENT_DETAILS_UNSAFE");
+    }
+  } catch {
+    return reviewRequired("Verified funding amount or fees require review.", "PAYMENT_DETAILS_UNSAFE");
+  }
+  const providerTransactionId = flutterwaveTransactionId(transaction);
+  if (!Number.isSafeInteger(providerTransactionId) || providerTransactionId <= 0) {
+    return reviewRequired("Verified provider identity requires review.", "PAYMENT_DETAILS_UNSAFE");
   }
 
   return {
     ok: true,
-    paidAmount,
-    flutterwaveTransactionId: flutterwaveTransactionId(transaction),
+    paidAmount: money.floorNaira(normalization.principal.amountKobo),
+    normalization,
+    flutterwaveTransactionId: providerTransactionId,
   };
 }
 
@@ -202,6 +200,10 @@ async function confirmDeposit({
     providerStatus,
     flutterwaveTransactionId: providerTransactionId,
     providerAmount: flutterwaveAmount(flutterwaveTransaction),
+    providerPrincipalNgn: typeof flutterwaveTransaction.amount === "string" ||
+      typeof flutterwaveTransaction.amount === "number" ? String(flutterwaveTransaction.amount).slice(0, 128) : null,
+    providerFeeNgn: typeof flutterwaveTransaction.app_fee === "string" ||
+      typeof flutterwaveTransaction.app_fee === "number" ? String(flutterwaveTransaction.app_fee).slice(0, 128) : null,
     providerCurrency: flutterwaveTransaction.currency,
     providerTxRef: flutterwaveTransaction.tx_ref,
   });
@@ -288,6 +290,7 @@ async function confirmDeposit({
     creditResult = await wallets.creditVerifiedDeposit({
       txId: deposit.txId,
       flutterwaveTransactionId: validation.flutterwaveTransactionId,
+      normalization: validation.normalization,
       ...(directFundingIntentId == null
         ? {}
         : {
@@ -304,6 +307,8 @@ async function confirmDeposit({
         : [
               "wallet/funding-intent-mismatch",
               "wallet/funding-intent-binding-invalid",
+              "MONEY_AMOUNT_INVALID",
+              "wallet/invalid-deposit-principal",
             ].includes(error?.code)
           ? "PAYMENT_DETAILS_UNSAFE"
           : null;
@@ -356,6 +361,12 @@ async function confirmDeposit({
     flutterwaveTransaction,
     flutterwaveTransactionId: validation.flutterwaveTransactionId,
     paidAmount: validation.paidAmount,
+    creditedAmount: creditResult.creditedAmount ?? validation.paidAmount,
+    grossAmountKobo: creditResult.grossAmountKobo ?? validation.normalization.principal.amountKobo,
+    digiCampFeeKobo: creditResult.digiCampFeeKobo,
+    netDepositKobo: creditResult.netDepositKobo ?? validation.normalization.principal.amountKobo,
+    remainderBeforeKobo: creditResult.remainderBeforeKobo,
+    remainderAfterKobo: creditResult.remainderAfterKobo ?? 0,
     walletBalance: creditResult.walletBalance,
     balanceBefore: creditResult.balanceBefore,
     balanceAfter: creditResult.balanceAfter,

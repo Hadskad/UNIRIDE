@@ -4146,3 +4146,19 @@ test("getAdminWithdrawalHealth returns an uncached operational snapshot", async 
   assert.deepEqual(res.body, { health });
   assert.equal(res.headers["Cache-Control"], "private, no-store, max-age=0");
 });
+
+test("verification response preserves a zero spendable credit and exact carried receipt", async () => {
+  const handler = walletController.verifyDeposit({
+    wallets: { findDepositByTxRef: async () => ({ txId: "fractional", userId: "student_1" }) },
+    flutterwave: { verifyTransactionById() {}, verifyTransactionByReference() {} },
+    logger: createTestLogger(),
+    confirmDeposit: async () => ({ status: "successful", walletBalance: 1500, creditedAmount: 0,
+      grossAmountKobo: 50, digiCampFeeKobo: 0, netDepositKobo: 50, remainderBeforeKobo: 0, remainderAfterKobo: 50 }),
+  });
+  const res = createJsonResponseCapture();
+  await handler({ auth: { uid: "student_1" }, body: { txRef: "DGF-fractional", transactionId: "123" } }, res);
+  assert.equal(res.statusCode, 200);
+  assert.equal(res.body.creditedAmount, 0);
+  assert.equal(res.body.grossAmountKobo, 50);
+  assert.equal(res.body.remainderAfterKobo, 50);
+});

@@ -1,5 +1,8 @@
+const { seedWallet } = require("../test-support/wallet-fixtures.cjs");
+const { loadWalletSeal } = require("../walletSeal");
 const test = require("node:test");
 const assert = require("node:assert/strict");
+const { normalizeTransferMoney } = require("../money");
 
 const {
   ACCOUNTING_ACCOUNTS_COLLECTION,
@@ -278,7 +281,7 @@ test("buildWalletDocument creates the default backend-owned wallet shape", () =>
   });
 
   assert.deepEqual(wallet, {
-    userId: "student_1",
+    ...loadWalletSeal().walletFields("student_1"),
     role: "student",
     currency: WALLET_CURRENCY,
     availableBalance: 0,
@@ -1147,6 +1150,7 @@ test("creditVerifiedDeposit credits legacy pending deposits without retroactive 
   delete legacyDeposit.commissionCurrency;
 
   firestore.documents.set("wallet_transactions/dep_legacy", legacyDeposit);
+  await store.ensureWallet({ userId: "student_1", role: "student" });
 
   const result = await store.creditVerifiedDeposit({
     txId: "dep_legacy",
@@ -1508,11 +1512,11 @@ test("payDriverWithWallet moves QR payment money atomically and records audit ro
   const firestore = createFakeFirestore();
   const store = createWalletStore({ firestore });
 
-  firestore.documents.set("wallets/student_1", {
+  seedWallet(firestore, "student_1", {
     ...buildWalletDocument({ userId: "student_1", role: "student" }),
     availableBalance: 1500,
   });
-  firestore.documents.set("wallets/driver_1", {
+  seedWallet(firestore, "driver_1", {
     ...buildWalletDocument({ userId: "driver_1", role: "rider" }),
     availableBalance: 500,
   });
@@ -1591,6 +1595,10 @@ test("payDriverWithWallet moves QR payment money atomically and records audit ro
     firestore.documents.has("payment_idempotency/student_1_qrpay_student_123"),
     false
   );
+  assert.equal(operation.posting.journalId, "qr_wtx_qr_123");
+  assert.equal(operation.posting.totalDebitsMinor, 31000);
+  assert.deepEqual(operation.posting.entries.map(({ debitMinor, creditMinor }) =>
+    [debitMinor, creditMinor]), [[31000, 0], [0, 30000], [0, 1000]]);
   assert.equal(operation.recordType, "wallet_payment");
   assert.equal(operation.schemaVersion, 2);
   assert.equal(operation.status, "successful");
@@ -1634,11 +1642,11 @@ test("payDriverWithWallet moves QR payment money atomically and records audit ro
 test("payDriverWithWallet clears only the PIN failure state it authenticated", async () => {
   const firestore = createFakeFirestore();
   const store = createWalletStore({ firestore });
-  firestore.documents.set("wallets/student_1", {
+  seedWallet(firestore, "student_1", {
     ...buildWalletDocument({ userId: "student_1", role: "student" }),
     availableBalance: 1500,
   });
-  firestore.documents.set("wallets/driver_1", {
+  seedWallet(firestore, "driver_1", {
     ...buildWalletDocument({ userId: "driver_1", role: "rider" }),
     availableBalance: 500,
   });
@@ -1809,11 +1817,11 @@ test("terminal payment failures are recorded once without intermediate states", 
 test("fixed QR payment pricing debits the service charge and remains immutable", async () => {
   const firestore = createFakeFirestore();
   const store = createWalletStore({ firestore });
-  firestore.documents.set("wallets/student_1", {
+  seedWallet(firestore, "student_1", {
     ...buildWalletDocument({ userId: "student_1", role: "student" }),
     availableBalance: 1500,
   });
-  firestore.documents.set("wallets/driver_1", {
+  seedWallet(firestore, "driver_1", {
     ...buildWalletDocument({ userId: "driver_1", role: "rider" }),
     availableBalance: 500,
   });
@@ -2114,10 +2122,11 @@ test("payDriverWithWallet rejects disabled drivers and insufficient balance", as
   );
   assert.equal(firestore.documents.size, 0);
 
-  firestore.documents.set("wallets/student_1", {
+  seedWallet(firestore, "student_1", {
     ...buildWalletDocument({ userId: "student_1", role: "student" }),
     availableBalance: 100,
   });
+  seedWallet(firestore, "driver_1", { role: "rider" });
   firestore.documents.set("driver_payment_profiles/driver_1", {
     driverId: "driver_1",
     qrPayload: "uniride://pay/driver/driver_1",
@@ -2166,7 +2175,7 @@ test("lockWithdrawalRequest creates an immutable provider attempt record", async
   const firestore = createFakeFirestore();
   const store = createWalletStore({ firestore });
 
-  firestore.documents.set("wallets/driver_1", {
+  seedWallet(firestore, "driver_1", {
     ...buildWalletDocument({ userId: "driver_1", role: "rider" }),
     availableBalance: 2000,
   });
@@ -2403,59 +2412,10 @@ test("withdrawal dispatcher readiness rejects stale or implausibly future heartb
   );
 });
 
-test("lockWithdrawalRequest rejects an active manual payout before mutating balances", async () => {
-  const firestore = createFakeFirestore();
-  const store = createWalletStore({ firestore });
-  firestore.documents.set("wallets/driver_1", {
-    ...buildWalletDocument({ userId: "driver_1", role: "rider" }),
-    availableBalance: 2000,
-  });
-  firestore.documents.set("driver_payment_profiles/driver_1", {
-    driverId: "driver_1",
-    isActive: true,
-    canReceivePayment: true,
-  });
-  firestore.documents.set("driver_bank_accounts/ba_1", {
-    bankAccountId: "ba_1",
-    userId: "driver_1",
-    bankName: "GTBank",
-    bankCode: "058",
-    accountNumberLast4: "6789",
-    encryptedAccountNumber: "encrypted-account",
-    accountName: "ADA DRIVER",
-    isVerified: true,
-    isDeleted: false,
-  });
-  firestore.documents.set("manual_payout_locks/driver_1", {
-    driverId: "driver_1",
-    intentId: "intent_1",
-    active: true,
-  });
-
-  await assert.rejects(
-    store.lockWithdrawalRequest({
-      withdrawalId: "wd_blocked",
-      driverId: "driver_1",
-      bankAccountId: "ba_1",
-      amount: 1000,
-      clientRequestId: "withdraw_blocked",
-      flutterwaveReference: "UNIRIDE_WD_blocked",
-      idempotencyKey: "driver_1_withdraw_blocked",
-      dayKey: "2026-07-30",
-      dailyLimitAmount: 50000,
-      providerCallbackUrl: "https://api.uniride.app/webhooks/flutterwave",
-      providerNarration: "UniRide Driver Withdrawal",
-    }),
-    (error) => error.code === "wallet/manual-payout-active"
-  );
-  assert.equal(firestore.documents.get("wallets/driver_1").availableBalance, 2000);
-  assert.equal(firestore.documents.has("withdrawals/wd_blocked"), false);
-});
-
 test("lockWithdrawalRequest rejects orphaned pending funds behind a terminal pointer", async () => {
   const firestore = createFakeFirestore();
   const store = createWalletStore({ firestore });
-  firestore.documents.set("wallets/driver_1", {
+  seedWallet(firestore, "driver_1", {
     ...buildWalletDocument({ userId: "driver_1", role: "rider" }),
     availableBalance: 2000,
     pendingWithdrawalBalance: 500,
@@ -2513,7 +2473,7 @@ test("lockWithdrawalRequest fails closed until the wallet concurrency migration 
     availableBalance: 2000,
   };
   delete wallet.withdrawalConcurrencyVersion;
-  firestore.documents.set("wallets/driver_1", wallet);
+  seedWallet(firestore, "driver_1", wallet);
   firestore.documents.set("driver_payment_profiles/driver_1", {
     driverId: "driver_1",
     isActive: true,
@@ -2645,7 +2605,11 @@ test("setWithdrawalTransferDispatch persists only the active claimed attempt", a
 test("dispatch recovery lease permits one worker and fences transfer persistence", async () => {
   const firestore = createFakeFirestore();
   const store = createWalletStore({ firestore });
+  seedWallet(firestore, "driver_1", {
+    activeWithdrawalId: "wd_recovery", pendingWithdrawalBalance: 1000,
+  });
   firestore.documents.set("withdrawals/wd_recovery", {
+    amount: 1000,
     withdrawalId: "wd_recovery",
     driverId: "driver_1",
     status: "processing",
@@ -2715,7 +2679,11 @@ test("dispatch recovery lease permits one worker and fences transfer persistence
 test("dispatch recovery remains processing after repeated temporary failures", async () => {
   const firestore = createFakeFirestore();
   const store = createWalletStore({ firestore });
+  seedWallet(firestore, "driver_1", {
+    activeWithdrawalId: "wd_exhaust", pendingWithdrawalBalance: 1000,
+  });
   firestore.documents.set("withdrawals/wd_exhaust", {
+    amount: 1000,
     withdrawalId: "wd_exhaust",
     driverId: "driver_1",
     status: "processing",
@@ -2820,38 +2788,10 @@ test("durably replayed provider rejection leaves dispatch safe to reverse", asyn
   );
 });
 
-test("deleteDriverBankAccount is blocked while a manual payout is active", async () => {
-  const firestore = createFakeFirestore();
-  const store = createWalletStore({ firestore });
-  firestore.documents.set("driver_bank_accounts/ba_locked", {
-    bankAccountId: "ba_locked",
-    userId: "driver_1",
-    isVerified: true,
-    isDeleted: false,
-  });
-  firestore.documents.set("manual_payout_locks/driver_1", {
-    driverId: "driver_1",
-    intentId: "intent_1",
-    active: true,
-  });
-
-  await assert.rejects(
-    store.deleteDriverBankAccount({
-      driverId: "driver_1",
-      bankAccountId: "ba_locked",
-    }),
-    (error) => error.code === "wallet/manual-payout-active"
-  );
-  assert.equal(
-    firestore.documents.get("driver_bank_accounts/ba_locked").isDeleted,
-    false
-  );
-});
-
 test("bank account changes are blocked while a driver withdrawal is active", async () => {
   const firestore = createFakeFirestore();
   const store = createWalletStore({ firestore });
-  firestore.documents.set("wallets/driver_1", {
+  seedWallet(firestore, "driver_1", {
     ...buildWalletDocument({ userId: "driver_1", role: "rider" }),
     activeWithdrawalId: "wd_active",
   });
@@ -2899,7 +2839,7 @@ test("bank account changes are blocked while a driver withdrawal is active", asy
 test("reverseWithdrawalPending rejects a stale failed attempt", async () => {
   const firestore = createFakeFirestore();
   const store = createWalletStore({ firestore });
-  firestore.documents.set("wallets/driver_1", {
+  seedWallet(firestore, "driver_1", {
     ...buildWalletDocument({ userId: "driver_1", role: "rider" }),
     availableBalance: 1000,
     pendingWithdrawalBalance: 1000,
@@ -2948,7 +2888,7 @@ test("reverseWithdrawalPending returns locked funds only for safe failed attempt
   const firestore = createFakeFirestore();
   const store = createWalletStore({ firestore });
 
-  firestore.documents.set("wallets/driver_1", {
+  seedWallet(firestore, "driver_1", {
     ...buildWalletDocument({ userId: "driver_1", role: "rider" }),
     availableBalance: 1000,
     pendingWithdrawalBalance: 1000,
@@ -3135,7 +3075,7 @@ test("finalizeWithdrawal auto-reverses verified failed provider transfers and re
   const firestore = createFakeFirestore();
   const store = createWalletStore({ firestore });
 
-  firestore.documents.set("wallets/driver_1", {
+  seedWallet(firestore, "driver_1", {
     ...buildWalletDocument({ userId: "driver_1", role: "rider" }),
     availableBalance: 1000,
     pendingWithdrawalBalance: 1000,
@@ -3223,7 +3163,7 @@ test("finalizeWithdrawal auto-reverses verified failed provider transfers and re
 test("finalizeWithdrawal clears its active pointer after verified success", async () => {
   const firestore = createFakeFirestore();
   const store = createWalletStore({ firestore });
-  firestore.documents.set("wallets/driver_1", {
+  seedWallet(firestore, "driver_1", {
     ...buildWalletDocument({ userId: "driver_1", role: "rider" }),
     availableBalance: 1000,
     pendingWithdrawalBalance: 1000,
@@ -3299,7 +3239,7 @@ test("finalizeWithdrawal clears its active pointer after verified success", asyn
 test("finalizeWithdrawal blocks success when wallet accounting is inconsistent", async () => {
   const firestore = createFakeFirestore();
   const store = createWalletStore({ firestore });
-  firestore.documents.set("wallets/driver_1", {
+  seedWallet(firestore, "driver_1", {
     ...buildWalletDocument({ userId: "driver_1", role: "rider" }),
     availableBalance: 1000,
     pendingWithdrawalBalance: 1500,
@@ -3350,7 +3290,7 @@ test("finalizeWithdrawal blocks success when wallet accounting is inconsistent",
 test("finalizeWithdrawal returns gross funds after a verified late provider reversal", async () => {
   const firestore = createFakeFirestore();
   const store = createWalletStore({ firestore });
-  firestore.documents.set("wallets/driver_1", {
+  seedWallet(firestore, "driver_1", {
     ...buildWalletDocument({ userId: "driver_1", role: "rider" }),
     availableBalance: 1000,
     pendingWithdrawalBalance: 1000,
@@ -3428,7 +3368,7 @@ test("finalizeWithdrawal returns gross funds after a verified late provider reve
 test("finalizeWithdrawal stops retrying a late reversal when wallet totals require review", async () => {
   const firestore = createFakeFirestore();
   const store = createWalletStore({ firestore });
-  firestore.documents.set("wallets/driver_1", {
+  seedWallet(firestore, "driver_1", {
     ...buildWalletDocument({ userId: "driver_1", role: "rider" }),
     availableBalance: 1000,
     pendingWithdrawalBalance: 0,
@@ -3489,7 +3429,7 @@ test("reverseWithdrawalPending persists review status when pending balance is in
   const firestore = createFakeFirestore();
   const store = createWalletStore({ firestore });
 
-  firestore.documents.set("wallets/driver_1", {
+  seedWallet(firestore, "driver_1", {
     ...buildWalletDocument({ userId: "driver_1", role: "rider" }),
     availableBalance: 1000,
     pendingWithdrawalBalance: 500,
@@ -3540,7 +3480,7 @@ test("finalizeWithdrawal returns review-required when failed reversal finds inco
   const firestore = createFakeFirestore();
   const store = createWalletStore({ firestore });
 
-  firestore.documents.set("wallets/driver_1", {
+  seedWallet(firestore, "driver_1", {
     ...buildWalletDocument({ userId: "driver_1", role: "rider" }),
     availableBalance: 1000,
     pendingWithdrawalBalance: 1500,
@@ -3673,86 +3613,23 @@ test("updateDriverBankAccount replaces verified details for the owning driver", 
   );
 });
 
-test("updateDriverBankAccount is blocked while a manual payout is active", async () => {
-  const firestore = createFakeFirestore();
-  const store = createWalletStore({ firestore });
-  firestore.documents.set("driver_bank_accounts/ba_locked_edit", {
-    bankAccountId: "ba_locked_edit",
-    userId: "driver_1",
-    bankName: "Old Bank",
-    bankCode: "001",
-    encryptedAccountNumber: "old-ciphertext",
-    accountNumberLast4: "1111",
-    accountName: "OLD NAME",
-    isVerified: true,
-    isDefault: true,
-    isDeleted: false,
-  });
-  firestore.documents.set("manual_payout_locks/driver_1", {
-    driverId: "driver_1",
-    intentId: "intent_1",
-    active: true,
-  });
-
-  await assert.rejects(
-    store.updateDriverBankAccount({
-      bankAccountId: "ba_locked_edit",
-      driverId: "driver_1",
-      bankName: "New Bank",
-      bankCode: "058",
-      encryptedAccountNumber: "new-ciphertext",
-      accountNumberLast4: "6789",
-      accountName: "NEW NAME",
-    }),
-    (error) => error.code === "wallet/manual-payout-active"
-  );
-  assert.equal(
-    firestore.documents.get("driver_bank_accounts/ba_locked_edit").bankName,
-    "Old Bank"
-  );
-});
-
-test("createDriverBankAccount is blocked while a manual payout is active", async () => {
-  const firestore = createFakeFirestore();
-  const store = createWalletStore({ firestore });
-  firestore.documents.set("manual_payout_locks/driver_1", {
-    driverId: "driver_1",
-    intentId: "intent_1",
-    active: true,
-  });
-
-  await assert.rejects(
-    store.createDriverBankAccount({
-      bankAccountId: "ba_new_locked",
-      driverId: "driver_1",
-      bankName: "New Bank",
-      bankCode: "058",
-      encryptedAccountNumber: "ciphertext",
-      accountNumberLast4: "6789",
-      accountName: "DRIVER ONE",
-    }),
-    (error) => error.code === "wallet/manual-payout-active"
-  );
-  assert.equal(firestore.documents.has("driver_bank_accounts/ba_new_locked"), false);
-});
-
 test("getAdminWalletFinancialSummary aggregates valid available balances from one snapshot", async () => {
   const firestore = createFakeFirestore();
   const store = createWalletStore({ firestore });
-  firestore.documents.set("wallets/student_1", {
+  seedWallet(firestore, "student_1", {
     userId: "student_1",
     role: "student",
     currency: "NGN",
     availableBalance: 1200,
     pendingWithdrawalBalance: 900,
   });
-  firestore.documents.set("wallets/student_2", {
+  seedWallet(firestore, "student_2", {
     userId: "student_2",
     role: "student",
     currency: "NGN",
     availableBalance: 300,
   });
-  firestore.documents.set("wallets/driver_1", {
+  seedWallet(firestore, "driver_1", {
     userId: "driver_1",
     role: "rider",
     currency: "NGN",
@@ -3815,13 +3692,13 @@ test("getAdminWalletFinancialSummary returns complete zero totals for no wallets
 test("getAdminWalletFinancialSummary rejects totals outside safe integer range", async () => {
   const firestore = createFakeFirestore();
   const store = createWalletStore({ firestore });
-  firestore.documents.set("wallets/student_1", {
+  seedWallet(firestore, "student_1", {
     userId: "student_1",
     role: "student",
     currency: "NGN",
     availableBalance: Number.MAX_SAFE_INTEGER,
   });
-  firestore.documents.set("wallets/driver_1", {
+  seedWallet(firestore, "driver_1", {
     userId: "driver_1",
     role: "rider",
     currency: "NGN",
@@ -3837,7 +3714,7 @@ test("getAdminWalletFinancialSummary rejects totals outside safe integer range",
 test("account deletion fence blocks bank-account and PIN mutations", async () => {
   const firestore = createFakeFirestore();
   const store = createWalletStore({ firestore });
-  firestore.documents.set("wallets/driver_deleting", {
+  seedWallet(firestore, "driver_deleting", {
     userId: "driver_deleting",
     accountDeletionPending: true,
   });
@@ -3937,4 +3814,31 @@ test("account deletion fence blocks bank-account and PIN mutations", async () =>
     firestore.documents.get("wallet_security/driver_deleting").walletPinHash,
     "hash"
   );
+});
+
+test("accepted payout decimals survive retries and incomplete status updates", async () => {
+  const firestore = createFakeFirestore();
+  const store = createWalletStore({ firestore });
+  firestore.documents.set("withdrawals/wd_precision", {
+    withdrawalId: "wd_precision", driverId: "driver", amount: 200, feeAmount: 10, netAmount: 190,
+    currency: "NGN", status: "processing", activeAttemptId: "attempt_precision",
+  });
+  firestore.documents.set("withdrawal_attempts/attempt_precision", {
+    attemptId: "attempt_precision", withdrawalId: "wd_precision", driverId: "driver",
+    providerReference: "ref_precision", status: "processing", dispatchStatus: "sent",
+  });
+  const normalization = normalizeTransferMoney("190.004").normalization;
+  const input = { attemptId: "attempt_precision", providerStatus: "successful", amount: 190,
+    amountNormalization: normalization, currency: "NGN", providerReference: "ref_precision" };
+  await store.recordWithdrawalAttemptProviderStatus(input);
+  const stored = firestore.documents.get("withdrawal_attempts/attempt_precision");
+  // Firestore map key ordering is not a financial difference.
+  stored.providerAmountNormalization = Object.fromEntries(Object.entries(normalization).reverse());
+  await store.recordWithdrawalAttemptProviderStatus(input);
+  await store.recordWithdrawalAttemptProviderStatus({ attemptId: input.attemptId, providerStatus: "successful" });
+  assert.deepEqual(firestore.documents.get("withdrawal_attempts/attempt_precision").providerAmountNormalization, normalization);
+  await assert.rejects(store.recordWithdrawalAttemptProviderStatus({ ...input,
+    amountNormalization: normalizeTransferMoney("190.000").normalization }),
+    { code: "wallet/withdrawal-provider-details-mismatch" });
+  assert.equal(firestore.documents.get("withdrawal_attempts/attempt_precision").providerAmountNormalization.reportedNgn, "190.004");
 });

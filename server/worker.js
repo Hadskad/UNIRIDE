@@ -1,3 +1,4 @@
+const { assertMoneyRuntime } = require("./money");
 const os = require("node:os");
 const crypto = require("node:crypto");
 
@@ -5,6 +6,10 @@ const firebase = require("./firebase");
 const logger = require("./logger");
 const { resolveBankAccountEncryptionKey } = require("./bankAccountCrypto");
 const { createWalletStore } = require("./walletStore");
+const { loadWalletSeal } = require("./walletSeal");
+const { createWalletVerifier } = require("./walletIntegrityVerifier");
+const { createWalletIntegrityWorker } = require("./walletIntegrityWorker");
+const { createDeferredProviderEvidenceWorker } = require("./walletDeferredEvidence");
 const { createFundingStore } = require("./fundingStore");
 const {
   createPermanentFundingAccountStore,
@@ -98,6 +103,7 @@ function buildWorkerConfig(env = process.env) {
     batchSize: readPositiveInteger(env, "WALLET_RECONCILE_BATCH_SIZE", 25),
     concurrency: readPositiveInteger(env, "WALLET_RECONCILE_CONCURRENCY", 4),
     accountDeletionBatchSize: readPositiveInteger(env, "ACCOUNT_DELETION_BATCH_SIZE", 25),
+    payoutSubmissionsPaused: readBoolean(env, "PAYOUT_SUBMISSIONS_PAUSED", false),
     withdrawalJobRunnerEnabled: readBoolean(env, "WITHDRAWAL_JOB_RUNNER_ENABLED", true),
     withdrawalJobBatchSize: readPositiveInteger(env, "WITHDRAWAL_JOB_BATCH_SIZE", 25),
     withdrawalJobConcurrency: readPositiveInteger(env, "WITHDRAWAL_JOB_CONCURRENCY", 4),
@@ -147,11 +153,13 @@ function installSignalHandlers(onSignal) {
 }
 
 async function main() {
+  assertMoneyRuntime();
   const config = buildWorkerConfig();
   if (config.withdrawalJobRunnerEnabled) resolveBankAccountEncryptionKey();
 
   const firestore = firebase.firestore();
-  const walletStore = createWalletStore({ firestore });
+  const seal = loadWalletSeal(firestore.projectId);
+  const walletStore = createWalletStore({ firestore, seal });
   const fundingStore = createFundingStore({ firestore });
   const permanentFundingStore = createPermanentFundingAccountStore({
     firestore,
@@ -162,7 +170,7 @@ async function main() {
     firestore,
     maxDevicesPerUser: config.fcmMaxDevicesPerUser,
   });
-  const accountDeletionStore = createAccountDeletionStore({ firestore });
+  const accountDeletionStore = createAccountDeletionStore({ firestore, walletStore });
   const flutterwave = createConfiguredFlutterwave(logger);
   const permanentFundingService = createPermanentFundingAccountService({
     store: permanentFundingStore,
@@ -237,12 +245,23 @@ async function main() {
         concurrency: config.withdrawalJobConcurrency,
         leaseMs: config.withdrawalJobLeaseMs,
         idleMs: config.withdrawalJobIdleMs,
+        submissionsPaused: config.payoutSubmissionsPaused || process.env.WALLET_SPENDING_PAUSED !== "false",
       })
     : null;
   const runtimeReporter = createWalletWorkerRuntimeReporter({
     firestore,
     workerId: config.workerId,
     releaseEnv: config.releaseEnv,
+  });
+  const integrityWorker = createWalletIntegrityWorker({
+    firestore, verifier: createWalletVerifier({ firestore, seal }), seal, logger,
+    batchSize: readPositiveInteger(process.env, "WALLET_INTEGRITY_BATCH_SIZE", 120),
+    concurrency: readPositiveInteger(process.env, "WALLET_INTEGRITY_CONCURRENCY", 20),
+    sweepSize: readPositiveInteger(process.env, "WALLET_INTEGRITY_SWEEP_SIZE", 100),
+  });
+  const deferredEvidence = createDeferredProviderEvidenceWorker({
+    firestore, wallets: walletStore, permanentFunding: permanentFundingStore,
+    fundingConfig: permanentFundingConfiguration, logger,
   });
   const scheduler = createWalletWorkerScheduler({
     reporter: runtimeReporter,
@@ -261,6 +280,8 @@ async function main() {
         intervalMs: config.fundingReconcileIntervalMs,
         run: permanentFundingReconciler,
       },
+      { name: "integrity", intervalMs: 3_000, run: integrityWorker },
+      { name: "integrityProviderEvidence", intervalMs: 5_000, run: deferredEvidence },
       { name: "deposits", intervalMs: config.reconcileIntervalMs, run: depositReconciler },
       { name: "payments", intervalMs: config.reconcileIntervalMs, run: paymentReconciler },
       { name: "withdrawals", intervalMs: config.reconcileIntervalMs, run: withdrawalReconciler },

@@ -1,5 +1,6 @@
 const crypto = require("node:crypto");
 const { FieldPath } = require("firebase-admin/firestore");
+const { wholeNairaToKobo, koboToWholeNaira } = require("../money");
 
 const firebase = require("../firebase");
 
@@ -19,9 +20,9 @@ function safeRow(document, kind) {
         ? String(data.withdrawalId ?? data.sourceId ?? document.id)
         : document.id,
     kind,
-    amount: Number(
+    amount: koboToWholeNaira(wholeNairaToKobo(
       kind === "payment" ? data.driverAmount ?? data.amount ?? 0 : data.amount ?? 0
-    ),
+    )),
     status: String(data.status ?? ""),
     createdAt: millis(data.createdAt),
   };

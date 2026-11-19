@@ -1,3 +1,4 @@
+const { MAX_WHOLE_NAIRA, normalizeTransferMoney } = require("../money");
 const crypto = require("node:crypto");
 
 const { toErrorLogFields } = require("../errorUtils");
@@ -44,7 +45,7 @@ function normalizeTransferStatus(status) {
 
 function withdrawalProviderAmount(withdrawal) {
   const amount = Number(withdrawal?.netAmount ?? withdrawal?.amount);
-  if (!Number.isSafeInteger(amount) || amount <= 0) {
+  if (!Number.isSafeInteger(amount) || amount > MAX_WHOLE_NAIRA || amount <= 0) {
     throw new Error("Withdrawal provider amount is invalid.");
   }
   return amount;
@@ -63,6 +64,7 @@ function readTransferFields(transfer) {
       : null;
   const amountRaw =
     amountObject?.value ?? instructionAmount?.value ?? data.amount ?? data.value;
+  const normalizedMoney = normalizeTransferMoney(amountRaw, data.amountNormalization);
   const rawStatus =
     data.status?.toString?.().trim?.() ||
     data.transfer_status?.toString?.().trim?.() ||
@@ -81,12 +83,8 @@ function readTransferFields(transfer) {
       null,
     rawStatus,
     status: normalizeTransferStatus(rawStatus),
-    amount:
-      amountRaw == null || amountRaw?.toString?.().trim?.() === ""
-        ? null
-        : Number.isFinite(Number(amountRaw))
-          ? Number(amountRaw)
-          : null,
+    amount: normalizedMoney.amount,
+    amountNormalization: normalizedMoney.normalization,
     currency:
       data.currency?.toString?.().trim?.() ||
       data.destination_currency?.toString?.().trim?.() ||
@@ -433,6 +431,7 @@ function createWalletWithdrawalReconciler({
           providerReference: fields.reference,
           providerStatus,
           amount: fields.amount,
+          amountNormalization: fields.amountNormalization,
           currency: fields.currency,
           providerResponse: sanitizeProviderTransferData(transfer),
           failureReason: fields.status === "failed" ? "Flutterwave transfer failed." : null,
@@ -444,6 +443,7 @@ function createWalletWithdrawalReconciler({
           providerTransferId: fields.transferId,
           providerStatus,
           amount: fields.amount,
+          amountNormalization: fields.amountNormalization,
           currency: fields.currency,
           failureReason: fields.status === "failed" ? "Flutterwave transfer failed." : null,
         });

@@ -1,3 +1,5 @@
+const { assertMoneyRuntime, MAX_WHOLE_NAIRA, normalizeTransferMoney } = require("../server/money");
+assertMoneyRuntime();
 const crypto = require("crypto");
 const http = require("http");
 
@@ -18,6 +20,7 @@ const MAX_NONCES = 10_000;
 const ALLOWED_PATHS = new Set([
   "/internal/v1/readiness",
   "/internal/v1/transfers:create",
+  "/internal/v1/transfers:replay",
   "/internal/v1/transfers:retrieve",
 ]);
 
@@ -72,7 +75,7 @@ function requireString(value, name, pattern) {
 
 function requirePositiveInteger(value, name) {
   const amount = Number(value);
-  if (!Number.isSafeInteger(amount) || amount <= 0) throw new GatewayRequestError(`${name} is invalid.`);
+  if (!Number.isSafeInteger(amount) || amount <= 0 || amount > MAX_WHOLE_NAIRA) throw new GatewayRequestError(`${name} is invalid.`);
   return amount;
 }
 
@@ -103,12 +106,7 @@ function normalizeTransfer(value) {
     instruction.amount && typeof instruction.amount === "object" ? instruction.amount : null;
   const amountRaw =
     amountObject?.value ?? instructionAmount?.value ?? data.amount ?? data.value;
-  const amount =
-    amountRaw == null || amountRaw?.toString?.().trim?.() === ""
-      ? null
-      : Number.isFinite(Number(amountRaw))
-        ? Number(amountRaw)
-        : null;
+  const { amount, normalization } = normalizeTransferMoney(amountRaw);
   return {
     id:
       asNonEmptyString(data.id?.toString?.()) ??
@@ -123,6 +121,7 @@ function normalizeTransfer(value) {
       asNonEmptyString(data.transfer_status?.toString?.()) ??
       "processing",
     amount,
+    amountNormalization: normalization,
     currency:
       asNonEmptyString(data.destination_currency?.toString?.()) ??
       asNonEmptyString(data.currency?.toString?.()) ??
@@ -276,6 +275,7 @@ function createGatewayHandler({
   nonceStore = createNonceStore(),
   journal = createMemoryGatewayJournal(),
   rateLimiter = createRateLimiter(),
+  submissionsPaused = false,
 } = {}) {
   if (!flutterwave?.getTransferAccessToken || !flutterwave?.createDirectBankTransfer) {
     throw new Error("Flutterwave transfer client is required.");
@@ -367,15 +367,36 @@ function createGatewayHandler({
         await flutterwave.getTransferAccessToken();
         return sendJson(res, 200, { status: "ready", gatewayRequestId });
       }
-      if (requestUrl.pathname === "/internal/v1/transfers:create") {
-        operation = "create";
+      const replayOnly = requestUrl.pathname === "/internal/v1/transfers:replay";
+      if (replayOnly || requestUrl.pathname === "/internal/v1/transfers:create") {
+        operation = replayOnly ? "replay" : "create";
         statusCode = 201;
         const input = validateCreateBody(body);
         if (input.callbackUrl !== configuredCallbackUrl) {
           throw new GatewayRequestError("Create transfer callback URL does not match gateway configuration.");
         }
         const payloadDigest = journal.payloadDigest(input);
-        const journalResult = journal.beginOperation({
+        if (!replayOnly && submissionsPaused) {
+          return sendJson(res, 503, {
+            gatewayRequestId,
+            error: { code: "PAYOUT_SUBMISSIONS_PAUSED", message: "Payout submissions are paused.",
+              dispatchOutcome: "outcome_unknown", retryable: true },
+          });
+        }
+        const saved = replayOnly ? journal.getOperation(input.providerIdempotencyKey) : null;
+        if (replayOnly && !["completed", "rejected"].includes(saved?.state)) {
+          return sendJson(res, 409, {
+            gatewayRequestId,
+            error: { code: "DISPATCH_REPLAY_UNRESOLVED",
+              message: "Verify the original transfer reference with Flutterwave.",
+              dispatchOutcome: "outcome_unknown", retryable: false },
+          });
+        }
+        const journalResult = replayOnly
+          ? (saved.payloadDigest === payloadDigest
+            ? { action: saved.state, response: saved.response, error: saved.error }
+            : { action: "conflict" })
+          : journal.beginOperation({
           idempotencyKey: input.providerIdempotencyKey,
           payloadDigest,
           metadata: {
@@ -420,6 +441,17 @@ function createGatewayHandler({
               message: "The same payout operation is already in progress.",
               dispatchOutcome: "outcome_unknown",
               retryable: true,
+            },
+          });
+        }
+        if (journalResult.action === "unresolved") {
+          return sendJson(res, 409, {
+            gatewayRequestId,
+            error: {
+              code: "DISPATCH_REPLAY_UNRESOLVED",
+              message: "Verify the original transfer reference with Flutterwave.",
+              dispatchOutcome: "outcome_unknown",
+              retryable: false,
             },
           });
         }
@@ -561,6 +593,7 @@ function buildProductionServer(env = process.env) {
     callbackUrl: env.FLW_TRANSFER_CALLBACK_URL,
     logger,
     journal,
+    submissionsPaused: env.PAYOUT_SUBMISSIONS_PAUSED === "true",
   });
   const server = http.createServer(handler);
   server.requestTimeout = 40_000;

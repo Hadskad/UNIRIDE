@@ -7,6 +7,7 @@ const {
   Timestamp,
   getFirestore,
 } = require("firebase-admin/firestore");
+const { defineSecret } = require("firebase-functions/params");
 const { HttpsError, onCall } = require("firebase-functions/v2/https");
 const logger = require("firebase-functions/logger");
 
@@ -246,6 +247,9 @@ async function provisionDriverRegistration({
     if (walletSnapshot.exists) {
       assertValidExistingDriverWallet({ uid, data: walletSnapshot.data() });
     } else {
+      transaction.create(firestore.collection("wallet_provisioning").doc(uid), {
+        userId: uid, createdAt: now,
+      });
       transaction.create(
         walletRef,
         buildDriverWalletDocument({ uid, timestamp: now }),
@@ -633,7 +637,7 @@ async function handleListDriverRegistrations(request) {
 
 const completeDriverRegistration = onCall(
   {
-    secrets: [DRIVER_PHONE_ALIAS_HMAC_KEY],
+    secrets: [DRIVER_PHONE_ALIAS_HMAC_KEY, defineSecret("WALLET_INTEGRITY_KEYRING")],
     maxInstances: 20,
     enforceAppCheck: false,
   },

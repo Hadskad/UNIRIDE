@@ -55,6 +55,10 @@ test("identity configuration and identifiers fail closed without exposing values
     (error) => error.code === "PFA_IDENTITY_CONFIG_MISSING"
   );
   assert.throws(
+    () => parseIdentityKeyring(JSON.stringify({ current: "v1", keys: { v1: Buffer.alloc(32).toString("base64") } })),
+    { code: "PFA_IDENTITY_CONFIG_INVALID" }
+  );
+  assert.throws(
     () => parseIdentityKeyring(JSON.stringify({ current: "v1", keys: { v1: "c2hvcnQ=" } })),
     (error) =>
       error.code === "PFA_IDENTITY_CONFIG_INVALID" &&

@@ -1,3 +1,4 @@
+const { loadWalletSeal, ZERO_PROJECTION } = require("../src/walletSeal");
 const test = require("node:test");
 const assert = require("node:assert/strict");
 
@@ -32,10 +33,12 @@ function validWallet(overrides = {}) {
 
 test("builds the canonical withdrawal-ready Driver wallet", () => {
   const timestamp = Timestamp.fromMillis(1000);
+  const wallet = buildDriverWalletDocument({ uid: "rider_1", timestamp });
+  assert.deepEqual(loadWalletSeal().readWallet("rider_1", wallet), ZERO_PROJECTION);
   assert.deepEqual(
-    buildDriverWalletDocument({ uid: "rider_1", timestamp }),
+    wallet,
     {
-      userId: "rider_1",
+      ...loadWalletSeal().walletFields("rider_1"),
       role: "rider",
       currency: "NGN",
       availableBalance: 0,

@@ -1,3 +1,4 @@
+const { MAX_WHOLE_NAIRA, normalizeTransferMoney } = require("./money");
 const crypto = require("crypto");
 
 const {
@@ -90,7 +91,7 @@ function logActiveWithdrawalMarkerMismatch({ logger, result, driverId, withdrawa
 
 function withdrawalProviderAmount(withdrawal) {
   const amount = Number(withdrawal?.netAmount ?? withdrawal?.amount);
-  if (!Number.isInteger(amount) || amount <= 0) {
+  if (!Number.isSafeInteger(amount) || amount > MAX_WHOLE_NAIRA || amount <= 0) {
     throw new Error("Withdrawal provider amount is invalid.");
   }
   return amount;
@@ -357,7 +358,7 @@ function parsePayDriverBody(body) {
   if (!/^[0-9]{4}$/.test(pin ?? "")) {
     return { ok: false, error: "Wallet PIN must be exactly 4 digits." };
   }
-  if (!Number.isFinite(amount) || !Number.isInteger(amount)) {
+  if (!Number.isSafeInteger(amount) || amount > MAX_WHOLE_NAIRA) {
     return { ok: false, error: "Payment amount must be a whole number." };
   }
   if (amount < MIN_QR_PAYMENT_NGN) {
@@ -392,7 +393,7 @@ function parsePayDriverStatusRequest(req) {
   const amount =
     rawAmount == null || rawAmount === "" ? null : Number(rawAmount);
   if (rawAmount != null && rawAmount !== "") {
-    if (!Number.isFinite(amount) || !Number.isInteger(amount) || amount <= 0) {
+    if (!Number.isFinite(amount) || !Number.isSafeInteger(amount) || amount > MAX_WHOLE_NAIRA || amount <= 0) {
       return { ok: false, error: "Payment amount must be a positive whole number." };
     }
   }
@@ -508,7 +509,7 @@ function parseWithdrawalRequestBody(body, limits = getWithdrawalLimits()) {
   if (!/^[0-9]{4}$/.test(pin ?? "")) {
     return { ok: false, error: "Wallet PIN must be exactly 4 digits." };
   }
-  if (!Number.isFinite(amount) || !Number.isInteger(amount)) {
+  if (!Number.isSafeInteger(amount) || amount > MAX_WHOLE_NAIRA) {
     return { ok: false, error: "Withdrawal amount must be a whole number." };
   }
   if (amount < limits.minWithdrawalNgn) {
@@ -539,7 +540,7 @@ function parseWithdrawalRequestBody(body, limits = getWithdrawalLimits()) {
 
 function parseWithdrawalQuoteQuery(query, limits = getWithdrawalLimits()) {
   const amount = Number(query?.amount);
-  if (!Number.isFinite(amount) || !Number.isInteger(amount)) {
+  if (!Number.isSafeInteger(amount) || amount > MAX_WHOLE_NAIRA) {
     return { ok: false, error: "Withdrawal amount must be a whole number." };
   }
   if (amount < limits.minWithdrawalNgn) {
@@ -780,6 +781,7 @@ function extractFlutterwaveTransferReference(payload) {
       ? amountObject.value
       : data.amount ?? body.amount;
 
+  const normalizedMoney = normalizeTransferMoney(amountRaw, data.amountNormalization);
   return {
     reference:
       asOptionalString(data.reference) ??
@@ -800,12 +802,8 @@ function extractFlutterwaveTransferReference(payload) {
       asOptionalString(data.transfer_status) ??
       asOptionalString(body.status) ??
       asOptionalString(body.transfer_status),
-    amount:
-      amountRaw == null || amountRaw?.toString?.().trim?.() === ""
-        ? null
-        : Number.isFinite(Number(amountRaw))
-          ? Number(amountRaw)
-          : null,
+    amount: normalizedMoney.amount,
+    amountNormalization: normalizedMoney.normalization,
     currency:
       asOptionalString(data.currency) ??
       asOptionalString(data.destination_currency) ??
@@ -1319,6 +1317,10 @@ function setupWalletPin({ wallets, logger }) {
 
 function qrPaymentErrorResponse(error) {
   switch (error?.code) {
+    case "WALLET_INTEGRITY_HOLD":
+      return [409, error.code, "This wallet is under review. Please try again later."];
+    case "WALLET_SPENDING_PAUSED":
+      return [503, error.code, "Wallet payments are temporarily paused."];
     case "wallet/self-payment":
       return [400, "SELF_PAYMENT_NOT_ALLOWED", "Student cannot pay self."];
     case "wallet/student-wallet-not-found":
@@ -1685,134 +1687,7 @@ function createDriverBankAccount({ wallets, flutterwave, logger, randomToken = c
           code: "ACCOUNT_DELETION_PENDING",
         });
       }
-      if (error?.code === "wallet/manual-payout-active") {
-        return res.status(409).json({ error: error.message });
-      }
       logger?.error?.({ event: "wallet_bank_create_failed", driverId, err: String(error) });
-      return res.status(500).json({ error: "Unable to save bank account." });
-    }
-  };
-}
-
-function saveAdminDriverBankAccount({
-  wallets,
-  flutterwave,
-  logger,
-  randomToken = createRandomToken,
-} = {}) {
-  return async (req, res) => {
-    const adminId = req.auth?.uid;
-    const driverId = asOptionalString(req.params?.driverId);
-    if (!adminId) return res.status(401).json({ error: "Authentication required." });
-    if (!driverId) return res.status(400).json({ error: "driverId is required." });
-    if (
-      !wallets?.getUserProfile ||
-      !wallets?.listDriverBankAccounts ||
-      !wallets?.createDriverBankAccount ||
-      !wallets?.updateDriverBankAccount ||
-      !flutterwave?.listBanks ||
-      !flutterwave?.resolveBankAccount
-    ) {
-      logger?.error?.({ event: "wallet_admin_bank_save_service_missing", adminId, driverId });
-      return res.status(503).json({ error: "Bank account service is unavailable." });
-    }
-    const parsed = parseAdminSaveBankAccountBody(req.body);
-    if (!parsed.ok) return res.status(400).json({ error: parsed.error });
-
-    try {
-      const profile = await wallets.getUserProfile(driverId);
-      if (!profile || profile.role !== "rider") {
-        return res.status(404).json({ error: "Driver not found." });
-      }
-      const existingAccounts = await wallets.listDriverBankAccounts(driverId);
-      if (!parsed.bankAccountId && existingAccounts.length > 0) {
-        return res.status(409).json({
-          error: "This driver already has a bank account. Edit the existing account.",
-        });
-      }
-
-      let banks;
-      let resolved;
-      try {
-        [banks, resolved] = await Promise.all([
-          flutterwave.listBanks({ country: "NG" }),
-          flutterwave.resolveBankAccount({
-            accountNumber: parsed.accountNumber,
-            accountBank: parsed.bankCode,
-          }),
-        ]);
-      } catch (error) {
-        logger?.warn?.({
-          event: "wallet_admin_bank_verification_failed",
-          adminId,
-          driverId,
-          err: String(error),
-        });
-        return res.status(422).json({ error: "Unable to verify account details." });
-      }
-      const bank = (banks ?? []).find(
-        (candidate) => asOptionalString(candidate?.code) === parsed.bankCode
-      );
-      const bankName = asOptionalString(bank?.name);
-      const accountName = asOptionalString(resolved?.account_name);
-      if (!bankName || !accountName) {
-        return res.status(422).json({ error: "Unable to verify account details." });
-      }
-
-      const input = {
-        bankAccountId:
-          parsed.bankAccountId ?? `ba_${driverId}_${Date.now()}_${randomToken()}`,
-        driverId,
-        bankName,
-        bankCode: parsed.bankCode,
-        encryptedAccountNumber: encryptBankAccountNumber(parsed.accountNumber),
-        accountNumberLast4: accountNumberLast4(parsed.accountNumber),
-        accountName,
-      };
-      const account = parsed.bankAccountId
-        ? await wallets.updateDriverBankAccount(input)
-        : await wallets.createDriverBankAccount({ ...input, isDefault: true });
-
-      logger?.info?.({
-        event: parsed.bankAccountId
-          ? "wallet_admin_bank_account_updated"
-          : "wallet_admin_bank_account_created",
-        adminId,
-        driverId,
-        bankAccountId: account.bankAccountId,
-      });
-      return res.status(parsed.bankAccountId ? 200 : 201).json({
-        account: {
-          bankAccountId: account.bankAccountId,
-          bankName: account.bankName ?? null,
-          bankCode: account.bankCode ?? null,
-          accountName: account.accountName ?? null,
-          accountNumberLast4: account.accountNumberLast4 ?? null,
-          isDefault: account.isDefault === true,
-          isVerified: account.isVerified === true,
-        },
-      });
-    } catch (error) {
-      const conflictCodes = new Set([
-        "wallet/manual-payout-active",
-        "wallet/bank-account-not-found",
-        "wallet/bank-account-exists",
-        "wallet/account-deletion-pending",
-      ]);
-      if (conflictCodes.has(error?.code)) {
-        return res.status(409).json({
-          error: error.message,
-          ...(error?.code === "wallet/account-deletion-pending"
-            ? { code: "ACCOUNT_DELETION_PENDING" }
-            : {}),
-        });
-      }
-      logger?.error?.({
-        event: "wallet_admin_bank_save_failed",
-        adminId,
-        driverId,
-        ...toErrorLogFields(error),
-      });
       return res.status(500).json({ error: "Unable to save bank account." });
     }
   };
@@ -1852,9 +1727,6 @@ function deleteDriverBankAccount({ wallets, logger } = {}) {
       return res.status(200).json({ success: true });
     } catch (error) {
       logger?.warn?.({ event: "wallet_bank_delete_failed", driverId, err: String(error) });
-      if (error?.code === "wallet/manual-payout-active") {
-        return res.status(409).json({ error: error.message });
-      }
       if (error?.code === "wallet/active-withdrawal-exists") {
         return res.status(409).json({ error: error.message });
       }
@@ -1877,6 +1749,10 @@ function withdrawalErrorResponse(error) {
         "WITHDRAWAL_POLICY_UNAVAILABLE",
         "Withdrawal pricing is temporarily unavailable.",
       ];
+    case "WALLET_INTEGRITY_HOLD":
+      return [409, error.code, "This wallet is under review. Please try again later."];
+    case "WALLET_SPENDING_PAUSED":
+      return [503, error.code, "Wallet payouts are temporarily paused."];
     case "wallet/bank-account-not-verified":
       return [409, "BANK_ACCOUNT_NOT_VERIFIED", "Choose a verified bank account."];
     case "wallet/driver-withdrawal-disabled":
@@ -1903,8 +1779,6 @@ function withdrawalErrorResponse(error) {
       ];
     case "wallet/withdrawal-status-inconsistent":
       return [500, "WITHDRAWAL_STATUS_INCONSISTENT", "Withdrawal state requires review."];
-    case "wallet/manual-payout-active":
-      return [409, "MANUAL_PAYOUT_ACTIVE", "A manual payout is already in progress."];
     case "wallet/account-deletion-pending":
       return [409, "ACCOUNT_DELETION_PENDING", "Account deletion is in progress."];
     default:
@@ -2707,6 +2581,14 @@ function verifyDeposit({
           success: true,
           status: "successful",
           walletBalance,
+          ...((result.grossAmountKobo ?? result.deposit?.grossAmountKobo) == null ? {} : {
+            creditedAmount: result.creditedAmount ?? result.deposit?.creditedAmount,
+            grossAmountKobo: result.grossAmountKobo ?? result.deposit?.grossAmountKobo,
+            digiCampFeeKobo: result.digiCampFeeKobo ?? result.deposit?.digiCampFeeKobo,
+            netDepositKobo: result.netDepositKobo ?? result.deposit?.netDepositKobo,
+            remainderBeforeKobo: result.remainderBeforeKobo ?? result.deposit?.remainderBeforeKobo,
+            remainderAfterKobo: result.remainderAfterKobo ?? result.deposit?.remainderAfterKobo,
+          }),
         });
       }
 
@@ -4225,6 +4107,7 @@ function reverifyAdminWithdrawal({ wallets, flutterwave, logger } = {}) {
         providerReference: verifiedReference,
         providerStatus: verifiedProviderStatus,
         amount: verifiedAmount,
+        amountNormalization: verified.amountNormalization,
         currency: verifiedCurrency,
         providerResponse: sanitizeFlutterwaveTransferData(providerResponse),
         failureReason: verifiedStatus === "failed" ? "Flutterwave transfer failed." : null,
@@ -4244,6 +4127,7 @@ function reverifyAdminWithdrawal({ wallets, flutterwave, logger } = {}) {
         providerTransferId: verifiedTransferId,
         providerStatus: verifiedProviderStatus,
         amount: verifiedAmount,
+        amountNormalization: verified.amountNormalization,
         currency: verifiedCurrency,
         failureReason: verifiedStatus === "failed" ? "Flutterwave transfer failed." : null,
       });
@@ -4399,6 +4283,7 @@ function returnAdminWithdrawalFunds({ wallets, flutterwave, logger } = {}) {
           providerReference,
           providerStatus: verifiedStatus,
           amount: providerAmount,
+          amountNormalization: verified.amountNormalization,
           currency: providerCurrency,
           providerResponse: sanitizeFlutterwaveTransferData(providerResponse),
           failureReason: verifiedStatus === "failed" ? "Flutterwave transfer failed." : null,
@@ -4412,6 +4297,7 @@ function returnAdminWithdrawalFunds({ wallets, flutterwave, logger } = {}) {
             providerTransferId,
             providerStatus: verifiedStatus,
             amount: providerAmount,
+          amountNormalization: verified.amountNormalization,
             currency: providerCurrency,
           });
           return res.status(409).json({
@@ -4557,7 +4443,6 @@ module.exports = {
   payDriver,
   requestWithdrawal,
   resolveDriverBankAccount,
-  saveAdminDriverBankAccount,
   returnAdminWithdrawalFunds,
   reverifyAdminWithdrawal,
   retryAdminWithdrawal,

@@ -64,7 +64,7 @@ The current operating decision uses manual dashboard polling and this admin endp
 ## Incident actions
 
 - Stop new withdrawals with `WITHDRAWALS_ENABLED=false`. Keep the job runner enabled so locked withdrawals continue to resolve.
-- Do not delete or recreate jobs to force a retry. Temporary failures retry with the same provider idempotency key.
+- Do not delete or recreate jobs to force a retry. Verification and gateway journal lookups use the original provider reference and idempotency key. An expired gateway lease does not authorize another submission.
 - Do not return funds while the provider outcome is unknown. Use provider verification first.
 - For `PROVIDER_IDENTITY_MISMATCH`, compare the locked attempt, gateway journal entry, and Flutterwave transfer before any manual balance change.
 - For `PENDING_BALANCE_INVARIANT_BROKEN`, reconcile the wallet ledger, pending balance, and withdrawal accounting journal before changing the record.
@@ -74,3 +74,14 @@ The current operating decision uses manual dashboard polling and this admin endp
 ## Rollback
 
 Set `WITHDRAWALS_ENABLED=false` first. Keep the worker and gateway running until all already locked withdrawals are terminal or explicitly resolved. Rolling the API back to synchronous dispatch while queued jobs exist can create two dispatch paths, so leave `WITHDRAWAL_ASYNC_DISPATCH_ENABLED=true` during draining.
+
+
+## Recover after gateway journal or volume loss
+
+1. Set WITHDRAWALS_ENABLED=false on the API and PAYOUT_SUBMISSIONS_PAUSED=true on the worker and gateway. Leave signed transfer retrieval available. Check that both pause settings took effect before resuming operation or moving the journal.
+2. Restore the gateway journal from a protected off-volume backup on a replacement volume. Create backups using node backup-journal.js SOURCE DESTINATION in the gateway directory. The SQLite backup reads the live database consistently, verifies its integrity, and refuses an existing destination. Retain the separate HMAC key in the existing secrets store.
+3. While submissions stay paused, inspect all nonterminal attempts that reached dispatch. Compare their original references against Flutterwave. Use the existing admin reverify operation with the provider transfer ID when the original reference is found. The API verifies ID, reference, currency and amount before finalizing. Unresolved attempts remain held and assigned for review.
+4. Check signed gateway and dispatcher readiness. Resume worker and gateway submissions and observe queue drainage before accepting new withdrawal requests. Recovery uses the gateway replay endpoint, which returns a saved terminal result or refers the attempt for review. An old backup without the operation cannot send the transfer.
+5. For the staging rehearsal, take a backup, submit a transfer, interrupt the worker before its response is saved, and restore that older backup onto a replacement volume. Verify the original provider reference and finalize once. Repeat with provider state unknown and confirm the hold stays intact. Retain provider evidence, dispatcher logs and hold, payout and reversal postings.
+
+Alert on degraded gateway or dispatcher readiness using the existing deep and withdrawal health endpoints. Monitor the age of due jobs and provider-unknown and review-required attempts. Keep QR API and app p95/p99 against their certified envelopes and alert when they exceed baseline or terminal errors rise. Use the daily close report to alert on unmatched evidence and carry unresolved cases to the next review. Configure and prove alert delivery on staging before enabling production wallet traffic.

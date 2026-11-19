@@ -1,3 +1,4 @@
+const { signedWallet } = require("../test-support/wallet-fixtures.cjs");
 const test = require("node:test");
 const assert = require("node:assert/strict");
 
@@ -295,7 +296,7 @@ test("account deletion is blocked while a deposit checkout can still settle", as
             return {
               exists: true,
               id: "user_1",
-              data: () => ({
+              data: () => signedWallet("user_1", {
                 availableBalance: 0,
                 pendingBalance: 0,
                 pendingWithdrawalBalance: 0,

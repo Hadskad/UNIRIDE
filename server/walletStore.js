@@ -1,3 +1,4 @@
+const money = require("./money");
 const {
   AggregateField,
   FieldPath,
@@ -6,6 +7,11 @@ const {
 const crypto = require("node:crypto");
 
 const firebase = require("./firebase");
+const { retainProviderEvidence, unwrapDeferredEvidence } = require("./walletDeferredEvidence");
+const { integrityHold, loadWalletSeal } = require("./walletSeal");
+const {
+  applyWalletPosting, assertWalletSpendingEnabled, postingReference, requireWalletProjection,
+} = require("./walletProjection");
 const {
   createWithdrawalDispatchFingerprint,
 } = require("./withdrawalDispatchIdentity");
@@ -31,7 +37,6 @@ const WITHDRAWAL_WEBHOOK_EVENTS_COLLECTION = "withdrawal_webhook_events";
 const WITHDRAWAL_RUNTIME_COLLECTION = "withdrawal_runtime";
 const WITHDRAWAL_IDEMPOTENCY_COLLECTION = "withdrawal_idempotency";
 const WITHDRAWAL_DAILY_LIMITS_COLLECTION = "withdrawal_daily_limits";
-const MANUAL_PAYOUT_LOCKS_COLLECTION = "manual_payout_locks";
 const ACCOUNTING_ACCOUNTS_COLLECTION = "accounting_accounts";
 const ACCOUNTING_JOURNALS_COLLECTION = "accounting_journals";
 const ACCOUNTING_ENTRIES_COLLECTION = "accounting_entries";
@@ -129,8 +134,8 @@ function normalizeUserRole(value) {
 }
 
 function normalizeMoneyAmount(value, fieldName = "amount") {
-  const amount = Number(value);
-  if (!Number.isSafeInteger(amount) || amount <= 0) {
+  const amount = typeof value === "string" && /^(0|[1-9]\d*)$/.test(value.trim()) ? Number(value) : value;
+  if (!Number.isSafeInteger(amount) || amount <= 0 || amount > money.MAX_WHOLE_NAIRA) {
     throw new Error(`${fieldName} must be a positive integer.`);
   }
   return amount;
@@ -161,7 +166,7 @@ function normalizeQrPaymentPricing({
     throw new Error("serviceChargeAmount must be a non-negative integer.");
   }
 
-  const expectedWalletDebitAmount = normalizedAmount + normalizedServiceChargeAmount;
+  const expectedWalletDebitAmount = money.add(normalizedAmount, normalizedServiceChargeAmount);
   if (
     walletDebitAmount != null &&
     Number(walletDebitAmount) !== expectedWalletDebitAmount
@@ -169,7 +174,7 @@ function normalizeQrPaymentPricing({
     throw new Error("walletDebitAmount must equal amount plus serviceChargeAmount.");
   }
   const expectedTotalPlatformFeeAmount =
-    normalizedCommissionAmount + normalizedServiceChargeAmount;
+    money.add(normalizedCommissionAmount, normalizedServiceChargeAmount);
   if (
     totalPlatformFeeAmount != null &&
     Number(totalPlatformFeeAmount) !== expectedTotalPlatformFeeAmount
@@ -230,7 +235,7 @@ function calculateDepositCommission(
 ) {
   const grossAmount = normalizeMoneyAmount(amount, "amount");
   const normalizedRate = normalizeCommissionRateBps(commissionRateBps);
-  const commissionAmount = Math.floor((grossAmount * normalizedRate) / BASIS_POINTS);
+  const commissionAmount = money.feeWholeNaira(grossAmount, normalizedRate);
   const creditedAmount = grossAmount - commissionAmount;
 
   if (creditedAmount <= 0) {
@@ -292,7 +297,7 @@ function normalizeAccountingAccountId(value) {
 }
 
 function normalizeAccountingMinorAmount(value, fieldName) {
-  const amount = Number(value);
+  const amount = value;
   if (!Number.isSafeInteger(amount) || amount <= 0) {
     throw new Error(`${fieldName} must be a positive integer minor-unit amount.`);
   }
@@ -322,6 +327,20 @@ function buildUserPendingWithdrawalLiabilityAccountId(
     userId,
     "userId"
   )}:pending_withdrawal:${normalizeAccountingCurrency(currency)}`;
+}
+
+function buildUserFractionalLiabilityAccountId(userId) {
+  return `liability:user:${normalizeAccountingIdSegment(userId, "userId")}:fractional:NGN`;
+}
+
+function userAccountingLine(accountId, userId, debitMinor, creditMinor) {
+  return { accountId, userId, accountType: "liability", ownerType: "user",
+    currency: WALLET_CURRENCY, debitMinor, creditMinor };
+}
+
+function platformAccountingLine(accountId, accountType, debitMinor, creditMinor) {
+  return { accountId, accountType, ownerType: "platform",
+    currency: WALLET_CURRENCY, debitMinor, creditMinor };
 }
 
 function buildPlatformFeeRevenueAccountId(feeType, { currency = WALLET_CURRENCY } = {}) {
@@ -374,8 +393,8 @@ function normalizeAccountingEntry(entry, index, journalCurrency) {
     throw new Error(`entries[${index}].currency must match journal currency.`);
   }
 
-  const debitMinor = Number(entry.debitMinor ?? 0);
-  const creditMinor = Number(entry.creditMinor ?? 0);
+  const debitMinor = entry.debitMinor === undefined ? 0 : entry.debitMinor;
+  const creditMinor = entry.creditMinor === undefined ? 0 : entry.creditMinor;
   if (!Number.isSafeInteger(debitMinor) || debitMinor < 0) {
     throw new Error(`entries[${index}].debitMinor must be a non-negative integer.`);
   }
@@ -418,6 +437,34 @@ function normalizeAccountingEntry(entry, index, journalCurrency) {
         ? entry.metadata
         : {},
   });
+}
+
+function buildAccountingPosting({ journal, entries, createdAt = FieldValue.serverTimestamp() }) {
+  if (!Array.isArray(entries) || entries.length < 2) {
+    throw new Error("entries must contain at least two accounting lines.");
+  }
+
+  const normalizedJournal = normalizeAccountingJournal(journal);
+  const normalizedEntries = entries.map((entry, index) =>
+    normalizeAccountingEntry(entry, index, normalizedJournal.currency)
+  );
+
+  const totalDebitsMinor = normalizedEntries.reduce(
+    (total, entry) => money.add(total, entry.debitMinor),
+    0
+  );
+  const totalCreditsMinor = normalizedEntries.reduce(
+    (total, entry) => money.add(total, entry.creditMinor),
+    0
+  );
+
+  if (!Number.isSafeInteger(totalDebitsMinor) || totalDebitsMinor !== totalCreditsMinor) {
+    throw new Error("Accounting journal debits and credits must balance.");
+  }
+
+  return { ...normalizedJournal, entries: normalizedEntries, totalDebitsMinor,
+    totalCreditsMinor, entryCount: normalizedEntries.length, createdAt,
+    schemaVersion: ACCOUNTING_SCHEMA_VERSION };
 }
 
 function buildAccountingAccountDocument(entry, timestamp) {
@@ -625,16 +672,12 @@ function serializeWalletSecurity(snapshot) {
   };
 }
 
-function buildWalletDocument({ userId, role, timestamp = FieldValue.serverTimestamp() } = {}) {
+function buildWalletDocument({ userId, role, timestamp = FieldValue.serverTimestamp(), seal = loadWalletSeal() } = {}) {
   const normalizedUserId = requireNonEmptyString(userId, "userId");
 
   return {
-    userId: normalizedUserId,
     role: normalizeUserRole(role),
-    currency: WALLET_CURRENCY,
-    availableBalance: 0,
-    pendingBalance: 0,
-    pendingWithdrawalBalance: 0,
+    ...seal.walletFields(normalizedUserId),
     activeWithdrawalId: null,
     activeWithdrawalStartedAt: null,
     withdrawalConcurrencyVersion: WITHDRAWAL_CONCURRENCY_VERSION,
@@ -645,6 +688,14 @@ function buildWalletDocument({ userId, role, timestamp = FieldValue.serverTimest
     createdAt: timestamp,
     updatedAt: timestamp,
   };
+}
+
+async function provisionWalletInTransaction({ firestore, transaction, walletRef, userId, role,
+  timestamp = FieldValue.serverTimestamp(), seal = loadWalletSeal(firestore.projectId) }) {
+  const witness = firestore.collection("wallet_provisioning").doc(userId);
+  if ((await transaction.get(witness)).exists) throw integrityHold(userId, "missing_wallet");
+  transaction.create(witness, { userId, createdAt: timestamp });
+  transaction.create(walletRef, buildWalletDocument({ userId, role, timestamp, seal }));
 }
 
 function buildPendingDepositTransaction({
@@ -733,6 +784,13 @@ function serializeDeposit(snapshot) {
     credited: data.credited === true,
     provider: data.provider,
     txRef: data.txRef,
+    grossAmountKobo: data.grossAmountKobo ?? null,
+    digiCampFeeKobo: data.digiCampFeeKobo ?? null,
+    netDepositKobo: data.netDepositKobo ?? null,
+    providerFeeKobo: data.providerFeeKobo ?? null,
+    remainderBeforeKobo: data.remainderBeforeKobo ?? null,
+    remainderAfterKobo: data.remainderAfterKobo ?? null,
+    normalization: data.normalization ?? null,
     fundingIntentId: data.fundingIntentId ?? null,
     fundingMethod: data.fundingMethod ?? null,
     fundingStatus: data.fundingStatus ?? null,
@@ -936,8 +994,6 @@ function serializeWithdrawal(snapshot) {
     closedByAdminId: data.closedByAdminId ?? null,
     closedAt: data.closedAt ?? null,
     channel: data.channel ?? null,
-    manualPayoutIntentId: data.manualPayoutIntentId ?? null,
-    manualTransferReference: data.manualTransferReference ?? null,
   };
 }
 
@@ -1009,6 +1065,7 @@ function serializeWithdrawalAttempt(snapshot) {
     providerCallbackUrl: data.providerCallbackUrl ?? null,
     providerNarration: data.providerNarration ?? null,
     rawSafeProviderResponse: data.rawSafeProviderResponse ?? null,
+    providerAmountNormalization: data.providerAmountNormalization ?? null,
   };
 }
 
@@ -1023,7 +1080,15 @@ function serializeWithdrawalJob(snapshot) {
   };
 }
 
-function createWalletStore({ firestore = firebase.firestore() } = {}) {
+function createWalletStore({ firestore = firebase.firestore(), seal } = {}) {
+  const getSeal = () => seal ?? loadWalletSeal(firestore.projectId);
+  const requireProjection = (uid, data, options) => requireWalletProjection(getSeal(), uid, data, options);
+  function projectPosting(uid, before, posting, reference) {
+    return applyWalletPosting({ seal: getSeal(), walletId: uid, before, posting, reference });
+  }
+  function projectJournal(uid, before, { journal, entries }) {
+    return projectPosting(uid, before, { entries }, postingReference("journal", journal.journalId));
+  }
   const wallets = firestore.collection(WALLET_COLLECTION);
   const transactions = firestore.collection(WALLET_TRANSACTIONS_COLLECTION);
   const ledger = firestore.collection(WALLET_LEDGER_COLLECTION);
@@ -1284,27 +1349,9 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
     if (transaction == null || typeof transaction.get !== "function") {
       throw new Error("transaction is required.");
     }
-    if (!Array.isArray(entries) || entries.length < 2) {
-      throw new Error("entries must contain at least two accounting lines.");
-    }
-
-    const normalizedJournal = normalizeAccountingJournal(journal);
-    const normalizedEntries = entries.map((entry, index) =>
-      normalizeAccountingEntry(entry, index, normalizedJournal.currency)
-    );
-
-    const totalDebitsMinor = normalizedEntries.reduce(
-      (total, entry) => total + entry.debitMinor,
-      0
-    );
-    const totalCreditsMinor = normalizedEntries.reduce(
-      (total, entry) => total + entry.creditMinor,
-      0
-    );
-
-    if (totalDebitsMinor !== totalCreditsMinor) {
-      throw new Error("Accounting journal debits and credits must balance.");
-    }
+    const posting = buildAccountingPosting({ journal, entries });
+    const { entries: normalizedEntries, ...normalizedJournal } = posting;
+    const { totalDebitsMinor, totalCreditsMinor } = posting;
 
     const journalRef = accountingJournalRef(normalizedJournal.journalId);
     const uniqueAccountRefs = new Map();
@@ -1326,7 +1373,7 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
       accountSnapshots.set(accountId, await transaction.get(accountRef));
     }
 
-    const now = FieldValue.serverTimestamp();
+    const now = posting.createdAt;
     const journalDocument = omitUndefined({
       journalId: normalizedJournal.journalId,
       sourceType: normalizedJournal.sourceType,
@@ -1376,16 +1423,7 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
     for (const [accountId, accountRef] of uniqueAccountRefs.entries()) {
       const accountEntry = normalizedEntries.find((entry) => entry.accountId === accountId);
       const accountSnapshot = accountSnapshots.get(accountId);
-      if (accountSnapshot?.exists) {
-        transaction.set(
-          accountRef,
-          {
-            updatedAt: now,
-            schemaVersion: ACCOUNTING_SCHEMA_VERSION,
-          },
-          { merge: true }
-        );
-      } else {
+      if (!accountSnapshot?.exists) {
         transaction.create(accountRef, buildAccountingAccountDocument(accountEntry, now));
       }
     }
@@ -1420,19 +1458,15 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
     }
     const walletDocumentRef = walletRef(withdrawal.driverId);
     const walletSnapshot = await transaction.get(walletDocumentRef);
-    if (!walletSnapshot.exists) {
-      const error = new Error("Driver wallet not found.");
-      error.code = "wallet/driver-wallet-not-found";
-      throw error;
-    }
-    const walletData = walletSnapshot.data() ?? {};
+    const walletData = walletSnapshot.data();
+    const before = requireProjection(withdrawal.driverId, walletData);
     const activeWithdrawalId = asNonEmptyString(walletData.activeWithdrawalId);
     const clearsActiveWithdrawal = activeWithdrawalId === withdrawal.withdrawalId;
     const activeWithdrawalMarkerMismatch =
       activeWithdrawalId != null && !clearsActiveWithdrawal;
-    const availableBefore = Number(walletData.availableBalance ?? 0);
-    const pendingBefore = Number(walletData.pendingWithdrawalBalance ?? 0);
-    const availableAfterCandidate = availableBefore + withdrawal.amount;
+    const availableBefore = before.availableKobo / 100;
+    const pendingBefore = before.heldKobo / 100;
+    const availableAfterCandidate = money.addWholeNaira(availableBefore, withdrawal.amount);
     const availableBalanceInvalid =
       !Number.isSafeInteger(availableBefore) ||
       availableBefore < 0 ||
@@ -1475,8 +1509,6 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
     }
 
     const now = FieldValue.serverTimestamp();
-    const availableAfter = availableAfterCandidate;
-    const pendingAfter = pendingBefore - withdrawal.amount;
     const ledgerDocumentRef = ledgerRef(buildWithdrawalReversalLedgerId(withdrawal.withdrawalId));
     const existingLedger = await transaction.get(ledgerDocumentRef);
     if (existingLedger.exists) {
@@ -1512,54 +1544,54 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
       withdrawal.failureReason ??
       "Withdrawal funds were returned to wallet.";
 
-    if (withdrawal.feePolicyVersion != null) {
-      const grossMinor = withdrawal.amount * ACCOUNTING_MINOR_UNITS_PER_NAIRA;
-      await postAccountingJournalInTransaction({
-        transaction,
-        journal: {
-          journalId: `${withdrawal.withdrawalId}_reversal`,
-          sourceType: "wallet_withdrawal_reversal",
-          sourceId: withdrawal.withdrawalId,
-          idempotencyKey: `${withdrawal.withdrawalId}_reversal`,
-          currency: WALLET_CURRENCY,
-          description: "Driver withdrawal funds returned",
-          metadata: {
-            driverId: withdrawal.driverId,
-            feeAmount: withdrawal.feeAmount,
-            feeRecognized: false,
-            feePolicyVersion: withdrawal.feePolicyVersion,
-          },
+    const grossMinor = money.wholeNairaToKobo(withdrawal.amount);
+    const posting = await postAccountingJournalInTransaction({
+      transaction,
+      journal: {
+        journalId: `${withdrawal.withdrawalId}_reversal`,
+        sourceType: "wallet_withdrawal_reversal",
+        sourceId: withdrawal.withdrawalId,
+        idempotencyKey: `${withdrawal.withdrawalId}_reversal`,
+        currency: WALLET_CURRENCY,
+        description: "Driver withdrawal funds returned",
+        metadata: {
+          driverId: withdrawal.driverId,
+          feeAmount: withdrawal.feeAmount,
+          feeRecognized: false,
+          feePolicyVersion: withdrawal.feePolicyVersion,
         },
-        entries: [
-          {
-            accountId: buildUserPendingWithdrawalLiabilityAccountId(
-              withdrawal.driverId
-            ),
-            accountType: "liability",
-            ownerType: "user",
-            userId: withdrawal.driverId,
-            debitMinor: grossMinor,
-            creditMinor: 0,
-            currency: WALLET_CURRENCY,
-          },
-          {
-            accountId: buildUserAvailableLiabilityAccountId(withdrawal.driverId),
-            accountType: "liability",
-            ownerType: "user",
-            userId: withdrawal.driverId,
-            debitMinor: 0,
-            creditMinor: grossMinor,
-            currency: WALLET_CURRENCY,
-          },
-        ],
-      });
-    }
+      },
+      entries: [
+        {
+          accountId: buildUserPendingWithdrawalLiabilityAccountId(
+            withdrawal.driverId
+          ),
+          accountType: "liability",
+          ownerType: "user",
+          userId: withdrawal.driverId,
+          debitMinor: grossMinor,
+          creditMinor: 0,
+          currency: WALLET_CURRENCY,
+        },
+        {
+          accountId: buildUserAvailableLiabilityAccountId(withdrawal.driverId),
+          accountType: "liability",
+          ownerType: "user",
+          userId: withdrawal.driverId,
+          debitMinor: 0,
+          creditMinor: grossMinor,
+          currency: WALLET_CURRENCY,
+        },
+      ],
+    });
+    const projection = projectJournal(withdrawal.driverId, before, posting);
+    const availableAfter = projection.fields.availableBalance;
+    const pendingAfter = projection.fields.pendingWithdrawalBalance;
 
     transaction.set(
       walletDocumentRef,
       {
-        availableBalance: availableAfter,
-        pendingWithdrawalBalance: pendingAfter,
+        ...projection.fields,
         ...(clearsActiveWithdrawal
           ? { activeWithdrawalId: null, activeWithdrawalStartedAt: null }
           : {}),
@@ -1599,6 +1631,7 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
     });
     writeWithdrawalProjection(transaction, withdrawal, withdrawalUpdate, now);
     transaction.create(ledgerDocumentRef, {
+      ...projection.ledger,
       ledgerId: ledgerDocumentRef.path.split("/").pop(),
       userId: withdrawal.driverId,
       withdrawalId: withdrawal.withdrawalId,
@@ -1622,7 +1655,7 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
 
     if (dailyRef != null && dailySnapshot?.exists) {
       const dailyData = dailySnapshot.data() ?? {};
-      const dailyAmount = Number(dailyData.amount ?? 0);
+      const dailyAmount = (dailyData.amount ?? 0);
       if (Number.isSafeInteger(dailyAmount) && dailyAmount >= withdrawal.amount) {
         transaction.set(
           dailyRef,
@@ -1661,6 +1694,7 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
     attemptRef,
     providerStatus,
     providerTransferId,
+    providerAmountNormalization,
     failureReason = null,
   } = {}) {
     const walletDocumentRef = walletRef(withdrawal.driverId);
@@ -1680,23 +1714,19 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
       transaction.get(ledgerDocumentRef),
       dailyRef == null ? Promise.resolve(null) : transaction.get(dailyRef),
     ]);
-    if (!walletSnapshot.exists) {
-      const error = new Error("Driver wallet not found.");
-      error.code = "wallet/driver-wallet-not-found";
-      throw error;
-    }
     if (reversalLedgerSnapshot.exists) {
       return { alreadyReversed: true, withdrawal };
     }
 
-    const walletData = walletSnapshot.data() ?? {};
-    const availableBefore = Number(walletData.availableBalance ?? 0);
-    const totalWithdrawnBefore = Number(walletData.totalWithdrawn ?? 0);
-    const availableAfter = availableBefore + withdrawal.amount;
+    const walletData = walletSnapshot.data();
+    const before = requireProjection(withdrawal.driverId, walletData);
+    const availableBefore = before.availableKobo / 100;
+    const totalWithdrawnBefore = (walletData.totalWithdrawn ?? 0);
+    const availableAfterCandidate = money.addWholeNaira(availableBefore, withdrawal.amount);
     if (
       !Number.isSafeInteger(availableBefore) ||
       availableBefore < 0 ||
-      !Number.isSafeInteger(availableAfter) ||
+      !Number.isSafeInteger(availableAfterCandidate) ||
       !Number.isSafeInteger(totalWithdrawnBefore) ||
       totalWithdrawnBefore < withdrawal.netAmount
     ) {
@@ -1742,73 +1772,75 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
     }
 
     const now = FieldValue.serverTimestamp();
-    const totalWithdrawnAfter = totalWithdrawnBefore - withdrawal.netAmount;
+    const totalWithdrawnAfter = money.subtractWholeNaira(totalWithdrawnBefore, withdrawal.netAmount);
     const safeFailureReason =
       asNonEmptyString(failureReason) ??
       "Flutterwave reversed the completed transfer. Funds were returned to the wallet.";
 
-    if (withdrawal.feePolicyVersion != null) {
-      const grossMinor = withdrawal.amount * ACCOUNTING_MINOR_UNITS_PER_NAIRA;
-      const netMinor = withdrawal.netAmount * ACCOUNTING_MINOR_UNITS_PER_NAIRA;
-      const feeMinor = withdrawal.feeAmount * ACCOUNTING_MINOR_UNITS_PER_NAIRA;
-      const entries = [
-        {
-          accountId: buildFlutterwaveClearingAccountId(),
-          accountType: "asset",
-          ownerType: "provider",
-          provider: WALLET_PROVIDER_FLUTTERWAVE,
-          debitMinor: netMinor,
-          creditMinor: 0,
-          currency: WALLET_CURRENCY,
-        },
-        {
-          accountId: buildUserAvailableLiabilityAccountId(withdrawal.driverId),
-          accountType: "liability",
-          ownerType: "user",
-          userId: withdrawal.driverId,
-          debitMinor: 0,
-          creditMinor: grossMinor,
-          currency: WALLET_CURRENCY,
-        },
-      ];
-      if (feeMinor > 0) {
-        entries.push({
-          accountId: buildPlatformFeeRevenueAccountId("withdrawal_fee"),
-          accountType: "revenue",
-          ownerType: "platform",
-          ownerId: "platform",
-          debitMinor: feeMinor,
-          creditMinor: 0,
-          currency: WALLET_CURRENCY,
-        });
-      }
-      await postAccountingJournalInTransaction({
-        transaction,
-        journal: {
-          journalId: `${withdrawal.withdrawalId}_provider_reversal`,
-          sourceType: "wallet_withdrawal_provider_reversal",
-          sourceId: withdrawal.withdrawalId,
-          idempotencyKey: `${withdrawal.withdrawalId}_provider_reversal`,
-          currency: WALLET_CURRENCY,
-          description: "Completed driver withdrawal reversed by provider",
-          metadata: {
-            driverId: withdrawal.driverId,
-            providerTransferId:
-              asNonEmptyString(providerTransferId) ?? withdrawal.flutterwaveTransferId,
-            grossAmount: withdrawal.amount,
-            feeAmount: withdrawal.feeAmount,
-            netAmount: withdrawal.netAmount,
-            feePolicyVersion: withdrawal.feePolicyVersion,
-          },
-        },
-        entries,
+    const grossMinor = money.wholeNairaToKobo(withdrawal.amount);
+    const netMinor = money.wholeNairaToKobo(withdrawal.netAmount);
+    const feeMinor = money.wholeNairaToKobo(withdrawal.feeAmount);
+    const entries = [
+      {
+        accountId: buildFlutterwaveClearingAccountId(),
+        accountType: "asset",
+        ownerType: "provider",
+        provider: WALLET_PROVIDER_FLUTTERWAVE,
+        debitMinor: netMinor,
+        creditMinor: 0,
+        currency: WALLET_CURRENCY,
+      },
+      {
+        accountId: buildUserAvailableLiabilityAccountId(withdrawal.driverId),
+        accountType: "liability",
+        ownerType: "user",
+        userId: withdrawal.driverId,
+        debitMinor: 0,
+        creditMinor: grossMinor,
+        currency: WALLET_CURRENCY,
+      },
+    ];
+    if (feeMinor > 0) {
+      entries.push({
+        accountId: buildPlatformFeeRevenueAccountId("withdrawal_fee"),
+        accountType: "revenue",
+        ownerType: "platform",
+        ownerId: "platform",
+        debitMinor: feeMinor,
+        creditMinor: 0,
+        currency: WALLET_CURRENCY,
       });
     }
+    const posting = await postAccountingJournalInTransaction({
+      transaction,
+      journal: {
+        journalId: `${withdrawal.withdrawalId}_provider_reversal`,
+        sourceType: "wallet_withdrawal_provider_reversal",
+        sourceId: withdrawal.withdrawalId,
+        idempotencyKey: `${withdrawal.withdrawalId}_provider_reversal`,
+        currency: WALLET_CURRENCY,
+        description: "Completed driver withdrawal reversed by provider",
+        metadata: {
+          providerAmountNormalization,
+          driverId: withdrawal.driverId,
+          providerTransferId:
+            asNonEmptyString(providerTransferId) ?? withdrawal.flutterwaveTransferId,
+          providerReference: attempt?.providerReference ?? withdrawal.flutterwaveReference,
+          grossAmount: withdrawal.amount,
+          feeAmount: withdrawal.feeAmount,
+          netAmount: withdrawal.netAmount,
+          feePolicyVersion: withdrawal.feePolicyVersion,
+        },
+      },
+      entries,
+    });
+    const projection = projectJournal(withdrawal.driverId, before, posting);
+    const availableAfter = projection.fields.availableBalance;
 
     transaction.set(
       walletDocumentRef,
       {
-        availableBalance: availableAfter,
+        ...projection.fields,
         totalWithdrawn: totalWithdrawnAfter,
         currency: WALLET_CURRENCY,
         updatedAt: now,
@@ -1846,6 +1878,7 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
     });
     writeWithdrawalProjection(transaction, withdrawal, withdrawalUpdate, now);
     transaction.create(ledgerDocumentRef, {
+      ...projection.ledger,
       ledgerId: ledgerDocumentRef.path.split("/").pop(),
       userId: withdrawal.driverId,
       withdrawalId: withdrawal.withdrawalId,
@@ -1988,7 +2021,7 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
         return;
       }
 
-      transaction.create(ref, buildWalletDocument({ userId: normalizedUserId, role }));
+      await provisionWalletInTransaction({ firestore, transaction, walletRef: ref, userId: normalizedUserId, role, seal: getSeal() });
     });
 
     return getWallet(normalizedUserId);
@@ -2026,10 +2059,8 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
 
       const walletSnapshot = await transaction.get(walletDocumentRef);
       if (!walletSnapshot.exists) {
-        transaction.create(
-          walletDocumentRef,
-          buildWalletDocument({ userId: normalizedUserId, role })
-        );
+        await provisionWalletInTransaction({ firestore, transaction, walletRef: walletDocumentRef,
+          userId: normalizedUserId, role, seal: getSeal() });
       } else {
         assertWalletMutationsAllowed(walletSnapshot.data() ?? {});
         const nextRole = normalizeUserRole(role);
@@ -2259,6 +2290,8 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
     providerStatus,
     flutterwaveTransactionId = null,
     providerAmount = null,
+    providerPrincipalNgn = null,
+    providerFeeNgn = null,
     providerCurrency = null,
     providerTxRef = null,
   } = {}) {
@@ -2274,6 +2307,8 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
       const current = snapshot.data() ?? {};
       const update = {
         providerStatus: normalizedProviderStatus,
+        providerPrincipalNgn,
+        providerFeeNgn,
         flutterwaveTransactionId,
         providerAmount:
           providerAmount == null || !Number.isFinite(Number(providerAmount))
@@ -2412,13 +2447,14 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
     flutterwaveTransactionId = null,
     creditedPrincipalAmount = null,
     fundingIntentId = null,
+    normalization = null,
   } = {}) {
     const normalizedTxId = requireNonEmptyString(txId, "txId");
     const depositRef = transactionRef(normalizedTxId);
     const ledgerId = `ledger_${normalizedTxId}`;
     const ledgerDocumentRef = ledgerRef(ledgerId);
 
-    return firestore.runTransaction(async (transaction) => {
+    const result = await firestore.runTransaction(async (transaction) => {
       const depositSnapshot = await transaction.get(depositRef);
       if (!depositSnapshot.exists) {
         throw new Error("Deposit transaction not found.");
@@ -2454,75 +2490,74 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
         throw error;
       }
 
-      const actualPrincipal =
-        creditedPrincipalAmount == null
-          ? null
-          : Number(creditedPrincipalAmount);
+      const actualPrincipal = creditedPrincipalAmount;
       const normalizedFundingIntentId = asNonEmptyString(fundingIntentId);
-      const storedFundingIntentId = asNonEmptyString(
-        freshDeposit.fundingIntentId
-      );
-      if (
-        actualPrincipal != null &&
-        (normalizedFundingIntentId == null ||
-          normalizedFundingIntentId !== storedFundingIntentId)
-      ) {
-        const error = new Error(
-          "Verified deposit principal is not bound to this funding intent."
-        );
+      const storedFundingIntentId = asNonEmptyString(freshDeposit.fundingIntentId);
+      if ((storedFundingIntentId != null || actualPrincipal != null) &&
+          normalizedFundingIntentId !== storedFundingIntentId) {
+        const error = new Error("Verified deposit principal is not bound to this funding intent.");
         error.code = "wallet/funding-intent-mismatch";
         throw error;
       }
-      if (
-        actualPrincipal != null &&
-        (!Number.isInteger(actualPrincipal) || actualPrincipal <= 0)
-      ) {
-        const error = new Error("Verified deposit principal must be positive whole NGN.");
-        error.code = "wallet/invalid-deposit-principal";
+      const fundingIntentRef = normalizedFundingIntentId == null ? null :
+        firestore.collection(FUNDING_INTENTS_COLLECTION).doc(normalizedFundingIntentId);
+      const fundingIntentSnapshot = fundingIntentRef ? await transaction.get(fundingIntentRef) : null;
+      if (fundingIntentRef && (!fundingIntentSnapshot.exists ||
+          fundingIntentSnapshot.data()?.userId !== userId ||
+          fundingIntentSnapshot.data()?.depositId !== normalizedTxId)) {
+        const error = new Error("Verified deposit is not bound to a valid funding intent.");
+        error.code = "wallet/funding-intent-binding-invalid";
         throw error;
       }
-      const fundingIntentRef = normalizedFundingIntentId == null
-        ? null
-        : firestore
-            .collection(FUNDING_INTENTS_COLLECTION)
-            .doc(normalizedFundingIntentId);
-      const fundingIntentSnapshot = fundingIntentRef
-        ? await transaction.get(fundingIntentRef)
-        : null;
-      if (actualPrincipal != null) {
-        const fundingIntent = fundingIntentSnapshot?.data() ?? {};
-        if (
-          !fundingIntentSnapshot?.exists ||
-          fundingIntent.userId !== userId ||
-          fundingIntent.depositId !== normalizedTxId
-        ) {
-          const error = new Error(
-            "Verified deposit is not bound to a valid funding intent."
-          );
-          error.code = "wallet/funding-intent-binding-invalid";
-          throw error;
-        }
-      }
-      const commission =
-        actualPrincipal == null
-          ? resolveDepositCommission(freshDeposit)
-          : calculateDepositCommission(actualPrincipal);
-      const {
-        grossAmount,
-        commissionRateBps,
-        commissionAmount,
-        creditedAmount,
-        commissionCurrency,
-      } = commission;
+      const acceptedNormalization = normalization ?? freshDeposit.normalization;
+      const normalizedMoney = acceptedNormalization == null
+        ? money.normalizeFunding(String(actualPrincipal ?? freshDeposit.amount))
+        : money.validateFundingNormalization(acceptedNormalization);
+      const grossAmountKobo = normalizedMoney.principal.amountKobo;
+      const providerFeeKobo = normalizedMoney.providerFees.amountKobo;
+      const grossAmount = money.floorNaira(grossAmountKobo);
+      const commissionRateBps = normalizeCommissionRateBps(freshDeposit.commissionRateBps ?? 0);
+      const commissionAmount = money.fromBigInt(BigInt(grossAmountKobo) * BigInt(commissionRateBps) / 1000000n);
+      const digiCampFeeKobo = money.wholeNairaToKobo(commissionAmount);
+      const netDepositKobo = money.subtract(grossAmountKobo, digiCampFeeKobo);
+      if (netDepositKobo <= 0) throw new Error("Net deposit must be positive.");
+      const commissionCurrency = WALLET_CURRENCY;
+      const remainderDocumentRef = firestore.collection("permanent_funding_remainders").doc(userId);
+      const remainderSnapshot = await transaction.get(remainderDocumentRef);
       const walletDocumentRef = walletRef(userId);
       const walletSnapshot = await transaction.get(walletDocumentRef);
 
       const now = FieldValue.serverTimestamp();
-      const storedCreditedAmount = Number(freshDeposit.creditedAmount);
+      const walletData = walletSnapshot.data();
+      const remainderBeforeKobo = freshDeposit.credited === true
+        ? freshDeposit.remainderBeforeKobo ?? 0 : remainderSnapshot.data()?.amountKobo ?? 0;
+      let before;
+      if (freshDeposit.credited !== true) {
+        try {
+          before = requireProjection(userId, walletData, { fractionalMirror: remainderBeforeKobo });
+        } catch (error) {
+          if (flutterwaveTransactionId == null) throw error;
+          return retainProviderEvidence({ firestore, transaction, uid: userId, kind: "deposit",
+            identity: [normalizedTxId, String(flutterwaveTransactionId)], error,
+            input: { txId: normalizedTxId, flutterwaveTransactionId, creditedPrincipalAmount: actualPrincipal,
+              normalization: normalizedMoney, fundingIntentId: normalizedFundingIntentId },
+          });
+        }
+        assertWalletMutationsAllowed(walletData);
+      }
+      const combinedKobo = money.add(money.kobo(remainderBeforeKobo), netDepositKobo);
+      const creditedAmount = money.floorNaira(combinedKobo);
+      const remainderAfterKobo = combinedKobo % 100;
+      const exactAmounts = { grossAmountKobo, digiCampFeeKobo, netDepositKobo,
+        providerFeeKobo, remainderBeforeKobo, remainderAfterKobo, normalization: normalizedMoney };
+      const storedCreditedAmount = freshDeposit.creditedAmount;
+      if (freshDeposit.credited === true && storedCreditedAmount != null) {
+        money.wholeNairaToKobo(storedCreditedAmount);
+      }
       const authoritativeCreditedAmount =
         freshDeposit.credited === true &&
         Number.isInteger(storedCreditedAmount) &&
-        storedCreditedAmount > 0
+        storedCreditedAmount >= 0
           ? storedCreditedAmount
           : creditedAmount;
       const fundingCreditedUpdate = fundingIntentRef
@@ -2532,6 +2567,11 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
             providerStatus: "successful",
             providerTransactionId: flutterwaveTransactionId,
             creditedAmount: authoritativeCreditedAmount,
+            grossAmountKobo: freshDeposit.credited ? freshDeposit.grossAmountKobo ?? grossAmountKobo : grossAmountKobo,
+            digiCampFeeKobo: freshDeposit.credited ? freshDeposit.digiCampFeeKobo ?? digiCampFeeKobo : digiCampFeeKobo,
+            netDepositKobo: freshDeposit.credited ? freshDeposit.netDepositKobo ?? netDepositKobo : netDepositKobo,
+            remainderBeforeKobo: freshDeposit.credited ? freshDeposit.remainderBeforeKobo ?? remainderBeforeKobo : remainderBeforeKobo,
+            remainderAfterKobo: freshDeposit.credited ? freshDeposit.remainderAfterKobo ?? remainderAfterKobo : remainderAfterKobo,
             creditedAt: now,
             lastProviderVerifiedAt: now,
             nextVerificationAt: null,
@@ -2547,6 +2587,19 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
         : null;
 
       if (freshDeposit.credited === true) {
+        if (flutterwaveTransactionId != null && freshDeposit.flutterwaveTransactionId != null &&
+            String(flutterwaveTransactionId) !== String(freshDeposit.flutterwaveTransactionId)) {
+          const error = new Error("Provider transaction conflicts with the committed deposit.");
+          error.code = "wallet/provider-transaction-conflict";
+          throw error;
+        }
+        if (freshDeposit.normalization &&
+            JSON.stringify(money.validateFundingNormalization(freshDeposit.normalization)) !== JSON.stringify(normalizedMoney)) {
+          const error = new Error("Provider evidence conflicts with the committed deposit.");
+          error.code = "wallet/provider-transaction-conflict";
+          throw error;
+        }
+
         const currentBalance = Number(walletSnapshot.data()?.availableBalance ?? 0);
         if (providerTransactionClaimRef && !providerTransactionClaimSnapshot.exists) {
           transaction.create(providerTransactionClaimRef, {
@@ -2571,12 +2624,60 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
         }
         return {
           alreadyCredited: true,
+          creditedAmount: authoritativeCreditedAmount,
+          grossAmount: freshDeposit.grossAmount ?? grossAmount,
+          commissionAmount: freshDeposit.commissionAmount ?? commissionAmount,
+          grossAmountKobo: freshDeposit.grossAmountKobo,
+          digiCampFeeKobo: freshDeposit.digiCampFeeKobo,
+          netDepositKobo: freshDeposit.netDepositKobo,
+          providerFeeKobo: freshDeposit.providerFeeKobo,
+          remainderBeforeKobo: freshDeposit.remainderBeforeKobo,
+          remainderAfterKobo: freshDeposit.remainderAfterKobo,
+          normalization: freshDeposit.normalization,
           walletBalance: currentBalance,
           balanceBefore: currentBalance,
           balanceAfter: currentBalance,
           ledgerId,
         };
       }
+
+      const posting = await postAccountingJournalInTransaction({
+        transaction,
+        journal: {
+          journalId: "deposit_" + normalizedTxId,
+          sourceType: "wallet_deposit_credit",
+          sourceId: normalizedTxId,
+          idempotencyKey: "deposit_" + normalizedTxId,
+          currency: WALLET_CURRENCY,
+          metadata: {
+            providerTransactionId: flutterwaveTransactionId == null ? null : String(flutterwaveTransactionId),
+            providerReference: freshDeposit.providerTxRef ?? freshDeposit.txRef ?? null,
+            fundingIntentId: normalizedFundingIntentId,
+            ...exactAmounts,
+          },
+        },
+        entries: [
+          ...(grossAmountKobo === providerFeeKobo ? [] : [{
+            accountId: buildFlutterwaveClearingAccountId(), accountType: "asset",
+            ownerType: "provider", provider: WALLET_PROVIDER_FLUTTERWAVE,
+            currency: WALLET_CURRENCY, debitMinor: money.subtract(grossAmountKobo, providerFeeKobo),
+          }]),
+          ...(providerFeeKobo === 0 ? [] : [{
+            accountId: "expense:provider:flutterwave:funding_fee:NGN", accountType: "expense",
+            ownerType: "platform", ownerId: "platform", currency: WALLET_CURRENCY, debitMinor: providerFeeKobo,
+          }]),
+          ...(creditedAmount === 0 ? [] : [userAccountingLine(buildUserAvailableLiabilityAccountId(userId),
+            userId, 0, money.wholeNairaToKobo(creditedAmount))]),
+          ...(remainderAfterKobo === remainderBeforeKobo ? [] : [
+            userAccountingLine(buildUserFractionalLiabilityAccountId(userId), userId,
+              Math.max(remainderBeforeKobo - remainderAfterKobo, 0),
+              Math.max(remainderAfterKobo - remainderBeforeKobo, 0)),
+          ]),
+          ...(commissionAmount === 0 ? [] : [
+            platformAccountingLine(buildPlatformFeeRevenueAccountId("deposit_fee"), "revenue", 0, digiCampFeeKobo),
+          ]),
+        ],
+      });
 
       if (providerTransactionClaimRef && !providerTransactionClaimSnapshot.exists) {
         transaction.create(providerTransactionClaimRef, {
@@ -2589,37 +2690,23 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
         });
       }
 
-      const walletData = walletSnapshot.exists ? walletSnapshot.data() ?? {} : {};
-      assertWalletMutationsAllowed(walletData);
-      const balanceBefore = Number(walletData.availableBalance ?? 0);
-      const totalDepositedBefore = Number(walletData.totalDeposited ?? 0);
-      const totalDepositFeesBefore = Number(walletData.totalDepositFees ?? 0);
-      const balanceAfter = balanceBefore + creditedAmount;
-      const totalDepositedAfter = totalDepositedBefore + grossAmount;
-      const totalDepositFeesAfter = totalDepositFeesBefore + commissionAmount;
+      const projection = projectJournal(userId, before, posting);
+      const balanceBefore = before.availableKobo / 100;
+      const balanceAfter = projection.fields.availableBalance;
+      transaction.set(walletDocumentRef, {
+        ...projection.fields,
+        totalDeposited: money.addWholeNaira(walletData.totalDeposited ?? 0, grossAmount),
+        totalDepositFees: money.addWholeNaira(walletData.totalDepositFees ?? 0, commissionAmount),
+        updatedAt: now,
+      }, { merge: true });
 
-      if (walletSnapshot.exists) {
-        transaction.set(
-          walletDocumentRef,
-          {
-            availableBalance: balanceAfter,
-            totalDeposited: totalDepositedAfter,
-            totalDepositFees: totalDepositFeesAfter,
-            currency: WALLET_CURRENCY,
-            updatedAt: now,
-          },
-          { merge: true }
-        );
-      } else {
-        transaction.create(walletDocumentRef, {
-          ...buildWalletDocument({ userId, role: freshDeposit.role ?? null, timestamp: now }),
-          availableBalance: balanceAfter,
-          totalDeposited: totalDepositedAfter,
-          totalDepositFees: totalDepositFeesAfter,
-        });
-      }
+      transaction.set(remainderDocumentRef, {
+        uid: userId, currency: WALLET_CURRENCY, amountKobo: remainderAfterKobo, updatedAt: now,
+        createdAt: remainderSnapshot.data()?.createdAt ?? now,
+      }, { merge: true });
 
       transaction.update(depositRef, {
+        ...exactAmounts,
         status: "successful",
         credited: true,
         adminResolutionBucket: ADMIN_DEPOSIT_BUCKETS.HEALTHY,
@@ -2647,6 +2734,8 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
       }
 
       transaction.create(ledgerDocumentRef, {
+        ...projection.ledger,
+        ...exactAmounts,
         ledgerId,
         userId,
         walletTransactionId: normalizedTxId,
@@ -2667,6 +2756,7 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
 
       return {
         alreadyCredited: false,
+        ...exactAmounts,
         walletBalance: balanceAfter,
         balanceBefore,
         balanceAfter,
@@ -2678,6 +2768,7 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
         ledgerId,
       };
     });
+    return unwrapDeferredEvidence(result);
   }
 
   async function getUserProfile(userId) {
@@ -2844,28 +2935,14 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
     const normalizedLast4 = requireNonEmptyString(accountNumberLast4, "accountNumberLast4");
     const normalizedAccountName = requireNonEmptyString(accountName, "accountName");
     const ref = driverBankAccountRef(normalizedBankAccountId);
-    const manualPayoutLockDocumentRef = firestore
-      .collection(MANUAL_PAYOUT_LOCKS_COLLECTION)
-      .doc(normalizedDriverId);
     const walletDocumentRef = walletRef(normalizedDriverId);
 
     await firestore.runTransaction(async (transaction) => {
-      const [existing, manualPayoutLockSnapshot, walletSnapshot] = await Promise.all([
+      const [existing, walletSnapshot] = await Promise.all([
         transaction.get(ref),
-        transaction.get(manualPayoutLockDocumentRef),
         transaction.get(walletDocumentRef),
       ]);
       assertWalletMutationsAllowed(walletSnapshot.data() ?? {});
-      if (
-        manualPayoutLockSnapshot.exists &&
-        manualPayoutLockSnapshot.data()?.active === true
-      ) {
-        const error = new Error(
-          "Bank accounts cannot be changed while a manual payout is active."
-        );
-        error.code = "wallet/manual-payout-active";
-        throw error;
-      }
       if (existing.exists) {
         const error = new Error("Driver bank account already exists.");
         error.code = "wallet/bank-account-exists";
@@ -2916,28 +2993,14 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
     const normalizedLast4 = requireNonEmptyString(accountNumberLast4, "accountNumberLast4");
     const normalizedAccountName = requireNonEmptyString(accountName, "accountName");
     const ref = driverBankAccountRef(normalizedBankAccountId);
-    const manualPayoutLockDocumentRef = firestore
-      .collection(MANUAL_PAYOUT_LOCKS_COLLECTION)
-      .doc(normalizedDriverId);
     const walletDocumentRef = walletRef(normalizedDriverId);
 
     await firestore.runTransaction(async (transaction) => {
-      const [snapshot, manualPayoutLockSnapshot, walletSnapshot] = await Promise.all([
+      const [snapshot, walletSnapshot] = await Promise.all([
         transaction.get(ref),
-        transaction.get(manualPayoutLockDocumentRef),
         transaction.get(walletDocumentRef),
       ]);
       assertWalletMutationsAllowed(walletSnapshot.data() ?? {});
-      if (
-        manualPayoutLockSnapshot.exists &&
-        manualPayoutLockSnapshot.data()?.active === true
-      ) {
-        const error = new Error(
-          "Bank accounts cannot be changed while a manual payout is active."
-        );
-        error.code = "wallet/manual-payout-active";
-        throw error;
-      }
       const activeWithdrawalId = asNonEmptyString(walletSnapshot.data()?.activeWithdrawalId);
       if (activeWithdrawalId != null) {
         const activeWithdrawal = serializeWithdrawal(
@@ -3007,28 +3070,14 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
   async function deleteDriverBankAccount({ driverId, bankAccountId } = {}) {
     const normalizedDriverId = requireNonEmptyString(driverId, "driverId");
     const ref = driverBankAccountRef(bankAccountId);
-    const manualPayoutLockDocumentRef = firestore
-      .collection(MANUAL_PAYOUT_LOCKS_COLLECTION)
-      .doc(normalizedDriverId);
     const walletDocumentRef = walletRef(normalizedDriverId);
 
     return firestore.runTransaction(async (transaction) => {
-      const [snapshot, manualPayoutLockSnapshot, walletSnapshot] = await Promise.all([
+      const [snapshot, walletSnapshot] = await Promise.all([
         transaction.get(ref),
-        transaction.get(manualPayoutLockDocumentRef),
         transaction.get(walletDocumentRef),
       ]);
       assertWalletMutationsAllowed(walletSnapshot.data() ?? {});
-      if (
-        manualPayoutLockSnapshot.exists &&
-        manualPayoutLockSnapshot.data()?.active === true
-      ) {
-        const error = new Error(
-          "Bank accounts cannot be deleted while a manual payout is active."
-        );
-        error.code = "wallet/manual-payout-active";
-        throw error;
-      }
       const activeWithdrawalId = asNonEmptyString(walletSnapshot.data()?.activeWithdrawalId);
       if (activeWithdrawalId != null) {
         const activeWithdrawal = serializeWithdrawal(
@@ -3270,9 +3319,6 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
       driverId: normalizedDriverId,
       dayKey: normalizedDayKey,
     });
-    const manualPayoutLockDocumentRef = firestore
-      .collection(MANUAL_PAYOUT_LOCKS_COLLECTION)
-      .doc(normalizedDriverId);
 
     return firestore.runTransaction(async (transaction) => {
       const idempotencySnapshot = await transaction.get(idempotencyRef);
@@ -3310,23 +3356,13 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
         bankSnapshot,
         profileSnapshot,
         dailySnapshot,
-        manualPayoutLockSnapshot,
       ] = await Promise.all([
         transaction.get(walletDocumentRef),
         transaction.get(bankRef),
         transaction.get(profileRef),
         transaction.get(dailyRef),
-        transaction.get(manualPayoutLockDocumentRef),
       ]);
 
-      if (
-        manualPayoutLockSnapshot.exists &&
-        manualPayoutLockSnapshot.data()?.active === true
-      ) {
-        const error = new Error("A manual payout is already in progress.");
-        error.code = "wallet/manual-payout-active";
-        throw error;
-      }
 
       const bankAccount = serializeDriverBankAccount(bankSnapshot, {
         includeSecret: true,
@@ -3374,7 +3410,9 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
         throw error;
       }
 
-      const walletData = walletSnapshot.data() ?? {};
+      assertWalletSpendingEnabled();
+      const walletData = walletSnapshot.data();
+      const before = requireProjection(normalizedDriverId, walletData);
       assertWalletMutationsAllowed(walletData);
       if (
         Number(walletData.withdrawalConcurrencyVersion) !==
@@ -3403,8 +3441,8 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
         }
         repairedActiveWithdrawalId = activeWithdrawalId;
       }
-      const availableBefore = Number(walletData.availableBalance ?? 0);
-      const pendingBefore = Number(walletData.pendingWithdrawalBalance ?? 0);
+      const availableBefore = before.availableKobo / 100;
+      const pendingBefore = before.heldKobo / 100;
       if (
         !Number.isSafeInteger(availableBefore) ||
         !Number.isSafeInteger(pendingBefore) ||
@@ -3430,68 +3468,66 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
       }
 
       const dailyData = dailySnapshot.exists ? dailySnapshot.data() ?? {} : {};
-      const dailyTotalBefore = Number(dailyData.amount ?? 0);
+      const dailyTotalBefore = (dailyData.amount ?? 0);
       if (!Number.isSafeInteger(dailyTotalBefore) || dailyTotalBefore < 0) {
         const error = new Error("Withdrawal daily limit record requires review.");
         error.code = "wallet/daily-limit-invalid";
         throw error;
       }
-      if (dailyTotalBefore + normalizedAmount > dailyLimit) {
+      if (money.addWholeNaira(dailyTotalBefore, normalizedAmount) > dailyLimit) {
         const error = new Error("Daily withdrawal limit exceeded.");
         error.code = "wallet/daily-withdrawal-limit";
         throw error;
       }
 
       const now = FieldValue.serverTimestamp();
-      const availableAfter = availableBefore - normalizedAmount;
-      const pendingAfter = pendingBefore + normalizedAmount;
 
-      if (normalizedFeePolicyVersion != null) {
-        const grossMinor = normalizedAmount * ACCOUNTING_MINOR_UNITS_PER_NAIRA;
-        await postAccountingJournalInTransaction({
-          transaction,
-          journal: {
-            journalId: `${normalizedWithdrawalId}_lock`,
-            sourceType: "wallet_withdrawal_lock",
-            sourceId: normalizedWithdrawalId,
-            idempotencyKey: `${normalizedWithdrawalId}_lock`,
-            currency: WALLET_CURRENCY,
-            description: "Driver withdrawal funds locked",
-            metadata: {
-              driverId: normalizedDriverId,
-              feePolicyVersion: normalizedFeePolicyVersion,
-            },
+      const grossMinor = money.wholeNairaToKobo(normalizedAmount);
+      const posting = await postAccountingJournalInTransaction({
+        transaction,
+        journal: {
+          journalId: `${normalizedWithdrawalId}_lock`,
+          sourceType: "wallet_withdrawal_lock",
+          sourceId: normalizedWithdrawalId,
+          idempotencyKey: `${normalizedWithdrawalId}_lock`,
+          currency: WALLET_CURRENCY,
+          description: "Driver withdrawal funds locked",
+          metadata: {
+            driverId: normalizedDriverId,
+            feePolicyVersion: normalizedFeePolicyVersion,
           },
-          entries: [
-            {
-              accountId: buildUserAvailableLiabilityAccountId(normalizedDriverId),
-              accountType: "liability",
-              ownerType: "user",
-              userId: normalizedDriverId,
-              debitMinor: grossMinor,
-              creditMinor: 0,
-              currency: WALLET_CURRENCY,
-            },
-            {
-              accountId: buildUserPendingWithdrawalLiabilityAccountId(
-                normalizedDriverId
-              ),
-              accountType: "liability",
-              ownerType: "user",
-              userId: normalizedDriverId,
-              debitMinor: 0,
-              creditMinor: grossMinor,
-              currency: WALLET_CURRENCY,
-            },
-          ],
-        });
-      }
+        },
+        entries: [
+          {
+            accountId: buildUserAvailableLiabilityAccountId(normalizedDriverId),
+            accountType: "liability",
+            ownerType: "user",
+            userId: normalizedDriverId,
+            debitMinor: grossMinor,
+            creditMinor: 0,
+            currency: WALLET_CURRENCY,
+          },
+          {
+            accountId: buildUserPendingWithdrawalLiabilityAccountId(
+              normalizedDriverId
+            ),
+            accountType: "liability",
+            ownerType: "user",
+            userId: normalizedDriverId,
+            debitMinor: 0,
+            creditMinor: grossMinor,
+            currency: WALLET_CURRENCY,
+          },
+        ],
+      });
+      const projection = projectJournal(normalizedDriverId, before, posting);
+      const availableAfter = projection.fields.availableBalance;
+      const pendingAfter = projection.fields.pendingWithdrawalBalance;
 
       transaction.set(
         walletDocumentRef,
         {
-          availableBalance: availableAfter,
-          pendingWithdrawalBalance: pendingAfter,
+          ...projection.fields,
           activeWithdrawalId: normalizedWithdrawalId,
           activeWithdrawalStartedAt: now,
           currency: WALLET_CURRENCY,
@@ -3605,6 +3641,7 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
       });
 
       transaction.create(ledgerDocumentRef, {
+        ...projection.ledger,
         ledgerId: ledgerDocumentRef.path.split("/").pop(),
         userId: normalizedDriverId,
         withdrawalId: normalizedWithdrawalId,
@@ -3640,7 +3677,7 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
         {
           driverId: normalizedDriverId,
           dayKey: normalizedDayKey,
-          amount: dailyTotalBefore + normalizedAmount,
+          amount: money.addWholeNaira(dailyTotalBefore, normalizedAmount),
           updatedAt: now,
           createdAt: dailySnapshot.exists ? dailyData.createdAt ?? now : now,
         },
@@ -3776,10 +3813,12 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
     const normalizedAttemptId = requireNonEmptyString(attemptId, "attemptId");
     const ref = withdrawalRef(normalizedWithdrawalId);
     const attemptRef = withdrawalAttemptRef(normalizedAttemptId);
+    assertWalletSpendingEnabled();
     return firestore.runTransaction(async (transaction) => {
-      const [withdrawalSnapshot, attemptSnapshot] = await Promise.all([
+      const [withdrawalSnapshot, attemptSnapshot, walletSnapshot] = await Promise.all([
         transaction.get(ref),
         transaction.get(attemptRef),
+        transaction.get(walletRef(normalizedDriverId)),
       ]);
       const withdrawal = serializeWithdrawal(withdrawalSnapshot);
       const attempt = serializeWithdrawalAttempt(attemptSnapshot);
@@ -3802,6 +3841,12 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
         error.code = "wallet/withdrawal-dispatch-already-claimed";
         error.dispatchOutcome = "outcome_unknown";
         throw error;
+      }
+      const wallet = walletSnapshot.data();
+      const projection = requireProjection(normalizedDriverId, wallet);
+      assertWalletMutationsAllowed(wallet);
+      if (wallet.activeWithdrawalId !== normalizedWithdrawalId || projection.heldKobo !== money.wholeNairaToKobo(withdrawal.amount)) {
+        throw integrityHold(normalizedDriverId, "withdrawal_hold_mismatch");
       }
       const now = FieldValue.serverTimestamp();
       transaction.set(
@@ -4003,6 +4048,7 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
       throw new Error("nowMs must be a valid timestamp.");
     }
     const attemptRef = withdrawalAttemptRef(normalizedAttemptId);
+    assertWalletSpendingEnabled();
     return firestore.runTransaction(async (transaction) => {
       const attemptSnapshot = await transaction.get(attemptRef);
       const attempt = serializeWithdrawalAttempt(attemptSnapshot);
@@ -4021,6 +4067,13 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
         attempt.providerTransferId != null
       ) {
         return { claimed: false, attempt, withdrawal, reason: "not_recoverable" };
+      }
+
+      const wallet = (await transaction.get(walletRef(withdrawal.driverId))).data();
+      const projection = requireProjection(withdrawal.driverId, wallet);
+      assertWalletMutationsAllowed(wallet);
+      if (wallet.activeWithdrawalId !== withdrawal.withdrawalId || projection.heldKobo !== money.wholeNairaToKobo(withdrawal.amount)) {
+        throw integrityHold(withdrawal.driverId, "withdrawal_hold_mismatch");
       }
 
       const requiredIdentityPresent =
@@ -4259,7 +4312,7 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
     const normalizedWithdrawalId = requireNonEmptyString(withdrawalId, "withdrawalId");
     const normalizedAttemptId = asNonEmptyString(attemptId);
     const ref = withdrawalRef(normalizedWithdrawalId);
-    return firestore.runTransaction(async (transaction) => {
+    const outcome = await firestore.runTransaction(async (transaction) => {
       const snapshot = await transaction.get(ref);
       const withdrawal = serializeWithdrawal(snapshot);
       if (!withdrawal) {
@@ -4309,25 +4362,26 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
         error.code = "wallet/withdrawal-return-blocked";
         throw error;
       }
-      const result = await applyWithdrawalPendingReversalInTransaction({
-        transaction,
-        withdrawal,
-        attempt,
-        attemptRef,
-        reason,
-        adminId,
-        providerStatus,
-        providerTransferId,
-        failureReason,
-      });
-      if (result?.blockedReviewRequired) {
-        const error = new Error(result.errorMessage);
-        error.code = result.errorCode;
-        error.withdrawal = result.withdrawal;
-        throw error;
+      try {
+        return await applyWithdrawalPendingReversalInTransaction({
+          transaction, withdrawal, attempt, attemptRef, reason, adminId, providerStatus, providerTransferId, failureReason,
+        });
+      } catch (error) {
+        return retainProviderEvidence({
+          firestore, transaction, uid: withdrawal.driverId, kind: "withdrawal_return",
+          identity: [normalizedWithdrawalId, effectiveAttemptId], error,
+          input: { withdrawalId: normalizedWithdrawalId, attemptId: effectiveAttemptId, reason,
+            adminId: adminId ?? null, providerStatus, providerTransferId, failureReason },
+        });
       }
-      return result;
     });
+    if (outcome?.blockedReviewRequired) {
+      const error = new Error(outcome.errorMessage);
+      error.code = outcome.errorCode;
+      error.withdrawal = outcome.withdrawal;
+      throw error;
+    }
+    return unwrapDeferredEvidence(outcome);
   }
 
   async function recordWithdrawalAttemptProviderStatus({
@@ -4336,6 +4390,7 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
     providerReference = null,
     providerStatus,
     amount = null,
+    amountNormalization = null,
     currency = null,
     providerResponse = null,
     failureReason = null,
@@ -4398,6 +4453,24 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
         error.code = "wallet/withdrawal-terminal-status-conflict";
         throw error;
       }
+      let providerAmountNormalization = attempt.providerAmountNormalization ?? null;
+      if (amount != null) {
+        const normalized = money.normalizeTransferMoney(amount, amountNormalization);
+        if (normalized.amount == null || normalized.amount !== Number(amount)) {
+          const error = new Error("Verified transfer amount requires review.");
+          error.code = "wallet/withdrawal-provider-details-mismatch";
+          throw error;
+        }
+        if (providerAmountNormalization && attempt.status === "successful" && nextStatus === "successful" &&
+            normalizedProviderStatus !== "reversed" &&
+            ["policyVersion", "reportedNgn", "amountKobo", "roundingDifferenceNgn"].some((field) =>
+              providerAmountNormalization[field] !== normalized.normalization[field])) {
+          const error = new Error("Verified transfer money conflicts with accepted evidence.");
+          error.code = "wallet/withdrawal-provider-details-mismatch";
+          throw error;
+        }
+        providerAmountNormalization = normalized.normalization;
+      }
       const now = FieldValue.serverTimestamp();
       transaction.set(
         attemptRef,
@@ -4407,6 +4480,7 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
           providerReference:
             asNonEmptyString(providerReference) ?? attempt.providerReference,
           providerStatus,
+          providerAmountNormalization,
           status: nextStatus,
           amount: amount == null ? undefined : Number(amount),
           currency: asNonEmptyString(currency) ?? undefined,
@@ -4448,6 +4522,7 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
     providerStatus,
     providerTransferId = null,
     amount,
+    amountNormalization = null,
     currency,
     failureReason = null,
   } = {}) {
@@ -4481,7 +4556,7 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
 
     const ref = withdrawalRef(normalizedWithdrawalId);
     const normalizedAttemptId = asNonEmptyString(attemptId);
-    return firestore.runTransaction(async (transaction) => {
+    const result = await firestore.runTransaction(async (transaction) => {
       const snapshot = await transaction.get(ref);
       const withdrawal = serializeWithdrawal(snapshot);
       if (!withdrawal) {
@@ -4525,7 +4600,8 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
         throw error;
       }
 
-      const providerAmount = amount == null ? null : Number(amount);
+      const verifiedMoney = money.normalizeTransferMoney(amount, amountNormalization);
+      const providerAmount = verifiedMoney.amount;
       const providerCurrency = asNonEmptyString(currency);
       const expectedReference =
         attempt?.providerReference ?? withdrawal.flutterwaveReference ?? null;
@@ -4533,7 +4609,7 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
         attempt?.providerTransferId ?? withdrawal.flutterwaveTransferId ?? null;
       const normalizedProviderTransferId = asNonEmptyString(providerTransferId);
       if (
-        Number(providerAmount) !== withdrawal.netAmount ||
+        providerAmount == null || providerAmount !== withdrawal.netAmount ||
         providerCurrency !== WALLET_CURRENCY ||
         normalizedProviderTransferId == null ||
         (expectedTransferId != null && expectedTransferId !== normalizedProviderTransferId) ||
@@ -4590,130 +4666,125 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
         };
       }
 
-      if (lateProviderReversal) {
-        return applyFinalizedWithdrawalReversalInTransaction({
-          transaction,
-          withdrawal,
-          attempt,
-          attemptRef,
-          providerStatus,
-          providerTransferId,
-          failureReason,
-        });
-      }
-
-      if (failed) {
-        const now = FieldValue.serverTimestamp();
-        const reversal = await applyWithdrawalPendingReversalInTransaction({
-          transaction,
-          withdrawal,
-          attempt:
-            attempt == null
-              ? {
-                  providerTransferId: null,
-                  providerStatus: null,
-                  failureReason: null,
-                  terminalAt: null,
-                }
-              : {
-                  ...attempt,
-                  status: "failed",
-                  providerTransferId:
-                    asNonEmptyString(providerTransferId) ?? attempt.providerTransferId,
-                  providerStatus,
-                  failureReason: buildSuccessfulWithdrawalProviderFailureMessage(failureReason),
-                  verifiedAt: now,
-                  terminalAt: now,
-                },
-          attemptRef,
-          providerStatus,
-          providerTransferId,
-          failureReason: buildSuccessfulWithdrawalProviderFailureMessage(failureReason),
-        });
-        if (reversal?.blockedReviewRequired) {
-          return {
-            alreadyFinalized: false,
-            withdrawal: reversal.withdrawal,
-          };
+      try {
+        if (lateProviderReversal) {
+          return await applyFinalizedWithdrawalReversalInTransaction({
+            transaction,
+            withdrawal,
+            attempt,
+            attemptRef,
+            providerStatus,
+            providerTransferId,
+            providerAmountNormalization: verifiedMoney.normalization,
+            failureReason,
+          });
         }
-        return reversal;
-      }
 
-      const walletDocumentRef = walletRef(withdrawal.driverId);
-      const walletSnapshot = await transaction.get(walletDocumentRef);
-      if (!walletSnapshot.exists) {
-        const error = new Error("Driver wallet not found.");
-        error.code = "wallet/driver-wallet-not-found";
-        throw error;
-      }
-      const walletData = walletSnapshot.data() ?? {};
-      const activeWithdrawalId = asNonEmptyString(walletData.activeWithdrawalId);
-      const clearsActiveWithdrawal = activeWithdrawalId === normalizedWithdrawalId;
-      const activeWithdrawalMarkerMismatch =
-        activeWithdrawalId != null && !clearsActiveWithdrawal;
-      const availableBefore = Number(walletData.availableBalance ?? 0);
-      const pendingBefore = Number(walletData.pendingWithdrawalBalance ?? 0);
-      const totalWithdrawnBefore = Number(walletData.totalWithdrawn ?? 0);
-      const availableBalanceInvalid =
-        !Number.isSafeInteger(availableBefore) || availableBefore < 0;
-      const pendingBalanceInvalid =
-        !Number.isSafeInteger(pendingBefore) || pendingBefore !== withdrawal.amount;
-      const totalWithdrawnInvalid =
-        !Number.isSafeInteger(totalWithdrawnBefore) ||
-        totalWithdrawnBefore < 0 ||
-        !Number.isSafeInteger(totalWithdrawnBefore + withdrawal.netAmount);
-      if (availableBalanceInvalid || pendingBalanceInvalid || totalWithdrawnInvalid) {
-        const [reviewReason, reviewCode] = pendingBalanceInvalid
-          ? [
-              "Pending withdrawal balance does not match withdrawal amount.",
-              "PENDING_BALANCE_INVARIANT_BROKEN",
-            ]
-          : availableBalanceInvalid
+        if (failed) {
+          const now = FieldValue.serverTimestamp();
+          const reversal = await applyWithdrawalPendingReversalInTransaction({
+            transaction,
+            withdrawal,
+            attempt:
+              attempt == null
+                ? {
+                    providerTransferId: null,
+                    providerStatus: null,
+                    failureReason: null,
+                    terminalAt: null,
+                  }
+                : {
+                    ...attempt,
+                    status: "failed",
+                    providerTransferId:
+                      asNonEmptyString(providerTransferId) ?? attempt.providerTransferId,
+                    providerStatus,
+                    failureReason: buildSuccessfulWithdrawalProviderFailureMessage(failureReason),
+                    verifiedAt: now,
+                    terminalAt: now,
+                  },
+            attemptRef,
+            providerStatus,
+            providerTransferId,
+            failureReason: buildSuccessfulWithdrawalProviderFailureMessage(failureReason),
+          });
+          if (reversal?.blockedReviewRequired) {
+            return {
+              alreadyFinalized: false,
+              withdrawal: reversal.withdrawal,
+            };
+          }
+          return reversal;
+        }
+
+        const walletDocumentRef = walletRef(withdrawal.driverId);
+        const walletSnapshot = await transaction.get(walletDocumentRef);
+        const walletData = walletSnapshot.data();
+        const before = requireProjection(withdrawal.driverId, walletData);
+        const activeWithdrawalId = asNonEmptyString(walletData.activeWithdrawalId);
+        const clearsActiveWithdrawal = activeWithdrawalId === normalizedWithdrawalId;
+        const activeWithdrawalMarkerMismatch =
+          activeWithdrawalId != null && !clearsActiveWithdrawal;
+        const availableBefore = before.availableKobo / 100;
+        const pendingBefore = before.heldKobo / 100;
+        const totalWithdrawnBefore = (walletData.totalWithdrawn ?? 0);
+        const availableBalanceInvalid =
+          !Number.isSafeInteger(availableBefore) || availableBefore < 0;
+        const pendingBalanceInvalid =
+          !Number.isSafeInteger(pendingBefore) || pendingBefore !== withdrawal.amount;
+        const totalWithdrawnInvalid =
+          !Number.isSafeInteger(totalWithdrawnBefore) ||
+          totalWithdrawnBefore < 0 ||
+          !Number.isSafeInteger(money.addWholeNaira(totalWithdrawnBefore, withdrawal.netAmount));
+        if (availableBalanceInvalid || pendingBalanceInvalid || totalWithdrawnInvalid) {
+          const [reviewReason, reviewCode] = pendingBalanceInvalid
             ? [
-                "Wallet available balance is invalid.",
-                "AVAILABLE_BALANCE_INVARIANT_BROKEN",
+                "Pending withdrawal balance does not match withdrawal amount.",
+                "PENDING_BALANCE_INVARIANT_BROKEN",
               ]
-            : [
-                "Wallet withdrawn total is invalid.",
-                "TOTAL_WITHDRAWN_INVARIANT_BROKEN",
-              ];
-        const reviewUpdatedAt = FieldValue.serverTimestamp();
-        const withdrawalUpdate = {
-          status: "review_required",
-          reviewReason,
-          reviewCode,
-          reviewSource: "wallet_store",
-          flutterwaveStatus: providerStatus,
-          updatedAt: reviewUpdatedAt,
-        };
-        transaction.set(ref, withdrawalUpdate, { merge: true });
-        writeWithdrawalProjection(
-          transaction,
-          withdrawal,
-          withdrawalUpdate,
-          reviewUpdatedAt
-        );
-        return {
-          alreadyFinalized: false,
-          withdrawal: {
-            ...withdrawal,
+            : availableBalanceInvalid
+              ? [
+                  "Wallet available balance is invalid.",
+                  "AVAILABLE_BALANCE_INVARIANT_BROKEN",
+                ]
+              : [
+                  "Wallet withdrawn total is invalid.",
+                  "TOTAL_WITHDRAWN_INVARIANT_BROKEN",
+                ];
+          const reviewUpdatedAt = FieldValue.serverTimestamp();
+          const withdrawalUpdate = {
             status: "review_required",
             reviewReason,
-          },
-        };
-      }
+            reviewCode,
+            reviewSource: "wallet_store",
+            flutterwaveStatus: providerStatus,
+            updatedAt: reviewUpdatedAt,
+          };
+          transaction.set(ref, withdrawalUpdate, { merge: true });
+          writeWithdrawalProjection(
+            transaction,
+            withdrawal,
+            withdrawalUpdate,
+            reviewUpdatedAt
+          );
+          return {
+            alreadyFinalized: false,
+            withdrawal: {
+              ...withdrawal,
+              status: "review_required",
+              reviewReason,
+            },
+          };
+        }
 
-      const now = FieldValue.serverTimestamp();
-      const pendingAfter = pendingBefore - withdrawal.amount;
-      const availableAfter = availableBefore;
-      const ledgerType = "withdrawal_success";
-      const ledgerDirection = "release_pending";
-      const ledgerDocumentRef = ledgerRef(`ledger_${normalizedWithdrawalId}_${ledgerType}`);
+        const now = FieldValue.serverTimestamp();
+        const ledgerType = "withdrawal_success";
+        const ledgerDirection = "release_pending";
+        const ledgerDocumentRef = ledgerRef(`ledger_${normalizedWithdrawalId}_${ledgerType}`);
 
-      if (withdrawal.feePolicyVersion != null) {
-        const grossMinor = withdrawal.amount * ACCOUNTING_MINOR_UNITS_PER_NAIRA;
-        const netMinor = withdrawal.netAmount * ACCOUNTING_MINOR_UNITS_PER_NAIRA;
-        const feeMinor = withdrawal.feeAmount * ACCOUNTING_MINOR_UNITS_PER_NAIRA;
+        const grossMinor = money.wholeNairaToKobo(withdrawal.amount);
+        const netMinor = money.wholeNairaToKobo(withdrawal.netAmount);
+        const feeMinor = money.wholeNairaToKobo(withdrawal.feeAmount);
         const entries = [
           {
             accountId: buildUserPendingWithdrawalLiabilityAccountId(
@@ -4747,7 +4818,7 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
             currency: WALLET_CURRENCY,
           });
         }
-        await postAccountingJournalInTransaction({
+        const posting = await postAccountingJournalInTransaction({
           transaction,
           journal: {
             journalId: `${normalizedWithdrawalId}_success`,
@@ -4760,6 +4831,8 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
               driverId: withdrawal.driverId,
               provider: WALLET_PROVIDER_FLUTTERWAVE,
               providerTransferId: asNonEmptyString(providerTransferId),
+              providerReference: expectedReference,
+              providerAmountNormalization: verifiedMoney.normalization,
               grossAmount: withdrawal.amount,
               feeAmount: withdrawal.feeAmount,
               netAmount: withdrawal.netAmount,
@@ -4768,79 +4841,92 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
           },
           entries,
         });
-      }
+        const projection = projectJournal(withdrawal.driverId, before, posting);
+        const availableAfter = projection.fields.availableBalance;
+        const pendingAfter = projection.fields.pendingWithdrawalBalance;
 
-      transaction.set(
-        walletDocumentRef,
-        {
-          availableBalance: availableAfter,
-          pendingWithdrawalBalance: pendingAfter,
-          totalWithdrawn: totalWithdrawnBefore + withdrawal.netAmount,
-          ...(clearsActiveWithdrawal
-            ? { activeWithdrawalId: null, activeWithdrawalStartedAt: null }
-            : {}),
-          currency: WALLET_CURRENCY,
-          updatedAt: now,
-        },
-        { merge: true }
-      );
-
-      const withdrawalUpdate = omitUndefined({
-          status: "successful",
-          finalizedAttemptId: effectiveAttemptId ?? withdrawal.finalizedAttemptId,
-          flutterwaveStatus: providerStatus,
-          flutterwaveTransferId:
-            asNonEmptyString(providerTransferId) ?? withdrawal.flutterwaveTransferId,
-          failureReason: null,
-          completedAt: now,
-          reversedAt: null,
-          updatedAt: now,
-        });
-      transaction.set(ref, withdrawalUpdate, { merge: true });
-      writeWithdrawalProjection(transaction, withdrawal, withdrawalUpdate, now);
-      if (attemptRef != null) {
         transaction.set(
-          attemptRef,
-          omitUndefined({
-            status: "successful",
-            providerTransferId:
-              asNonEmptyString(providerTransferId) ?? attempt?.providerTransferId,
-            providerStatus,
-            verifiedAt: now,
-            terminalAt: now,
+          walletDocumentRef,
+          {
+            ...projection.fields,
+            totalWithdrawn: money.addWholeNaira(totalWithdrawnBefore, withdrawal.netAmount),
+            ...(clearsActiveWithdrawal
+              ? { activeWithdrawalId: null, activeWithdrawalStartedAt: null }
+              : {}),
+            currency: WALLET_CURRENCY,
             updatedAt: now,
-          }),
+          },
           { merge: true }
         );
+
+        const withdrawalUpdate = omitUndefined({
+            status: "successful",
+            finalizedAttemptId: effectiveAttemptId ?? withdrawal.finalizedAttemptId,
+            flutterwaveStatus: providerStatus,
+            flutterwaveTransferId:
+              asNonEmptyString(providerTransferId) ?? withdrawal.flutterwaveTransferId,
+            failureReason: null,
+            completedAt: now,
+            reversedAt: null,
+            updatedAt: now,
+          });
+        transaction.set(ref, withdrawalUpdate, { merge: true });
+        writeWithdrawalProjection(transaction, withdrawal, withdrawalUpdate, now);
+        if (attemptRef != null) {
+          transaction.set(
+            attemptRef,
+            omitUndefined({
+              status: "successful",
+              providerTransferId:
+                asNonEmptyString(providerTransferId) ?? attempt?.providerTransferId,
+              providerStatus,
+              verifiedAt: now,
+              terminalAt: now,
+              updatedAt: now,
+            }),
+            { merge: true }
+          );
+        }
+
+        transaction.create(ledgerDocumentRef, {
+          ...projection.ledger,
+          ledgerId: ledgerDocumentRef.path.split("/").pop(),
+          userId: withdrawal.driverId,
+          withdrawalId: normalizedWithdrawalId,
+          type: ledgerType,
+          direction: ledgerDirection,
+          amount: withdrawal.amount,
+          grossAmount: withdrawal.amount,
+          feeAmount: withdrawal.feeAmount,
+          netAmount: withdrawal.netAmount,
+          platformFeeRevenueAmount: withdrawal.feeAmount,
+          providerAmount: withdrawal.netAmount,
+          feePolicyVersion: withdrawal.feePolicyVersion,
+          currency: WALLET_CURRENCY,
+          availableBalanceBefore: availableBefore,
+          availableBalanceAfter: availableAfter,
+          pendingWithdrawalBefore: pendingBefore,
+          pendingWithdrawalAfter: pendingAfter,
+          createdAt: now,
+        });
+
+        return {
+          alreadyFinalized: false,
+          withdrawal: { ...withdrawal, status: "successful" },
+          activeWithdrawalMarkerMismatch,
+        };
+      } catch (error) {
+        return retainProviderEvidence({ firestore, transaction, uid: withdrawal.driverId, kind: "withdrawal",
+          identity: [normalizedWithdrawalId, effectiveAttemptId, normalizedProviderTransferId,
+            successful ? "successful" : providerReversed ? "reversed" : "failed"], error,
+          input: { withdrawalId: normalizedWithdrawalId, attemptId: effectiveAttemptId,
+            flutterwaveReference: expectedReference, providerTransferId: normalizedProviderTransferId,
+            providerStatus: normalizedProviderStatus, amount: providerAmount,
+            amountNormalization: verifiedMoney.normalization, currency: providerCurrency, failureReason },
+        });
       }
-
-      transaction.create(ledgerDocumentRef, {
-        ledgerId: ledgerDocumentRef.path.split("/").pop(),
-        userId: withdrawal.driverId,
-        withdrawalId: normalizedWithdrawalId,
-        type: ledgerType,
-        direction: ledgerDirection,
-        amount: withdrawal.amount,
-        grossAmount: withdrawal.amount,
-        feeAmount: withdrawal.feeAmount,
-        netAmount: withdrawal.netAmount,
-        platformFeeRevenueAmount: withdrawal.feeAmount,
-        providerAmount: withdrawal.netAmount,
-        feePolicyVersion: withdrawal.feePolicyVersion,
-        currency: WALLET_CURRENCY,
-        availableBalanceBefore: availableBefore,
-        availableBalanceAfter: availableAfter,
-        pendingWithdrawalBefore: pendingBefore,
-        pendingWithdrawalAfter: pendingAfter,
-        createdAt: now,
-      });
-
-      return {
-        alreadyFinalized: false,
-        withdrawal: { ...withdrawal, status: "successful" },
-        activeWithdrawalMarkerMismatch,
-      };
     });
+    return unwrapDeferredEvidence(result);
   }
 
   async function getWithdrawalJob(jobId) {
@@ -5927,40 +6013,51 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
         driverProfile.displayName
       );
 
-      const studentWallet = studentWalletSnapshot.data() ?? {};
+      assertWalletSpendingEnabled();
+      const studentWallet = studentWalletSnapshot.data();
+      const driverWallet = driverWalletSnapshot.data();
+      const studentBefore = requireProjection(normalizedStudentId, studentWallet);
+      const driverBefore = requireProjection(normalizedDriverId, driverWallet);
       assertWalletMutationsAllowed(studentWallet);
-      const studentBalanceBefore = Number(studentWallet.availableBalance ?? 0);
-      if (
-        !Number.isFinite(studentBalanceBefore) ||
-        studentBalanceBefore < normalizedWalletDebitAmount
-      ) {
-        const error = new Error("Insufficient wallet balance.");
-        error.code = "wallet/insufficient-balance";
-        throw error;
-      }
-
-      const driverWallet = driverWalletSnapshot.exists
-        ? driverWalletSnapshot.data() ?? {}
-        : {};
-      const driverBalanceBefore = Number(driverWallet.availableBalance ?? 0);
-      const studentTotalSpentBefore = Number(studentWallet.totalSpent ?? 0);
-      const driverTotalReceivedBefore = Number(driverWallet.totalReceived ?? 0);
-      if (
-        !Number.isFinite(driverBalanceBefore) ||
-        driverBalanceBefore < 0 ||
-        !Number.isFinite(studentTotalSpentBefore) ||
-        studentTotalSpentBefore < 0 ||
-        !Number.isFinite(driverTotalReceivedBefore) ||
-        driverTotalReceivedBefore < 0
-      ) {
-        const error = new Error("Wallet balance data is invalid.");
+      assertWalletMutationsAllowed(driverWallet);
+      const studentTotalSpentBefore = (studentWallet.totalSpent ?? 0);
+      const driverTotalReceivedBefore = (driverWallet.totalReceived ?? 0);
+      if (![studentTotalSpentBefore, driverTotalReceivedBefore]
+        .every((amount) => Number.isSafeInteger(amount) && amount >= 0)) {
+        const error = new Error("Wallet activity totals are invalid.");
         error.code = "wallet/data-integrity";
         throw error;
       }
-      const studentBalanceAfter =
-        studentBalanceBefore - normalizedWalletDebitAmount;
-      const driverBalanceAfter = driverBalanceBefore + driverAmount;
       const now = FieldValue.serverTimestamp();
+      const posting = buildAccountingPosting({
+      createdAt: now,
+      journal: {
+        journalId: "qr_" + normalizedTxId,
+        sourceType: "wallet_qr_payment",
+        sourceId: normalizedTxId,
+        idempotencyKey: "qr_" + normalizedTxId,
+        currency: WALLET_CURRENCY,
+        occurredAt: now,
+        metadata: { clientRequestId: normalizedClientRequestId },
+      },
+      entries: [
+        userAccountingLine(buildUserAvailableLiabilityAccountId(normalizedStudentId),
+          normalizedStudentId, money.wholeNairaToKobo(normalizedWalletDebitAmount), 0),
+        userAccountingLine(buildUserAvailableLiabilityAccountId(normalizedDriverId),
+          normalizedDriverId, 0, money.wholeNairaToKobo(driverAmount)),
+        ...(normalizedTotalPlatformFeeAmount === 0 ? [] : [
+          platformAccountingLine(buildPlatformFeeRevenueAccountId("qr_fee"),
+            "revenue", 0, money.wholeNairaToKobo(normalizedTotalPlatformFeeAmount)),
+        ]),
+      ],
+    });
+      const reference = postingReference("qr", paymentAttemptRef.path.split("/").pop(), posting.journalId);
+      const studentProjection = projectPosting(normalizedStudentId, studentBefore, posting, reference);
+      const driverProjection = projectPosting(normalizedDriverId, driverBefore, posting, reference);
+      const studentBalanceBefore = studentBefore.availableKobo / 100;
+      const studentBalanceAfter = studentProjection.fields.availableBalance;
+      const driverBalanceBefore = driverBefore.availableKobo / 100;
+      const driverBalanceAfter = driverProjection.fields.availableBalance;
       const shouldClearPinFailures =
         expectedPinFailureState != null &&
         studentSecuritySnapshot?.exists === true &&
@@ -5999,38 +6096,22 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
       transaction.set(
         studentWalletRef,
         {
-          availableBalance: studentBalanceAfter,
-          totalSpent: studentTotalSpentBefore + normalizedWalletDebitAmount,
+          ...studentProjection.fields,
+          totalSpent: money.addWholeNaira(studentTotalSpentBefore, normalizedWalletDebitAmount),
           currency: WALLET_CURRENCY,
           updatedAt: now,
         },
         { merge: true }
       );
 
-      if (driverWalletSnapshot.exists) {
-        transaction.set(
-          driverWalletRef,
-          {
-            availableBalance: driverBalanceAfter,
-            totalReceived: driverTotalReceivedBefore + driverAmount,
-            currency: WALLET_CURRENCY,
-            updatedAt: now,
-          },
-          { merge: true }
-        );
-      } else {
-        transaction.create(driverWalletRef, {
-          ...buildWalletDocument({
-            userId: normalizedDriverId,
-            role: "rider",
-            timestamp: now,
-          }),
-          availableBalance: driverBalanceAfter,
-          totalReceived: driverAmount,
-        });
-      }
+      transaction.set(driverWalletRef, {
+        ...driverProjection.fields,
+        totalReceived: money.addWholeNaira(driverTotalReceivedBefore, driverAmount),
+        updatedAt: now,
+      }, { merge: true });
 
       transaction.create(studentLedgerRef, {
+        ...studentProjection.ledger,
         ledgerId: studentLedgerRef.path.split("/").pop(),
         userId: normalizedStudentId,
         walletTransactionId: normalizedTxId,
@@ -6052,6 +6133,7 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
       });
 
       transaction.create(driverLedgerRef, {
+        ...driverProjection.ledger,
         ledgerId: driverLedgerRef.path.split("/").pop(),
         userId: normalizedDriverId,
         walletTransactionId: normalizedTxId,
@@ -6099,6 +6181,7 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
           authorizationCredentialUpdatedAt:
             authorizationCredentialUpdatedAt ?? null,
           authorizedAt: now,
+          posting,
           journal: {
             studentDebitAmount: normalizedWalletDebitAmount,
             driverCreditAmount: driverAmount,
@@ -6627,6 +6710,8 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
         DEPOSIT_PROVIDER_TRANSACTION_CLAIMS_COLLECTION,
     },
     walletRef,
+    requireProjection,
+    projectJournal,
     transactionRef,
     ledgerRef,
     depositProviderTransactionClaimRef,
@@ -6745,6 +6830,10 @@ function createWalletStore({ firestore = firebase.firestore() } = {}) {
 }
 
 module.exports = {
+  buildAccountingPosting,
+  buildUserFractionalLiabilityAccountId,
+  userAccountingLine,
+  platformAccountingLine,
   WALLET_COLLECTION,
   WALLET_TRANSACTIONS_COLLECTION,
   WALLET_LEDGER_COLLECTION,
@@ -6780,6 +6869,7 @@ module.exports = {
   buildDriverQrPayload,
   buildDriverPaymentCodePayload,
   buildWalletDocument,
+  provisionWalletInTransaction,
   buildPendingDepositTransaction,
   buildFlutterwaveClearingAccountId,
   buildOperatingBankAccountId,

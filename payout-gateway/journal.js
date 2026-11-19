@@ -55,9 +55,7 @@ function createMemoryGatewayJournal({ hmacSecret = Buffer.alloc(32, 7) } = {}) {
         if (existing.state === "completed") return { action: "completed", response: existing.response };
         if (existing.state === "rejected") return { action: "rejected", error: existing.error };
         if (existing.leaseUntil > nowMs) return { action: "pending" };
-        existing.updatedAt = nowMs;
-        existing.leaseUntil = nowMs + OPERATION_LEASE_MS;
-        return { action: "execute", state: existing.state };
+        return { action: "unresolved" };
       }
       operations.set(idempotencyKey, {
         payloadDigest,
@@ -144,7 +142,6 @@ function createSqliteGatewayJournal({ path, hmacSecret } = {}) {
         provider_reference, lease_until_ms, created_at_ms, updated_at_ms
       ) VALUES (?, ?, 'received', ?, ?, ?, ?, ?, ?)
     `),
-    touchOperation: database.prepare("UPDATE payout_operations SET lease_until_ms = ?, updated_at_ms = ? WHERE idempotency_key = ?"),
     completeOperation: database.prepare(`
       UPDATE payout_operations
       SET state = 'completed', response_json = ?, error_json = NULL, lease_until_ms = NULL, updated_at_ms = ?
@@ -210,8 +207,8 @@ function createSqliteGatewayJournal({ path, hmacSecret } = {}) {
           if (existing.leaseUntil != null && existing.leaseUntil > nowMs) {
             return { action: "pending" };
           }
-          statements.touchOperation.run(nowMs + OPERATION_LEASE_MS, nowMs, idempotencyKey);
-          return { action: "execute", state: existing.state };
+          // The original process may have reached Flutterwave before it exited.
+          return { action: "unresolved" };
         }
         statements.insertOperation.run(
           idempotencyKey,

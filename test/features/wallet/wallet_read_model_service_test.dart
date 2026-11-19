@@ -237,6 +237,27 @@ void main() {
   });
 
   test(
+    'fractional deposit keeps exact receipt and zero spendable increase',
+    () {
+      final transaction = WalletTransactionReadModel.depositFromMap(
+        transactionId: 'fractional_deposit',
+        data: const {
+          'grossAmount': 1,
+          'grossAmountKobo': 150,
+          'creditedAmount': 0,
+          'remainderAfterKobo': 50,
+          'credited': true,
+          'status': 'successful',
+        },
+      );
+      expect(transaction.isValid, isTrue);
+      expect(transaction.amountNaira, 0);
+      expect(transaction.receivedAmountKobo, 150);
+      expect(transaction.remainderAfterKobo, 50);
+    },
+  );
+
+  test(
     'native funding review metadata is retained for safe activity details',
     () {
       final transaction = WalletTransactionReadModel.depositFromMap(

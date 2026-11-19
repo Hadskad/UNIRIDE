@@ -10,7 +10,7 @@
     "serve": "firebase emulators:start --only functions",
     "deploy:staging": "firebase deploy --project staging --only functions",
     "deploy:production": "firebase deploy --project production --only functions",
-    "test": "node --test",
+    "test": "node --require ./test-support/wallet-config.cjs --test",
     "audit:legacy-riders": "node ./src/auditLegacyRiders.js",
     "backfill:claims": "node ./src/backfillClaims.js",
     "audit:driver-registration": "node ./src/migrateDriverRegistrations.js",
@@ -25,6 +25,12 @@
     "@fastify/busboy": "3.2.2",
     "body-parser": "2.4.0",
     "qs": "6.17.1",
-    "uuid": "11.1.1"
+    "uuid": "11.1.1",
+    "google-gax": {
+      "rimraf": "6.1.4"
+    },
+    "gaxios": {
+      "rimraf": "6.1.4"
+    }
   }
 }

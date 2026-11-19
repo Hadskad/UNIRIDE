@@ -1,3 +1,4 @@
+const { signedWallet } = require("../test-support/wallet-fixtures.cjs");
 const assert = require("node:assert/strict");
 const { randomUUID } = require("node:crypto");
 const test = require("node:test");
@@ -21,11 +22,11 @@ test("the emulator serializes cancellation and competing submissions of the same
   const studentWallet = firestore.collection("wallets").doc(studentId);
   const driverWallet = firestore.collection("wallets").doc(driverId);
   await Promise.all([
-    studentWallet.set({
+    studentWallet.set(signedWallet(studentId, {
       ...buildWalletDocument({ userId: studentId, role: "student" }),
       availableBalance: 500,
-    }),
-    driverWallet.set(buildWalletDocument({ userId: driverId, role: "rider" })),
+    }, firestore)),
+    driverWallet.set(signedWallet(driverId, { role: "rider" }, firestore)),
     firestore.collection("driver_payment_profiles").doc(driverId).set({
       driverId,
       displayName: "Driver",

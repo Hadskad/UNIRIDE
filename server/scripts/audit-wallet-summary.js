@@ -1,4 +1,5 @@
 const { FieldPath } = require("firebase-admin/firestore");
+const { MAX_WHOLE_NAIRA } = require("../money");
 
 const PAGE_SIZE = 500;
 const VALID_ROLES = new Set(["student", "rider"]);
@@ -12,7 +13,7 @@ function financialValidationReasons(data) {
   if (
     typeof data.availableBalance !== "number" ||
     !Number.isSafeInteger(balance) ||
-    balance < 0
+    balance < 0 || balance > MAX_WHOLE_NAIRA
   ) {
     reasons.push("availableBalance is not a non-negative safe integer");
   }

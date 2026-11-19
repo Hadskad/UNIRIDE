@@ -1,10 +1,11 @@
+const money = require("./money");
+const { DEFERRED_PROVIDER_EVIDENCE_COLLECTION, retainProviderEvidence, unwrapDeferredEvidence } =
+  require("./walletDeferredEvidence");
 const crypto = require("node:crypto");
-const { FieldValue } = require("firebase-admin/firestore");
+const { FieldValue, Timestamp } = require("firebase-admin/firestore");
 
 const {
   lagosLimitKeys,
-  parseNgnToKobo,
-  parseProviderFeesToKobo,
 } = require("./permanentFundingMoney");
 const {
   ACCOUNT_DELETION_CANCELLED_FUNDS_RECEIVED,
@@ -14,6 +15,13 @@ const {
 const {
   ACCOUNT_DELETION_REQUESTS_COLLECTION,
 } = require("./accountDeletionStore");
+
+const {
+  buildUserFractionalLiabilityAccountId,
+  buildPlatformFeeRevenueAccountId,
+  userAccountingLine,
+  platformAccountingLine,
+} = require("./walletStore");
 
 const ACCOUNTS_COLLECTION = "permanent_funding_accounts";
 const CUSTOMER_INDEX_COLLECTION = "permanent_funding_customer_index";
@@ -41,6 +49,12 @@ function asNonEmptyString(value) {
   if (typeof value !== "string") return null;
   const normalized = value.trim();
   return normalized.length === 0 ? null : normalized;
+}
+
+function customerBindingError() {
+  const error = new Error("Permanent funding customer ownership requires review.");
+  error.code = "PFA_CUSTOMER_BINDING_CONFLICT";
+  throw error;
 }
 
 function requireString(value, fieldName) {
@@ -289,6 +303,30 @@ function createPermanentFundingAccountStore({ firestore, wallets } = {}) {
   const dayCounterRef = (uid, dayKey) => counters.doc(`${uid}_day_${dayKey}`);
   const monthCounterRef = (uid, monthKey) => counters.doc(`${uid}_month_${monthKey}`);
 
+  async function readCustomerBinding(reader, customerIndex, accountSnapshot) {
+    const index = customerIndex.data();
+    const live = accountSnapshot.data();
+    const customerId = customerIndex.id;
+    if (!index || index.providerCustomerId !== customerId || index.uid !== accountSnapshot.id ||
+        live?.uid !== index.uid || !Number.isSafeInteger(index.accountVersion) ||
+        index.accountVersion < 1 || !Number.isSafeInteger(live.accountVersion) ||
+        index.accountVersion > live.accountVersion) customerBindingError();
+    const current = index.accountVersion === live.accountVersion;
+    const virtualAccountId = asNonEmptyString(index.providerVirtualAccountId) ??
+      (current ? asNonEmptyString(live.providerVirtualAccountId) : null);
+    if (!virtualAccountId || (current && (live.providerCustomerId !== customerId ||
+      live.providerVirtualAccountId !== virtualAccountId))) customerBindingError();
+    const virtualIndex = (await reader.get(virtualAccountIndexes.doc(virtualAccountId))).data();
+    if (virtualIndex?.uid !== index.uid || virtualIndex.accountVersion !== index.accountVersion ||
+        virtualIndex.providerVirtualAccountId !== virtualAccountId ||
+        (virtualIndex.providerCustomerId != null && virtualIndex.providerCustomerId !== customerId) ||
+        (!current && virtualIndex.providerCustomerId !== customerId)) customerBindingError();
+    return {
+      uid: index.uid, providerCustomerId: customerId, providerVirtualAccountId: virtualAccountId,
+      accountVersion: index.accountVersion,
+    };
+  }
+
   async function getAccount(uid) {
     return serializeAccount(await accountRef(uid).get());
   }
@@ -476,6 +514,18 @@ function createPermanentFundingAccountStore({ firestore, wallets } = {}) {
       }
 
       const accountVersion = Number(existing?.accountVersion ?? 0) + 1;
+      // Complete the two-way binding for an existing account before replacing
+      // the mutable current record. Late credits can then verify its old version.
+      if (existing?.providerVirtualAccountId) {
+        const oldIndex = await transaction.get(customerIndexes.doc(existing.providerCustomerId));
+        const oldBinding = await readCustomerBinding(transaction, oldIndex, existingSnapshot);
+        if (oldIndex.get("providerVirtualAccountId") == null) {
+          transaction.update(oldIndex.ref, { providerVirtualAccountId: oldBinding.providerVirtualAccountId });
+          transaction.update(virtualAccountIndexes.doc(oldBinding.providerVirtualAccountId), {
+            providerCustomerId: oldBinding.providerCustomerId,
+          });
+        }
+      }
       const now = FieldValue.serverTimestamp();
       const document = {
         uid: normalizedUid,
@@ -590,7 +640,10 @@ function createPermanentFundingAccountStore({ firestore, wallets } = {}) {
         transaction.get(indexRef),
         transaction.get(claimRef),
       ]);
-      if (indexSnapshot.exists && indexSnapshot.data()?.uid !== normalizedUid) {
+      if ((account.providerCustomerId && account.providerCustomerId !== normalizedCustomerId) ||
+          (indexSnapshot.exists && (indexSnapshot.get("uid") !== normalizedUid ||
+          indexSnapshot.get("accountVersion") !== account.accountVersion ||
+          indexSnapshot.get("providerCustomerId") !== normalizedCustomerId))) {
         const error = new Error("Flutterwave customer is already assigned.");
         error.code = "pfa/customer-conflict";
         throw error;
@@ -668,11 +721,18 @@ function createPermanentFundingAccountStore({ firestore, wallets } = {}) {
       }
       const claimId = requireString(account.identityClaimId, "identityClaimId");
       const claimRef = identityClaims.doc(claimId);
-      const [indexSnapshot, claimSnapshot] = await Promise.all([
+      const customerId = requireString(account.providerCustomerId, "providerCustomerId");
+      const customerIndexRef = customerIndexes.doc(customerId);
+      const [indexSnapshot, claimSnapshot, customerIndex] = await Promise.all([
         transaction.get(indexRef),
         transaction.get(claimRef),
+        transaction.get(customerIndexRef),
       ]);
-      if (indexSnapshot.exists && indexSnapshot.data()?.uid !== normalizedUid) {
+      if ((account.providerVirtualAccountId && account.providerVirtualAccountId !== providerVirtualAccountId) ||
+          (indexSnapshot.exists && (indexSnapshot.get("uid") !== normalizedUid ||
+          indexSnapshot.get("accountVersion") !== account.accountVersion ||
+          indexSnapshot.get("providerVirtualAccountId") !== providerVirtualAccountId ||
+          (indexSnapshot.get("providerCustomerId") != null && indexSnapshot.get("providerCustomerId") !== customerId)))) {
         const error = new Error("Flutterwave virtual account is already assigned.");
         error.code = "pfa/virtual-account-conflict";
         throw error;
@@ -693,10 +753,14 @@ function createPermanentFundingAccountStore({ firestore, wallets } = {}) {
       }
       if (
         asNonEmptyString(providerAccount?.customer_id) !==
-        asNonEmptyString(account.providerCustomerId)
+        customerId
       ) {
         throw new Error("Flutterwave account customer does not match the reservation.");
       }
+      if (customerIndex.get("uid") !== normalizedUid || customerIndex.get("accountVersion") !== account.accountVersion ||
+          customerIndex.get("providerCustomerId") !== customerId ||
+          (customerIndex.get("providerVirtualAccountId") != null &&
+          customerIndex.get("providerVirtualAccountId") !== providerVirtualAccountId)) customerBindingError();
       const now = FieldValue.serverTimestamp();
       transaction.set(
         ref,
@@ -735,8 +799,14 @@ function createPermanentFundingAccountStore({ firestore, wallets } = {}) {
           uid: normalizedUid,
           accountVersion: Number(account.accountVersion ?? 0),
           providerVirtualAccountId,
+          providerCustomerId: customerId,
           createdAt: now,
         });
+      } else if (indexSnapshot.get("providerCustomerId") == null) {
+        transaction.update(indexRef, { providerCustomerId: customerId });
+      }
+      if (customerIndex.get("providerVirtualAccountId") == null) {
+        transaction.update(customerIndexRef, { providerVirtualAccountId });
       }
     });
     return getAccount(normalizedUid);
@@ -1017,8 +1087,15 @@ function createPermanentFundingAccountStore({ firestore, wallets } = {}) {
   async function getAccountByCustomerId(customerId) {
     const id = requireString(customerId, "customerId");
     const index = await customerIndexes.doc(id).get();
-    const uid = asNonEmptyString(index.data()?.uid);
-    return uid == null ? null : getAccount(uid);
+    if (!index.exists) return null;
+    const uid = asNonEmptyString(index.get("uid"));
+    if (!uid) customerBindingError();
+    return firestore.runTransaction(async (transaction) => {
+      const [currentIndex, account] = await Promise.all([
+        transaction.get(index.ref), transaction.get(accountRef(uid)),
+      ]);
+      return readCustomerBinding(transaction, currentIndex, account);
+    }, { readOnly: true });
   }
 
   async function hasDeposit(chargeId) {
@@ -1045,6 +1122,7 @@ function createPermanentFundingAccountStore({ firestore, wallets } = {}) {
     approvedBy = null,
     allowDeletionPending = false,
     restoredRemainderKobo = 0,
+    normalization = null,
   }) {
     const wallet = walletSnapshot.data() ?? {};
     if (!walletSnapshot.exists) throw new Error("Wallet not found.");
@@ -1056,22 +1134,21 @@ function createPermanentFundingAccountStore({ firestore, wallets } = {}) {
       error.code = "wallet/account-deletion-pending";
       throw error;
     }
-    const remainderBefore =
-      Number(remainderSnapshot.data()?.amountKobo ?? 0) +
-      Number(restoredRemainderKobo ?? 0);
+    const before = wallets.requireProjection(uid, wallet, {
+      fractionalMirror: remainderSnapshot.data()?.amountKobo ?? 0,
+    });
+    money.kobo(grossAmountKobo);
+    money.kobo(providerFeeKobo);
+    const remainderBefore = money.add(before.fractionalKobo, restoredRemainderKobo);
     if (!Number.isSafeInteger(remainderBefore) || remainderBefore < 0 || remainderBefore > 99) {
       throw new Error("Permanent funding remainder is invalid.");
     }
-    const combinedKobo = remainderBefore + grossAmountKobo;
+    const combinedKobo = money.add(remainderBefore, grossAmountKobo);
     const creditedAmount = Math.floor(combinedKobo / 100);
     const remainderAfter = combinedKobo % 100;
-    const availableBefore = Number(wallet.availableBalance ?? 0);
-    if (!Number.isSafeInteger(availableBefore) || availableBefore < 0) {
-      throw new Error("Wallet balance is invalid.");
-    }
-    const balanceAfter = availableBefore + creditedAmount;
+    const availableBefore = before.availableKobo / 100;
     const now = FieldValue.serverTimestamp();
-    const netProviderKobo = grossAmountKobo - providerFeeKobo;
+    const netProviderKobo = money.subtract(grossAmountKobo, providerFeeKobo);
     if (netProviderKobo < 0) throw new Error("Provider fees exceed the charge amount.");
 
     const accountingEntries = [];
@@ -1086,15 +1163,24 @@ function createPermanentFundingAccountStore({ firestore, wallets } = {}) {
         currency: "NGN",
       });
     }
-    accountingEntries.push({
-        accountId: wallets.buildUserAvailableLiabilityAccountId(uid),
-        accountType: "liability",
-        ownerType: "user",
-        userId: uid,
-        debitMinor: 0,
-        creditMinor: grossAmountKobo,
-        currency: "NGN",
-      });
+    if (creditedAmount > 0) {
+      accountingEntries.push(userAccountingLine(
+        wallets.buildUserAvailableLiabilityAccountId(uid), uid, 0, money.wholeNairaToKobo(creditedAmount)
+      ));
+    }
+    const remainderDelta = remainderAfter - (remainderBefore - restoredRemainderKobo);
+    if (remainderDelta !== 0) {
+      accountingEntries.push(userAccountingLine(
+        buildUserFractionalLiabilityAccountId(uid), uid,
+        Math.max(-remainderDelta, 0), Math.max(remainderDelta, 0)
+      ));
+    }
+    if (restoredRemainderKobo > 0) {
+      accountingEntries.push(platformAccountingLine(
+        buildPlatformFeeRevenueAccountId("fractional_forfeiture"),
+        "revenue", restoredRemainderKobo, 0
+      ));
+    }
     if (providerFeeKobo > 0) {
       accountingEntries.splice(1, 0, {
         accountId: "expense:provider:flutterwave:funding_fee:NGN",
@@ -1106,7 +1192,7 @@ function createPermanentFundingAccountStore({ firestore, wallets } = {}) {
         currency: "NGN",
       });
     }
-    await wallets.postAccountingJournalInTransaction({
+    const posting = await wallets.postAccountingJournalInTransaction({
       transaction,
       journal: {
         journalId: `pfa_${chargeId}`,
@@ -1121,19 +1207,25 @@ function createPermanentFundingAccountStore({ firestore, wallets } = {}) {
           providerReference: chargeReference,
           grossAmountKobo,
           providerFeeKobo,
+          normalization,
+          digiCampFeeKobo: 0,
+          netDepositKobo: grossAmountKobo,
           creditedAmount,
           remainderBefore,
           remainderAfter,
+          restoredRemainderKobo,
         },
       },
       entries: accountingEntries,
     });
 
+    const projection = wallets.projectJournal(uid, before, posting);
+    const balanceAfter = projection.fields.availableBalance;
     transaction.set(
       wallets.walletRef(uid),
       {
-        availableBalance: balanceAfter,
-        totalDeposited: Number(wallet.totalDeposited ?? 0) + creditedAmount,
+        ...projection.fields,
+        totalDeposited: money.addWholeNaira(wallet.totalDeposited ?? 0, creditedAmount),
         currency: "NGN",
         updatedAt: now,
       },
@@ -1155,7 +1247,7 @@ function createPermanentFundingAccountStore({ firestore, wallets } = {}) {
       {
         uid,
         periodType: "day",
-        grossAmountKobo: Number(daySnapshot.data()?.grossAmountKobo ?? 0) + grossAmountKobo,
+        grossAmountKobo: money.add(money.kobo(daySnapshot.data()?.grossAmountKobo ?? 0), grossAmountKobo),
         updatedAt: now,
         createdAt: daySnapshot.data()?.createdAt ?? now,
       },
@@ -1167,7 +1259,7 @@ function createPermanentFundingAccountStore({ firestore, wallets } = {}) {
         uid,
         periodType: "month",
         grossAmountKobo:
-          Number(monthSnapshot.data()?.grossAmountKobo ?? 0) + grossAmountKobo,
+          money.add(money.kobo(monthSnapshot.data()?.grossAmountKobo ?? 0), grossAmountKobo),
         updatedAt: now,
         createdAt: monthSnapshot.data()?.createdAt ?? now,
       },
@@ -1179,6 +1271,7 @@ function createPermanentFundingAccountStore({ firestore, wallets } = {}) {
         status: "successful",
         credited: true,
         creditedAmount,
+        grossAmountKobo, providerFeeKobo, normalization, digiCampFeeKobo: 0, netDepositKobo: grossAmountKobo,
         remainderBeforeKobo: remainderBefore,
         remainderAfterKobo: remainderAfter,
         approvedBy,
@@ -1205,6 +1298,11 @@ function createPermanentFundingAccountStore({ firestore, wallets } = {}) {
           commissionRateBps: 0,
           commissionAmount: 0,
           providerFeeKobo,
+          normalization,
+          digiCampFeeKobo: 0,
+          netDepositKobo: grossAmountKobo,
+          remainderBeforeKobo: remainderBefore,
+          remainderAfterKobo: remainderAfter,
           currency: "NGN",
           status: "successful",
           credited: true,
@@ -1224,27 +1322,31 @@ function createPermanentFundingAccountStore({ firestore, wallets } = {}) {
         },
         { merge: false }
       );
-      transaction.create(ledgerDocumentRef, {
-        ledgerId: ledgerDocumentRef.id,
-        userId: uid,
-        walletTransactionId: transactionDocumentRef.id,
-        type: "deposit",
-        direction: "credit",
-        amount: creditedAmount,
-        grossAmountKobo,
-        providerFeeKobo,
-        creditedAmount,
-        remainderBeforeKobo: remainderBefore,
-        remainderAfterKobo: remainderAfter,
-        currency: "NGN",
-        balanceBefore: availableBefore,
-        balanceAfter,
-        provider: "flutterwave",
-        providerApiVersion: "v4",
-        providerChargeId: chargeId,
-        createdAt: now,
-      });
     }
+    transaction.create(ledgerDocumentRef, {
+      ...projection.ledger,
+      ledgerId: ledgerDocumentRef.id,
+      userId: uid,
+      walletTransactionId: creditedAmount > 0 ? transactionDocumentRef.id : null,
+      type: creditedAmount > 0 ? "deposit" : "fractional_deposit",
+      direction: "credit",
+      amount: creditedAmount,
+      grossAmountKobo,
+      providerFeeKobo,
+      normalization,
+      digiCampFeeKobo: 0,
+      netDepositKobo: grossAmountKobo,
+      creditedAmount,
+      remainderBeforeKobo: remainderBefore,
+      remainderAfterKobo: remainderAfter,
+      currency: "NGN",
+      balanceBefore: availableBefore,
+      balanceAfter,
+      provider: "flutterwave",
+      providerApiVersion: "v4",
+      providerChargeId: chargeId,
+      createdAt: now,
+    });
     return { creditedAmount, remainderBefore, remainderAfter, balanceAfter };
   }
 
@@ -1253,15 +1355,29 @@ function createPermanentFundingAccountStore({ firestore, wallets } = {}) {
     charge,
     config,
     forceApproveBy = null,
+    normalization = null,
   } = {}) {
     const uid = requireString(account?.uid, "account.uid");
     const chargeId = requireString(charge?.id, "charge.id");
+    const customerId = requireString(charge?.customer_id, "charge.customer_id");
     const chargeReference = requireString(charge?.reference, "charge.reference");
-    const grossAmountKobo = parseNgnToKobo(charge?.amount, "charge.amount");
-    const providerFeeKobo = parseProviderFeesToKobo(charge?.fees);
-    const { dayKey, monthKey } = lagosLimitKeys(
-      charge?.created_datetime ? new Date(charge.created_datetime) : new Date()
-    );
+    let normalizedMoney = null;
+    let invalidMoney = false;
+    try {
+      normalizedMoney = normalization == null ? money.normalizeFunding(charge?.amount, charge?.fees) :
+        money.validateFundingNormalization(normalization);
+    } catch {
+      invalidMoney = true;
+    }
+    const grossAmountKobo = normalizedMoney?.principal.amountKobo ?? null;
+    const providerFeeKobo = normalizedMoney?.providerFees.amountKobo ?? null;
+    const monetaryEvidence = {
+      principalNgn: ["string", "number"].includes(typeof charge?.amount) ? String(charge.amount).slice(0, 128) : null,
+      feeAmountsNgn: Array.isArray(charge?.fees) ? charge.fees.slice(0, 1000).map((fee) =>
+        ["string", "number"].includes(typeof fee?.amount) ? String(fee.amount).slice(0, 128) : null) : null,
+    };
+    const chargeDate = charge?.created_datetime ? new Date(charge.created_datetime) : new Date();
+    const { dayKey, monthKey } = lagosLimitKeys(chargeDate);
     const pfaDepositRef = depositRef(chargeId);
     const walletTransactionRef = wallets.transactionRef(`pfa_dep_${chargeId}`);
     const ledgerRef = wallets.ledgerRef(`ledger_pfa_dep_${chargeId}`);
@@ -1277,7 +1393,7 @@ function createPermanentFundingAccountStore({ firestore, wallets } = {}) {
       .collection(DRIVER_PAYMENT_PROFILES_COLLECTION)
       .doc(uid);
 
-    return firestore.runTransaction(async (transaction) => {
+    const result = await firestore.runTransaction(async (transaction) => {
       const [
         accountSnapshot,
         walletSnapshot,
@@ -1288,6 +1404,7 @@ function createPermanentFundingAccountStore({ firestore, wallets } = {}) {
         monthSnapshot,
         accountDeletionSnapshot,
         deletionPaymentProfileSnapshot,
+        customerIndex,
       ] = await Promise.all([
         transaction.get(pfaAccountRef),
         transaction.get(wallets.walletRef(uid)),
@@ -1298,32 +1415,53 @@ function createPermanentFundingAccountStore({ firestore, wallets } = {}) {
         transaction.get(monthRef),
         transaction.get(accountDeletionRef),
         transaction.get(deletionPaymentProfileRef),
+        transaction.get(customerIndexes.doc(customerId)),
       ]);
       if (claimSnapshot.exists || existingDeposit.data()?.credited === true) {
+        const deposit = existingDeposit.data();
+        if (!claimSnapshot.exists || claimSnapshot.get("userId") !== uid ||
+            deposit?.uid !== uid || deposit.providerCustomerId !== customerId ||
+            deposit.providerReference !== chargeReference || deposit.grossAmountKobo !== grossAmountKobo ||
+            deposit.providerFeeKobo !== providerFeeKobo) customerBindingError();
+        if (deposit.normalization && normalizedMoney &&
+            JSON.stringify(money.validateFundingNormalization(deposit.normalization)) !== JSON.stringify(normalizedMoney)) {
+          customerBindingError();
+        }
         return {
           alreadyProcessed: true,
           status: existingDeposit.data()?.status ?? "successful",
           creditedAmount: Number(existingDeposit.data()?.creditedAmount ?? 0),
         };
       }
-      const freshAccount = serializeAccount(accountSnapshot);
-      if (
-        freshAccount == null ||
-        freshAccount.providerCustomerId !== account.providerCustomerId
-      ) {
-        throw new Error("Permanent funding account mapping changed during verification.");
+      const freshAccount = await readCustomerBinding(transaction, customerIndex, accountSnapshot);
+
+      let before;
+      try {
+        before = wallets.requireProjection(uid, walletSnapshot.data(), {
+          fractionalMirror: remainderSnapshot.data()?.amountKobo ?? 0,
+        });
+      } catch (error) {
+        return retainProviderEvidence({ firestore, transaction, uid, kind: "permanent_funding",
+          identity: [chargeId], error, input: { providerCustomerId: freshAccount.providerCustomerId, normalization: normalizedMoney,
+            charge: { id: chargeId, customer_id: customerId, reference: chargeReference,
+              amount: monetaryEvidence.principalNgn,
+              fees: invalidMoney ? [{ amount: null }] :
+                (monetaryEvidence.feeAmountsNgn ?? []).map((amount) => ({ amount })),
+              created_datetime: chargeDate.toISOString() } },
+        });
       }
 
-      const dayUsedKobo = Number(daySnapshot.data()?.grossAmountKobo ?? 0);
-      const monthUsedKobo = Number(monthSnapshot.data()?.grossAmountKobo ?? 0);
-      const perLimitKobo = Number(config.perTransactionLimitNaira) * 100;
-      const dailyLimitKobo = Number(config.dailyLimitNaira) * 100;
-      const monthlyLimitKobo = Number(config.monthlyLimitNaira) * 100;
+      const dayUsedKobo = money.kobo(daySnapshot.data()?.grossAmountKobo ?? 0);
+      const monthUsedKobo = money.kobo(monthSnapshot.data()?.grossAmountKobo ?? 0);
+      const perLimitKobo = money.wholeNairaToKobo(config.perTransactionLimitNaira);
+      const dailyLimitKobo = money.wholeNairaToKobo(config.dailyLimitNaira);
+      const monthlyLimitKobo = money.wholeNairaToKobo(config.monthlyLimitNaira);
       const deletionPending =
         walletSnapshot.data()?.accountDeletionPending === true;
       const cancelActiveDeletion =
         deletionPending &&
         accountDeletionSnapshot.exists &&
+        accountDeletionSnapshot.get("fundingFinalizationAt") == null &&
         isActiveAccountDeletionStatus(accountDeletionSnapshot.data()?.status);
       const forfeitedRemainderToRestore = cancelActiveDeletion
         ? Number(
@@ -1343,18 +1481,19 @@ function createPermanentFundingAccountStore({ firestore, wallets } = {}) {
         throw error;
       }
       let reviewReason = null;
-      if (providerFeeKobo > grossAmountKobo) reviewReason = "provider_fee_invalid";
+      if (invalidMoney) reviewReason = "provider_money_invalid";
       else if (deletionPending && !cancelActiveDeletion) {
-        reviewReason = "account_deletion_pending";
+        reviewReason = accountDeletionSnapshot.get("fundingFinalizationAt") == null
+          ? "account_deletion_pending" : "account_deletion_finalized";
       } else if (forceApproveBy == null && config.processingMode !== "auto") {
         reviewReason = "processing_hold";
-      } else if (forceApproveBy == null && grossAmountKobo > perLimitKobo) {
+      } else if (forceApproveBy == null && money.compareDecimalToKobo(normalizedMoney.principal.reportedNgn, perLimitKobo) > 0) {
         reviewReason = "per_transaction_limit";
-      } else if (forceApproveBy == null && dayUsedKobo + grossAmountKobo > dailyLimitKobo) {
+      } else if (forceApproveBy == null && money.add(dayUsedKobo, grossAmountKobo) > dailyLimitKobo) {
         reviewReason = "daily_limit";
       } else if (
         forceApproveBy == null &&
-        monthUsedKobo + grossAmountKobo > monthlyLimitKobo
+        money.add(monthUsedKobo, grossAmountKobo) > monthlyLimitKobo
       ) {
         reviewReason = "monthly_limit";
       }
@@ -1511,11 +1650,16 @@ function createPermanentFundingAccountStore({ firestore, wallets } = {}) {
         uid,
         provider: "flutterwave",
         providerApiVersion: "v4",
-        providerCustomerId: account.providerCustomerId,
-        providerVirtualAccountId: account.providerVirtualAccountId,
+        providerCustomerId: freshAccount.providerCustomerId,
+        providerVirtualAccountId: freshAccount.providerVirtualAccountId,
+        accountVersion: freshAccount.accountVersion,
         providerReference: chargeReference,
         grossAmountKobo,
         providerFeeKobo,
+        normalization: normalizedMoney,
+        monetaryEvidence,
+        digiCampFeeKobo: 0,
+        netDepositKobo: grossAmountKobo,
         currency: "NGN",
         status: reviewReason == null ? "crediting" : "review_required",
         credited: false,
@@ -1529,10 +1673,36 @@ function createPermanentFundingAccountStore({ firestore, wallets } = {}) {
       };
 
       if (reviewReason != null) {
+        if (forfeitedRemainderToRestore > 0) {
+          const journalId = "pfa_remainder_restored_" + chargeId;
+          const posting = await wallets.postAccountingJournalInTransaction({
+            transaction,
+            journal: {
+              journalId,
+              sourceType: "fractional_remainder_restored",
+              sourceId: chargeId,
+              idempotencyKey: journalId,
+              currency: "NGN",
+            },
+            entries: [
+              platformAccountingLine(buildPlatformFeeRevenueAccountId("fractional_forfeiture"),
+                "revenue", forfeitedRemainderToRestore, 0),
+              userAccountingLine(buildUserFractionalLiabilityAccountId(uid),
+                uid, 0, forfeitedRemainderToRestore),
+            ],
+          });
+          const projection = wallets.projectJournal(uid, before, posting);
+          transaction.set(wallets.walletRef(uid), projection.fields, { merge: true });
+          const restorationLedger = wallets.ledgerRef("ledger_" + journalId);
+          transaction.create(restorationLedger, {
+            ledgerId: restorationLedger.id, userId: uid, currency: "NGN",
+            type: "fractional_remainder_restored", ...projection.ledger, createdAt: now,
+          });
+        }
         writeDeletionCancellation();
         transaction.create(claimRef, claimData);
         transaction.create(pfaDepositRef, depositData);
-        const wholeNaira = Math.floor(grossAmountKobo / 100);
+        const wholeNaira = grossAmountKobo == null ? 0 : money.floorNaira(grossAmountKobo);
         if (wholeNaira > 0) {
           transaction.set(walletTransactionRef, {
             txId: walletTransactionRef.id,
@@ -1592,6 +1762,7 @@ function createPermanentFundingAccountStore({ firestore, wallets } = {}) {
         approvedBy: forceApproveBy,
         allowDeletionPending: cancelActiveDeletion,
         restoredRemainderKobo: forfeitedRemainderToRestore,
+        normalization: normalizedMoney,
       });
       writeDeletionCancellation({ remainderCredited: true });
       // The accounting journal helper performs transactional reads before its
@@ -1625,6 +1796,7 @@ function createPermanentFundingAccountStore({ firestore, wallets } = {}) {
         ...result,
       };
     });
+    return unwrapDeferredEvidence(result);
   }
 
   async function wasDeletionCancelledForFunds(uid) {
@@ -1658,7 +1830,20 @@ function createPermanentFundingAccountStore({ firestore, wallets } = {}) {
     return !snapshot.empty;
   }
 
-  async function approveReviewDeposit({ chargeId, adminId, reason } = {}) {
+  async function listCustomerIdsForDeletion(uid) {
+    const indexes = await customerIndexes.where("uid", "==", uid).get();
+    return indexes.docs.map((snapshot) => {
+      if (snapshot.get("providerCustomerId") !== snapshot.id) customerBindingError();
+      return snapshot.id;
+    });
+  }
+
+  async function hasFinalizedFundingDeletion(uid) {
+    const snapshot = await firestore.collection(ACCOUNT_DELETION_REQUESTS_COLLECTION).doc(uid).get();
+    return snapshot.get("fundingFinalizationAt") != null;
+  }
+
+  async function approveReviewDeposit({ chargeId, adminId, reason, reverifiedCharge = null } = {}) {
     const normalizedChargeId = requireString(chargeId, "chargeId");
     const normalizedAdminId = requireString(adminId, "adminId");
     const normalizedReason = requireString(reason, "reason");
@@ -1677,6 +1862,29 @@ function createPermanentFundingAccountStore({ firestore, wallets } = {}) {
       if (data.status !== "review_required") {
         throw new Error("Permanent funding deposit is not awaiting review.");
       }
+      if (data.reviewReason === "provider_money_invalid" && reverifiedCharge == null) {
+        const error = new Error("Provider money evidence must be reverified before approval.");
+        error.code = "PFA_MONEY_REVERIFICATION_REQUIRED";
+        throw error;
+      }
+      let normalizedMoney = data.normalization == null ? null : money.validateFundingNormalization(data.normalization);
+      let grossAmountKobo = data.grossAmountKobo;
+      let providerFeeKobo = data.providerFeeKobo ?? 0;
+      if (reverifiedCharge != null) {
+        if (reverifiedCharge.id !== normalizedChargeId || reverifiedCharge.customer_id !== data.providerCustomerId ||
+            reverifiedCharge.reference !== data.providerReference ||
+            String(reverifiedCharge.status).toLowerCase() !== "succeeded" ||
+            String(reverifiedCharge.currency).toUpperCase() !== "NGN" ||
+            reverifiedCharge.payment_method_details?.type !== "bank_transfer" ||
+            reverifiedCharge.refunded === true || reverifiedCharge.disputed === true) customerBindingError();
+        const freshMoney = money.normalizeFunding(reverifiedCharge.amount, reverifiedCharge.fees);
+        if (data.reviewReason !== "provider_money_invalid" &&
+            (freshMoney.principal.amountKobo !== grossAmountKobo || freshMoney.providerFees.amountKobo !== providerFeeKobo ||
+            (normalizedMoney && JSON.stringify(freshMoney) !== JSON.stringify(normalizedMoney)))) customerBindingError();
+        normalizedMoney = freshMoney;
+        grossAmountKobo = freshMoney.principal.amountKobo;
+        providerFeeKobo = freshMoney.providerFees.amountKobo;
+      }
       const uid = requireString(data.uid, "deposit.uid");
       const accountDocumentRef = accountRef(uid);
       const walletRef = wallets.walletRef(uid);
@@ -1688,24 +1896,29 @@ function createPermanentFundingAccountStore({ firestore, wallets } = {}) {
       );
       const walletTransactionRef = wallets.transactionRef(`pfa_dep_${normalizedChargeId}`);
       const ledgerDocumentRef = wallets.ledgerRef(`ledger_pfa_dep_${normalizedChargeId}`);
-      const [accountSnapshot, walletSnapshot, remainderSnapshot, daySnapshot, monthSnapshot] =
+      const [accountSnapshot, walletSnapshot, remainderSnapshot, daySnapshot, monthSnapshot, customerIndex, claim] =
         await Promise.all([
           transaction.get(accountDocumentRef),
           transaction.get(walletRef),
           transaction.get(userRemainderRef),
           transaction.get(dayRef),
           transaction.get(monthRef),
+          transaction.get(customerIndexes.doc(requireString(data.providerCustomerId, "deposit.providerCustomerId"))),
+          transaction.get(wallets.depositProviderTransactionClaimRef(`v4_${normalizedChargeId}`)),
         ]);
-      const account = serializeAccount(accountSnapshot);
-      if (account == null) throw new Error("Permanent funding account not found.");
+      const account = await readCustomerBinding(transaction, customerIndex, accountSnapshot);
+      if (account.providerVirtualAccountId !== data.providerVirtualAccountId ||
+          (data.accountVersion != null && data.accountVersion !== account.accountVersion) ||
+          claim.get("userId") !== uid) customerBindingError();
       const result = await writeCreditInTransaction({
         transaction,
         uid,
         account,
         chargeId: normalizedChargeId,
         chargeReference: requireString(data.providerReference, "providerReference"),
-        grossAmountKobo: Number(data.grossAmountKobo),
-        providerFeeKobo: Number(data.providerFeeKobo ?? 0),
+        grossAmountKobo: money.kobo(grossAmountKobo),
+        providerFeeKobo: money.kobo(providerFeeKobo),
+        normalization: normalizedMoney,
         walletSnapshot,
         remainderSnapshot,
         daySnapshot,
@@ -1724,6 +1937,8 @@ function createPermanentFundingAccountStore({ firestore, wallets } = {}) {
         actorId: normalizedAdminId,
         reason: normalizedReason,
         previousReviewReason: data.reviewReason ?? null,
+        originalMonetaryEvidence: data.monetaryEvidence ?? null,
+        normalization: normalizedMoney,
         createdAt: FieldValue.serverTimestamp(),
       });
       return { alreadyProcessed: false, status: "successful", ...result };
@@ -1801,6 +2016,10 @@ function createPermanentFundingAccountStore({ firestore, wallets } = {}) {
         throw new AccountDeletionCancelledFundsReceivedError();
       }
       if (!accountSnapshot.exists) return;
+      if (deletionSnapshot.get("fundingFinalizationAt") != null) return;
+      if (!isActiveAccountDeletionStatus(deletionSnapshot.get("status"))) {
+        throw new Error("An active account deletion request is required before purging funding details.");
+      }
       const account = accountSnapshot.data() ?? {};
       if (
         account.state !== "DEACTIVATED" ||
@@ -1822,6 +2041,18 @@ function createPermanentFundingAccountStore({ firestore, wallets } = {}) {
           throw identityUnavailableError();
         }
       }
+      const [unresolved, deferred] = await Promise.all([
+        transaction.get(deposits.where("uid", "==", normalizedUid).where("status", "==", "review_required").limit(1)),
+        transaction.get(firestore.collection(DEFERRED_PROVIDER_EVIDENCE_COLLECTION).where("uid", "==", normalizedUid)
+          .where("dueAt", ">=", Timestamp.fromMillis(0)).limit(1)),
+      ]);
+      if (!unresolved.empty || !deferred.empty) {
+        const error = new Error("A permanent funding deposit must be resolved before account deletion.");
+        error.code = "PFA_DEPOSIT_REVIEW_REQUIRED";
+        throw error;
+      }
+      const now = FieldValue.serverTimestamp();
+      transaction.update(deletionRef, { fundingFinalizationAt: now, updatedAt: now });
       transaction.set(
         ref,
         {
@@ -1832,8 +2063,8 @@ function createPermanentFundingAccountStore({ firestore, wallets } = {}) {
           accountName: FieldValue.delete(),
           identityClaimId: FieldValue.delete(),
           identityClaimKeyVersion: FieldValue.delete(),
-          piiPurgedAt: FieldValue.serverTimestamp(),
-          updatedAt: FieldValue.serverTimestamp(),
+          piiPurgedAt: now,
+          updatedAt: now,
         },
         { merge: true }
       );
@@ -1996,6 +2227,8 @@ function createPermanentFundingAccountStore({ firestore, wallets } = {}) {
     creditVerifiedCharge,
     listReviewDeposits,
     hasUnresolvedDeposits,
+    listCustomerIdsForDeletion,
+    hasFinalizedFundingDeletion,
     wasDeletionCancelledForFunds,
     approveReviewDeposit,
     markDeactivationRequested,

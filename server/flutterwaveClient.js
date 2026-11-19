@@ -1,3 +1,4 @@
+const { assertMoneyRuntime, parseProviderJson, MAX_WHOLE_NAIRA } = require("./money");
 const https = require("https");
 const { URL } = require("url");
 
@@ -112,6 +113,7 @@ function createFlutterwaveHttpError({ method, url, statusCode, responseBody }) {
 }
 
 function requestJson({ method, url, headers, body, form, family, timeoutMs = 15000 }) {
+  assertMoneyRuntime();
   return new Promise((resolve, reject) => {
     const parsed = new URL(url);
     const payload =
@@ -151,7 +153,7 @@ function requestJson({ method, url, headers, body, form, family, timeoutMs = 150
           let parsedBody = null;
           if (text.trim().length > 0) {
             try {
-              parsedBody = JSON.parse(text);
+              parsedBody = parseProviderJson(text);
             } catch (_) {
               parsedBody = null;
             }
@@ -276,7 +278,7 @@ function createFlutterwaveClient({
     const amount = asNumber(amountNaira);
 
     if (reference == null) throw new Error("Invalid Flutterwave tx_ref.");
-    if (amount == null || amount <= 0) {
+    if (amount == null || !Number.isSafeInteger(amount) || amount <= 0 || amount > MAX_WHOLE_NAIRA) {
       throw new Error("Invalid Flutterwave payment amount.");
     }
     if (redirect == null) throw new Error("Missing Flutterwave redirect URL.");
@@ -334,7 +336,7 @@ function createFlutterwaveClient({
     const amount = asNumber(amountNaira);
     const expires = asNumber(expiresSeconds);
     if (reference == null) throw new Error("Invalid Flutterwave tx_ref.");
-    if (amount == null || amount <= 0 || !Number.isInteger(amount)) {
+    if (amount == null || amount <= 0 || !Number.isSafeInteger(amount) || amount > MAX_WHOLE_NAIRA) {
       throw new Error("Invalid Flutterwave bank-transfer amount.");
     }
     if (expires == null || expires <= 0 || !Number.isInteger(expires)) {
@@ -465,7 +467,7 @@ function createFlutterwaveClient({
     if (number == null || !/^[0-9]{10,20}$/.test(number)) {
       throw new Error("Invalid Flutterwave transfer account number.");
     }
-    if (amount == null || amount <= 0) {
+    if (amount == null || !Number.isSafeInteger(amount) || amount <= 0 || amount > MAX_WHOLE_NAIRA) {
       throw new Error("Invalid Flutterwave transfer amount.");
     }
     if (callback == null) throw new Error("Missing Flutterwave transfer callback URL.");

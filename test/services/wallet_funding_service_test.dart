@@ -7,6 +7,44 @@ import 'package:uniride/services/local_storage.dart';
 import 'package:uniride/services/wallet_funding_service.dart';
 
 void main() {
+  test(
+    'exact funding receipt survives caching without changing zero credit',
+    () {
+      final wire = {
+        'status': 'CREDITED',
+        'requestedAmount': 1500,
+        'creditedAmount': 0,
+        'grossAmountKobo': 50,
+        'digiCampFeeKobo': 0,
+        'netDepositKobo': 50,
+        'remainderBeforeKobo': 25,
+        'remainderAfterKobo': 75,
+      };
+      final restored = FundingIntent.fromJson(
+        FundingIntent.fromJson(wire).toJson(),
+      );
+      expect(restored.creditedAmountNaira, 0);
+      expect(restored.grossAmountKobo, 50);
+      expect(restored.netDepositKobo, 50);
+      expect(restored.remainderBeforeKobo, 25);
+      expect(restored.remainderAfterKobo, 75);
+      expect(
+        FundingIntent.fromJson({
+          ...wire,
+          'grossAmountKobo': 0.5,
+        }).grossAmountKobo,
+        isNull,
+      );
+      expect(
+        FundingIntent.fromJson({
+          ...wire,
+          'remainderAfterKobo': 100,
+        }).remainderAfterKobo,
+        isNull,
+      );
+    },
+  );
+
   test('funding intent parses cached instructions and terminal states', () {
     final intent = FundingIntent.fromJson({
       'intentId': 'fund_123',

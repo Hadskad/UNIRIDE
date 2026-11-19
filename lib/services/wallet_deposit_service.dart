@@ -3,6 +3,9 @@ import 'dart:io';
 
 import 'package:firebase_auth/firebase_auth.dart';
 
+int? _exactAmount(Object? value) =>
+    value is int && value >= 0 && value <= 9007199254740991 ? value : null;
+
 class WalletDepositServiceException implements Exception {
   const WalletDepositServiceException(this.message);
 
@@ -35,11 +38,23 @@ class WalletDepositVerificationResult {
     required this.status,
     this.walletBalance,
     this.message,
+    this.creditedAmountNaira,
+    this.grossAmountKobo,
+    this.digiCampFeeKobo,
+    this.netDepositKobo,
+    this.remainderBeforeKobo,
+    this.remainderAfterKobo,
   });
 
   final String status;
   final int? walletBalance;
   final String? message;
+  final int? creditedAmountNaira;
+  final int? grossAmountKobo;
+  final int? digiCampFeeKobo;
+  final int? netDepositKobo;
+  final int? remainderBeforeKobo;
+  final int? remainderAfterKobo;
 
   bool get isSuccessful => status == 'successful';
   bool get isPending => status == 'pending';
@@ -253,6 +268,12 @@ class WalletDepositService {
         status: status,
         walletBalance: walletBalance,
         message: message == null || message.isEmpty ? null : message,
+        creditedAmountNaira: _exactAmount(decoded['creditedAmount']),
+        grossAmountKobo: _exactAmount(decoded['grossAmountKobo']),
+        digiCampFeeKobo: _exactAmount(decoded['digiCampFeeKobo']),
+        netDepositKobo: _exactAmount(decoded['netDepositKobo']),
+        remainderBeforeKobo: _exactAmount(decoded['remainderBeforeKobo']),
+        remainderAfterKobo: _exactAmount(decoded['remainderAfterKobo']),
       );
     } on WalletDepositServiceException {
       rethrow;

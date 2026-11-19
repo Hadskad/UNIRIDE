@@ -1,3 +1,4 @@
+const { normalizeFunding } = require("../money");
 const test = require("node:test");
 const assert = require("node:assert/strict");
 
@@ -81,6 +82,27 @@ test("validateSuccessfulFlutterwaveTransaction accepts matching successful payme
   assert.equal(result.flutterwaveTransactionId, 123456789);
 });
 
+test("verified principal is checked against raw checkout and funding boundaries before rounding", () => {
+  const deposit = createDeposit();
+  const transaction = { id: 123456789, status: "successful", tx_ref: deposit.txRef,
+    currency: "NGN", amount: "1500.005", charged_amount: "1600.00", app_fee: "0.005" };
+  const verify = (amount, overrides = {}, fundingDeposit = deposit) =>
+    validateSuccessfulFlutterwaveTransaction({ deposit: fundingDeposit,
+      transaction: { ...transaction, amount, ...overrides }, maxDirectFundingAmount: 20000 });
+  const overpayment = verify("1500.005");
+  assert.equal(overpayment.ok, true);
+  assert.equal(overpayment.normalization.principal.amountKobo, 150001);
+  assert.equal(overpayment.normalization.providerFees.amountKobo, 1);
+  assert.equal(verify("1499.9999").ok, false);
+  assert.equal(verify("20000").ok, true);
+  assert.equal(verify("20000.0001").ok, false);
+  assert.equal(verify("1499.9999", {}, { ...deposit, fundingIntentId: "native" }).ok, true);
+  assert.equal(verify("1500", { app_fee: "1500.0001" }).ok, false);
+  for (const amount of ["-1", "0.004", "90071992547409.915", {}]) {
+    assert.equal(verify(amount).ok, false);
+  }
+});
+
 test("confirmDeposit verifies by transaction id and credits valid deposits", async () => {
   const deposit = createDeposit();
   const wallets = createWallets(deposit);
@@ -120,6 +142,7 @@ test("confirmDeposit verifies by transaction id and credits valid deposits", asy
     {
       txId: "dep_123",
       flutterwaveTransactionId: 123456789,
+      normalization: normalizeFunding("1500"),
     },
   ]);
   assert.deepEqual(wallets.updates, []);
@@ -201,6 +224,7 @@ test("confirmDeposit verifies by transaction reference when transaction id is ab
     {
       txId: "dep_123",
       flutterwaveTransactionId: 123456789,
+      normalization: normalizeFunding("1500"),
     },
   ]);
 });
@@ -236,6 +260,7 @@ test("confirmDeposit resolves tx_ref from Flutterwave when only transaction id i
     {
       txId: "dep_123",
       flutterwaveTransactionId: 123456789,
+      normalization: normalizeFunding("1500"),
     },
   ]);
 });
@@ -254,7 +279,7 @@ test("confirmDeposit falls back to transaction reference when webhook id is not 
       async verifyTransactionByReference(txRef) {
         calls.push(["reference", txRef]);
         return {
-          id: "chg_123",
+          id: 123456789,
           status: "successful",
           tx_ref: deposit.txRef,
           amount: 1500,
@@ -405,6 +430,7 @@ test("direct funding credits the verified principal even when it differs from re
     {
       txId: deposit.txId,
       flutterwaveTransactionId: 987654321,
+      normalization: normalizeFunding("1400"),
       creditedPrincipalAmount: 1400,
       fundingIntentId: "fund_123",
     },

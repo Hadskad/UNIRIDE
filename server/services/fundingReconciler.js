@@ -78,7 +78,7 @@ async function applyFundingVerificationResult({
       status: "CREDITED",
       providerStatus: "successful",
       ...(providerTransactionId == null ? {} : { providerTransactionId }),
-      creditedAmount: result.paidAmount ?? result.deposit?.creditedAmount,
+      creditedAmount: result.creditedAmount ?? result.paidAmount ?? result.deposit?.creditedAmount,
       reviewReason: null,
       failureReason: null,
       nextVerificationAt: null,

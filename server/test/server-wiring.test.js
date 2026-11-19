@@ -55,7 +55,6 @@ test("wallet-only API keeps every public and authenticated product route", () =>
     "/admin/deposits",
     "/admin/payments",
     "/admin/withdrawals",
-    "/admin/manual-payout-intents",
     "/admin/deposits/:id/resolve-review",
   ]) {
     assert.match(serverSource, new RegExp(`["]${route.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}["]`));
@@ -71,6 +70,9 @@ test("ride, location, pickup, billing, and notification-test routes are absent",
     /["']\/billing(?:\/|["'])/,
     /["']\/test-notification(?:\/|["'])/,
     /driver-efficiency/,
+    /\/admin\/manual-payout/,
+    /\/admin\/payout-banks/,
+    /\/admin\/drivers\/.*bank-account/,
   ]) {
     assert.doesNotMatch(serverSource, forbidden);
   }
@@ -100,7 +102,6 @@ test("wallet administration routes require an admin claim", () => {
     "/admin/deposits",
     "/admin/payments",
     "/admin/withdrawals",
-    "/admin/manual-payout-intents",
     "/admin/deposits/:id/resolve-review",
   ]) {
     assert.match(routeBlock(route), /requireAdmin/);

@@ -1,6 +1,6 @@
 const { FieldPath } = require("firebase-admin/firestore");
 
-const { buildWalletDocument } = require("../walletStore");
+const { provisionWalletInTransaction } = require("../walletStore");
 
 const PAGE_SIZE = 200;
 const CONCURRENCY = 8;
@@ -33,7 +33,6 @@ function financialEvidenceReads(firestore, uid) {
     ["withdrawal_attempt", "withdrawal_attempts", "driverId"],
     ["withdrawal_job", "withdrawal_jobs", "driverId"],
     ["driver_bank_account", "driver_bank_accounts", "userId"],
-    ["manual_payout_intent", "manual_payout_intents", "driverId"],
     ["permanent_funding_deposit", "permanent_funding_deposits", "uid"],
     ["permanent_funding_audit", "permanent_funding_audit", "uid"],
     ["deposit_provider_claim", "deposit_provider_transaction_claims", "userId"],
@@ -101,10 +100,7 @@ async function inspectCandidate(firestore, uid, { apply = false } = {}) {
     });
 
     if (apply && decision.status === "eligible") {
-      transaction.create(
-        walletRef,
-        buildWalletDocument({ userId: uid, role: "student" }),
-      );
+      await provisionWalletInTransaction({ firestore, transaction, walletRef, userId: uid, role: "student" });
       return { ...decision, status: "created" };
     }
     return decision;

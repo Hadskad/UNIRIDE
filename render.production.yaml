@@ -17,6 +17,10 @@ services:
         value: production
       - key: LOG_LEVEL
         value: info
+      - key: WALLET_INTEGRITY_KEYRING
+        sync: false
+      - key: WALLET_SPENDING_PAUSED
+        sync: false
       - key: FIREBASE_SERVICE_ACCOUNT_JSON
         sync: false
       - key: WALLET_BANK_ACCOUNT_ENCRYPTION_KEY
@@ -85,6 +89,10 @@ services:
         value: production
       - key: LOG_LEVEL
         value: info
+      - key: WALLET_INTEGRITY_KEYRING
+        sync: false
+      - key: WALLET_SPENDING_PAUSED
+        sync: false
       - key: FIREBASE_SERVICE_ACCOUNT_JSON
         sync: false
       - key: WALLET_BANK_ACCOUNT_ENCRYPTION_KEY
@@ -131,6 +139,8 @@ services:
         value: "25"
       - key: WALLET_RECONCILE_CONCURRENCY
         value: "4"
+      - key: PAYOUT_SUBMISSIONS_PAUSED
+        value: "false"
       - key: WITHDRAWAL_JOB_RUNNER_ENABLED
         value: "true"
       - key: FCM_MAX_DEVICES_PER_USER

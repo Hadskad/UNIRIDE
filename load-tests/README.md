@@ -289,3 +289,28 @@ screenshots with the release record. Delete the local credential manifest after
 the audit. Remove only identities and documents carrying the exact run ID
 through a reviewed staging maintenance procedure; never use a broad collection
 deletion command.
+
+
+## QR, mixed wallet and payout certification
+
+Use wallet-flow.js from the repository root. It only targets the DigiCamp staging API and staging Firebase project. The five profiles are distributed, concentrated, headroom, spike and mixed. The first two run at 10 QR payments/sec, with the concentrated profile directing 3/sec to one driver. Headroom runs at 20/sec for 30 minutes and spike at 50/sec for three minutes. The mixed profile adds 10 native top-ups/min, five automated payouts/min, and one payout request by the busiest driver while QR traffic is running. Ramp staging traffic and confirm normal health before increasing load.
+
+Set the staging confirmations above and provide LOAD_TEST_RELEASE_SHA, LOAD_TEST_WALLET_PROFILE, and LOAD_TEST_WALLET_FIXTURES. Use fresh, pre-provisioned and pre-funded test accounts for each run. The fixture JSON contains projectId, runId, students and drivers. Each actor includes uid, token, pin and openingBalanceNgn. Record the actual opening balance after funding the fixture and start with zero pending withdrawals. Drivers in the mixed profile also include bankAccountId. Use uid values with the loadtest_<runId>_ prefix, short-lived staging Firebase ID tokens, distinct users, and verified Flutterwave test bank accounts. Budget enough spendable balance to cover planned payments and fees. Keep the fixture file under the ignored load-tests/.secrets directory and renew tokens before each run. The minimum student count keeps pacing below the per-user API limit. In the mixed test, reserve 151 drivers so a driver can complete a payout before being reused. The first driver must be eligible for an overlapping payout. Keep fixture balances, roles, and amounts equivalent across baseline and candidate.
+
+~~~powershell
+k6 run load-tests/wallet-flow.js
+~~~
+
+Capture the deployed SHA, settings and k6 report. Run the financial audit from server with the exact counts in the output counters. Use --baseline only when auditing the pre-change build, whose QR and funding records predate the launch journal. Use the independent native funding certification above as well. Exercise permanent account and hosted top-ups separately through Flutterwave test mode, then complete the daily close with their provider evidence.
+
+~~~powershell
+npm run loadtest:audit-wallet -- --qr <count> --payouts <count> --deposits <count> --fixtures <wallet-fixtures.json>
+~~~
+
+Use the same supported test device and network conditions for the two builds. Record app submit-to-receipt latencies from tapping the final payment confirmation through the visible successful receipt during each load run. Retain at least 100 observations per run. Copy the raw numeric millisecond samples into appSamplesMs on a copy of each k6 JSON report. Keep the originals. Use three baseline/candidate pairs per profile and alternate which build runs first. Supply files in baseline/candidate order within each pair.
+
+~~~powershell
+node load-tests/compare-qr-latency.cjs <baseline1> <candidate1> <baseline2> <candidate2> <baseline3> <candidate3>
+~~~
+
+Each paired comparison must show no p95 or p99 regression for API or app latency. The comparator requires the full scheduled QR count for the chosen profile and all 300 top-ups and 151 payouts for the mixed profile, including the hot-driver payout. Compare Firestore transaction counts, aborts and retries against baseline, alongside worker queue age and provider response time. For outage testing, interrupt the isolated test payout gateway after submission and restore it using the withdrawal runbook. Retain the provider reference, terminal status and accounting audit as release evidence.

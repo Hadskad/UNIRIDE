@@ -1,3 +1,4 @@
+const money = require("./money");
 const WALLET_CURRENCY = "NGN";
 const LAGOS_TIME_ZONE = "Africa/Lagos";
 const DEFAULT_WITHDRAWAL_SERVICE_FEE_NGN = 0;
@@ -27,7 +28,7 @@ function readPositiveIntegerEnv(key, fallback, env = process.env) {
   if (raw == null || raw === "") return fallback;
 
   const parsed = Number(raw);
-  if (!Number.isInteger(parsed) || parsed <= 0) {
+  if (!Number.isSafeInteger(parsed) || parsed > money.MAX_WHOLE_NAIRA || parsed <= 0) {
     throw configError(`${key} must be a positive integer.`);
   }
   return parsed;
@@ -38,7 +39,7 @@ function readNonNegativeIntegerEnv(key, fallback, env = process.env) {
   if (raw == null || raw === "") return fallback;
 
   const parsed = Number(raw);
-  if (!Number.isInteger(parsed) || parsed < 0) {
+  if (!Number.isSafeInteger(parsed) || parsed > money.MAX_WHOLE_NAIRA || parsed < 0) {
     throw configError(`${key} must be a non-negative integer.`);
   }
   return parsed;
@@ -183,7 +184,7 @@ function quoteWithdrawal({
   env = process.env,
 } = {}) {
   const normalizedAmount = Number(amount);
-  if (!Number.isInteger(normalizedAmount) || normalizedAmount <= 0) {
+  if (!Number.isSafeInteger(normalizedAmount) || normalizedAmount > money.MAX_WHOLE_NAIRA || normalizedAmount <= 0) {
     throw new Error("amount must be a positive integer.");
   }
 
@@ -194,7 +195,7 @@ function quoteWithdrawal({
     amount: normalizedAmount,
     currency: WALLET_CURRENCY,
     feeAmount,
-    netAmount: normalizedAmount - feeAmount,
+    netAmount: money.subtract(normalizedAmount, feeAmount),
     feePolicyVersion: policy.feePolicyVersion,
     timeZone: policy.timeZone,
     dayKey: policy.dayKey,

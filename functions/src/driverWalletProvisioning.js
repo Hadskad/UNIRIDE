@@ -1,3 +1,5 @@
+const { loadWalletSeal } = require("./walletSeal");
+
 const { HttpsError } = require("firebase-functions/v2/https");
 
 // Keep this contract aligned with buildWalletDocument in server/walletStore.js.
@@ -37,7 +39,7 @@ function invalidExistingWallet(reason) {
   return error;
 }
 
-function buildDriverWalletDocument({ uid, timestamp }) {
+function buildDriverWalletDocument({ uid, timestamp, seal = loadWalletSeal() }) {
   const normalizedUid = asNonEmptyString(uid);
   if (normalizedUid == null) {
     throw new TypeError("A Driver uid is required to provision a wallet.");
@@ -47,12 +49,8 @@ function buildDriverWalletDocument({ uid, timestamp }) {
   }
 
   return {
-    userId: normalizedUid,
     role: DRIVER_WALLET_ROLE,
-    currency: WALLET_CURRENCY,
-    availableBalance: 0,
-    pendingBalance: 0,
-    pendingWithdrawalBalance: 0,
+    ...seal.walletFields(normalizedUid),
     activeWithdrawalId: null,
     activeWithdrawalStartedAt: null,
     withdrawalConcurrencyVersion: WITHDRAWAL_CONCURRENCY_VERSION,
@@ -88,7 +86,7 @@ function assertValidExistingDriverWallet({ uid, data }) {
   }
 
   for (const field of WALLET_MONEY_FIELDS) {
-    if (!Number.isSafeInteger(data[field]) || data[field] < 0) {
+    if (!Number.isSafeInteger(data[field]) || data[field] < 0 || data[field] > Math.floor(Number.MAX_SAFE_INTEGER / 100)) {
       throw invalidExistingWallet(`${field}_invalid`);
     }
   }

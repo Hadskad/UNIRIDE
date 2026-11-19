@@ -253,7 +253,34 @@ test("non-NGN, unsuccessful, and unknown-customer charges never reach wallet cre
     service.processChargeId(base.id),
     (error) => error.code === "PFA_CHARGE_NOT_SUCCEEDED" && !error.retryable
   );
+  store.getAccountByCustomerId = async () => ({ uid: "student_1" });
+  for (const flag of ["refunded", "disputed"]) {
+    charge = { ...base, customer_id: "cus_123", [flag]: true };
+    await assert.rejects(service.processChargeId(base.id), { code: "PFA_CHARGE_REFUNDED_OR_DISPUTED" });
+  }
   assert.equal(credited, false);
+});
+
+test("review approval retrieves verified provider evidence and stops on a refund", async () => {
+  const calls = [];
+  let charge = { id: "chg_review", customer_id: "cus_review", reference: "ref_review", amount: "10.005",
+    fees: [], status: "succeeded", currency: "NGN", payment_method_details: { type: "bank_transfer" } };
+  const service = createPermanentFundingAccountService({
+    store: {
+      reserveProviderCapacity: async () => ({ granted: true }),
+      getAccountByCustomerId: async () => ({ uid: "student" }),
+      approveReviewDeposit: async (input) => { calls.push(input); return { status: "successful" }; },
+    },
+    flutterwave: { createV4Customer() {}, createStaticVirtualAccount() {}, listVirtualAccounts() {},
+      retrieveV4Charge: async () => charge },
+    config: config(),
+  });
+  const input = { chargeId: charge.id, adminId: "finance", reason: "Reviewed provider evidence" };
+  assert.equal((await service.approveReviewDeposit(input)).status, "successful");
+  assert.deepEqual(calls[0], { ...input, reverifiedCharge: charge });
+  charge = { ...charge, refunded: true };
+  await assert.rejects(service.approveReviewDeposit(input), { code: "PFA_CHARGE_REFUNDED_OR_DISPUTED" });
+  assert.equal(calls.length, 1);
 });
 
 test("provider create timeouts reconcile and pagination trusts authoritative totals", () => {
@@ -366,6 +393,8 @@ test("account deletion stops before PII purge when a verified charge cancels it"
       deletionCancelled: true,
     }),
     wasDeletionCancelledForFunds: async () => true,
+    hasFinalizedFundingDeletion: async () => false,
+    listCustomerIdsForDeletion: async () => [account.providerCustomerId],
     hasUnresolvedDeposits: async () => false,
     purgePiiForDeletion: async () => {
       purged = true;
@@ -376,7 +405,7 @@ test("account deletion stops before PII purge when a verified charge cancels it"
     createStaticVirtualAccount() {},
     listVirtualAccounts() {},
     deactivateVirtualAccount: async () => ({}),
-    retrieveVirtualAccount: async () => ({ status: "inactive" }),
+    retrieveVirtualAccount: async () => ({ id: account.providerVirtualAccountId, status: "inactive" }),
     listV4Charges: async () => ({
       data: [{ id: "chg_deleting" }],
       pageInfo: { total_pages: 1 },

@@ -413,7 +413,6 @@ async function cancelUnprovisionedDriverSignupCore({
     firestore.collection(AUTH_IDENTITIES_COLLECTION).doc(uid),
     firestore.collection("driver_payment_profiles").doc(uid),
     firestore.collection("wallet_security").doc(uid),
-    firestore.collection("manual_payout_locks").doc(uid),
     firestore.collection("account_deletion_requests").doc(uid),
   ];
   await firestore.runTransaction(async (transaction) => {
@@ -448,7 +447,6 @@ async function cancelUnprovisionedDriverSignupCore({
     ["wallet_transactions", "activityOwnerId"],
     ["wallet_payment_attempts", "driverId"],
     ["wallet_payment_attempts", "studentId"],
-    ["manual_payout_intents", "driverId"],
   ];
   const hasResources = (await Promise.all(checks.map(([collection, field]) =>
     hasQueryResult(firestore.collection(collection).where(field, "==", uid)),

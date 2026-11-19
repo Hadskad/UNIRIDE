@@ -1,4 +1,5 @@
 const { completeUserProfile } = require("./src/completeUserProfile");
+const { queueWalletIntegrityVerification } = require("./src/queueWalletIntegrityVerification");
 const { syncUserClaims } = require("./src/syncUserClaims");
 const {
   approveDriverAccountCreationRequest,
@@ -16,6 +17,7 @@ const {
 } = require("./src/driverPhoneAuth");
 
 exports.completeUserProfile = completeUserProfile;
+exports.queueWalletIntegrityVerification = queueWalletIntegrityVerification;
 exports.syncUserClaims = syncUserClaims;
 exports.submitDriverAccountCreationRequest = submitDriverAccountCreationRequest;
 // Transitional tombstone: overwrites any previously deployed approval callable

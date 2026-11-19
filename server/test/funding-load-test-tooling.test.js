@@ -205,3 +205,34 @@ test("financial audit validates intent, deposit, ledger, and provider claim bind
   assert.deepEqual(result.errors, []);
   assert.equal(result.creditedAmount, 985);
 });
+
+test("financial audit rejects corrupt exact fee, net and ledger evidence", async () => {
+  const { normalizeFunding } = require("../money");
+  const exact = { grossAmountKobo: 100, digiCampFeeKobo: 0, netDepositKobo: 100, providerFeeKobo: 0,
+    remainderBeforeKobo: 25, remainderAfterKobo: 25, normalization: normalizeFunding("1.00") };
+  const deposit = { ...exact, credited: true, status: "successful", fundingStatus: "CREDITED", fundingIntentId: "fund",
+    userId: "user", txRef: "ref", requestedAmount: 1, grossAmount: 1, commissionAmount: 0, creditedAmount: 1,
+    currency: "NGN", flutterwaveTransactionId: 123 };
+  const ledger = { ...exact, walletTransactionId: "dep", userId: "user", amount: 1, grossAmount: 1,
+    commissionAmount: 0, currency: "NGN", flutterwaveTransactionId: 123 };
+  const claim = { walletTransactionId: "dep", fundingIntentId: "fund", userId: "user",
+    provider: "flutterwave", providerTransactionId: 123 };
+  const documents = new Map([["wallet_transactions/dep", deposit], ["wallet_ledger/ledger_dep", ledger],
+    ["deposit_provider_transaction_claims/flutterwave_123", claim]]);
+  const firestore = { collection: (name) => ({ doc: (id) => ({ get: async () => {
+    const data = documents.get(name + "/" + id);
+    return { exists: !!data, data: () => data };
+  } }) }) };
+  const snapshot = { id: "fund", data: () => ({ intentId: "fund", depositId: "dep", userId: "user",
+    status: "CREDITED", txRef: "ref", requestedAmount: 1, creditedAmount: 1, providerTransactionId: 123 }) };
+  const audit = () => auditIntent({ firestore, snapshot });
+  assert.deepEqual((await audit()).errors, []);
+  deposit.netDepositKobo = 999;
+  assert.ok((await audit()).errors.some((error) => error.includes("exact deposit")));
+  deposit.netDepositKobo = 100;
+  deposit.providerFeeKobo = 2;
+  assert.ok((await audit()).errors.some((error) => error.includes("exact deposit")));
+  deposit.providerFeeKobo = 0;
+  ledger.netDepositKobo = 999;
+  assert.ok((await audit()).errors.some((error) => error.includes("exact deposit")));
+});
