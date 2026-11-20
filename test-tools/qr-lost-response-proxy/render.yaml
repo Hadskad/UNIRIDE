@@ -1,0 +1,31 @@
+services:
+  - name: uniride-qr-fault-proxy-staging
+    type: web
+    runtime: node
+    plan: starter
+    region: frankfurt
+    rootDir: test-tools/qr-lost-response-proxy
+    buildCommand: npm ci
+    startCommand: npm start
+    healthCheckPath: /healthz
+    maxShutdownDelaySeconds: 15
+    autoDeployTrigger: off
+    envVars:
+      - key: NODE_VERSION
+        value: "22"
+      - key: FAULT_PROXY_ENV
+        value: staging
+      - key: UPSTREAM_BASE_URL
+        value: https://uniride-api-staging.onrender.com
+      - key: FAULT_PROXY_CONTROL_TOKEN
+        sync: false
+      - key: UPSTREAM_TIMEOUT_MS
+        value: "25000"
+      - key: STATUS_TIMEOUT_MS
+        value: "8000"
+      - key: REQUEST_BODY_LIMIT_BYTES
+        value: "1048576"
+      - key: RESPONSE_BODY_LIMIT_BYTES
+        value: "1048576"
+      - key: EVIDENCE_HISTORY_LIMIT
+        value: "20"
