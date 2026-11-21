@@ -33,7 +33,7 @@ Deploy the candidate once for Tests 2–14. For a component already deployed, ve
 
 For every financial scenario below, retain the before/after available, held and fractional balances, wallet versions, operation/provider IDs, receipt, and linked posting/ledger rows. Check exact integer-kobo debits equal credits, quoted fees are correct, and the wallet changes agree with the posting. A duplicate must not create another financial version, posting or external transfer.
 
-## 1. Automated correctness and access-control gate
+## 1. Automated correctness and access-control gate(DONE)
 
 **Deploy first:** nothing. Use the candidate source and locked dependencies. **Load test: No.**
 
@@ -53,7 +53,7 @@ For every financial scenario below, retain the before/after available, held and 
 
 **Deploy first:** complete the staging setup above. **Load test: No.**
 
-1. Create a new Student through profile completion and a new Driver through the supported registration/approval flow. Check each gets a sealed zero wallet at version zero and its provisioning witness. Restart the app and confirm zero is displayed correctly.
+1. Create a new Student through profile completion and a new Driver through the supported registration/approval flow. Check each gets a sealed zero wallet at version zero and its provisioning witness. Restart the app and confirm zero is displayed correctly. (DONE)
 2. Using an ordinary test user's Firebase credentials, attempt direct writes to wallet balances, ledger, canonical postings, provider claims, integrity records and close records. Test reading another user's wallet/receipt and calling an admin funding/payout operation.
 3. Confirm the admin console offers automated payouts only and retired manual-payout/bank-management routes remain absent. The route-removal assertions are in `server/test/server-wiring.test.js`.
 
@@ -63,9 +63,9 @@ For every financial scenario below, retain the before/after available, held and 
 
 **Deploy first:** staging API, app, provisioning and worker from setup; valid funded Student and active Driver QR profile. **Load test: No; speed certification is Test 13.**
 
-1. Pay the Driver from the app. Compare the quote, both balances, fee and receipt with the committed QR posting and both per-user ledger rows.
-2. With a controlled test proxy, drop the successful response **after confirming the server committed**. Reopen/reconnect the app and recover the same payment. Do not create a new request ID to retry it.
-3. Submit the same request concurrently twice, then two distinct payments whose combined debit exceeds the Student's funds. Use the concurrent integration tests in Test 1 for deterministic scheduling; inspect one deployed retry through the app as well.
+1. Pay the Driver from the app. Compare the quote, both balances, fee and receipt with the committed QR posting and both per-user ledger rows.(DONE)
+2. With a controlled test proxy, drop the successful response **after confirming the server committed**. Reopen/reconnect the app and recover the same payment. Do not create a new request ID to retry it.(DONE)
+3. Submit the same request concurrently twice, then two distinct payments whose combined debit exceeds the Student's funds. Use the concurrent integration tests in Test 1 for deterministic scheduling; inspect one deployed retry through the app as well.(DONE)
 4. Start a Driver withdrawal and make another QR payment to that Driver while it is processing. Confirm incoming earnings remain available and the original withdrawal hold remains exact.
 
 **Pass:** one effect per request, no overspending, both users see the correct result, and a lost response recovers the original receipt. The payment receipt does not wait for background verification, close or provider settlement.
