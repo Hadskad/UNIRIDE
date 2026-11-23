@@ -178,6 +178,8 @@ function createApp({
           permanentFundingConfiguration.requestedActivationEnabled,
         activationEnabled: permanentFundingConfiguration.activationEnabled,
         limitsReady: permanentFundingConfiguration.limitsReady,
+        provisioningTimingReady:
+          permanentFundingConfiguration.provisioningTimingReady,
         identityClaimsReady:
           permanentFundingConfiguration.identityClaimsReady,
         providerConfigured:
@@ -270,6 +272,36 @@ function createApp({
     authWriteLimiter,
     requireAdmin,
     permanentFundingAccountController.approvePermanentFundingReview({
+      service: permanentFundingService,
+      logger: targetLogger,
+    })
+  );
+  app.get(
+    "/admin/permanent-funding/accounts/provisioning-review",
+    requireVerifiedToken,
+    authReadLimiter,
+    requireAdmin,
+    permanentFundingAccountController.listPermanentFundingProvisioningReviews({
+      store: permanentFundingStore,
+      logger: targetLogger,
+    })
+  );
+  app.post(
+    "/admin/permanent-funding/accounts/:uid/reconcile-provisioning",
+    requireRevocationCheckedToken,
+    authWriteLimiter,
+    requireAdmin,
+    permanentFundingAccountController.reconcilePermanentFundingProvisioningReview({
+      service: permanentFundingService,
+      logger: targetLogger,
+    })
+  );
+  app.post(
+    "/admin/permanent-funding/accounts/:uid/close-provisioning-review",
+    requireRevocationCheckedToken,
+    authWriteLimiter,
+    requireAdmin,
+    permanentFundingAccountController.closePermanentFundingProvisioningReview({
       service: permanentFundingService,
       logger: targetLogger,
     })

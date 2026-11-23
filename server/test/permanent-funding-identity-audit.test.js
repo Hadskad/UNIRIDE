@@ -39,6 +39,15 @@ test("identity claim audit accepts active and in-flight bindings", () => {
     reference: "PFA-pending",
   });
   assert.equal(issueReason(reservedClaim, pendingAccount), null);
+  for (const state of ["PROVISIONING_REVIEW", "RETRY_REQUIRED"]) {
+    assert.equal(
+      issueReason(reservedClaim, document("student_2", {
+        ...pendingAccount.data(),
+        state,
+      })),
+      null
+    );
+  }
 });
 
 test("identity claim audit classifies broken bindings without emitting fingerprints", () => {

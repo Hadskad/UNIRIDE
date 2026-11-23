@@ -1,6 +1,10 @@
 const { MAX_WHOLE_NAIRA } = require("./money");
 const DEFAULT_PER_TRANSACTION_LIMIT_NAIRA = 20_000;
 const DEFAULT_PROVIDER_REQUESTS_PER_MINUTE = 400;
+const DEFAULT_PROVISIONING_FOREGROUND_DEADLINE_MS = 60_000;
+const DEFAULT_PROVISIONING_RECONCILIATION_DEADLINE_MS = 5 * 60_000;
+const DEFAULT_ACTIVATION_PROVIDER_TIMEOUT_MS = 8_000;
+const DEFAULT_ACTIVATION_REQUEST_BUDGET_MS = 20_000;
 const {
   parseIdentityKeyring,
   requireReleaseEnv,
@@ -35,7 +39,7 @@ function permanentFundingConfig(env = process.env) {
     monthlyLimitNaira >= dailyLimitNaira;
   const requestedActivationEnabled = readBoolean(
     env.PERMANENT_FUNDING_ACTIVATION_ENABLED,
-    true
+    false
   );
   let identityKeyring = null;
   let identityConfigErrorCode = null;
@@ -59,16 +63,39 @@ function permanentFundingConfig(env = process.env) {
   const processingMode = `${env.PERMANENT_FUNDING_PROCESSING_MODE ?? "auto"}`
     .trim()
     .toLowerCase();
+  const requestedForegroundDeadlineMs =
+    readPositiveInteger(env.PFA_PROVISIONING_FOREGROUND_DEADLINE_MS) ??
+    DEFAULT_PROVISIONING_FOREGROUND_DEADLINE_MS;
+  const requestedReconciliationDeadlineMs =
+    readPositiveInteger(env.PFA_PROVISIONING_RECONCILIATION_DEADLINE_MS) ??
+    DEFAULT_PROVISIONING_RECONCILIATION_DEADLINE_MS;
+  const requestedProviderTimeoutMs =
+    readPositiveInteger(env.PFA_ACTIVATION_PROVIDER_TIMEOUT_MS) ??
+    DEFAULT_ACTIVATION_PROVIDER_TIMEOUT_MS;
+  const requestedActivationBudgetMs =
+    readPositiveInteger(env.PFA_ACTIVATION_REQUEST_BUDGET_MS) ??
+    DEFAULT_ACTIVATION_REQUEST_BUDGET_MS;
+  const provisioningTimingReady =
+    requestedProviderTimeoutMs >= 1_000 &&
+    requestedProviderTimeoutMs <= requestedActivationBudgetMs &&
+    requestedActivationBudgetMs >= 5_000 &&
+    requestedActivationBudgetMs <= 20_000 &&
+    requestedForegroundDeadlineMs >= requestedActivationBudgetMs + 5_000 &&
+    requestedForegroundDeadlineMs <= 120_000 &&
+    requestedReconciliationDeadlineMs >= requestedForegroundDeadlineMs &&
+    requestedReconciliationDeadlineMs <= 15 * 60_000;
 
   return {
     requestedActivationEnabled,
     activationEnabled:
-      requestedActivationEnabled && limitsReady && identityClaimsReady,
+      requestedActivationEnabled && limitsReady && identityClaimsReady &&
+      provisioningTimingReady,
     limitsReady,
     releaseEnv,
     identityKeyring,
     identityClaimsReady,
     identityConfigErrorCode,
+    provisioningTimingReady,
     processingMode: processingMode === "auto" ? "auto" : "hold_all",
     consentVersion:
       `${env.PERMANENT_FUNDING_CONSENT_VERSION ?? "pfa-privacy-v2"}`.trim() ||
@@ -94,6 +121,18 @@ function permanentFundingConfig(env = process.env) {
       readPositiveInteger(env.PFA_WORKER_CONCURRENCY) ?? 4
     ),
     leaseMs: readPositiveInteger(env.PFA_WORKER_LEASE_MS) ?? 60_000,
+    provisioningForegroundDeadlineMs: provisioningTimingReady
+      ? requestedForegroundDeadlineMs
+      : DEFAULT_PROVISIONING_FOREGROUND_DEADLINE_MS,
+    provisioningReconciliationDeadlineMs: provisioningTimingReady
+      ? requestedReconciliationDeadlineMs
+      : DEFAULT_PROVISIONING_RECONCILIATION_DEADLINE_MS,
+    activationProviderTimeoutMs: provisioningTimingReady
+      ? requestedProviderTimeoutMs
+      : DEFAULT_ACTIVATION_PROVIDER_TIMEOUT_MS,
+    activationRequestBudgetMs: provisioningTimingReady
+      ? requestedActivationBudgetMs
+      : DEFAULT_ACTIVATION_REQUEST_BUDGET_MS,
     reconciliationLagMs:
       readPositiveInteger(env.PFA_RECONCILIATION_LAG_MS) ?? 5 * 60_000,
     reconciliationOverlapMs:
@@ -110,6 +149,10 @@ function permanentFundingConfig(env = process.env) {
 module.exports = {
   DEFAULT_PER_TRANSACTION_LIMIT_NAIRA,
   DEFAULT_PROVIDER_REQUESTS_PER_MINUTE,
+  DEFAULT_PROVISIONING_FOREGROUND_DEADLINE_MS,
+  DEFAULT_PROVISIONING_RECONCILIATION_DEADLINE_MS,
+  DEFAULT_ACTIVATION_PROVIDER_TIMEOUT_MS,
+  DEFAULT_ACTIVATION_REQUEST_BUDGET_MS,
   permanentFundingConfig,
   readBoolean,
   readPositiveInteger,

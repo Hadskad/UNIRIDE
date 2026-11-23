@@ -2,7 +2,7 @@ const money = require("./money");
 const { DEFERRED_PROVIDER_EVIDENCE_COLLECTION, retainProviderEvidence, unwrapDeferredEvidence } =
   require("./walletDeferredEvidence");
 const crypto = require("node:crypto");
-const { FieldValue, Timestamp } = require("firebase-admin/firestore");
+const { FieldPath, FieldValue, Timestamp } = require("firebase-admin/firestore");
 
 const {
   lagosLimitKeys,
@@ -33,6 +33,7 @@ const REMAINDERS_COLLECTION = "permanent_funding_remainders";
 const LIMIT_COUNTERS_COLLECTION = "permanent_funding_limit_counters";
 const AUDIT_COLLECTION = "permanent_funding_audit";
 const RUNTIME_COLLECTION = "permanent_funding_runtime";
+const LEGACY_PROVISIONING_RECOVERY_AGE_MS = 60_000;
 const PROVIDER_RATE_LIMITS_COLLECTION = "permanent_funding_provider_rate_limits";
 const IDENTITY_CLAIMS_COLLECTION = "permanent_funding_identity_claims";
 const DRIVER_PAYMENT_PROFILES_COLLECTION = "driver_payment_profiles";
@@ -43,6 +44,11 @@ const PENDING_ACCOUNT_STATES = new Set([
   "PROVISIONING_CUSTOMER",
   "PROVISIONING_ACCOUNT",
   "RECONCILING_CREATE",
+  "PROVISIONING_REVIEW",
+]);
+const RESERVED_ACCOUNT_STATES = new Set([
+  ...PENDING_ACCOUNT_STATES,
+  "RETRY_REQUIRED",
 ]);
 
 function asNonEmptyString(value) {
@@ -202,6 +208,7 @@ function publicStatusForState(state) {
   return {
     ACTIVE: "active",
     ACTION_REQUIRED: "action_required",
+    RETRY_REQUIRED: "action_required",
     SUSPENDING: "suspended",
     SUSPENDED: "suspended",
     DEACTIVATING: "suspended",
@@ -232,6 +239,10 @@ function serializeAccount(snapshot) {
     providerCustomerId: data.providerCustomerId ?? null,
     providerVirtualAccountId: data.providerVirtualAccountId ?? null,
     providerStatus: data.providerStatus ?? null,
+    provisioningStage: data.provisioningStage ?? null,
+    provisioningStartedAt: data.provisioningStartedAt ?? null,
+    foregroundDeadlineAt: data.foregroundDeadlineAt ?? null,
+    reconciliationDeadlineAt: data.reconciliationDeadlineAt ?? null,
     accountNumber: data.accountNumber ?? null,
     bankName: data.bankName ?? null,
     accountName: data.accountName ?? null,
@@ -240,6 +251,14 @@ function serializeAccount(snapshot) {
     nextAttemptAt: data.nextAttemptAt ?? null,
     lastErrorCode: data.lastErrorCode ?? null,
     lastErrorMessage: data.lastErrorMessage ?? null,
+    initialProviderErrorCode: data.initialProviderErrorCode ?? null,
+    lastProviderErrorCode: data.lastProviderErrorCode ?? null,
+    lastProviderErrorType: data.lastProviderErrorType ?? null,
+    publicErrorCode: data.publicErrorCode ?? null,
+    publicErrorMessage: data.publicErrorMessage ?? null,
+    retryAfterMs: data.retryAfterMs != null && Number.isFinite(Number(data.retryAfterMs))
+      ? Math.max(0, Number(data.retryAfterMs))
+      : null,
     createdAt: data.createdAt ?? null,
     updatedAt: data.updatedAt ?? null,
     activatedAt: data.activatedAt ?? null,
@@ -260,6 +279,33 @@ function publicAccount(account, { fractionalRemainderKobo = 0 } = {}) {
     fractionalRemainderKobo: Math.max(0, Number(fractionalRemainderKobo) || 0),
     updatedAt: timestampToIso(account.updatedAt),
   };
+  if (account.publicStatus === "pending") {
+    const nowMs = Date.now();
+    const foregroundDeadlineMs = account.foregroundDeadlineAt?.toMillis?.() ??
+      account.foregroundDeadlineAt?.getTime?.() ?? null;
+    const nextAttemptMs = account.nextAttemptAt?.toMillis?.() ??
+      account.nextAttemptAt?.getTime?.() ?? null;
+    const inManualReview = account.state === "PROVISIONING_REVIEW";
+    const foregroundExpired = Number.isFinite(foregroundDeadlineMs) && nowMs >= foregroundDeadlineMs;
+    result.phase = inManualReview
+      ? "manual_review"
+      : foregroundExpired
+      ? "background_confirmation"
+      : "foreground_confirmation";
+    result.message = account.publicErrorMessage ?? (inManualReview
+      ? "Flutterwave has not confirmed your funding account. Please contact DigiCamp support."
+      : foregroundExpired
+      ? "We are still confirming your funding account. You can leave this screen safely."
+      : "We are confirming your funding account with Flutterwave.");
+    result.canLeave = foregroundExpired || inManualReview;
+    result.foregroundDeadlineAt = timestampToIso(account.foregroundDeadlineAt);
+    if (Number.isFinite(nextAttemptMs)) {
+      result.nextPollAfterMs = Math.max(1_000, Math.min(30_000, nextAttemptMs - nowMs + 750));
+    } else {
+      result.nextPollAfterMs = inManualReview ? 30_000 : 5_000;
+    }
+    if (account.publicErrorCode != null) result.errorCode = account.publicErrorCode;
+  }
   if (account.publicStatus === "active") {
     result.account = {
       accountNumber: account.accountNumber,
@@ -272,6 +318,8 @@ function publicAccount(account, { fractionalRemainderKobo = 0 } = {}) {
     result.message =
       account.lastErrorMessage ??
       "We could not finish creating your account. Please enter your details again.";
+    if (account.publicErrorCode != null) result.errorCode = account.publicErrorCode;
+    if (account.retryAfterMs != null) result.retryAfterMs = account.retryAfterMs;
   }
   if (account.publicStatus === "suspended") {
     result.message =
@@ -357,6 +405,9 @@ function createPermanentFundingAccountStore({ firestore, wallets } = {}) {
     customerIdempotencyKey,
     accountIdempotencyKey,
     traceId,
+    foregroundDeadlineAt,
+    reconciliationDeadlineAt,
+    firstRecoveryAt,
   } = {}) {
     const normalizedUid = requireString(uid, "uid");
     const normalizedRequestId = requireString(clientRequestId, "clientRequestId");
@@ -449,7 +500,7 @@ function createPermanentFundingAccountStore({ firestore, wallets } = {}) {
         transaction.delete(retainedSnapshot.ref);
         return { created: false, account: existing };
       }
-      if (PENDING_ACCOUNT_STATES.has(existing?.state)) {
+      if (RESERVED_ACCOUNT_STATES.has(existing?.state)) {
         const matchingIndex = normalizedIdentityClaims.findIndex(
           (claim) => claim.claimId === existing.identityClaimId
         );
@@ -556,17 +607,36 @@ function createPermanentFundingAccountStore({ firestore, wallets } = {}) {
         providerCustomerId: null,
         providerVirtualAccountId: null,
         providerStatus: null,
+        provisioningStage: "customer",
+        provisioningStartedAt: now,
+        foregroundDeadlineAt: foregroundDeadlineAt instanceof Date
+          ? foregroundDeadlineAt
+          : new Date(Date.now() + 60_000),
+        reconciliationDeadlineAt: reconciliationDeadlineAt instanceof Date
+          ? reconciliationDeadlineAt
+          : new Date(Date.now() + 5 * 60_000),
         accountNumber: null,
         bankName: null,
         accountName: null,
         currency: "NGN",
         attemptCount: 0,
-        nextAttemptAt: null,
+        // Give the foreground request exclusive time to finish. The worker
+        // takes over immediately after that request budget if the process
+        // exits before recording a terminal or reconciliation state.
+        nextAttemptAt: firstRecoveryAt instanceof Date
+          ? firstRecoveryAt
+          : new Date(Date.now() + 25_000),
         leaseOwner: null,
         leaseToken: null,
         leaseExpiresAt: null,
         lastErrorCode: null,
         lastErrorMessage: null,
+        initialProviderErrorCode: null,
+        lastProviderErrorCode: null,
+        lastProviderErrorType: null,
+        publicErrorCode: null,
+        publicErrorMessage: null,
+        retryAfterMs: null,
         createdAt: existingSnapshot.data()?.createdAt ?? now,
         updatedAt: now,
         activatedAt: null,
@@ -623,7 +693,12 @@ function createPermanentFundingAccountStore({ firestore, wallets } = {}) {
       if (!accountSnapshot.exists) throw new Error("Permanent funding account not found.");
       const account = accountSnapshot.data() ?? {};
       if (
-        !new Set(["PROVISIONING_CUSTOMER", "PROVISIONING_ACCOUNT"]).has(
+        !new Set([
+          "PROVISIONING_CUSTOMER",
+          "PROVISIONING_ACCOUNT",
+          "RECONCILING_CREATE",
+          "RETRY_REQUIRED",
+        ]).has(
           account.state
         )
       ) {
@@ -665,6 +740,7 @@ function createPermanentFundingAccountStore({ firestore, wallets } = {}) {
         ref,
         {
           state: "PROVISIONING_ACCOUNT",
+          provisioningStage: "virtual_account",
           providerCustomerId: normalizedCustomerId,
           providerStatus: "customer_created",
           updatedAt: now,
@@ -711,7 +787,7 @@ function createPermanentFundingAccountStore({ firestore, wallets } = {}) {
       const accountSnapshot = await transaction.get(ref);
       if (!accountSnapshot.exists) throw new Error("Permanent funding account not found.");
       const account = accountSnapshot.data() ?? {};
-      if (account.state !== "ACTIVE" && !PENDING_ACCOUNT_STATES.has(account.state)) {
+      if (account.state !== "ACTIVE" && !RESERVED_ACCOUNT_STATES.has(account.state)) {
         const error = new Error(
           "Permanent funding account provisioning is no longer active."
         );
@@ -768,6 +844,7 @@ function createPermanentFundingAccountStore({ firestore, wallets } = {}) {
           state: "ACTIVE",
           providerVirtualAccountId,
           providerStatus: "active",
+          provisioningStage: "complete",
           accountNumber,
           bankName,
           accountName,
@@ -779,6 +856,9 @@ function createPermanentFundingAccountStore({ firestore, wallets } = {}) {
           leaseExpiresAt: null,
           lastErrorCode: null,
           lastErrorMessage: null,
+          publicErrorCode: null,
+          publicErrorMessage: null,
+          retryAfterMs: null,
           deactivationReason: FieldValue.delete(),
           activatedAt: now,
           updatedAt: now,
@@ -812,22 +892,44 @@ function createPermanentFundingAccountStore({ firestore, wallets } = {}) {
     return getAccount(normalizedUid);
   }
 
-  async function markReconciliationPending({ uid, code, message, delayMs = 5000 } = {}) {
+  async function markReconciliationPending({
+    uid,
+    code,
+    message,
+    delayMs = 5000,
+    stage,
+    providerType,
+    publicErrorCode,
+    publicErrorMessage,
+  } = {}) {
     const ref = accountRef(uid);
     await firestore.runTransaction(async (transaction) => {
       const snapshot = await transaction.get(ref);
       if (!snapshot.exists) throw new Error("Permanent funding account not found.");
-      if (!PENDING_ACCOUNT_STATES.has(snapshot.data()?.state)) return;
+      if (!RESERVED_ACCOUNT_STATES.has(snapshot.data()?.state)) return;
       const attempts = Math.max(0, Number(snapshot.data()?.attemptCount ?? 0)) + 1;
+      const data = snapshot.data() ?? {};
+      const normalizedCode = asNonEmptyString(code) ?? "PROVIDER_OUTCOME_UNKNOWN";
       transaction.set(
         ref,
         {
           state: "RECONCILING_CREATE",
+          provisioningStage:
+            asNonEmptyString(stage) ??
+            asNonEmptyString(data.provisioningStage) ??
+            (data.providerCustomerId == null ? "customer" : "confirmation"),
           attemptCount: attempts,
           nextAttemptAt: new Date(Date.now() + Math.max(1000, delayMs)),
-          lastErrorCode: asNonEmptyString(code) ?? "PROVIDER_OUTCOME_UNKNOWN",
+          lastErrorCode: normalizedCode,
           lastErrorMessage:
             safeMessage(message) ?? "Checking whether Flutterwave created the account.",
+          initialProviderErrorCode:
+            asNonEmptyString(data.initialProviderErrorCode) ?? normalizedCode,
+          lastProviderErrorCode: normalizedCode,
+          lastProviderErrorType: asNonEmptyString(providerType),
+          publicErrorCode: asNonEmptyString(publicErrorCode),
+          publicErrorMessage: safeMessage(publicErrorMessage),
+          retryAfterMs: null,
           leaseOwner: null,
           leaseToken: null,
           leaseExpiresAt: null,
@@ -839,12 +941,87 @@ function createPermanentFundingAccountStore({ firestore, wallets } = {}) {
     return getAccount(uid);
   }
 
-  async function markActionRequired({ uid, code, message } = {}) {
+  async function markRetryRequired({ uid, code, message, retryAfterMs = null } = {}) {
     const ref = accountRef(uid);
     await firestore.runTransaction(async (transaction) => {
       const snapshot = await transaction.get(ref);
       if (!snapshot.exists) throw new Error("Permanent funding account not found.");
-      if (!PENDING_ACCOUNT_STATES.has(snapshot.data()?.state)) return;
+      const data = snapshot.data() ?? {};
+      if (!RESERVED_ACCOUNT_STATES.has(data.state)) return;
+      const normalizedCode = asNonEmptyString(code) ?? "PFA_RETRY_REQUIRED";
+      transaction.set(ref, {
+        state: "RETRY_REQUIRED",
+        nextAttemptAt: null,
+        leaseOwner: null,
+        leaseToken: null,
+        leaseExpiresAt: null,
+        lastErrorCode: normalizedCode,
+        lastErrorMessage: safeMessage(message) ?? "Wait a moment and try again.",
+        publicErrorCode: normalizedCode,
+        publicErrorMessage: safeMessage(message),
+        retryAfterMs: retryAfterMs != null && Number.isFinite(Number(retryAfterMs))
+          ? Math.max(1_000, Math.min(5 * 60_000, Number(retryAfterMs)))
+          : 15_000,
+        updatedAt: FieldValue.serverTimestamp(),
+      }, { merge: true });
+    });
+    return getAccount(uid);
+  }
+
+  async function markProvisioningReview({ uid, code, message } = {}) {
+    const normalizedUid = requireString(uid, "uid");
+    const ref = accountRef(normalizedUid);
+    await firestore.runTransaction(async (transaction) => {
+      const snapshot = await transaction.get(ref);
+      if (!snapshot.exists) throw new Error("Permanent funding account not found.");
+      const data = snapshot.data() ?? {};
+      if (!RESERVED_ACCOUNT_STATES.has(data.state)) return;
+      const now = FieldValue.serverTimestamp();
+      const auditRef = audits.doc(
+        `provisioning_review_${normalizedUid}_${Number(data.accountVersion ?? 0)}`
+      );
+      const normalizedCode = asNonEmptyString(code) ?? "PFA_PROVISIONING_REVIEW_REQUIRED";
+      transaction.set(ref, {
+        state: "PROVISIONING_REVIEW",
+        nextAttemptAt: null,
+        leaseOwner: null,
+        leaseToken: null,
+        leaseExpiresAt: null,
+        lastErrorCode: normalizedCode,
+        lastErrorMessage: safeMessage(message) ??
+          "Flutterwave has not confirmed your funding account. Please contact DigiCamp support.",
+        publicErrorCode: "PFA_PROVISIONING_REVIEW_REQUIRED",
+        publicErrorMessage: safeMessage(message) ??
+          "Flutterwave has not confirmed your funding account. Please contact DigiCamp support.",
+        updatedAt: now,
+      }, { merge: true });
+      transaction.set(auditRef, {
+        type: "provisioning_review_required",
+        uid: normalizedUid,
+        accountVersion: Number(data.accountVersion ?? 0),
+        reference: data.reference ?? null,
+        providerCustomerId: data.providerCustomerId ?? null,
+        providerErrorCode: normalizedCode,
+        createdAt: now,
+        updatedAt: now,
+      }, { merge: true });
+    });
+    return getAccount(normalizedUid);
+  }
+
+  async function markActionRequired({
+    uid,
+    code,
+    message,
+    actorId = null,
+    actorReason = null,
+  } = {}) {
+    const ref = accountRef(uid);
+    const resolutionAuditRef = actorId == null ? null : audits.doc();
+    await firestore.runTransaction(async (transaction) => {
+      const snapshot = await transaction.get(ref);
+      if (!snapshot.exists) throw new Error("Permanent funding account not found.");
+      if (!RESERVED_ACCOUNT_STATES.has(snapshot.data()?.state)) return;
       const data = snapshot.data() ?? {};
       const claimId = asNonEmptyString(data.identityClaimId);
       let claimSnapshot = null;
@@ -875,6 +1052,7 @@ function createPermanentFundingAccountStore({ firestore, wallets } = {}) {
           lastErrorMessage:
             safeMessage(message) ??
             "Please re-enter your verification details and try again.",
+          retryAfterMs: null,
           identityClaimId: releaseClaim
             ? FieldValue.delete()
             : data.identityClaimId,
@@ -894,27 +1072,91 @@ function createPermanentFundingAccountStore({ firestore, wallets } = {}) {
           { merge: true }
         );
       }
+      if (resolutionAuditRef != null) {
+        transaction.create(resolutionAuditRef, {
+          type: "provisioning_review_closed",
+          uid: data.uid,
+          accountVersion: Number(data.accountVersion ?? 0),
+          actorId: requireString(actorId, "actorId"),
+          reason: requireString(actorReason, "actorReason"),
+          result: "action_required",
+          createdAt: now,
+        });
+      }
     });
     return getAccount(uid);
   }
 
+  async function listProvisioningReviews({ limit = 50, pageToken = null } = {}) {
+    const pageSize = Math.max(1, Math.min(100, Number(limit) || 50));
+    const normalizedPageToken = asNonEmptyString(pageToken);
+    let query = accounts
+      .where("state", "==", "PROVISIONING_REVIEW")
+      .orderBy(FieldPath.documentId());
+    if (normalizedPageToken != null) query = query.startAfter(normalizedPageToken);
+    const snapshot = await query.limit(pageSize + 1).get();
+    const hasNextPage = snapshot.docs.length > pageSize;
+    const page = snapshot.docs.slice(0, pageSize);
+    return {
+      accounts: page.map(serializeAccount),
+      nextPageToken: hasNextPage ? page[page.length - 1]?.id ?? null : null,
+    };
+  }
+
   async function claimDueProvisioning({ workerId, limit = 25, leaseMs = 60_000 } = {}) {
     const now = new Date();
-    const snapshot = await accounts
-      .where("state", "==", "RECONCILING_CREATE")
-      .where("nextAttemptAt", "<=", now)
-      .limit(Math.max(1, Math.min(100, Number(limit) || 25)))
-      .get();
+    const pageSize = Math.max(1, Math.min(100, Number(limit) || 25));
+    const [dueSnapshot, legacySnapshot] = await Promise.all([
+      accounts
+        .where("state", "in", [
+          "PROVISIONING_CUSTOMER",
+          "PROVISIONING_ACCOUNT",
+          "RECONCILING_CREATE",
+        ])
+        .where("nextAttemptAt", "<=", now)
+        .limit(pageSize)
+        .get(),
+      // Older API versions wrote null here. Recover only records that have
+      // been quiet for a full foreground window so a rolling deployment can
+      // never race an in-flight request from the previous version.
+      accounts
+        .where("state", "in", ["PROVISIONING_CUSTOMER", "PROVISIONING_ACCOUNT"])
+        .where("nextAttemptAt", "==", null)
+        .limit(pageSize)
+        .get(),
+    ]);
+    const legacyCutoffMs = now.getTime() - LEGACY_PROVISIONING_RECOVERY_AGE_MS;
+    const candidates = [
+      ...legacySnapshot.docs.filter((candidate) => {
+        const updatedAtMs = candidate.get("updatedAt")?.toMillis?.() ?? 0;
+        return updatedAtMs <= legacyCutoffMs;
+      }),
+      ...dueSnapshot.docs,
+    ];
+    const uniqueCandidates = [...new Map(
+      candidates.map((candidate) => [candidate.id, candidate])
+    ).values()].slice(0, pageSize);
     const claimed = [];
-    for (const candidate of snapshot.docs) {
+    for (const candidate of uniqueCandidates) {
       const leaseToken = crypto.randomUUID();
       const account = await firestore.runTransaction(async (transaction) => {
         const fresh = await transaction.get(candidate.ref);
         const data = fresh.data() ?? {};
         const leaseExpiresMs = data.leaseExpiresAt?.toMillis?.() ?? 0;
+        const nextAttemptMs = data.nextAttemptAt?.toMillis?.() ?? null;
+        const updatedAtMs = data.updatedAt?.toMillis?.() ?? 0;
+        const isLegacyDue =
+          data.nextAttemptAt == null &&
+          new Set(["PROVISIONING_CUSTOMER", "PROVISIONING_ACCOUNT"]).has(data.state) &&
+          updatedAtMs <= legacyCutoffMs;
         if (
-          data.state !== "RECONCILING_CREATE" ||
-          (leaseExpiresMs > Date.now() && data.leaseOwner !== workerId)
+          !new Set([
+            "PROVISIONING_CUSTOMER",
+            "PROVISIONING_ACCOUNT",
+            "RECONCILING_CREATE",
+          ]).has(data.state) ||
+          !((nextAttemptMs != null && nextAttemptMs <= now.getTime()) || isLegacyDue) ||
+          leaseExpiresMs > Date.now()
         ) {
           return null;
         }
@@ -2216,8 +2458,11 @@ function createPermanentFundingAccountStore({ firestore, wallets } = {}) {
     markCustomerCreated,
     markActive,
     markReconciliationPending,
+    markRetryRequired,
+    markProvisioningReview,
     markActionRequired,
     claimDueProvisioning,
+    listProvisioningReviews,
     recordWebhookEvent,
     claimDueWebhookEvents,
     markWebhookProcessed,

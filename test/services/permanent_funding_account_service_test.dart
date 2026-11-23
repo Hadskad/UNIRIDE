@@ -5,6 +5,25 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:uniride/services/permanent_funding_account_service.dart';
 
 void main() {
+  test('pending account metadata drives safe foreground handoff', () {
+    final snapshot = PermanentFundingAccountSnapshot.fromEnvelope({
+      'permanentFundingAccount': {
+        'status': 'pending',
+        'phase': 'background_confirmation',
+        'message': 'We are still confirming your funding account.',
+        'nextPollAfterMs': 7250,
+        'foregroundDeadlineAt': '2026-11-21T00:00:00.000Z',
+        'canLeave': true,
+      },
+    });
+
+    expect(snapshot.status, PermanentFundingAccountStatus.pending);
+    expect(snapshot.phase, PermanentFundingAccountPhase.backgroundConfirmation);
+    expect(snapshot.nextPollAfter, const Duration(milliseconds: 7250));
+    expect(snapshot.canLeave, isTrue);
+    expect(snapshot.foregroundDeadlineAt, isNotNull);
+  });
+
   test('active details are locally cached without identity data', () async {
     final store = _MemoryCacheStore();
     final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
@@ -211,6 +230,56 @@ void main() {
       );
     },
   );
+
+  test('provider throttling preserves the server retry window', () async {
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => server.close(force: true));
+    server.listen((request) async {
+      await request.drain<void>();
+      request.response.statusCode = HttpStatus.tooManyRequests;
+      request.response.headers.set(HttpHeaders.retryAfterHeader, '12');
+      request.response.headers.contentType = ContentType.json;
+      request.response.write(
+        jsonEncode({
+          'error': 'internal provider details',
+          'code': 'PFA_PROVIDER_BUSY',
+        }),
+      );
+      await request.response.close();
+    });
+    final service = PermanentFundingAccountService(
+      apiBaseUri: Uri.parse('http://127.0.0.1:${server.port}'),
+      cacheStore: _MemoryCacheStore(),
+      currentUidProvider: () => 'student_1',
+      idTokenProvider: () async => 'token_1',
+    );
+    addTearDown(service.dispose);
+
+    await expectLater(
+      service.activate(
+        clientRequestId: 'pfa_123456789012',
+        fullName: 'Ada Student',
+        email: 'ada@example.com',
+        identityType: 'nin',
+        identityNumber: '12345678901',
+        consentVersion: 'pfa-privacy-v2',
+      ),
+      throwsA(
+        isA<PermanentFundingAccountException>()
+            .having((error) => error.code, 'code', 'PFA_PROVIDER_BUSY')
+            .having(
+              (error) => error.retryAfter,
+              'retryAfter',
+              const Duration(seconds: 12),
+            )
+            .having(
+              (error) => error.message,
+              'safe message',
+              'Flutterwave is busy right now. Wait a moment and try again.',
+            ),
+      ),
+    );
+  });
 
   test('local-cache failures never block authoritative account data', () async {
     final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);

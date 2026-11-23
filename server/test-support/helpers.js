@@ -7,6 +7,10 @@ function createJsonResponseCapture() {
       this.headers[name] = value;
       return this;
     },
+    set(name, value) {
+      this.headers[name] = value;
+      return this;
+    },
     status(code) {
       this.statusCode = code;
       return this;

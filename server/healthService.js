@@ -102,6 +102,7 @@ async function buildHealthSnapshot({
     permanentFunding?.requestedActivationEnabled !== true ||
     (permanentFunding.activationEnabled === true &&
       permanentFunding.identityClaimsReady === true &&
+      permanentFunding.provisioningTimingReady === true &&
       permanentFunding.providerConfigured === true &&
       permanentFunding.oauthConfigured === true &&
       permanentFundingWorkerReady);
@@ -134,6 +135,8 @@ async function buildHealthSnapshot({
       activationEnabled: permanentFunding?.activationEnabled === true,
       identityClaimsReady: permanentFunding?.identityClaimsReady === true,
       limitsReady: permanentFunding?.limitsReady === true,
+      provisioningTimingReady:
+        permanentFunding?.provisioningTimingReady === true,
       providerConfigured: permanentFunding?.providerConfigured === true,
       oauthConfigured: permanentFunding?.oauthConfigured === true,
       workerReady: permanentFundingWorkerReady,

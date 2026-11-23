@@ -41,6 +41,8 @@ function issueReason(claimDocument, accountDocument) {
     "PROVISIONING_CUSTOMER",
     "PROVISIONING_ACCOUNT",
     "RECONCILING_CREATE",
+    "PROVISIONING_REVIEW",
+    "RETRY_REQUIRED",
   ]).has(account.state)
     ? "reserved"
     : "active";

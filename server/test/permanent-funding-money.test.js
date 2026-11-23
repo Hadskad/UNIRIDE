@@ -59,6 +59,20 @@ test("activation fails closed until valid daily and monthly limits are configure
   assert.equal(configured.perTransactionLimitNaira, 20000);
   assert.equal(configured.dailyLimitNaira, 100000);
   assert.equal(configured.monthlyLimitNaira, 1000000);
+  assert.equal(configured.provisioningTimingReady, true);
+
+  const unsafeTiming = permanentFundingConfig({
+    PERMANENT_FUNDING_ACTIVATION_ENABLED: "true",
+    PFA_DAILY_AUTO_CREDIT_MAX_NGN: "100000",
+    PFA_MONTHLY_AUTO_CREDIT_MAX_NGN: "1000000",
+    PFA_ACTIVATION_REQUEST_BUDGET_MS: "40000",
+    PFA_PROVISIONING_FOREGROUND_DEADLINE_MS: "30000",
+    ...identitySecurity,
+  });
+  assert.equal(unsafeTiming.provisioningTimingReady, false);
+  assert.equal(unsafeTiming.activationEnabled, false);
+  assert.equal(unsafeTiming.activationRequestBudgetMs, 20000);
+  assert.equal(unsafeTiming.provisioningForegroundDeadlineMs, 60000);
 
   const unsafe = permanentFundingConfig({
     PERMANENT_FUNDING_ACTIVATION_ENABLED: "true",

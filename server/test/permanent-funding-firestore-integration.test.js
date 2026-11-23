@@ -162,6 +162,112 @@ test(
 );
 
 test(
+  "stranded provisioning is worker-recoverable and review retains the identity fence",
+  { skip: !emulatorAvailable, timeout: 30_000 },
+  async (context) => {
+    const projectId = process.env.GCLOUD_PROJECT ?? "demo-uniride-funding";
+    const app = initializeApp(
+      { projectId },
+      `pfa-provisioning-recovery-${process.pid}-${Date.now()}`
+    );
+    context.after(() => deleteApp(app));
+    const firestore = getFirestore(app);
+    const wallets = createWalletStore({ firestore });
+    const store = createPermanentFundingAccountStore({ firestore, wallets });
+    const suffix = `${process.pid}_${Date.now()}`;
+    const uid = `provisioning_recovery_${suffix}`;
+    const claimId = crypto.createHash("sha256").update(uid).digest("hex");
+    const input = {
+      ...reservationInput({
+        uid,
+        claimId,
+        reference: `PFA-recovery-${suffix}`,
+      }),
+      firstRecoveryAt: new Date(Date.now() - 1_000),
+    };
+    await createTestWallet(firestore, uid);
+    await store.reserveActivation(input);
+
+    const claimed = await store.claimDueProvisioning({
+      workerId: `worker_${suffix}`,
+      limit: 10,
+      leaseMs: 60_000,
+    });
+    assert.equal(claimed.length, 1);
+    assert.equal(claimed[0].uid, uid);
+    assert.equal(claimed[0].state, "PROVISIONING_CUSTOMER");
+    assert.equal(
+      (await store.claimDueProvisioning({
+        workerId: `worker_${suffix}`,
+        limit: 10,
+        leaseMs: 60_000,
+      })).length,
+      0,
+      "an unexpired lease must prevent even the same worker from hot-looping"
+    );
+
+    await store.markProvisioningReview({
+      uid,
+      code: "PFA_PROVISIONING_REVIEW_REQUIRED",
+      message: "Provider confirmation requires review.",
+    });
+    const [review, retainedClaim] = await Promise.all([
+      store.getAccount(uid),
+      firestore.collection("permanent_funding_identity_claims").doc(claimId).get(),
+    ]);
+    assert.equal(review.state, "PROVISIONING_REVIEW");
+    assert.equal(review.nextAttemptAt, null);
+    assert.equal(retainedClaim.exists, true);
+    assert.equal(retainedClaim.get("state"), "reserved");
+    const reviewPage = await store.listProvisioningReviews({ limit: 1 });
+    assert.equal(reviewPage.accounts.length, 1);
+    assert.equal(reviewPage.accounts[0].uid, uid);
+    assert.equal(reviewPage.nextPageToken, null);
+
+    const sameIdentityRetry = await store.reserveActivation(input);
+    assert.equal(sameIdentityRetry.created, false);
+    assert.equal(sameIdentityRetry.account.state, "PROVISIONING_REVIEW");
+
+    await store.markActionRequired({
+      uid,
+      code: "PFA_PROVISIONING_NOT_CREATED",
+      message: "Provider confirmed that no account was created.",
+      actorId: "admin_test",
+      actorReason: "Provider reference search returned no account.",
+    });
+    assert.equal(
+      (await firestore.collection("permanent_funding_identity_claims").doc(claimId).get())
+        .exists,
+      false
+    );
+
+    const legacyUid = `legacy_provisioning_${suffix}`;
+    const legacyClaimId = crypto
+      .createHash("sha256")
+      .update(legacyUid)
+      .digest("hex");
+    await createTestWallet(firestore, legacyUid);
+    await store.reserveActivation(
+      reservationInput({
+        uid: legacyUid,
+        claimId: legacyClaimId,
+        reference: `PFA-legacy-recovery-${suffix}`,
+      })
+    );
+    await store.accountRef(legacyUid).update({
+      nextAttemptAt: null,
+      updatedAt: new Date(Date.now() - 61_000),
+    });
+    const legacyClaim = await store.claimDueProvisioning({
+      workerId: `legacy_worker_${suffix}`,
+      limit: 10,
+      leaseMs: 60_000,
+    });
+    assert.equal(legacyClaim.some((account) => account.uid === legacyUid), true);
+  }
+);
+
+test(
   "identity claims are exclusive across concurrent users and follow the safe lifecycle",
   { skip: !emulatorAvailable, timeout: 30_000 },
   async (context) => {

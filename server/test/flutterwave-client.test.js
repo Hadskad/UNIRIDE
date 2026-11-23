@@ -72,6 +72,17 @@ test("Flutterwave HTTP errors safely summarize validation details", () => {
   assert.equal(error.details.includes("type=bank_transfer"), false);
 });
 
+test("Flutterwave Retry-After is retained for bounded client recovery", () => {
+  const error = createFlutterwaveHttpError({
+    method: "POST",
+    url: "https://f4bexperience.flutterwave.com/virtual-accounts",
+    statusCode: 429,
+    responseBody: { error: { code: "10429", message: "Too many requests" } },
+    responseHeaders: { "retry-after": "12" },
+  });
+  assert.equal(error.retryAfterMs, 12_000);
+});
+
 test("initializeWalletDepositPayment sends Flutterwave Standard checkout payload", async () => {
   const requests = [];
   const flutterwave = createFlutterwaveClient({
@@ -310,6 +321,7 @@ test("V4 customer and static virtual-account requests follow Flutterwave's schem
         client_secret: "secret_1",
         grant_type: "client_credentials",
       },
+      timeoutMs: 30000,
     },
     {
       method: "POST",
@@ -346,6 +358,40 @@ test("V4 customer and static virtual-account requests follow Flutterwave's schem
       timeoutMs: 30000,
     },
   ]);
+});
+
+test("an explicit V4 timeout is a total OAuth and provider-call budget", async () => {
+  const timeouts = [];
+  const flutterwave = createFlutterwaveClient({
+    clientId: "client_1",
+    clientSecret: "secret_1",
+    idpBaseUrl: "https://idp.example.test",
+    transferApiBaseUrl: "https://api-v4.example.test",
+    request: async (input) => {
+      timeouts.push(input.timeoutMs);
+      if (input.url === "https://idp.example.test/token") {
+        await new Promise((resolve) => setTimeout(resolve, 15));
+        return {
+          statusCode: 200,
+          body: { access_token: "v4_token", expires_in: 600 },
+        };
+      }
+      return { statusCode: 200, body: { data: { id: "cus_123" } } };
+    },
+  });
+
+  await flutterwave.createV4Customer({
+    firstName: "Ada",
+    lastName: "Student",
+    email: "ada@example.com",
+    idempotencyKey: "123456789012",
+    traceId: "ABCDEFGHIJKL",
+    timeoutMs: 1_000,
+  });
+
+  assert.equal(timeouts[0], 1_000);
+  assert.ok(timeouts[1] > 0);
+  assert.ok(timeouts[1] < timeouts[0]);
 });
 
 test("V4 calls reject unsafe idempotency and trace headers before provider I/O", async () => {

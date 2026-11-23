@@ -81,6 +81,12 @@ function buildWorkerConfig(env = process.env) {
       5_000,
       1_000
     ),
+    permanentFundingReconcileIntervalMs: readPositiveInteger(
+      env,
+      "PFA_RECONCILE_INTERVAL_MS",
+      1_000,
+      1_000
+    ),
     heartbeatIntervalMs: readPositiveInteger(
       env,
       "WALLET_WORKER_HEARTBEAT_INTERVAL_MS",
@@ -277,7 +283,7 @@ async function main() {
       },
       {
         name: "permanentFunding",
-        intervalMs: config.fundingReconcileIntervalMs,
+        intervalMs: config.permanentFundingReconcileIntervalMs,
         run: permanentFundingReconciler,
       },
       { name: "integrity", intervalMs: 3_000, run: integrityWorker },
@@ -305,6 +311,8 @@ async function main() {
     releaseEnv: config.releaseEnv,
     reconcileIntervalMs: config.reconcileIntervalMs,
     fundingReconcileIntervalMs: config.fundingReconcileIntervalMs,
+    permanentFundingReconcileIntervalMs:
+      config.permanentFundingReconcileIntervalMs,
     withdrawalJobRunnerEnabled: config.withdrawalJobRunnerEnabled,
     fundingResolutionNotificationsEnabled:
       config.fundingResolutionNotificationsEnabled,

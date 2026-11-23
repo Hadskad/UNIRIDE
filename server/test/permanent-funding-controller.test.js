@@ -4,7 +4,9 @@ const assert = require("node:assert/strict");
 const {
   activatePermanentFundingAccount,
   approvePermanentFundingReview,
+  closePermanentFundingProvisioningReview,
   getPermanentFundingAccount,
+  reconcilePermanentFundingProvisioningReview,
   parseActivationBody,
 } = require("../permanentFundingAccountController");
 const { invokeHandler, createTestLogger } = require("../test-support/helpers");
@@ -259,4 +261,74 @@ test("linked identity conflicts are explicit without exposing another account", 
   assert.equal(JSON.stringify(response.body).includes("alice"), false);
   assert.equal(JSON.stringify(response.body).includes("secret_uid"), false);
   assert.equal(JSON.stringify(response.body).includes("12345678901"), false);
+});
+
+test("admin provisioning reconciliation returns verified recovery state", async () => {
+  let reconciledUid;
+  const response = await invokeHandler(
+    reconcilePermanentFundingProvisioningReview({
+      service: {
+        async reconcileProvisioningReview(uid) {
+          reconciledUid = uid;
+          return { state: "ACTIVE", accountVersion: 2 };
+        },
+      },
+      logger: createTestLogger(),
+    }),
+    { auth: { uid: "admin_1" }, params: { uid: "student_1" } }
+  );
+  assert.equal(response.statusCode, 200);
+  assert.equal(reconciledUid, "student_1");
+  assert.equal(response.body.account.state, "ACTIVE");
+});
+
+test("closing provisioning review requires an auditable reason", async () => {
+  const handler = closePermanentFundingProvisioningReview({
+    service: { closeProvisioningReview: async () => ({ state: "ACTION_REQUIRED" }) },
+    logger: createTestLogger(),
+  });
+  const response = await invokeHandler(handler, {
+    auth: { uid: "admin_1" },
+    params: { uid: "student_1" },
+    body: { reason: "short" },
+  });
+  assert.equal(response.statusCode, 400);
+  assert.equal(response.body.code, "PFA_PROVISIONING_RESOLUTION_REASON_REQUIRED");
+});
+
+test("provider throttling returns Retry-After without exposing provider details", async () => {
+  const response = await invokeHandler(
+    activatePermanentFundingAccount({
+      service: {
+        activate: async () => ({ state: "RETRY_REQUIRED", retryAfterMs: 12_000 }),
+      },
+      store: {
+        getPublicAccount: async () => ({
+          status: "action_required",
+          errorCode: "PFA_PROVIDER_BUSY",
+          message: "Flutterwave is busy right now. Wait a moment and try again.",
+        }),
+      },
+      config,
+      logger: createTestLogger(),
+    }),
+    {
+      user: { uid: "student_1" },
+      body: {
+        clientRequestId: "request_busy1234",
+        fullName: "Ada Student",
+        email: "ada@example.com",
+        identityType: "nin",
+        identityNumber: "12345678901",
+        consentAccepted: true,
+        consentVersion: "pfa-privacy-v1",
+      },
+    }
+  );
+  assert.equal(response.statusCode, 429);
+  assert.equal(response.headers["Retry-After"], "12");
+  assert.deepEqual(response.body, {
+    error: "Flutterwave is busy right now. Wait a moment and try again.",
+    code: "PFA_PROVIDER_BUSY",
+  });
 });

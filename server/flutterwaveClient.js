@@ -64,7 +64,7 @@ function summarizeDiagnosticDetails(value, depth = 0) {
   return parts.length > 0 ? parts.join(", ").slice(0, 800) : null;
 }
 
-function createFlutterwaveHttpError({ method, url, statusCode, responseBody }) {
+function createFlutterwaveHttpError({ method, url, statusCode, responseBody, responseHeaders }) {
   const parsedUrl = url instanceof URL ? url : new URL(url);
   const providerError = isRecord(responseBody?.error)
     ? responseBody.error
@@ -106,6 +106,14 @@ function createFlutterwaveHttpError({ method, url, statusCode, responseBody }) {
   error.provider = "flutterwave";
   error.providerErrorType = providerType;
   error.providerOperation = operation;
+  const retryAfterValue = responseHeaders?.["retry-after"];
+  const retryAfterSeconds = Number(retryAfterValue);
+  const retryAfterDateMs = Date.parse(`${retryAfterValue ?? ""}`);
+  if (Number.isFinite(retryAfterSeconds) && retryAfterSeconds > 0) {
+    error.retryAfterMs = Math.ceil(retryAfterSeconds * 1000);
+  } else if (Number.isFinite(retryAfterDateMs) && retryAfterDateMs > Date.now()) {
+    error.retryAfterMs = retryAfterDateMs - Date.now();
+  }
   // Retained for internal retry/classification logic. Callers must not log the
   // full response because it may contain customer or transaction information.
   error.responseBody = responseBody;
@@ -146,6 +154,12 @@ function requestJson({ method, url, headers, body, form, family, timeoutMs = 150
         },
       },
       (response) => {
+        const responseHeaders = Object.fromEntries(
+          Object.entries(response.headers ?? {}).map(([key, value]) => [
+            key.toLowerCase(),
+            Array.isArray(value) ? value.join(",") : value,
+          ])
+        );
         const chunks = [];
         response.on("data", (chunk) => chunks.push(Buffer.from(chunk)));
         response.on("end", () => {
@@ -166,6 +180,7 @@ function requestJson({ method, url, headers, body, form, family, timeoutMs = 150
                 url: parsed,
                 statusCode: response.statusCode ?? 500,
                 responseBody: parsedBody,
+                responseHeaders,
               })
             );
           }
@@ -173,15 +188,30 @@ function requestJson({ method, url, headers, body, form, family, timeoutMs = 150
           return resolve({
             statusCode: response.statusCode ?? 200,
             body: parsedBody,
+            headers: responseHeaders,
           });
         });
       }
     );
 
-    request.on("error", reject);
-    request.setTimeout(timeoutMs, () =>
-      request.destroy(new Error("Flutterwave request timed out."))
-    );
+    request.on("error", (cause) => {
+      const error = cause instanceof Error ? cause : new Error("Flutterwave transport failed.");
+      error.provider = "flutterwave";
+      error.providerTransportError = true;
+      error.statusCode ??= 0;
+      error.code ??= "FLW_TRANSPORT_ERROR";
+      error.providerOperation = `${String(method).toUpperCase()} ${parsed.hostname}${parsed.pathname}`;
+      reject(error);
+    });
+    request.setTimeout(timeoutMs, () => {
+      const error = new Error("Flutterwave request timed out.");
+      error.code = "FLW_REQUEST_TIMEOUT";
+      error.provider = "flutterwave";
+      error.providerTransportError = true;
+      error.statusCode = 408;
+      error.providerOperation = `${String(method).toUpperCase()} ${parsed.hostname}${parsed.pathname}`;
+      request.destroy(error);
+    });
     if (payload != null) request.write(payload);
     request.end();
   });
@@ -219,7 +249,7 @@ function createFlutterwaveClient({
     return { oauthClientId, oauthClientSecret };
   }
 
-  async function getTransferAccessToken({ now = Date.now } = {}) {
+  async function getTransferAccessToken({ now = Date.now, timeoutMs } = {}) {
     const currentNow = typeof now === "function" ? now() : Date.now();
     if (
       transferTokenCache?.token &&
@@ -242,6 +272,7 @@ function createFlutterwaveClient({
           client_secret: secret,
           grant_type: "client_credentials",
         },
+        ...(timeoutMs == null ? {} : { timeoutMs }),
       });
 
       const token = asNonEmptyString(response.body?.access_token);
@@ -563,8 +594,10 @@ function createFlutterwaveClient({
     body,
     idempotencyKey,
     traceId,
-    timeoutMs = 30000,
+    timeoutMs,
   }) {
+    const requestBudgetMs = timeoutMs ?? 30000;
+    const requestDeadlineMs = timeoutMs == null ? null : Date.now() + requestBudgetMs;
     const headers = {};
     if (idempotencyKey != null) {
       headers["X-Idempotency-Key"] = requireV4Header(
@@ -572,18 +605,38 @@ function createFlutterwaveClient({
         "X-Idempotency-Key"
       );
     }
-    const token = await getTransferAccessToken();
+    const token = await getTransferAccessToken({ timeoutMs: requestBudgetMs });
     headers.Authorization = `Bearer ${token}`;
     if (traceId != null) {
       headers["X-Trace-Id"] = requireV4Header(traceId, "X-Trace-Id");
+    }
+    const remainingMs = requestDeadlineMs == null
+      ? requestBudgetMs
+      : requestDeadlineMs - Date.now();
+    if (remainingMs <= 0) {
+      const error = new Error("Flutterwave request timed out.");
+      error.code = "FLW_REQUEST_TIMEOUT";
+      error.provider = "flutterwave";
+      error.providerTransportError = true;
+      error.statusCode = 408;
+      error.providerOperation = `${String(method).toUpperCase()} ${new URL(transferApiBaseUrl).hostname}${path.split("?")[0]}`;
+      throw error;
     }
     const response = await request({
       method,
       url: `${transferApiBaseUrl}${path}`,
       headers,
       body,
-      timeoutMs,
+      timeoutMs: remainingMs,
     });
+    if (response.headers?.["x-idempotency-cache-hit"] === "true") {
+      logger?.info?.({
+        event: "flutterwave_v4_idempotency_cache_hit",
+        method,
+        path: path.split("?")[0],
+        traceId: traceId ?? null,
+      });
+    }
     return response.body;
   }
 
@@ -593,6 +646,7 @@ function createFlutterwaveClient({
     email,
     idempotencyKey,
     traceId,
+    timeoutMs,
   } = {}) {
     const first = asNonEmptyString(firstName);
     const last = asNonEmptyString(lastName);
@@ -606,6 +660,7 @@ function createFlutterwaveClient({
       path: "/customers",
       idempotencyKey,
       traceId,
+      timeoutMs,
       body: {
         name: { first, last },
         email: customerEmail,
@@ -622,6 +677,7 @@ function createFlutterwaveClient({
     identityNumber,
     idempotencyKey,
     traceId,
+    timeoutMs,
   } = {}) {
     const accountReference = requireV4Reference(reference);
     const customer = asNonEmptyString(customerId);
@@ -638,6 +694,7 @@ function createFlutterwaveClient({
       path: "/virtual-accounts",
       idempotencyKey,
       traceId,
+      timeoutMs,
       body: {
         reference: accountReference,
         customer_id: customer,
@@ -652,7 +709,13 @@ function createFlutterwaveClient({
     return response?.data ?? null;
   }
 
-  async function listVirtualAccounts({ reference, page = 1, size = 10, traceId } = {}) {
+  async function listVirtualAccounts({
+    reference,
+    page = 1,
+    size = 10,
+    traceId,
+    timeoutMs,
+  } = {}) {
     const params = new URLSearchParams();
     const normalizedReference = asNonEmptyString(reference);
     if (normalizedReference != null) params.set("reference", normalizedReference);
@@ -662,6 +725,7 @@ function createFlutterwaveClient({
       method: "GET",
       path: `/virtual-accounts?${params.toString()}`,
       traceId,
+      timeoutMs,
     });
     return {
       data: Array.isArray(response?.data) ? response.data : [],

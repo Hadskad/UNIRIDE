@@ -104,6 +104,8 @@ class _ActivatePermanentFundingAccountScreenState
   bool _submitting = false;
   String? _error;
   Timer? _pollTimer;
+  Timer? _retryTimer;
+  DateTime? _retryAvailableAt;
   int _pollAttempt = 0;
 
   PermanentFundingAccountService get _service =>
@@ -131,13 +133,17 @@ class _ActivatePermanentFundingAccountScreenState
 
   void _schedulePoll() {
     _pollTimer?.cancel();
-    final seconds = switch (_pollAttempt++) {
+    final serverDelay = _snapshot.nextPollAfter;
+    final fallbackSeconds = switch (_pollAttempt++) {
       0 => 4,
       1 => 8,
       2 => 15,
       _ => 30,
     };
-    _pollTimer = Timer(Duration(seconds: seconds), _refreshStatus);
+    final delay = serverDelay > Duration.zero
+        ? serverDelay
+        : Duration(seconds: fallbackSeconds);
+    _pollTimer = Timer(delay, _refreshStatus);
   }
 
   Future<void> _refreshStatus() async {
@@ -158,11 +164,17 @@ class _ActivatePermanentFundingAccountScreenState
         _error = null;
       });
       if (snapshot.status == PermanentFundingAccountStatus.pending) {
-        _schedulePoll();
+        if (snapshot.phase != PermanentFundingAccountPhase.manualReview) {
+          _schedulePoll();
+        }
       }
     } catch (_) {
       if (mounted &&
           _snapshot.status == PermanentFundingAccountStatus.pending) {
+        setState(() {
+          _error =
+              'We could not refresh the account status. We will keep checking.';
+        });
         _schedulePoll();
       }
     }
@@ -170,6 +182,14 @@ class _ActivatePermanentFundingAccountScreenState
 
   Future<void> _submit() async {
     if (_submitting || !_formKey.currentState!.validate()) return;
+    final retryAvailableAt = _retryAvailableAt;
+    if (retryAvailableAt != null && DateTime.now().isBefore(retryAvailableAt)) {
+      final seconds = retryAvailableAt.difference(DateTime.now()).inSeconds + 1;
+      setState(
+        () => _error = 'Please wait $seconds seconds before trying again.',
+      );
+      return;
+    }
     if (!_consentAccepted) {
       setState(() => _error = 'Accept the privacy notice to continue.');
       return;
@@ -206,6 +226,18 @@ class _ActivatePermanentFundingAccountScreenState
       }
     } on PermanentFundingAccountException catch (error) {
       if (!mounted) return;
+      final retryAfter = error.retryAfter;
+      if (retryAfter != null) {
+        _retryAvailableAt = DateTime.now().add(retryAfter);
+        _retryTimer?.cancel();
+        _retryTimer = Timer(retryAfter, () {
+          if (!mounted) return;
+          setState(() {
+            _retryAvailableAt = null;
+            if (_error == error.message) _error = null;
+          });
+        });
+      }
       setState(() => _error = error.message);
     } catch (_) {
       if (!mounted) return;
@@ -239,6 +271,7 @@ class _ActivatePermanentFundingAccountScreenState
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _pollTimer?.cancel();
+    _retryTimer?.cancel();
     _nameController.dispose();
     _emailController.dispose();
     _identityController.clear();
@@ -426,15 +459,49 @@ class _ActivatePermanentFundingAccountScreenState
     BuildContext context,
     PermanentFundingAccountStatus status,
   ) {
-    if (status == PermanentFundingAccountStatus.pending || _submitting) {
-      return const _StatusPanel(
+    if (_submitting ||
+        (status == PermanentFundingAccountStatus.pending &&
+            _snapshot.phase !=
+                PermanentFundingAccountPhase.backgroundConfirmation &&
+            _snapshot.phase != PermanentFundingAccountPhase.manualReview)) {
+      return _StatusPanel(
         key: ValueKey('permanent-account-generating'),
         loading: true,
         icon: Icons.account_balance_rounded,
         title: 'Setting up your account',
         message:
+            _snapshot.message ??
             "We're creating your permanent funding account. You won't need to do this again.",
-        footnote: 'Checking account status…',
+        footnote: _error ?? 'Checking account status…',
+      );
+    }
+    if (status == PermanentFundingAccountStatus.pending &&
+        _snapshot.phase ==
+            PermanentFundingAccountPhase.backgroundConfirmation) {
+      return _StatusPanel(
+        key: const ValueKey('permanent-account-background-confirmation'),
+        icon: Icons.schedule_rounded,
+        title: 'Still confirming your account',
+        message:
+            _snapshot.message ??
+            'We are still confirming your funding account. You can leave this screen safely.',
+        footnote: 'Your identity reservation remains protected.',
+        actionLabel: 'Done',
+        onAction: () => Navigator.of(context).maybePop(),
+      );
+    }
+    if (status == PermanentFundingAccountStatus.pending &&
+        _snapshot.phase == PermanentFundingAccountPhase.manualReview) {
+      return _StatusPanel(
+        key: const ValueKey('permanent-account-manual-review'),
+        icon: Icons.support_agent_rounded,
+        title: 'We’re reviewing your setup',
+        message:
+            _snapshot.message ??
+            'Flutterwave has not confirmed your funding account. Please contact DigiCamp support.',
+        footnote: 'Do not submit another activation request.',
+        actionLabel: 'Check again',
+        onAction: _refreshStatus,
       );
     }
     return _StatusPanel(
@@ -940,7 +1007,7 @@ class _PrivacyCard extends StatelessWidget {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   const Text(
-                    'I consent to DigiCamp securely sending my NIN and contact details to Flutterwave for permanent account creation. DigiCamp stores a protected, keyed pseudonymous fingerprint to prevent the same NIN from being linked to multiple accounts.',
+                    'I consent to DigiCamp securely sending my NIN and contact details to Flutterwave for permanent account creation.',
                     style: TextStyle(color: _navy, height: 1.4, fontSize: 13.5),
                   ),
                   TextButton(

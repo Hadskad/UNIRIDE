@@ -32,9 +32,20 @@ function splitCustomerName(fullName) {
   return { firstName: parts[0], lastName: parts.slice(1).join(" ") };
 }
 
+const PROVISIONING_CHECKPOINTS_MS = [2_000, 7_000, 17_000, 35_000, 60_000, 90_000, 150_000, 240_000, 300_000];
+const AMBIGUOUS_PROVIDER_CODES = new Set(["10409", "10503", "1900409", "1900500"]);
+
+function timestampToMs(value) {
+  if (typeof value?.toMillis === "function") return Number(value.toMillis());
+  if (value instanceof Date) return value.getTime();
+  const parsed = Date.parse(`${value ?? ""}`);
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
 function retryDelayMs(attempt) {
-  const exponent = Math.max(0, Math.min(7, Number(attempt) || 0));
-  return Math.min(10 * 60_000, 5_000 * 2 ** exponent);
+  const index = Math.max(0, Math.min(PROVISIONING_CHECKPOINTS_MS.length - 1, Number(attempt) || 0));
+  const previous = index === 0 ? 0 : PROVISIONING_CHECKPOINTS_MS[index - 1];
+  return PROVISIONING_CHECKPOINTS_MS[index] - previous;
 }
 
 function providerErrorCode(error) {
@@ -45,19 +56,80 @@ function providerErrorCode(error) {
   );
 }
 
-function isRetryableProviderError(error) {
+function classifyProviderError(error) {
   const status = Number(error?.statusCode ?? 0);
   const code = providerErrorCode(error);
-  return (
-    ["10409", "10503", "1900409", "1900500"].includes(code) ||
-    status === 0 ||
+  if (AMBIGUOUS_PROVIDER_CODES.has(code)) return "ambiguous";
+  if (status === 401 || status === 403 || status === 404) {
+    return "provider_configuration";
+  }
+  if (status === 429 || code === "PFA_PROVIDER_BUSY") return "rate_limited";
+  if (status === 409) return "conflict";
+  if (
+    error?.providerTransportError === true ||
     status === 408 ||
-    status === 409 ||
     status === 425 ||
-    status === 429 ||
     status >= 500 ||
-    /timed out|socket|network|ECONN/i.test(`${error?.message ?? ""}`)
+    (error?.provider === "flutterwave" && /timed out|socket|network|ECONN/i.test(`${error?.message ?? ""}`))
+  ) {
+    return "ambiguous";
+  }
+  if ([400, 422].includes(status)) return "validation";
+  return "internal";
+}
+
+function isRetryableProviderError(error) {
+  return ["ambiguous", "rate_limited"].includes(classifyProviderError(error));
+}
+
+function sanitizePublicProviderMessage(value) {
+  const normalized = `${value ?? ""}`.replace(/\s+/g, " ").trim();
+  if (normalized.length < 3) return null;
+  return normalized
+    .replace(/\b\d{11}\b/g, "your NIN")
+    .replace(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi, "your email")
+    .replace(/\b(?:cus|va|chg)_[A-Za-z0-9_-]+\b/gi, "the provider record")
+    .replace(/\bPFA-[A-Za-z0-9-]+\b/g, "the funding request")
+    .slice(0, 220);
+}
+
+function publicProviderValidation(error, identityType = "nin") {
+  const validations = Array.isArray(error?.responseBody?.validation_errors)
+    ? error.responseBody.validation_errors
+    : Array.isArray(error?.responseBody?.error?.validation_errors)
+    ? error.responseBody.error.validation_errors
+    : [];
+  const validation = Array.isArray(validations)
+    ? validations.find((entry) => entry?.message != null)
+    : null;
+  const message = sanitizePublicProviderMessage(validation?.message ?? error?.message);
+  return {
+    code: "PFA_PROVIDER_VALIDATION_FAILED",
+    message: message ??
+      `Flutterwave could not verify this ${identityType.toUpperCase()}. Check that the ${identityType.toUpperCase()} and full name are correct, then try again.`,
+  };
+}
+
+function provisioningTiming(account, config, nowMs = Date.now()) {
+  const startedAtMs = timestampToMs(account?.provisioningStartedAt) ??
+    timestampToMs(account?.createdAt) ?? nowMs;
+  const deadlineAtMs = timestampToMs(account?.reconciliationDeadlineAt) ??
+    startedAtMs + (Number(config?.provisioningReconciliationDeadlineMs) || 300_000);
+  const elapsed = Math.max(0, nowMs - startedAtMs);
+  const nextCheckpoint = PROVISIONING_CHECKPOINTS_MS.find(
+    (checkpoint) => checkpoint > elapsed && startedAtMs + checkpoint <= deadlineAtMs
   );
+  const baseDelayMs = nextCheckpoint == null
+    ? Math.max(1_000, deadlineAtMs - nowMs)
+    : Math.max(1_000, nextCheckpoint - elapsed);
+  const jitteredDelayMs = Math.round(baseDelayMs * (0.9 + Math.random() * 0.2));
+  return {
+    startedAtMs,
+    deadlineAtMs,
+    elapsed,
+    expired: nowMs >= deadlineAtMs,
+    delayMs: Math.max(1_000, Math.min(jitteredDelayMs, Math.max(1_000, deadlineAtMs - nowMs))),
+  };
 }
 
 function terminalChargeError(message, code) {
@@ -112,48 +184,175 @@ function createPermanentFundingAccountService({
   }
 
   async function findProvisionedAccount(account) {
+    if (asNonEmptyString(account?.providerCustomerId) == null) return null;
     const provider = requireProvider();
-    await reserveCapacity(1);
-    const response = await provider.listVirtualAccounts({
-      reference: account.reference,
-      page: 1,
-      size: 10,
-      traceId: account.traceId,
-    });
-    return response.data.find(
-      (candidate) =>
-        asNonEmptyString(candidate?.reference) === account.reference &&
-        asNonEmptyString(candidate?.customer_id) === account.providerCustomerId &&
-        candidate?.account_type === "static"
-    ) ?? null;
+    const pageSize = 50;
+    const providerTimeoutMs = Number(config.activationProviderTimeoutMs) || 8_000;
+    const maxPagesWithinLease = Math.max(
+      1,
+      Math.floor(((Number(config.leaseMs) || 60_000) - 5_000) / providerTimeoutMs)
+    );
+    const maxPages = Math.max(
+      1,
+      Math.min(
+        20,
+        maxPagesWithinLease,
+        Number(config.reconciliationMaxPages) || 5
+      )
+    );
+    for (let page = 1; page <= maxPages; page += 1) {
+      await reserveCapacity(1);
+      const response = await provider.listVirtualAccounts({
+        reference: account.reference,
+        page,
+        size: pageSize,
+        traceId: account.traceId,
+        timeoutMs: providerTimeoutMs,
+      });
+      const found = response.data.find(
+        (candidate) =>
+          asNonEmptyString(candidate?.reference) === account.reference &&
+          asNonEmptyString(candidate?.customer_id) === account.providerCustomerId &&
+          `${candidate?.account_type ?? ""}`.toLowerCase() === "static"
+      );
+      if (found != null) return found;
+      if (!hasNextProviderPage(response, page, pageSize)) return null;
+    }
+    const error = new Error(
+      "Flutterwave virtual-account lookup exceeded the safe pagination limit."
+    );
+    error.code = "PFA_PROVISIONING_LOOKUP_INCOMPLETE";
+    error.statusCode = 503;
+    throw error;
   }
 
   async function reconcileProvisioning(account, { finalAttempt = false } = {}) {
+    const timing = provisioningTiming(account, config);
+    const finalCheck = finalAttempt || timing.expired;
+    logger?.info?.({
+      event: "permanent_funding_provisioning_reconcile_started",
+      uid: account.uid,
+      accountVersion: account.accountVersion,
+      provisioningStage: account.provisioningStage ??
+        (account.providerCustomerId == null ? "customer" : "confirmation"),
+      attemptCount: Number(account.attemptCount ?? 0),
+      provisioningAgeMs: timing.elapsed,
+      finalCheck,
+    });
     try {
-      const found = await findProvisionedAccount(account);
-      if (found != null) return store.markActive({ uid: account.uid, providerAccount: found });
-      if (finalAttempt || Number(account.attemptCount ?? 0) >= 6) {
-        return store.markActionRequired({
+      if (account.providerCustomerId == null) {
+        const provider = requireProvider();
+        const name = splitCustomerName(account.fullName);
+        await reserveCapacity(1);
+        const customer = await provider.createV4Customer({
+          ...name,
+          email: account.email,
+          idempotencyKey: account.customerIdempotencyKey,
+          traceId: account.traceId,
+          timeoutMs: config.activationProviderTimeoutMs,
+        });
+        const customerId = asNonEmptyString(customer?.id);
+        if (customerId == null) throw new Error("Flutterwave did not return a customer id.");
+        account = await store.markCustomerCreated({ uid: account.uid, customerId });
+        logger?.info?.({
+          event: "permanent_funding_customer_recovered",
           uid: account.uid,
-          code: "ACCOUNT_NOT_FOUND_AFTER_RECONCILIATION",
+          accountVersion: account.accountVersion,
+          provisioningAgeMs: timing.elapsed,
+        });
+      }
+      const found = await findProvisionedAccount(account);
+      if (found != null) {
+        logger?.info?.({
+          event: "permanent_funding_provisioning_reconcile_found",
+          uid: account.uid,
+          accountVersion: account.accountVersion,
+          provisioningAgeMs: timing.elapsed,
+        });
+        return store.markActive({ uid: account.uid, providerAccount: found });
+      }
+      logger?.info?.({
+        event: "permanent_funding_provisioning_reconcile_not_found",
+        uid: account.uid,
+        accountVersion: account.accountVersion,
+        provisioningAgeMs: timing.elapsed,
+        finalCheck,
+      });
+      if (finalCheck) {
+        return store.markProvisioningReview({
+          uid: account.uid,
+          code: "PFA_PROVISIONING_REVIEW_REQUIRED",
           message:
-            "Flutterwave did not confirm an account. Re-enter your verification details to try again.",
+            "Flutterwave has not confirmed your funding account. Please contact DigiCamp support.",
         });
       }
       return store.markReconciliationPending({
         uid: account.uid,
         code: "ACCOUNT_CREATION_PENDING",
         message: "Checking whether Flutterwave created the account.",
-        delayMs: retryDelayMs(account.attemptCount),
+        stage: account.providerCustomerId == null ? "customer" : "confirmation",
+        delayMs: timing.delayMs,
       });
     } catch (error) {
-      await store.markReconciliationPending({
+      const classification = classifyProviderError(error);
+      let reviewResult = null;
+      if (finalCheck || ["provider_configuration", "internal"].includes(classification)) {
+        reviewResult = await store.markProvisioningReview({
+          uid: account.uid,
+          code: providerErrorCode(error),
+          message: "Flutterwave account confirmation requires DigiCamp support review.",
+        });
+      } else {
+        await store.markReconciliationPending({
+          uid: account.uid,
+          code: providerErrorCode(error),
+          providerType: error?.providerErrorType,
+          message: "Flutterwave account status is temporarily unavailable.",
+          stage: account.providerCustomerId == null ? "customer" : "confirmation",
+          delayMs: Math.max(Number(error?.retryAfterMs) || 0, timing.delayMs),
+        });
+      }
+      logger?.warn?.({
+        event: "permanent_funding_provisioning_reconcile_error",
         uid: account.uid,
+        accountVersion: account.accountVersion,
+        classification,
         code: providerErrorCode(error),
-        message: "Flutterwave account status is temporarily unavailable.",
-        delayMs: retryDelayMs(account.attemptCount),
+        statusCode: Number(error?.statusCode ?? 0),
+        provisioningAgeMs: timing.elapsed,
       });
+      if (reviewResult != null) return reviewResult;
       throw error;
+    }
+  }
+
+  async function callCreateWithSingleRecovery({ uid, stage, deadlineAtMs, run }) {
+    const runWithinBudget = async () => {
+      const remainingMs = Math.max(0, Number(deadlineAtMs) - Date.now());
+      if (remainingMs < 1_000) {
+        const error = new Error("Permanent funding activation request budget expired.");
+        error.code = "PFA_ACTIVATION_BUDGET_EXPIRED";
+        error.provider = "flutterwave";
+        error.providerTransportError = true;
+        error.statusCode = 408;
+        throw error;
+      }
+      return run(Math.min(Number(config.activationProviderTimeoutMs) || 8_000, remainingMs));
+    };
+    try {
+      await reserveCapacity(1);
+      return await runWithinBudget();
+    } catch (error) {
+      if (classifyProviderError(error) !== "ambiguous") throw error;
+      logger?.warn?.({
+        event: "permanent_funding_create_idempotent_replay",
+        uid,
+        provisioningStage: stage,
+        code: providerErrorCode(error),
+        statusCode: Number(error?.statusCode ?? 0),
+      });
+      await reserveCapacity(1);
+      return runWithinBudget();
     }
   }
 
@@ -184,6 +383,9 @@ function createPermanentFundingAccountService({
     const provider = requireProvider();
     const name = splitCustomerName(fullName);
     const identity = providerIdentity(uid);
+    const provisioningStartedAtMs = Date.now();
+    const activationDeadlineAtMs =
+      provisioningStartedAtMs + (Number(config.activationRequestBudgetMs) || 20_000);
     const identityClaims = createIdentityClaimCandidates({
       keyring: config.identityKeyring,
       releaseEnv: config.releaseEnv,
@@ -198,6 +400,14 @@ function createPermanentFundingAccountService({
       identityType,
       identityClaims,
       consentVersion,
+      foregroundDeadlineAt: new Date(
+        provisioningStartedAtMs + (Number(config.provisioningForegroundDeadlineMs) || 60_000)
+      ),
+      reconciliationDeadlineAt: new Date(
+        provisioningStartedAtMs +
+          (Number(config.provisioningReconciliationDeadlineMs) || 300_000)
+      ),
+      firstRecoveryAt: new Date(activationDeadlineAtMs + 1_000),
       ...identity,
     });
     let account = reservation.account;
@@ -214,57 +424,150 @@ function createPermanentFundingAccountService({
     }
 
     try {
-      await reserveCapacity(account.providerCustomerId == null ? 2 : 1);
       if (account.providerCustomerId == null) {
-        const customer = await provider.createV4Customer({
-          ...name,
-          email,
-          idempotencyKey: account.customerIdempotencyKey,
-          traceId: account.traceId,
+        const customer = await callCreateWithSingleRecovery({
+          uid,
+          stage: "customer",
+          deadlineAtMs: activationDeadlineAtMs,
+          run: (timeoutMs) => provider.createV4Customer({
+            ...name,
+            email: account.email ?? email,
+            idempotencyKey: account.customerIdempotencyKey,
+            traceId: account.traceId,
+            timeoutMs,
+          }),
         });
         const customerId = asNonEmptyString(customer?.id);
         if (customerId == null) throw new Error("Flutterwave did not return a customer id.");
         account = await store.markCustomerCreated({ uid, customerId });
       }
-      const providerAccount = await provider.createStaticVirtualAccount({
-        reference: account.reference,
-        customerId: account.providerCustomerId,
-        narration: `DigiCamp - ${fullName}`,
-        identityType,
-        identityNumber,
-        idempotencyKey: account.accountIdempotencyKey,
-        traceId: account.traceId,
+      const providerAccount = await callCreateWithSingleRecovery({
+        uid,
+        stage: "virtual_account",
+        deadlineAtMs: activationDeadlineAtMs,
+        run: (timeoutMs) => provider.createStaticVirtualAccount({
+          reference: account.reference,
+          customerId: account.providerCustomerId,
+          narration: `DigiCamp - ${account.fullName ?? fullName}`,
+          identityType,
+          identityNumber,
+          idempotencyKey: account.accountIdempotencyKey,
+          traceId: account.traceId,
+          timeoutMs,
+        }),
       });
       return await store.markActive({ uid, providerAccount });
     } catch (error) {
       const code = providerErrorCode(error);
-      if (isRetryableProviderError(error)) {
+      const classification = classifyProviderError(error);
+      if (classification === "ambiguous") {
         logger?.warn?.({
           event: "permanent_funding_activation_outcome_unknown",
           uid,
           code,
           statusCode: Number(error?.statusCode ?? 0),
+          classification,
+          provisioningStage:
+            account.providerCustomerId == null ? "customer" : "virtual_account",
         });
+        const timing = provisioningTiming(account, config);
         return store.markReconciliationPending({
           uid,
           code,
+          providerType: error?.providerErrorType,
           message: "Checking whether Flutterwave created the account.",
-          delayMs: retryDelayMs(account.attemptCount),
+          stage: account.providerCustomerId == null ? "customer" : "confirmation",
+          delayMs: timing.delayMs,
         });
       }
+      if (classification === "rate_limited") {
+        return store.markRetryRequired({
+          uid,
+          code: "PFA_PROVIDER_BUSY",
+          message: "Flutterwave is busy right now. Wait a moment and try again.",
+          retryAfterMs: error?.retryAfterMs,
+        });
+      }
+      if (["provider_configuration", "internal"].includes(classification)) {
+        logger?.error?.({
+          event: "permanent_funding_activation_system_review_required",
+          uid,
+          code,
+          statusCode: Number(error?.statusCode ?? 0),
+          classification,
+        });
+        return store.markProvisioningReview({
+          uid,
+          code,
+          message: "Funding account setup is temporarily unavailable. Please contact DigiCamp support.",
+        });
+      }
+      if (classification === "conflict") {
+        try {
+          const found = await findProvisionedAccount(account);
+          if (found != null) return store.markActive({ uid, providerAccount: found });
+        } catch (_) {
+          // The conflict remains fenced for review below even if the provider
+          // status lookup is temporarily unavailable.
+        }
+        return store.markProvisioningReview({
+          uid,
+          code,
+          message: "Flutterwave returned a conflicting account result. Please contact DigiCamp support.",
+        });
+      }
+      const publicError = publicProviderValidation(error, identityType);
       logger?.warn?.({
         event: "permanent_funding_activation_rejected",
         uid,
         code,
         statusCode: Number(error?.statusCode ?? 0),
+        classification,
       });
       return store.markActionRequired({
         uid,
-        code,
-        message:
-          `Flutterwave could not verify this ${identityType.toUpperCase()}. Check that the ${identityType.toUpperCase()} and full name are correct, then try again.`,
+        code: publicError.code,
+        message: publicError.message,
       });
     }
+  }
+
+  async function reconcileProvisioningReview(uid) {
+    const account = await store.getAccount(uid);
+    if (account?.state !== "PROVISIONING_REVIEW") {
+      const error = new Error("Permanent funding provisioning review was not found.");
+      error.code = "PFA_PROVISIONING_REVIEW_NOT_FOUND";
+      error.statusCode = 404;
+      throw error;
+    }
+    const found = await findProvisionedAccount(account);
+    if (found == null) return account;
+    return store.markActive({ uid, providerAccount: found });
+  }
+
+  async function closeProvisioningReview(uid, { adminId, reason } = {}) {
+    const account = await store.getAccount(uid);
+    if (account?.state !== "PROVISIONING_REVIEW") {
+      const error = new Error("Permanent funding provisioning review was not found.");
+      error.code = "PFA_PROVISIONING_REVIEW_NOT_FOUND";
+      error.statusCode = 404;
+      throw error;
+    }
+    const found = await findProvisionedAccount(account);
+    if (found != null) return store.markActive({ uid, providerAccount: found });
+    logger?.warn?.({
+      event: "permanent_funding_provisioning_review_closed",
+      uid,
+      accountVersion: account.accountVersion,
+      adminId,
+    });
+    return store.markActionRequired({
+      uid,
+      code: "PFA_PROVISIONING_NOT_CREATED",
+      message: "Flutterwave did not create this funding account. Re-enter your NIN to try again.",
+      actorId: adminId,
+      actorReason: reason,
+    });
   }
 
   async function retrieveVerifiedCharge(chargeId, { expectedCustomerId = null } = {}) {
@@ -365,6 +668,8 @@ function createPermanentFundingAccountService({
         "PROVISIONING_CUSTOMER",
         "PROVISIONING_ACCOUNT",
         "RECONCILING_CREATE",
+        "PROVISIONING_REVIEW",
+        "RETRY_REQUIRED",
       ]).has(account.state)
     ) {
       const error = new Error(
@@ -457,6 +762,8 @@ function createPermanentFundingAccountService({
     findProvisionedAccount,
     prepareAccountDeletion,
     processChargeId,
+    reconcileProvisioningReview,
+    closeProvisioningReview,
     reconcileProvisioning,
     reserveCapacity,
   };
@@ -464,6 +771,7 @@ function createPermanentFundingAccountService({
 
 module.exports = {
   createPermanentFundingAccountService,
+  classifyProviderError,
   isRetryableProviderError,
   hasNextProviderPage,
   providerErrorCode,

@@ -28,6 +28,8 @@ String? _safePermanentFundingErrorMessage(String? code, int statusCode) {
       'Review and accept the current privacy notice to continue.',
     'PFA_ACTIVATION_DISABLED' || 'PFA_LIMITS_NOT_CONFIGURED' =>
       'Permanent funding account setup is temporarily unavailable. Please try again later.',
+    'PFA_PROVIDER_BUSY' =>
+      'Flutterwave is busy right now. Wait a moment and try again.',
     'wallet/account-deletion-pending' =>
       'Account deletion is in progress. Permanent funding setup is unavailable until it finishes.',
     _ when statusCode == HttpStatus.tooManyRequests =>
@@ -43,6 +45,24 @@ enum PermanentFundingAccountStatus {
   actionRequired,
   suspended,
   deactivated,
+}
+
+enum PermanentFundingAccountPhase {
+  none,
+  foregroundConfirmation,
+  backgroundConfirmation,
+  manualReview,
+}
+
+PermanentFundingAccountPhase _phaseFromWire(Object? value) {
+  return switch ((value ?? '').toString().trim().toLowerCase()) {
+    'foreground_confirmation' =>
+      PermanentFundingAccountPhase.foregroundConfirmation,
+    'background_confirmation' =>
+      PermanentFundingAccountPhase.backgroundConfirmation,
+    'manual_review' => PermanentFundingAccountPhase.manualReview,
+    _ => PermanentFundingAccountPhase.none,
+  };
 }
 
 PermanentFundingAccountStatus _statusFromWire(Object? value) {
@@ -75,6 +95,16 @@ String? _optionalString(Object? value) {
 int _nonNegativeInt(Object? value) {
   final parsed = value is num ? value.toInt() : int.tryParse('$value');
   return parsed != null && parsed >= 0 ? parsed : 0;
+}
+
+Duration _pollDuration(Object? value) {
+  final milliseconds = value is num
+      ? value.toInt()
+      : int.tryParse('${value ?? ''}');
+  if (milliseconds == null || milliseconds <= 0) {
+    return const Duration(seconds: 5);
+  }
+  return Duration(milliseconds: milliseconds.clamp(1000, 30000));
 }
 
 class PermanentFundingAccountDetails {
@@ -118,6 +148,11 @@ class PermanentFundingAccountSnapshot {
     this.identityType,
     this.fractionalRemainderKobo = 0,
     this.message,
+    this.phase = PermanentFundingAccountPhase.none,
+    this.nextPollAfter = const Duration(seconds: 5),
+    this.foregroundDeadlineAt,
+    this.canLeave = false,
+    this.errorCode,
     this.activationEnabled = false,
     this.consentVersion = 'pfa-privacy-v2',
     this.prefillFullName = '',
@@ -156,6 +191,13 @@ class PermanentFundingAccountSnapshot {
         account['fractionalRemainderKobo'],
       ),
       message: _optionalString(account['message']),
+      phase: _phaseFromWire(account['phase']),
+      nextPollAfter: _pollDuration(account['nextPollAfterMs']),
+      foregroundDeadlineAt: DateTime.tryParse(
+        '${account['foregroundDeadlineAt'] ?? ''}',
+      ),
+      canLeave: account['canLeave'] == true,
+      errorCode: _optionalString(account['errorCode']),
       activationEnabled: activation['enabled'] == true,
       consentVersion:
           _optionalString(activation['consentVersion']) ?? 'pfa-privacy-v2',
@@ -188,6 +230,11 @@ class PermanentFundingAccountSnapshot {
   final String? identityType;
   final int fractionalRemainderKobo;
   final String? message;
+  final PermanentFundingAccountPhase phase;
+  final Duration nextPollAfter;
+  final DateTime? foregroundDeadlineAt;
+  final bool canLeave;
+  final String? errorCode;
   final bool activationEnabled;
   final String consentVersion;
   final String prefillFullName;
@@ -409,7 +456,7 @@ class PermanentFundingAccountService {
     final envelope = await _request(
       method: 'POST',
       path: 'wallet/permanent-funding-account/activate',
-      timeout: const Duration(seconds: 42),
+      timeout: const Duration(seconds: 25),
       body: {
         'clientRequestId': clientRequestId,
         'fullName': fullName.trim(),

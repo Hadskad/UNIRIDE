@@ -158,6 +158,71 @@ void main() {
     expect(find.text('Checking account status…'), findsOneWidget);
     await tester.pumpWidget(const SizedBox.shrink());
   });
+
+  testWidgets('background confirmation stops the blocking spinner', (
+    tester,
+  ) async {
+    final service = PermanentFundingAccountService(apiBaseUri: null);
+    addTearDown(service.dispose);
+    await tester.pumpWidget(
+      Provider<PermanentFundingAccountService>.value(
+        value: service,
+        child: const MaterialApp(
+          home: ActivatePermanentFundingAccountScreen(
+            initialSnapshot: PermanentFundingAccountSnapshot(
+              status: PermanentFundingAccountStatus.pending,
+              phase: PermanentFundingAccountPhase.backgroundConfirmation,
+              canLeave: true,
+              message: 'We are still confirming your funding account.',
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+
+    expect(
+      find.byKey(const ValueKey('permanent-account-background-confirmation')),
+      findsOneWidget,
+    );
+    expect(find.text('Still confirming your account'), findsOneWidget);
+    expect(find.byType(CircularProgressIndicator), findsNothing);
+    expect(find.text('Done'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('manual review never presents a duplicate activation form', (
+    tester,
+  ) async {
+    final service = PermanentFundingAccountService(apiBaseUri: null);
+    addTearDown(service.dispose);
+    await tester.pumpWidget(
+      Provider<PermanentFundingAccountService>.value(
+        value: service,
+        child: const MaterialApp(
+          home: ActivatePermanentFundingAccountScreen(
+            initialSnapshot: PermanentFundingAccountSnapshot(
+              status: PermanentFundingAccountStatus.pending,
+              phase: PermanentFundingAccountPhase.manualReview,
+              canLeave: true,
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+
+    expect(
+      find.byKey(const ValueKey('permanent-account-manual-review')),
+      findsOneWidget,
+    );
+    expect(find.text('Create My Funding Account'), findsNothing);
+    expect(
+      find.text('Do not submit another activation request.'),
+      findsOneWidget,
+    );
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
 }
 
 class _PendingActivationService extends PermanentFundingAccountService {

@@ -62,6 +62,14 @@ function createPermanentFundingAccountReconciler({
       try {
         const result = await service.reconcileProvisioning(account);
         if (result?.state === "ACTIVE") summary.provisioningActivated += 1;
+        else if (result?.state === "PROVISIONING_REVIEW") {
+          summary.provisioningReview += 1;
+          logger?.warn?.({
+            event: "permanent_funding_provisioning_manual_review_required",
+            uid: account.uid,
+            accountVersion: account.accountVersion,
+          });
+        }
         else summary.provisioningPending += 1;
       } catch (error) {
         summary.provisioningFailed += 1;
@@ -243,6 +251,7 @@ function createPermanentFundingAccountReconciler({
       provisioningActivated: 0,
       provisioningPending: 0,
       provisioningFailed: 0,
+      provisioningReview: 0,
       webhooksClaimed: 0,
       webhooksProcessed: 0,
       webhooksIgnored: 0,

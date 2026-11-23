@@ -29,6 +29,10 @@ function safeActivationErrorMessage(error, responseStatus) {
       "Permanent funding account setup is temporarily unavailable. Please try again later.",
     PFA_WALLET_NOT_READY:
       "Your DigiCamp wallet setup is incomplete. Contact DigiCamp support before creating a permanent funding account.",
+    PFA_PROVIDER_BUSY:
+      "Flutterwave is busy right now. Wait a moment and try again.",
+    PFA_PROVIDER_VALIDATION_FAILED:
+      "Flutterwave could not verify your NIN. Check that your NIN and full name are correct, then try again.",
     "wallet/account-deletion-pending":
       "Account deletion is in progress. Permanent funding setup is unavailable until it finishes.",
   };
@@ -37,8 +41,7 @@ function safeActivationErrorMessage(error, responseStatus) {
   if (responseStatus === 500) {
     return "Unable to create your funding account right now.";
   }
-  return asString(error?.message) ||
-    "Unable to create your funding account right now.";
+  return "Unable to create your funding account right now.";
 }
 
 function parseActivationBody(body, config) {
@@ -125,6 +128,19 @@ function activatePermanentFundingAccount({ store, service, config, logger } = {}
     try {
       const account = await service.activate({ uid, ...parsed.value });
       const response = await store.getPublicAccount(uid);
+      if (account.state === "RETRY_REQUIRED") {
+        const retryAfterSeconds = Math.max(
+          1,
+          Math.ceil(Number(account.retryAfterMs ?? 15_000) / 1000)
+        );
+        res.set?.("Retry-After", `${retryAfterSeconds}`);
+        return res.status(429).json({
+          error:
+            response.message ??
+            "Flutterwave is busy right now. Wait a moment and try again.",
+          code: response.errorCode ?? "PFA_PROVIDER_BUSY",
+        });
+      }
       return res.status(account.state === "ACTIVE" ? 200 : 202).json({
         permanentFundingAccount: response,
       });
@@ -160,6 +176,90 @@ function listPermanentFundingReviews({ store, logger } = {}) {
     } catch (error) {
       logger?.error?.({ event: "permanent_funding_reviews_failed", ...toErrorLogFields(error) });
       return res.status(500).json({ error: "Unable to load funding reviews." });
+    }
+  };
+}
+
+function listPermanentFundingProvisioningReviews({ store, logger } = {}) {
+  return async (req, res) => {
+    try {
+      const result = await store.listProvisioningReviews({
+        limit: Number(req.query?.limit),
+        pageToken: asString(req.query?.pageToken) || null,
+      });
+      return res.status(200).json(result);
+    } catch (error) {
+      logger?.error?.({
+        event: "permanent_funding_provisioning_reviews_failed",
+        ...toErrorLogFields(error),
+      });
+      return res.status(500).json({
+        error: "Unable to load permanent funding provisioning reviews.",
+        code: "PFA_PROVISIONING_REVIEWS_FAILED",
+      });
+    }
+  };
+}
+
+function reconcilePermanentFundingProvisioningReview({ service, logger } = {}) {
+  return async (req, res) => {
+    const uid = asString(req.params?.uid);
+    const adminId = asString(req.auth?.uid ?? req.user?.uid);
+    try {
+      const account = await service.reconcileProvisioningReview(uid);
+      logger?.info?.({
+        event: "permanent_funding_provisioning_review_reconciled",
+        uid,
+        adminId,
+        resultState: account?.state ?? null,
+      });
+      return res.status(200).json({ account });
+    } catch (error) {
+      logger?.error?.({
+        event: "permanent_funding_provisioning_review_reconcile_failed",
+        uid,
+        adminId,
+        ...toErrorLogFields(error),
+      });
+      return res.status(Number(error?.statusCode) === 404 ? 404 : 503).json({
+        error: "Unable to reconcile this provisioning review right now.",
+        code: error?.code ?? "PFA_PROVISIONING_RECONCILE_FAILED",
+      });
+    }
+  };
+}
+
+function closePermanentFundingProvisioningReview({ service, logger } = {}) {
+  return async (req, res) => {
+    const uid = asString(req.params?.uid);
+    const adminId = asString(req.auth?.uid ?? req.user?.uid);
+    const reason = asString(req.body?.reason);
+    if (reason.length < 10 || reason.length > 500) {
+      return res.status(400).json({
+        error: "Provide a resolution reason between 10 and 500 characters.",
+        code: "PFA_PROVISIONING_RESOLUTION_REASON_REQUIRED",
+      });
+    }
+    try {
+      const account = await service.closeProvisioningReview(uid, { adminId, reason });
+      logger?.warn?.({
+        event: "permanent_funding_provisioning_review_resolved",
+        uid,
+        adminId,
+        resultState: account?.state ?? null,
+      });
+      return res.status(200).json({ account });
+    } catch (error) {
+      logger?.error?.({
+        event: "permanent_funding_provisioning_review_resolution_failed",
+        uid,
+        adminId,
+        ...toErrorLogFields(error),
+      });
+      return res.status(Number(error?.statusCode) === 404 ? 404 : 503).json({
+        error: "Unable to resolve this provisioning review right now.",
+        code: error?.code ?? "PFA_PROVISIONING_RESOLUTION_FAILED",
+      });
     }
   };
 }
@@ -275,9 +375,12 @@ function replacePermanentFundingAccount({ service, logger } = {}) {
 module.exports = {
   activatePermanentFundingAccount,
   approvePermanentFundingReview,
+  closePermanentFundingProvisioningReview,
   getPermanentFundingAccount,
   listPermanentFundingReviews,
+  listPermanentFundingProvisioningReviews,
   parseActivationBody,
   replacePermanentFundingAccount,
+  reconcilePermanentFundingProvisioningReview,
   suspendPermanentFundingAccount,
 };

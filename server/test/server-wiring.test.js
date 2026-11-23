@@ -137,6 +137,16 @@ test("deployment manifests contain only API and wallet-worker services", () => {
       source,
       /FUNDING_RECONCILE_INTERVAL_MS[\s\S]*value: "5000"/
     );
+    assert.match(source, /PFA_RECONCILE_INTERVAL_MS[\s\S]*value: "1000"/);
+    assert.match(
+      source,
+      /PFA_PROVISIONING_FOREGROUND_DEADLINE_MS[\s\S]*value: "60000"/
+    );
+    assert.match(
+      source,
+      /PFA_PROVISIONING_RECONCILIATION_DEADLINE_MS[\s\S]*value: "300000"/
+    );
+    assert.match(source, /PFA_ACTIVATION_REQUEST_BUDGET_MS[\s\S]*value: "20000"/);
     assert.match(
       source,
       /FUNDING_RESOLUTION_NOTIFICATIONS_ENABLED[\s\S]*value: "false"/
@@ -167,6 +177,7 @@ test("staging worker capacity settings match production", () => {
   for (const key of [
     "WALLET_RECONCILE_INTERVAL_MS",
     "FUNDING_RECONCILE_INTERVAL_MS",
+    "PFA_RECONCILE_INTERVAL_MS",
     "WALLET_RECONCILE_BATCH_SIZE",
     "WALLET_RECONCILE_CONCURRENCY",
   ]) {
