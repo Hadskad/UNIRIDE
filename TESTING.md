@@ -110,3 +110,23 @@ Repeat deposit recovery, QR payment, driver confirmation, and withdrawal recover
 Run payment and driver-confirmation load tests against staging with production-like indexes and service sizing. Measure at least p50, p95, p99, error rate, Firestore contention/retries, API saturation, worker lag, and provider-gateway errors. Include a burst profile, not only a daily average.
 
 Do not promote if any financial invariant fails, an idempotency mismatch occurs, the worker heartbeat is stale, the deep health endpoint is degraded, or agreed latency/error targets are missed.
+
+# SMS-verified Driver authentication
+
+Driver registration tests must run at three levels:
+
+- `flutter analyze` and `flutter test` cover client ordering, callback handling, OTP validation, consent, fail-closed password recovery, and resumable setup.
+- `cd functions && npm test` covers build gating, signed attempts, exact linked-phone/provider admission, atomic wallet/payment/profile provisioning, claims retries, recovery eligibility, and cancellation fencing.
+- Staging physical-device tests cover Play Integrity/reCAPTCHA, Android auto-retrieval, iOS APNs/reCAPTCHA, resend/throttling, interruption recovery, and the full financial regression matrix in `project_docs/driver-registration-rollout.md`.
+
+Use only Firebase Console fictional phone numbers for automated/staging SMS cases. Never commit a number/code pair. The Authentication emulator does not send SMS; configure the app/test harness to use the emulator before any Auth instance is used, and supply the emulator code documented by Firebase. App Check remains monitor-only.
+
+Run the checked-in cross-emulator registration test from the repository root:
+
+```bash
+firebase emulators:exec --only auth,firestore \
+  --project demo-uniride-phone-auth \
+  "npm --prefix functions run test:emulator"
+```
+
+It creates the alias/password user, retrieves the emulator-generated SMS code, links the phone credential to the same UID, and runs the real registration core against Firestore/Auth emulators. The assertions cover the rider profile, zero wallet, payment profile, schema-v2 identity, active operation, and rider claim.

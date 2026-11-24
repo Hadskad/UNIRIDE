@@ -205,8 +205,12 @@ test("phone-password registration consumes its bound attempt and stores auth ide
     },
     authUser: {
       email: alias,
+      phoneNumber: profile.phone,
       disabled: false,
-      providerData: [{ providerId: "password" }],
+      providerData: [
+        { providerId: "password" },
+        { providerId: "phone", uid: profile.phone },
+      ],
     },
     secretValue,
     projectId: "demo-uniride",
@@ -237,14 +241,73 @@ test("phone-password registration consumes its bound attempt and stores auth ide
   const identity = firestore.documents.get("driver_auth_identities/driver_phone_1");
   assert.equal(identity.primaryPhoneE164, profile.phone);
   assert.equal(identity.credential.alias, credential.alias);
-  assert.equal(identity.verification.status, "unverified");
+  assert.equal(identity.schemaVersion, 2);
+  assert.equal(identity.verification.status, "verified");
+  assert.equal(identity.verification.method, "firebase_phone_auth");
+  assert.ok(identity.verification.verifiedAt);
+  assert.equal(
+    identity.credential.strategy,
+    "firebase_password_alias_with_linked_phone",
+  );
   const attempt = firestore.documents.get("driver_auth_signup_attempts/attempt_1");
   assert.equal(attempt.state, "consumed");
   assert.equal(attempt.ownerUid, "driver_phone_1");
   assert.equal(
     firestore.documents.get("driver_registration_operations/driver_phone_1").source,
-    "phone_password_mobile",
+    "phone_password_sms_verified_mobile",
   );
+});
+
+test("phone registration rejects missing and mismatched linked providers", () => {
+  const secretValue = Buffer.alloc(32, 9).toString("base64");
+  const alias = deriveDriverAlias({
+    phone: profile.phone,
+    secret: decodeHmacSecret(secretValue),
+    projectId: "demo-uniride",
+  });
+  const data = {
+    phone: profile.phone,
+    signupAttemptId: "attempt_1",
+    signupAttemptToken: "token",
+  };
+  for (const authUser of [
+    {
+      email: alias,
+      disabled: false,
+      providerData: [{ providerId: "password" }],
+    },
+    {
+      email: alias,
+      phoneNumber: "+2348111111111",
+      disabled: false,
+      providerData: [
+        { providerId: "password" },
+        { providerId: "phone", uid: "+2348111111111" },
+      ],
+    },
+    {
+      email: alias,
+      phoneNumber: profile.phone,
+      disabled: false,
+      providerData: [
+        { providerId: "password" },
+        { providerId: "phone", uid: "+2348111111111" },
+      ],
+    },
+  ]) {
+    assert.throws(
+      () => buildSignupCredentialContext({
+        data,
+        authUser,
+        secretValue,
+        projectId: "demo-uniride",
+      }),
+      (error) =>
+        error instanceof HttpsError &&
+        error.code === "permission-denied" &&
+        error.details.reason === "DRIVER_PHONE_VERIFICATION_REQUIRED",
+    );
+  }
 });
 
 test("new production registration rejects missing phone signup credentials", async () => {

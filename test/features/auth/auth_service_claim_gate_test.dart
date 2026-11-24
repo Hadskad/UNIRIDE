@@ -16,7 +16,7 @@ void main() {
   );
 
   test(
-    'phone driver sign-up completes registration and email onboarding stays student-only',
+    'phone driver sign-up links SMS credential before registration and email onboarding stays student-only',
     () {
       final authSource = File(
         'lib/features/auth/auth_service.dart',
@@ -25,23 +25,29 @@ void main() {
         'lib/features/auth/role_selection_screen.dart',
       ).readAsStringSync();
 
+      final beginSignupIndex = authSource.indexOf(
+        'Future<DriverSignupSession> beginDriverPhoneSignup',
+      );
       final createUserIndex = authSource.indexOf(
         'await _auth.createUserWithEmailAndPassword(',
+        beginSignupIndex,
       );
-      final registrationIndex = authSource.indexOf(
-        'await widget.authService.completeDriverRegistration(',
+      final linkIndex = authSource.indexOf(
+        'await user.linkWithCredential(phoneCredential);',
+        createUserIndex,
       );
       final serviceRegistrationIndex = authSource.indexOf(
         'await completeDriverRegistration(',
-        createUserIndex,
+        linkIndex,
       );
       final studentCompleteIndex = roleSource.indexOf(
         'await widget.authService.completeUserProfile(',
       );
 
       expect(createUserIndex, greaterThanOrEqualTo(0));
-      expect(serviceRegistrationIndex, greaterThan(createUserIndex));
-      expect(registrationIndex, -1);
+      expect(linkIndex, greaterThan(createUserIndex));
+      expect(serviceRegistrationIndex, greaterThan(linkIndex));
+      expect(authSource, contains('await _auth.verifyPhoneNumber('));
       expect(studentCompleteIndex, greaterThanOrEqualTo(0));
       expect(roleSource, isNot(contains('AppRole.rider')));
       expect(roleSource, isNot(contains('administrator approval')));
@@ -54,7 +60,47 @@ void main() {
     ).readAsStringSync();
 
     expect(source, contains('bool _signUp = true;'));
+    expect(
+      source,
+      contains(
+        'your phone number will be sent to and stored by Google for SMS verification and abuse prevention',
+      ),
+    );
+    expect(source, contains("child: const Text('Privacy Policy')"));
+    expect(source, contains("child: const Text('Terms of Service')"));
   });
+
+  test(
+    'phone verification handles every native callback and resend fencing',
+    () {
+      final serviceSource = File(
+        'lib/features/auth/auth_service.dart',
+      ).readAsStringSync();
+      final verificationSource = File(
+        'lib/features/auth/driver_phone_verification_screen.dart',
+      ).readAsStringSync();
+
+      for (final callback in [
+        'verificationCompleted:',
+        'verificationFailed:',
+        'codeSent:',
+        'codeAutoRetrievalTimeout:',
+      ]) {
+        expect(serviceSource, contains(callback));
+        expect(verificationSource, contains(callback));
+      }
+      expect(verificationSource, contains('int _generation = 0;'));
+      expect(verificationSource, contains('if (_finishing) return;'));
+      expect(verificationSource, contains('int _secondsLeft = 60;'));
+      expect(verificationSource, contains('forceResendingToken: _resendToken'));
+      expect(
+        verificationSource,
+        contains('FilteringTextInputFormatter.digitsOnly'),
+      );
+      expect(verificationSource, contains('AutofillHints.oneTimeCode'));
+      expect(verificationSource, contains('key: _codeFormKey'));
+    },
+  );
 
   test('missing profiles go directly to role selection', () {
     final source = File('lib/app/uniride_shell.dart').readAsStringSync();
@@ -85,4 +131,34 @@ void main() {
       expect(riderHomeSource, isNot(contains('RiderNavDestination.rides')));
     },
   );
+
+  test('password recovery is fail-closed across app restarts', () {
+    final authSource = File(
+      'lib/features/auth/auth_service.dart',
+    ).readAsStringSync();
+    final shellSource = File('lib/app/uniride_shell.dart').readAsStringSync();
+    final verificationSource = File(
+      'lib/features/auth/driver_phone_verification_screen.dart',
+    ).readAsStringSync();
+
+    expect(
+      authSource,
+      contains("tokenResult.signInProvider != PhoneAuthProvider.PROVIDER_ID"),
+    );
+    expect(authSource, contains('if (!recoveryReady)'));
+    expect(authSource, contains('await _auth.signOut();'));
+    expect(shellSource, contains('pendingDriverPasswordRecoveryPhone('));
+    expect(
+      shellSource,
+      contains('DriverPhoneVerificationScreen.passwordRecoveryCompletion('),
+    );
+    expect(
+      verificationSource,
+      contains('_stage = _VerificationStage.setPassword;'),
+    );
+    expect(
+      verificationSource,
+      contains('if (widget.authService.currentUser == null)'),
+    );
+  });
 }

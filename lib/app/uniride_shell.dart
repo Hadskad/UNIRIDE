@@ -10,6 +10,7 @@ import 'uniride_theme.dart';
 import '../features/auth/auth_service.dart';
 import '../features/auth/login_screen.dart';
 import '../features/auth/driver_phone_setup_recovery_screen.dart';
+import '../features/auth/driver_phone_verification_screen.dart';
 import '../features/auth/role_selection_screen.dart';
 import '../models/user_profile.dart';
 import '../ui/manual_retry_throttle.dart';
@@ -37,6 +38,16 @@ class UnirideShell extends StatelessWidget {
           final user = snapshot.data;
           if (user == null) {
             return LoginScreen(authService: authService);
+          }
+
+          final recoveryPhone = authService.pendingDriverPasswordRecoveryPhone(
+            user,
+          );
+          if (recoveryPhone != null) {
+            return DriverPhoneVerificationScreen.passwordRecoveryCompletion(
+              authService: authService,
+              phone: recoveryPhone,
+            );
           }
 
           final controller = context.watch<AppController>();

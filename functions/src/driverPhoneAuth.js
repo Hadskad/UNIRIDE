@@ -23,7 +23,7 @@ const SIGNUP_ATTEMPTS_COLLECTION = "driver_auth_signup_attempts";
 const AUTH_RATE_LIMITS_COLLECTION = "driver_auth_rate_limits";
 const AUTH_CANCELLATIONS_COLLECTION = "driver_auth_cancellations";
 const ALIAS_VERSION = 1;
-const MINIMUM_DRIVER_BUILD_NUMBER = 119;
+const MINIMUM_DRIVER_BUILD_NUMBER = 126;
 const SIGNUP_ATTEMPT_TTL_MS = 15 * 60 * 1000;
 const RATE_LIMIT_WINDOW_MS = 60 * 60 * 1000;
 const NIGERIA_PHONE_PATTERN = /^\+234[789]\d{9}$/;
@@ -121,7 +121,7 @@ function parsePrepareInput(data) {
     throw new HttpsError(
       "failed-precondition",
       "Update the app to create a Driver account.",
-      { reason: "DRIVER_APP_UPDATE_REQUIRED", minimumVersion: "1.0.7+119" },
+      { reason: "DRIVER_APP_UPDATE_REQUIRED", minimumVersion: "1.0.7+126" },
     );
   }
   return { mode, phone };
@@ -264,6 +264,16 @@ function isPasswordAliasUser(user, alias) {
   return userEmail != null && userEmail === expected && hasPasswordProvider && user?.disabled !== true;
 }
 
+function isSmsVerifiedPasswordAliasUser(user, alias, phone) {
+  const normalizedPhone = normalizeNigeriaPhoneNumber(phone);
+  return isPasswordAliasUser(user, alias) &&
+    user?.phoneNumber === normalizedPhone &&
+    Array.isArray(user?.providerData) &&
+    user.providerData.some((provider) =>
+      provider?.providerId === "phone" && provider?.uid === normalizedPhone,
+    );
+}
+
 function buildSignupCredentialContext({ data, authUser, secretValue, projectId }) {
   const payload = data && typeof data === "object" ? data : {};
   const phone = normalizeNigeriaPhoneNumber(payload.phone);
@@ -273,15 +283,16 @@ function buildSignupCredentialContext({ data, authUser, secretValue, projectId }
     throw new HttpsError(
       "failed-precondition",
       "Update the app to create a Driver account.",
-      { reason: "DRIVER_APP_UPDATE_REQUIRED", minimumVersion: "1.0.7+119" },
+      { reason: "DRIVER_APP_UPDATE_REQUIRED", minimumVersion: "1.0.7+126" },
     );
   }
   const secret = decodeHmacSecret(secretValue);
   const alias = deriveDriverAlias({ phone, secret, projectId });
-  if (!isPasswordAliasUser(authUser, alias)) {
+  if (!isSmsVerifiedPasswordAliasUser(authUser, alias, phone)) {
     throw new HttpsError(
       "permission-denied",
-      "This authenticated account cannot create a Driver profile.",
+      "The Driver phone number must be verified before registration can finish.",
+      { reason: "DRIVER_PHONE_VERIFICATION_REQUIRED" },
     );
   }
   return {
@@ -293,6 +304,99 @@ function buildSignupCredentialContext({ data, authUser, secretValue, projectId }
     signupAttemptId,
     signupAttemptTokenHash: hashAttemptToken(signupAttemptToken),
   };
+}
+
+function passwordRecoveryUnavailable() {
+  return new HttpsError(
+    "failed-precondition",
+    "SMS password recovery is unavailable for this account.",
+    { reason: "DRIVER_PHONE_RECOVERY_UNAVAILABLE" },
+  );
+}
+
+async function prepareDriverPasswordRecoveryCore({
+  data,
+  request,
+  secretValue,
+  auth = getAuth(),
+  firestore = getFirestore(),
+  now = Date.now,
+  projectId = projectIdFromEnvironment(),
+}) {
+  const phone = normalizeNigeriaPhoneNumber(data?.phone);
+  const secret = decodeHmacSecret(secretValue);
+  const alias = deriveDriverAlias({ phone, secret, projectId });
+  const nowMs = now();
+  await consumeRateLimits({
+    limits: [
+      {
+        kind: "recovery-ip",
+        fingerprint: fingerprint(secret, "driver-auth-ip", requestIp(request)),
+        maximum: 20,
+      },
+      {
+        kind: "recovery-phone",
+        fingerprint: fingerprint(secret, "driver-phone-recovery", phone),
+        maximum: 5,
+      },
+    ],
+    firestore,
+    nowMs,
+  });
+
+  let user;
+  try {
+    user = await auth.getUserByEmail(alias);
+  } catch (error) {
+    if (error?.code === "auth/user-not-found") throw passwordRecoveryUnavailable();
+    throw error;
+  }
+  if (!isSmsVerifiedPasswordAliasUser(user, alias, phone)) {
+    throw passwordRecoveryUnavailable();
+  }
+
+  const [identitySnapshot, profileSnapshot, operationSnapshot] = await Promise.all([
+    firestore.collection(AUTH_IDENTITIES_COLLECTION).doc(user.uid).get(),
+    firestore.collection("users").doc(user.uid).get(),
+    firestore.collection("driver_registration_operations").doc(user.uid).get(),
+  ]);
+  const identity = identitySnapshot.data() ?? {};
+  const profile = profileSnapshot.data() ?? {};
+  const operation = operationSnapshot.data() ?? {};
+  if (
+    !identitySnapshot.exists ||
+    identity.schemaVersion !== 2 ||
+    identity.uid !== user.uid ||
+    identity.identityType !== "phone" ||
+    identity.primaryPhoneE164 !== phone ||
+    identity.verification?.status !== "verified" ||
+    identity.verification?.method !== "firebase_phone_auth" ||
+    identity.verification?.verifiedAt == null ||
+    identity.credential?.strategy !== "firebase_password_alias_with_linked_phone" ||
+    identity.credential?.aliasVersion !== ALIAS_VERSION ||
+    `${identity.credential?.alias ?? ""}`.toLowerCase() !== alias.toLowerCase() ||
+    !profileSnapshot.exists ||
+    profile.role !== "rider" ||
+    profile.phone !== phone ||
+    profile.deleted === true ||
+    !operationSnapshot.exists ||
+    operation.status !== "active"
+  ) {
+    throw passwordRecoveryUnavailable();
+  }
+
+  logger.info("driver_password_recovery_prepared", {
+    appCheckPresent: request.app != null,
+  });
+  return { eligible: true };
+}
+
+async function handlePrepareDriverPasswordRecovery(request) {
+  return prepareDriverPasswordRecoveryCore({
+    data: request.data,
+    request,
+    secretValue: DRIVER_PHONE_ALIAS_HMAC_KEY.value(),
+  });
 }
 
 function assertValidSignupAttempt({ snapshot, credential, uid, nowMs }) {
@@ -485,6 +589,10 @@ const callableOptions = {
 };
 
 const prepareDriverPhoneAuth = onCall(callableOptions, handlePrepareDriverPhoneAuth);
+const prepareDriverPasswordRecovery = onCall(
+  callableOptions,
+  handlePrepareDriverPasswordRecovery,
+);
 const resumeDriverPhoneSignup = onCall(callableOptions, handleResumeDriverPhoneSignup);
 const cancelUnprovisionedDriverSignup = onCall(
   { maxInstances: 20, enforceAppCheck: false },
@@ -508,12 +616,16 @@ module.exports = {
   deriveDriverAlias,
   handleCancelUnprovisionedDriverSignup,
   handlePrepareDriverPhoneAuth,
+  handlePrepareDriverPasswordRecovery,
   handleResumeDriverPhoneSignup,
   hashAttemptToken,
   isPasswordAliasUser,
+  isSmsVerifiedPasswordAliasUser,
   normalizeNigeriaPhoneNumber,
   prepareDriverPhoneAuth,
   prepareDriverPhoneAuthCore,
+  prepareDriverPasswordRecovery,
+  prepareDriverPasswordRecoveryCore,
   projectIdFromEnvironment,
   resumeDriverPhoneSignup,
   resumeDriverPhoneSignupCore,

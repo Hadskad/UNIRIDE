@@ -29,13 +29,30 @@ String friendlyAuthError(Object error) {
       'operation-not-allowed' =>
         'This sign-in method is not enabled in Firebase.',
       'too-many-requests' => 'Too many attempts. Try again later.',
+      'quota-exceeded' =>
+        'SMS verification is temporarily unavailable. Please try again later.',
       'network-request-failed' =>
         'Network error. Check your internet connection.',
       'invalid-verification-code' => 'Invalid SMS code. Try again.',
       'invalid-verification-id' => 'Verification expired. Resend the code.',
       'session-expired' => 'Verification expired. Resend the code.',
+      'captcha-check-failed' ||
+      'missing-app-credential' ||
+      'invalid-app-credential' ||
+      'app-not-authorized' =>
+        'Phone verification could not confirm this app. Please try again.',
+      'credential-already-in-use' =>
+        'This phone number is already attached to another account. Sign in instead or contact support.',
+      'provider-already-linked' =>
+        'A phone number is already linked to this account.',
+      'requires-recent-login' =>
+        'For your security, sign in again before changing your password.',
       _ => error.message ?? 'Authentication failed ($code).',
     };
   }
+  if (error is UnsupportedError) {
+    return error.message ?? 'This authentication flow is not supported.';
+  }
+  if (error is StateError) return error.message;
   return 'Authentication failed. Please try again.';
 }

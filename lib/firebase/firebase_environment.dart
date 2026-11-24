@@ -78,12 +78,6 @@ FirebaseOptions? _iosOptionsForEnvironment() {
     case AppEnvironment.production:
       return null;
     case AppEnvironment.staging:
-      if (!StagingFirebaseOptions.hasConfiguredIosValues) {
-        throw StateError(
-          'iOS staging Firebase is selected, but the required '
-          'UNIRIDE_IOS_FIREBASE_* dart-defines are not configured.',
-        );
-      }
       return StagingFirebaseOptions.ios;
   }
 }

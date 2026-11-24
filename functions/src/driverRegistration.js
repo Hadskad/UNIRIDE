@@ -201,7 +201,7 @@ async function provisionDriverRegistration({
         throw new HttpsError(
           "failed-precondition",
           "Update the app to create a Driver account.",
-          { reason: "DRIVER_APP_UPDATE_REQUIRED", minimumVersion: "1.0.7+119" },
+          { reason: "DRIVER_APP_UPDATE_REQUIRED", minimumVersion: "1.0.7+126" },
         );
       }
       if (signupCredential.phone !== profile.phone) {
@@ -279,18 +279,18 @@ async function provisionDriverRegistration({
     transaction.set(plateRef, reservationDocument("plate", plateSnapshot), { merge: false });
     if (newOperation && requirePhoneCredential) {
       transaction.create(authIdentityRef, {
-        schemaVersion: 1,
+        schemaVersion: 2,
         uid,
         identityType: "phone",
         primaryPhoneE164: profile.phone,
         phoneReservationId: reservationIds.phoneReservationId,
         verification: {
-          status: "unverified",
-          verifiedAt: null,
-          method: null,
+          status: "verified",
+          verifiedAt: now,
+          method: "firebase_phone_auth",
         },
         credential: {
-          strategy: "firebase_password_alias",
+          strategy: "firebase_password_alias_with_linked_phone",
           alias: signupCredential.alias,
           aliasVersion: signupCredential.aliasVersion,
         },
@@ -322,7 +322,7 @@ async function provisionDriverRegistration({
         uid,
         status: "claims_pending",
         source: newOperation && requirePhoneCredential
-          ? "phone_password_mobile"
+          ? "phone_password_sms_verified_mobile"
           : (operation.source ?? "mobile_self_service"),
         attemptCount:
           (Number.isSafeInteger(operation.attemptCount) ? operation.attemptCount : 0) + 1,

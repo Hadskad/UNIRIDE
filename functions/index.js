@@ -12,6 +12,7 @@ const {
 } = require("./src/driverRegistration");
 const {
   cancelUnprovisionedDriverSignup,
+  prepareDriverPasswordRecovery,
   prepareDriverPhoneAuth,
   resumeDriverPhoneSignup,
 } = require("./src/driverPhoneAuth");
@@ -27,5 +28,6 @@ exports.listDriverAccountCreationRequests = listDriverAccountCreationRequests;
 exports.completeDriverRegistration = completeDriverRegistration;
 exports.listDriverRegistrations = listDriverRegistrations;
 exports.prepareDriverPhoneAuth = prepareDriverPhoneAuth;
+exports.prepareDriverPasswordRecovery = prepareDriverPasswordRecovery;
 exports.resumeDriverPhoneSignup = resumeDriverPhoneSignup;
 exports.cancelUnprovisionedDriverSignup = cancelUnprovisionedDriverSignup;

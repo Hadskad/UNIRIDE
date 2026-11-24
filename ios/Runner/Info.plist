@@ -42,6 +42,18 @@
 				<string>com.googleusercontent.apps.960830751983-i6tai830hf74spu29mbed88avej8cf0u</string>
 			</array>
 		</dict>
+		<dict>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>app-1-960830751983-ios-77ca2206848fc6ccd7071a</string>
+			</array>
+		</dict>
+		<dict>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>app-1-906194516602-ios-679ef0a67897c1d0bd59c3</string>
+			</array>
+		</dict>
 	</array>
 	<key>NSCameraUsageDescription</key>
 	<string>DigiCamp needs camera access to scan payment QR codes.</string>
@@ -49,6 +61,7 @@
 	<true/>
 	<key>UIBackgroundModes</key>
 	<array>
+		<string>fetch</string>
 		<string>remote-notification</string>
 	</array>
 	<key>UILaunchStoryboardName</key>

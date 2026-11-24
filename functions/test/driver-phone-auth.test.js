@@ -13,6 +13,7 @@ const {
   isPasswordAliasUser,
   normalizeNigeriaPhoneNumber,
   prepareDriverPhoneAuthCore,
+  prepareDriverPasswordRecoveryCore,
   resumeDriverPhoneSignupCore,
 } = require("../src/driverPhoneAuth");
 
@@ -143,6 +144,10 @@ function rateLimitFirestore() {
       if (documents.has(this.key)) throw new Error("already exists");
       documents.set(this.key, value);
     },
+    async get() {
+      const value = documents.get(this.key);
+      return { exists: value != null, data: () => value };
+    },
   });
   return {
     documents,
@@ -167,7 +172,7 @@ test("signup preparation is feature-gated and rate-limited without account looku
   const previous = process.env.DRIVER_PHONE_SIGNUP_ENABLED;
   const firestore = rateLimitFirestore();
   const input = {
-    data: { phone: "+2348012345678", mode: "sign_up", appBuildNumber: 119 },
+    data: { phone: "+2348012345678", mode: "sign_up", appBuildNumber: 126 },
     request: { rawRequest: { ip: "203.0.113.10", headers: {} }, app: null },
     secretValue: secret.toString("base64"),
     firestore,
@@ -249,6 +254,76 @@ test("signup recovery retries a provisioned operation so claims and status can f
     registrationRetryRequired: true,
     aliasVersion: 1,
   });
+});
+
+test("password recovery admits only an active schema-v2 linked-phone Driver", async () => {
+  const phone = "+2348012345678";
+  const projectId = "demo-uniride";
+  const alias = deriveDriverAlias({ phone, secret, projectId });
+  const firestore = rateLimitFirestore();
+  firestore.documents.set("driver_auth_identities/driver_1", {
+    schemaVersion: 2,
+    uid: "driver_1",
+    identityType: "phone",
+    primaryPhoneE164: phone,
+    verification: {
+      status: "verified",
+      method: "firebase_phone_auth",
+      verifiedAt: Timestamp.fromMillis(1_769_999_000_000),
+    },
+    credential: {
+      strategy: "firebase_password_alias_with_linked_phone",
+      alias,
+      aliasVersion: 1,
+    },
+  });
+  firestore.documents.set("users/driver_1", {
+    role: "rider",
+    phone,
+    deleted: false,
+  });
+  firestore.documents.set("driver_registration_operations/driver_1", {
+    status: "active",
+  });
+  const auth = {
+    async getUserByEmail(email) {
+      assert.equal(email, alias);
+      return {
+        uid: "driver_1",
+        email: alias,
+        phoneNumber: phone,
+        disabled: false,
+        providerData: [
+          { providerId: "password" },
+          { providerId: "phone", uid: phone },
+        ],
+      };
+    },
+  };
+  const input = {
+    data: { phone },
+    request: { rawRequest: { ip: "203.0.113.20", headers: {} }, app: null },
+    secretValue: secret.toString("base64"),
+    auth,
+    firestore,
+    now: () => 1_770_000_000_000,
+    projectId,
+  };
+
+  assert.deepEqual(await prepareDriverPasswordRecoveryCore(input), { eligible: true });
+  firestore.documents.set("driver_auth_identities/driver_1", {
+    schemaVersion: 1,
+    identityType: "phone",
+    primaryPhoneE164: phone,
+    verification: { status: "unverified" },
+  });
+  await assert.rejects(
+    prepareDriverPasswordRecoveryCore(input),
+    (error) =>
+      error instanceof HttpsError &&
+      error.code === "failed-precondition" &&
+      error.details.reason === "DRIVER_PHONE_RECOVERY_UNAVAILABLE",
+  );
 });
 
 function cancellationFirestore({ directDocuments = {}, queryHasResource = false } = {}) {

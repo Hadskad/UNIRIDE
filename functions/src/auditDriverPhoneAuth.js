@@ -110,12 +110,16 @@ async function auditDriverPhoneAuth({ projectId, applyStaleAliasUsers = false } 
   ]));
   const authUsers = new Map();
   const aliasUsers = [];
+  const phoneProviderUsers = [];
   let pageToken;
   do {
     const page = await auth.listUsers(1000, pageToken);
     for (const user of page.users) {
       authUsers.set(user.uid, user);
       if (ALIAS_PATTERN.test(user.email ?? "")) aliasUsers.push(user);
+      if (user.providerData?.some((provider) => provider.providerId === "phone")) {
+        phoneProviderUsers.push(user);
+      }
     }
     pageToken = page.pageToken;
   } while (pageToken);
@@ -165,11 +169,19 @@ async function auditDriverPhoneAuth({ projectId, applyStaleAliasUsers = false } 
     const identity = document.data() ?? {};
     const authUser = authUsers.get(document.id);
     const driver = driversByUid.get(document.id);
+    const isLegacyIdentity = identity.schemaVersion === 1 &&
+      identity.credential?.strategy === "firebase_password_alias" &&
+      identity.verification?.status === "unverified";
+    const isVerifiedIdentity = identity.schemaVersion === 2 &&
+      identity.credential?.strategy === "firebase_password_alias_with_linked_phone" &&
+      identity.verification?.status === "verified" &&
+      identity.verification?.method === "firebase_phone_auth" &&
+      identity.verification?.verifiedAt != null;
     if (
       identity.uid !== document.id ||
       identity.identityType !== "phone" ||
-      identity.credential?.strategy !== "firebase_password_alias" ||
-      identity.credential?.aliasVersion !== 1
+      identity.credential?.aliasVersion !== 1 ||
+      (!isLegacyIdentity && !isVerifiedIdentity)
     ) {
       issues.push({ uid: document.id, code: "PHONE_IDENTITY_SCHEMA_INVALID" });
     }
@@ -193,6 +205,55 @@ async function auditDriverPhoneAuth({ projectId, applyStaleAliasUsers = false } 
     const profilePhone = normalizedNigeriaPhone(driver?.data()?.phone);
     if (profilePhone != null && identity.primaryPhoneE164 !== profilePhone) {
       issues.push({ uid: document.id, code: "PHONE_IDENTITY_PROFILE_MISMATCH" });
+    }
+    if (authUser && isVerifiedIdentity) {
+      const authPhone = normalizedNigeriaPhone(authUser.phoneNumber);
+      const linkedPhone = authUser.providerData?.find(
+        (provider) => provider.providerId === "phone",
+      )?.uid;
+      if (
+        authPhone == null ||
+        authPhone !== identity.primaryPhoneE164 ||
+        linkedPhone !== identity.primaryPhoneE164
+      ) {
+        issues.push({ uid: document.id, code: "VERIFIED_IDENTITY_PHONE_PROVIDER_MISMATCH" });
+      }
+    }
+  }
+
+  const phoneProviderOwners = new Map();
+  for (const user of phoneProviderUsers) {
+    const authPhone = normalizedNigeriaPhone(user.phoneNumber);
+    const providerPhones = (user.providerData ?? [])
+      .filter((provider) => provider.providerId === "phone")
+      .map((provider) => normalizedNigeriaPhone(provider.uid));
+    if (authPhone == null || !providerPhones.includes(authPhone)) {
+      issues.push({ uid: user.uid, code: "AUTH_PHONE_PROVIDER_INVALID" });
+      continue;
+    }
+    const previousUid = phoneProviderOwners.get(authPhone);
+    if (previousUid && previousUid !== user.uid) {
+      issues.push({
+        uid: user.uid,
+        code: "DUPLICATE_AUTH_PHONE_PROVIDER",
+        conflictsWithUid: previousUid,
+      });
+    } else {
+      phoneProviderOwners.set(authPhone, user.uid);
+    }
+    const identity = identities.get(user.uid);
+    if (!identity) {
+      issues.push({ uid: user.uid, code: "LINKED_PHONE_WITHOUT_IDENTITY" });
+    } else if (identity.schemaVersion !== 2) {
+      issues.push({ uid: user.uid, code: "LINKED_PHONE_WITH_LEGACY_IDENTITY" });
+    }
+    const profileOwnerUid = seenPhones.get(authPhone);
+    if (profileOwnerUid && profileOwnerUid !== user.uid) {
+      issues.push({
+        uid: user.uid,
+        code: "AUTH_PHONE_PROFILE_UID_COLLISION",
+        conflictsWithUid: profileOwnerUid,
+      });
     }
   }
 
@@ -233,6 +294,7 @@ async function auditDriverPhoneAuth({ projectId, applyStaleAliasUsers = false } 
     authUsersScanned: authUsers.size,
     activeDriverProfilesScanned: drivers.length,
     phoneAuthIdentitiesScanned: identities.size,
+    linkedPhoneAuthUsersScanned: phoneProviderUsers.length,
     reservedAliasUsers: aliasUsers.length,
     driversMissingPaymentProfile: driverChecks.filter((value) => value?.paymentProfileMissing).length,
     staleAliasUsers,

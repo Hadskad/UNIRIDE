@@ -15,12 +15,28 @@
     "rules": "firestore.rules",
     "indexes": "firestore.indexes.json"
   },
+  "emulators": {
+    "auth": {
+      "port": 9099
+    },
+    "functions": {
+      "port": 5001
+    },
+    "firestore": {
+      "port": 8080
+    },
+    "ui": {
+      "enabled": true,
+      "port": 4000
+    },
+    "singleProjectMode": true
+  },
   "flutter": {
     "platforms": {
       "android": {
         "default": {
           "projectId": "uniride-142c3",
-          "appId": "1:960830751983:android:1d82c0d5fc55e671d7071a",
+          "appId": "1:960830751983:android:e9f5ddf298e7f661d7071a",
           "fileOutput": "android/app/google-services.json"
         }
       },
@@ -28,8 +44,8 @@
         "lib/firebase_options.dart": {
           "projectId": "uniride-142c3",
           "configurations": {
-            "android": "1:960830751983:android:1d82c0d5fc55e671d7071a",
-            "ios": "1:960830751983:ios:927527f8d0dc5dbcd7071a",
+            "android": "1:960830751983:android:e9f5ddf298e7f661d7071a",
+            "ios": "1:960830751983:ios:77ca2206848fc6ccd7071a",
             "web": "1:960830751983:web:57096acde355c50dd7071a"
           }
         }
