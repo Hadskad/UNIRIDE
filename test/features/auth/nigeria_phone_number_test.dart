@@ -38,4 +38,24 @@ void main() {
     expect(AuthService.isDriverAliasEmail('+2349167193299'), isFalse);
     expect(AuthService.isDriverAliasEmail(null), isFalse);
   });
+
+  test(
+    'recognizes reserved User aliases without treating contact email as internal',
+    () {
+      const userAlias = 'student-v1-AbC_123@uniride-staging.firebaseapp.com';
+      expect(AuthService.isUserAliasEmail(userAlias), isTrue);
+      expect(AuthService.isInternalPhoneAliasEmail(userAlias), isTrue);
+      expect(
+        AuthService.isInternalPhoneAliasEmail(
+          'driver-v1-AbC_123@uniride-staging.firebaseapp.com',
+        ),
+        isTrue,
+      );
+      expect(AuthService.isUserAliasEmail('student@example.com'), isFalse);
+      expect(
+        AuthService.isInternalPhoneAliasEmail('student@example.com'),
+        isFalse,
+      );
+    },
+  );
 }

@@ -5,7 +5,7 @@ class StagingFirebaseOptions {
 
   static const FirebaseOptions android = FirebaseOptions(
     apiKey: 'AIzaSyCtXM9T0iR96Ul11zpCqmthJOKnzyv2T-I',
-    appId: '1:906194516602:android:9730a30315c43380bd59c3',
+    appId: '1:906194516602:android:29931a866d83688abd59c3',
     messagingSenderId: '906194516602',
     projectId: 'uniride-staging',
     storageBucket: 'uniride-staging.firebasestorage.app',

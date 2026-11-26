@@ -3,6 +3,7 @@ const { getAuth } = require("firebase-admin/auth");
 const { getFirestore } = require("firebase-admin/firestore");
 const { HttpsError, onCall } = require("firebase-functions/v2/https");
 const logger = require("firebase-functions/logger");
+const { requireUsableAppSession } = require("./authSession");
 
 const {
   CLAIMS_SYNC_STATES,
@@ -13,6 +14,7 @@ const {
   finalizeDriverRegistrationAfterClaims,
   recordRegistrationFailure,
 } = require("./driverRegistration");
+const { finalizeUserRegistration } = require("./userPhoneAuth");
 
 if (getApps().length === 0) {
   initializeApp();
@@ -20,9 +22,7 @@ if (getApps().length === 0) {
 
 async function handleSyncUserClaims(request) {
   const authContext = request.auth;
-  if (!authContext?.uid) {
-    throw new HttpsError("unauthenticated", "Authentication is required.");
-  }
+  requireUsableAppSession(request);
 
   const auth = getAuth();
   const firestore = getFirestore();
@@ -40,6 +40,12 @@ async function handleSyncUserClaims(request) {
       await finalizeDriverRegistrationAfterClaims({
         uid: authContext.uid,
         firestore,
+      });
+    } else if (result.appRole === "student") {
+      await finalizeUserRegistration({
+        uid: authContext.uid,
+        firestore,
+        requireOperation: false,
       });
     }
 

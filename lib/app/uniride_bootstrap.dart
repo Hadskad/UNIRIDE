@@ -3,7 +3,6 @@ import 'dart:async';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:firebase_app_check/firebase_app_check.dart';
-import 'package:firebase_core/firebase_core.dart';
 import 'package:firebase_remote_config/firebase_remote_config.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
@@ -236,9 +235,7 @@ class _UnirideBootstrapState extends State<UnirideBootstrap> {
 
   Future<FirebaseServices?> _initFirebase() async {
     try {
-      if (Firebase.apps.isEmpty) {
-        await initializeFirebaseForCurrentEnvironment();
-      }
+      await initializeFirebaseForCurrentEnvironment();
       await _activateAppCheckMonitoring();
       return FirebaseServices(
         auth: FirebaseAuth.instance,

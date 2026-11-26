@@ -11,6 +11,8 @@ import '../features/auth/auth_service.dart';
 import '../features/auth/login_screen.dart';
 import '../features/auth/driver_phone_setup_recovery_screen.dart';
 import '../features/auth/driver_phone_verification_screen.dart';
+import '../features/auth/user_phone_setup_recovery_screen.dart';
+import '../features/auth/user_phone_verification_screen.dart';
 import '../features/auth/role_selection_screen.dart';
 import '../models/user_profile.dart';
 import '../ui/manual_retry_throttle.dart';
@@ -47,6 +49,14 @@ class UnirideShell extends StatelessWidget {
             return DriverPhoneVerificationScreen.passwordRecoveryCompletion(
               authService: authService,
               phone: recoveryPhone,
+            );
+          }
+          final userRecoveryPhone = authService
+              .pendingUserPasswordRecoveryPhone(user);
+          if (userRecoveryPhone != null) {
+            return UserPhoneVerificationScreen.passwordRecoveryCompletion(
+              authService: authService,
+              phone: userRecoveryPhone,
             );
           }
 
@@ -93,6 +103,12 @@ class UnirideShell extends StatelessWidget {
                       user: user,
                     );
                   }
+                  if (authService.isPhonePasswordUser(user)) {
+                    return UserPhoneSetupRecoveryScreen(
+                      authService: authService,
+                      user: user,
+                    );
+                  }
                   return RoleSelectionScreen(
                     authService: authService,
                     user: user,
@@ -107,14 +123,20 @@ class UnirideShell extends StatelessWidget {
                   );
                   final userDoc = profileState.doc;
                   if (userDoc == null) return const _AuthLoading();
-                  final blockUntilVerified = _shouldBlockOnClaimVerification(
-                    cachedState: cachedProfileState,
-                    userDoc: userDoc,
-                  );
+                  final blockUntilVerified =
+                      _shouldBlockOnClaimVerification(
+                        cachedState: cachedProfileState,
+                        userDoc: userDoc,
+                      ) ||
+                      (authService.isPhonePasswordUser(user) &&
+                          !profileState.isFromCache &&
+                          profileState.claimsSync?.isSynced != true);
                   return _ClaimReadyGate(
                     authService: authService,
                     user: user,
                     userDoc: userDoc,
+                    claimsSync: profileState.claimsSync,
+                    profileIsFromCache: profileState.isFromCache,
                     blockUntilVerified: blockUntilVerified,
                     child: _HydratedAuthedShell(user: user, userDoc: userDoc),
                   );
@@ -346,6 +368,8 @@ class _ClaimReadyGate extends StatefulWidget {
     required this.authService,
     required this.user,
     required this.userDoc,
+    required this.claimsSync,
+    required this.profileIsFromCache,
     required this.blockUntilVerified,
     required this.child,
   });
@@ -353,6 +377,8 @@ class _ClaimReadyGate extends StatefulWidget {
   final AuthService authService;
   final User user;
   final UserDoc userDoc;
+  final ClaimsSyncState? claimsSync;
+  final bool profileIsFromCache;
   final bool blockUntilVerified;
   final Widget child;
 
@@ -402,6 +428,8 @@ class _ClaimReadyGateState extends State<_ClaimReadyGate> {
     widget.userDoc.name,
     widget.userDoc.phone,
     widget.userDoc.plateNumber ?? '',
+    widget.claimsSync?.state ?? '',
+    widget.profileIsFromCache.toString(),
   ].join('|');
 
   void _startClaimVerification({bool forceRepair = false}) {
@@ -432,6 +460,11 @@ class _ClaimReadyGateState extends State<_ClaimReadyGate> {
   }
 
   Future<void> _verifyClaims({required bool forceRepair}) async {
+    if (widget.authService.isPhonePasswordUser(widget.user) &&
+        !widget.profileIsFromCache &&
+        widget.claimsSync?.isSynced != true) {
+      await widget.authService.syncUserClaims();
+    }
     await widget.authService.ensureClaimRole(
       widget.userDoc.role,
       syncClaimsIfNeeded: true,

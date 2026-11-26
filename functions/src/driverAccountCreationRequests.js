@@ -1,4 +1,5 @@
 const { HttpsError, onCall } = require("firebase-functions/v2/https");
+const { requireUsableAppSession } = require("./authSession");
 
 function asNonEmptyString(value) {
   if (typeof value !== "string") return null;
@@ -7,11 +8,7 @@ function asNonEmptyString(value) {
 }
 
 function requireAuthenticated(request) {
-  const uid = asNonEmptyString(request.auth?.uid);
-  if (uid == null) {
-    throw new HttpsError("unauthenticated", "Authentication is required.");
-  }
-  return uid;
+  return requireUsableAppSession(request);
 }
 
 function requireAdmin(request) {

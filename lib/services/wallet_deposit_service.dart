@@ -75,7 +75,7 @@ class WalletDepositService {
   bool get requiresReceiptEmail {
     final email = _auth?.currentUser?.email?.trim() ?? '';
     return RegExp(
-      r'^driver-v\d+-[a-z0-9_-]+@.+\.firebaseapp\.com$',
+      r'^(?:driver|student)-v\d+-[a-z0-9_-]+@.+\.firebaseapp\.com$',
       caseSensitive: false,
     ).hasMatch(email);
   }

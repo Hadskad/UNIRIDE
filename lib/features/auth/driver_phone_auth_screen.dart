@@ -390,21 +390,25 @@ class _DriverPhoneAuthScreenState extends State<DriverPhoneAuthScreen> {
       final details = error.details;
       final reason = details is Map ? details['reason']?.toString() : null;
       setState(() {
-        _error = switch (reason) {
-          'DRIVER_APP_UPDATE_REQUIRED' =>
-            'Update DigiCamp to create a Driver account.',
-          'DRIVER_PHONE_SIGNUP_DISABLED' =>
-            'Driver registration is temporarily unavailable. Existing Drivers can still sign in.',
-          _ => friendlyAuthError(error),
-        };
+        _error = exposesRawAuthDiagnostics
+            ? authErrorForDisplay(error)
+            : switch (reason) {
+                'DRIVER_APP_UPDATE_REQUIRED' =>
+                  'Update DigiCamp to create a Driver account.',
+                'DRIVER_PHONE_SIGNUP_DISABLED' =>
+                  'Driver registration is temporarily unavailable. Existing Drivers can still sign in.',
+                _ => friendlyAuthError(error),
+              };
       });
-    } catch (error) {
+    } catch (error, stackTrace) {
       if (!mounted) return;
       if (_signUp && widget.authService.isAliasPasswordDriver()) {
         Navigator.of(context).pop();
         return;
       }
-      setState(() => _error = friendlyAuthError(error));
+      setState(
+        () => _error = authErrorForDisplay(error, stackTrace: stackTrace),
+      );
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -441,14 +445,15 @@ class _DriverPhoneAuthScreenState extends State<DriverPhoneAuthScreen> {
         _notice = 'Password updated. Sign in with your new password.';
         _password.clear();
       });
-    } catch (error) {
+    } catch (error, stackTrace) {
       if (!mounted) return;
       setState(() {
-        _error =
-            error is FirebaseFunctionsException &&
-                error.details is Map &&
-                (error.details as Map)['reason'] ==
-                    'DRIVER_PHONE_RECOVERY_UNAVAILABLE'
+        _error = exposesRawAuthDiagnostics
+            ? authErrorForDisplay(error, stackTrace: stackTrace)
+            : error is FirebaseFunctionsException &&
+                  error.details is Map &&
+                  (error.details as Map)['reason'] ==
+                      'DRIVER_PHONE_RECOVERY_UNAVAILABLE'
             ? 'SMS recovery is unavailable for this account. Contact DigiCamp support for help.'
             : friendlyAuthError(error);
       });

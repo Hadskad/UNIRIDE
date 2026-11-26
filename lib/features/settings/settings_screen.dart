@@ -114,7 +114,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   trailing: const Icon(Icons.chevron_right),
                   onTap: _busy
                       ? null
-                      : () => authService.isPhonePasswordDriver(firebaseUser)
+                      : () =>
+                            authService.isPhonePasswordDriver(firebaseUser) ||
+                                authService.isPhonePasswordUser(firebaseUser)
                             ? _changePhoneAccountPassword(authService)
                             : _sendPasswordReset(
                                 authService: authService,
@@ -581,7 +583,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     final email = firebaseUser?.email?.trim();
     if (email != null &&
         email.isNotEmpty &&
-        !AuthService.isDriverAliasEmail(email)) {
+        !AuthService.isInternalPhoneAliasEmail(email)) {
       return email;
     }
 

@@ -2,8 +2,8 @@ import 'package:flutter/material.dart';
 
 import 'auth_scaffold.dart';
 import 'auth_service.dart';
-import 'driver_phone_auth_screen.dart';
 import 'email_password_auth_screen.dart';
+import 'phone_role_selection_screen.dart';
 
 class LoginScreen extends StatefulWidget {
   const LoginScreen({super.key, required this.authService});
@@ -29,7 +29,7 @@ class _LoginScreenState extends State<LoginScreen> {
               onPressed: () => Navigator.of(context).push(
                 MaterialPageRoute(
                   builder: (_) =>
-                      DriverPhoneAuthScreen(authService: widget.authService),
+                      PhoneRoleSelectionScreen(authService: widget.authService),
                 ),
               ),
               icon: const Icon(Icons.phone_android),
@@ -47,7 +47,7 @@ class _LoginScreenState extends State<LoginScreen> {
                 ),
               ),
               icon: const Icon(Icons.email),
-              label: const Text('Continue with Email'),
+              label: const Text('Sign in to an existing email account'),
             ),
           ),
         ],

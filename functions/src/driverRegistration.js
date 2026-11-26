@@ -10,6 +10,7 @@ const {
 const { defineSecret } = require("firebase-functions/params");
 const { HttpsError, onCall } = require("firebase-functions/v2/https");
 const logger = require("firebase-functions/logger");
+const { requireUsableAppSession } = require("./authSession");
 
 const {
   WALLET_COLLECTION,
@@ -32,6 +33,12 @@ const {
 } = require("./driverPhoneAuth");
 const { normalizeCompleteUserProfileInput } = require("./profileInput");
 const { buildUserProfileUpdate } = require("./profileUpdate");
+const {
+  ACCOUNT_PHONE_RESERVATIONS_COLLECTION,
+  ACCOUNT_PHONE_RESERVATION_HMAC_KEY,
+  accountPhoneReservationId,
+  assertAccountPhoneReservationAvailable,
+} = require("./accountPhoneReservations");
 const {
   CLAIMS_SYNC_STATES,
   normalizeUserProfileForClaims,
@@ -57,11 +64,7 @@ function asNonEmptyString(value) {
 }
 
 function requireAuthenticated(request) {
-  const uid = asNonEmptyString(request.auth?.uid);
-  if (uid == null) {
-    throw new HttpsError("unauthenticated", "Authentication is required.");
-  }
-  return uid;
+  return requireUsableAppSession(request);
 }
 
 function requireAdmin(request) {
@@ -132,6 +135,7 @@ async function provisionDriverRegistration({
   profile,
   signupCredential = null,
   requirePhoneCredential = false,
+  accountReservationSecretValue = null,
   firestore = getFirestore(),
   nowMs = Date.now(),
 }) {
@@ -155,6 +159,14 @@ async function provisionDriverRegistration({
   const plateRef = firestore
     .collection(RESERVATIONS_COLLECTION)
     .doc(reservationIds.plateReservationId);
+  const globalPhoneReservationId = accountReservationSecretValue == null
+    ? null
+    : accountPhoneReservationId(profile.phone, accountReservationSecretValue);
+  const accountPhoneRef = globalPhoneReservationId == null
+    ? null
+    : firestore
+        .collection(ACCOUNT_PHONE_RESERVATIONS_COLLECTION)
+        .doc(globalPhoneReservationId);
 
   return firestore.runTransaction(async (transaction) => {
     const [
@@ -167,6 +179,7 @@ async function provisionDriverRegistration({
       phoneSnapshot,
       plateSnapshot,
       signupAttemptSnapshot,
+      accountPhoneSnapshot,
     ] =
       await Promise.all([
         transaction.get(operationRef),
@@ -178,6 +191,9 @@ async function provisionDriverRegistration({
         transaction.get(phoneRef),
         transaction.get(plateRef),
         signupAttemptRef == null ? Promise.resolve(null) : transaction.get(signupAttemptRef),
+        accountPhoneRef == null
+          ? Promise.resolve({ exists: false, data: () => undefined })
+          : transaction.get(accountPhoneRef),
       ]);
     const operation = operationSnapshot.data() ?? {};
     if (
@@ -232,6 +248,9 @@ async function provisionDriverRegistration({
     assertReservationAvailable(phoneSnapshot, uid, "phone", conflicts);
     assertReservationAvailable(plateSnapshot, uid, "plateNumber", conflicts);
     if (conflicts.length > 0) throw conflictError(conflicts);
+    if (accountPhoneRef != null) {
+      assertAccountPhoneReservationAvailable(accountPhoneSnapshot, uid);
+    }
 
     const now = FieldValue.serverTimestamp();
     const userData = userSnapshot.data() ?? {};
@@ -277,6 +296,16 @@ async function provisionDriverRegistration({
     });
     transaction.set(phoneRef, reservationDocument("phone", phoneSnapshot), { merge: false });
     transaction.set(plateRef, reservationDocument("plate", plateSnapshot), { merge: false });
+    if (accountPhoneRef != null) {
+      transaction.set(accountPhoneRef, {
+        schemaVersion: 1,
+        ownerUid: uid,
+        role: "rider",
+        active: true,
+        createdAt: accountPhoneSnapshot.data()?.createdAt ?? now,
+        updatedAt: now,
+      }, { merge: false });
+    }
     if (newOperation && requirePhoneCredential) {
       transaction.create(authIdentityRef, {
         schemaVersion: 2,
@@ -328,6 +357,7 @@ async function provisionDriverRegistration({
           (Number.isSafeInteger(operation.attemptCount) ? operation.attemptCount : 0) + 1,
         phoneReservationId: reservationIds.phoneReservationId,
         plateReservationId: reservationIds.plateReservationId,
+        accountPhoneReservationId: globalPhoneReservationId,
         createdAt: operation.createdAt ?? now,
         updatedAt: now,
         completedAt: operation.completedAt ?? null,
@@ -349,6 +379,7 @@ async function provisionDriverRegistration({
 async function finalizeDriverRegistrationAfterClaims({
   uid,
   firestore = getFirestore(),
+  accountReservationSecretValue = null,
   requireOperation = false,
 }) {
   const userRef = firestore.collection("users").doc(uid);
@@ -375,18 +406,26 @@ async function finalizeDriverRegistrationAfterClaims({
     }
     const phoneRef = firestore.collection(RESERVATIONS_COLLECTION).doc(phoneId);
     const plateRef = firestore.collection(RESERVATIONS_COLLECTION).doc(plateId);
+    const accountPhoneId = asNonEmptyString(operation.accountPhoneReservationId);
+    const accountPhoneRef = accountPhoneId == null
+      ? null
+      : firestore.collection(ACCOUNT_PHONE_RESERVATIONS_COLLECTION).doc(accountPhoneId);
     const [
       userSnapshot,
       walletSnapshot,
       paymentProfileSnapshot,
       phoneSnapshot,
       plateSnapshot,
+      accountPhoneSnapshot,
     ] = await Promise.all([
       transaction.get(userRef),
       transaction.get(walletRef),
       transaction.get(paymentProfileRef),
       transaction.get(phoneRef),
       transaction.get(plateRef),
+      accountPhoneRef == null
+        ? Promise.resolve({ exists: false, data: () => undefined })
+        : transaction.get(accountPhoneRef),
     ]);
     if (!userSnapshot.exists || normalizeUserProfileForClaims(uid, userSnapshot.data()).appRole !== "rider") {
       throw new HttpsError("failed-precondition", "Driver profile is missing or invalid.");
@@ -404,6 +443,34 @@ async function finalizeDriverRegistrationAfterClaims({
     });
     assertOwnedActiveReservation(phoneSnapshot, uid, "phone");
     assertOwnedActiveReservation(plateSnapshot, uid, "plate");
+    const userPhone = asNonEmptyString(userSnapshot.data()?.phone);
+    if (accountReservationSecretValue != null) {
+      const expectedAccountPhoneId = accountPhoneReservationId(
+        userPhone,
+        accountReservationSecretValue,
+      );
+      if (accountPhoneId !== expectedAccountPhoneId) {
+        throw new HttpsError(
+          "failed-precondition",
+          "Driver account phone reservation is missing or invalid.",
+        );
+      }
+    }
+    if (accountPhoneId != null) {
+      const accountPhone = accountPhoneSnapshot.data() ?? {};
+      if (
+        !accountPhoneSnapshot.exists ||
+        accountPhone.schemaVersion !== 1 ||
+        accountPhone.ownerUid !== uid ||
+        accountPhone.role !== "rider" ||
+        accountPhone.active !== true
+      ) {
+        throw new HttpsError(
+          "failed-precondition",
+          "Driver account phone reservation is missing or invalid.",
+        );
+      }
+    }
 
     const now = FieldValue.serverTimestamp();
     transaction.update(operationRef, {
@@ -458,6 +525,7 @@ async function completeDriverRegistrationCore({
   requirePhoneCredential = false,
   auth = getAuth(),
   firestore = getFirestore(),
+  accountReservationSecretValue = null,
 }) {
   const authUser = await auth.getUser(uid);
   if (authUser.disabled) {
@@ -469,13 +537,19 @@ async function completeDriverRegistrationCore({
     profile,
     signupCredential,
     requirePhoneCredential,
+    accountReservationSecretValue,
     firestore,
   });
   let stage = "claims";
   try {
     const claims = await syncClaimsForExistingProfile({ uid, auth, firestore });
     stage = "finalize";
-    await finalizeDriverRegistrationAfterClaims({ uid, firestore, requireOperation: true });
+    await finalizeDriverRegistrationAfterClaims({
+      uid,
+      firestore,
+      accountReservationSecretValue,
+      requireOperation: true,
+    });
     logger.info("driver_registration_completed", {
       uid,
       idempotent: provisioning.idempotent,
@@ -538,6 +612,7 @@ async function handleCompleteDriverRegistration(request) {
     requirePhoneCredential: true,
     auth,
     firestore,
+    accountReservationSecretValue: ACCOUNT_PHONE_RESERVATION_HMAC_KEY.value(),
   });
 }
 
@@ -637,7 +712,11 @@ async function handleListDriverRegistrations(request) {
 
 const completeDriverRegistration = onCall(
   {
-    secrets: [DRIVER_PHONE_ALIAS_HMAC_KEY, defineSecret("WALLET_INTEGRITY_KEYRING")],
+    secrets: [
+      DRIVER_PHONE_ALIAS_HMAC_KEY,
+      ACCOUNT_PHONE_RESERVATION_HMAC_KEY,
+      defineSecret("WALLET_INTEGRITY_KEYRING"),
+    ],
     maxInstances: 20,
     enforceAppCheck: false,
   },

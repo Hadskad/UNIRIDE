@@ -86,3 +86,24 @@ test("verify token middleware returns revoked-token error when Firebase rejects 
   assert.equal(res.statusCode, 401);
   assert.deepEqual(res.body, { error: "Authentication token is no longer valid." });
 });
+
+test("verify token middleware blocks direct OTP sessions for internal aliases", async () => {
+  const middleware = createVerifyTokenMiddleware({
+    firebaseAuth: {
+      async verifyIdToken() {
+        return {
+          uid: "student_1",
+          email: "student-v1-opaque@demo.firebaseapp.com",
+          app_role: "student",
+          firebase: { sign_in_provider: "phone" },
+        };
+      },
+    },
+  });
+  const req = { headers: { authorization: "Bearer otp-token" } };
+  const res = createResponseCapture();
+  let nextCalled = false;
+  await middleware(req, res, () => { nextCalled = true; });
+  assert.equal(nextCalled, false);
+  assert.equal(res.statusCode, 403);
+});

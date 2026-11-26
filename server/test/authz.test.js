@@ -49,7 +49,26 @@ test("normalizeAuthContext treats missing app_role as authenticated but not role
     authTime: null,
     issuedAtTime: null,
     signInProvider: null,
+    email: null,
+    isInternalPhoneAlias: false,
   });
+});
+
+test("internal phone aliases require password sessions", async () => {
+  const denied = await invokeMiddleware(requireAuthenticated, {
+    uid: "student_1",
+    isInternalPhoneAlias: true,
+    signInProvider: "phone",
+  });
+  assert.equal(denied.called, false);
+  assert.equal(denied.res.statusCode, 403);
+
+  const allowed = await invokeMiddleware(requireAuthenticated, {
+    uid: "student_1",
+    isInternalPhoneAlias: true,
+    signInProvider: "password",
+  });
+  assert.equal(allowed.called, true);
 });
 
 test("normalizeAuthContext recognizes student, rider, and independent admin claims", () => {

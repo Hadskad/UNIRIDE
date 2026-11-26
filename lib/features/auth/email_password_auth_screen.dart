@@ -6,15 +6,13 @@ import 'auth_service.dart';
 import 'error_banner.dart';
 
 class EmailPasswordAuthScreen extends StatefulWidget {
-  const EmailPasswordAuthScreen({
-    super.key,
-    required this.authService,
-  });
+  const EmailPasswordAuthScreen({super.key, required this.authService});
 
   final AuthService authService;
 
   @override
-  State<EmailPasswordAuthScreen> createState() => _EmailPasswordAuthScreenState();
+  State<EmailPasswordAuthScreen> createState() =>
+      _EmailPasswordAuthScreenState();
 }
 
 class _EmailPasswordAuthScreenState extends State<EmailPasswordAuthScreen> {
@@ -22,7 +20,6 @@ class _EmailPasswordAuthScreenState extends State<EmailPasswordAuthScreen> {
   final _email = TextEditingController();
   final _password = TextEditingController();
 
-  bool _isSignUp = false;
   bool _busy = false;
   String? _error;
   bool _obscurePassword = true;
@@ -37,10 +34,9 @@ class _EmailPasswordAuthScreenState extends State<EmailPasswordAuthScreen> {
   @override
   Widget build(BuildContext context) {
     return AuthScaffold(
-      title: _isSignUp ? 'Create account' : 'Sign in',
-      subtitle: _isSignUp
-          ? 'Create a DigiCamp account using your email and a password.'
-          : 'Use your email and password to continue. If you don\'t have an existing account, click the "Create a new account" button below the password field',
+      title: 'Sign in with email',
+      subtitle:
+          'Use this only for an existing email account. New accounts use phone verification.',
       actions: [
         IconButton(
           tooltip: 'Close',
@@ -48,10 +44,8 @@ class _EmailPasswordAuthScreenState extends State<EmailPasswordAuthScreen> {
           icon: const Icon(Icons.close, color: Colors.white),
         ),
       ],
-      footer: Text(
-        _isSignUp
-            ? 'Passwords must be at least 6 characters.'
-            : 'Use “Forgot password?” to reset your password if needed.',
+      footer: const Text(
+        'Use “Forgot password?” to reset your email password if needed.',
         textAlign: TextAlign.center,
       ),
       child: AutofillGroup(
@@ -80,7 +74,9 @@ class _EmailPasswordAuthScreenState extends State<EmailPasswordAuthScreen> {
                 validator: (v) {
                   final raw = (v ?? '').trim();
                   if (raw.isEmpty) return 'Enter your email.';
-                  if (!raw.contains('@') || raw.startsWith('@') || raw.endsWith('@')) {
+                  if (!raw.contains('@') ||
+                      raw.startsWith('@') ||
+                      raw.endsWith('@')) {
                     return 'Enter a valid email.';
                   }
                   return null;
@@ -94,17 +90,22 @@ class _EmailPasswordAuthScreenState extends State<EmailPasswordAuthScreen> {
                 controller: _password,
                 obscureText: _obscurePassword,
                 textInputAction: TextInputAction.done,
-                autofillHints: _isSignUp
-                    ? const [AutofillHints.newPassword]
-                    : const [AutofillHints.password],
+                autofillHints: const [AutofillHints.password],
                 decoration: InputDecoration(
                   labelText: 'Password',
-                  hintText: _isSignUp ? 'Create a password' : 'Enter your password',
+                  hintText: 'Enter your password',
                   prefixIcon: const Icon(Icons.lock),
                   suffixIcon: IconButton(
-                    tooltip: _obscurePassword ? 'Show password' : 'Hide password',
-                    onPressed: () => setState(() => _obscurePassword = !_obscurePassword),
-                    icon: Icon(_obscurePassword ? Icons.visibility : Icons.visibility_off),
+                    tooltip: _obscurePassword
+                        ? 'Show password'
+                        : 'Hide password',
+                    onPressed: () =>
+                        setState(() => _obscurePassword = !_obscurePassword),
+                    icon: Icon(
+                      _obscurePassword
+                          ? Icons.visibility
+                          : Icons.visibility_off,
+                    ),
                   ),
                 ),
                 validator: (v) {
@@ -125,19 +126,9 @@ class _EmailPasswordAuthScreenState extends State<EmailPasswordAuthScreen> {
                 alignment: WrapAlignment.spaceBetween,
                 children: [
                   TextButton(
-                    onPressed: _busy
-                        ? null
-                        : () => setState(() {
-                              _isSignUp = !_isSignUp;
-                              _error = null;
-                            }),
-                    child: Text(_isSignUp ? 'I already have an account' : 'Create a new account'),
+                    onPressed: _busy ? null : _resetPassword,
+                    child: const Text('Forgot password?'),
                   ),
-                  if (!_isSignUp)
-                    TextButton(
-                      onPressed: _busy ? null : _resetPassword,
-                      child: const Text('Forgot password?'),
-                    ),
                 ],
               ),
               const SizedBox(height: 4),
@@ -151,7 +142,7 @@ class _EmailPasswordAuthScreenState extends State<EmailPasswordAuthScreen> {
                           height: 18,
                           child: CircularProgressIndicator(strokeWidth: 2),
                         )
-                      : Text(_isSignUp ? 'Create account' : 'Continue'),
+                      : const Text('Continue'),
                 ),
               ),
             ],
@@ -172,21 +163,14 @@ class _EmailPasswordAuthScreenState extends State<EmailPasswordAuthScreen> {
     });
 
     try {
-      if (_isSignUp) {
-        await widget.authService.createUserWithEmailPassword(
-          email: email,
-          password: password,
-        );
-      } else {
-        await widget.authService.signInWithEmailPassword(
-          email: email,
-          password: password,
-        );
-      }
+      await widget.authService.signInWithEmailPassword(
+        email: email,
+        password: password,
+      );
 
       if (mounted) Navigator.of(context).pop();
-    } catch (e) {
-      setState(() => _error = friendlyAuthError(e));
+    } catch (e, stackTrace) {
+      setState(() => _error = authErrorForDisplay(e, stackTrace: stackTrace));
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -208,10 +192,14 @@ class _EmailPasswordAuthScreenState extends State<EmailPasswordAuthScreen> {
       await widget.authService.sendPasswordResetEmail(email);
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Password reset email sent, check your spam folder if you don\'t see the email.')),
+        const SnackBar(
+          content: Text(
+            'Password reset email sent, check your spam folder if you don\'t see the email.',
+          ),
+        ),
       );
-    } catch (e) {
-      setState(() => _error = friendlyAuthError(e));
+    } catch (e, stackTrace) {
+      setState(() => _error = authErrorForDisplay(e, stackTrace: stackTrace));
     } finally {
       if (mounted) setState(() => _busy = false);
     }

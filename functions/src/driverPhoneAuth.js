@@ -15,6 +15,7 @@ const {
 const { defineSecret } = require("firebase-functions/params");
 const { HttpsError, onCall } = require("firebase-functions/v2/https");
 const logger = require("firebase-functions/logger");
+const { requireUsableAppSession } = require("./authSession");
 
 const DRIVER_PHONE_ALIAS_HMAC_KEY = defineSecret("DRIVER_PHONE_ALIAS_HMAC_KEY");
 
@@ -134,12 +135,17 @@ function requestIp(request) {
   return forwarded?.split(",")[0]?.trim() || "unknown";
 }
 
-async function consumeRateLimits({ limits, firestore, nowMs }) {
+async function consumeRateLimits({
+  limits,
+  firestore,
+  nowMs,
+  collection = AUTH_RATE_LIMITS_COLLECTION,
+}) {
   const bucket = Math.floor(nowMs / RATE_LIMIT_WINDOW_MS);
   const expiresAt = Timestamp.fromMillis((bucket + 2) * RATE_LIMIT_WINDOW_MS);
   const entries = limits.map((limit) => ({
     ...limit,
-    ref: firestore.collection(AUTH_RATE_LIMITS_COLLECTION).doc(
+    ref: firestore.collection(collection).doc(
       `${limit.kind}:${limit.fingerprint}:${bucket}`,
     ),
   }));
@@ -481,8 +487,7 @@ async function resumeDriverPhoneSignupCore({
 }
 
 async function handleResumeDriverPhoneSignup(request) {
-  const uid = asNonEmptyString(request.auth?.uid);
-  if (uid == null) throw new HttpsError("unauthenticated", "Authentication is required.");
+  const uid = requireUsableAppSession(request);
   return resumeDriverPhoneSignupCore({
     uid,
     phone: request.data?.phone,
@@ -577,8 +582,7 @@ async function cancelUnprovisionedDriverSignupCore({
 }
 
 async function handleCancelUnprovisionedDriverSignup(request) {
-  const uid = asNonEmptyString(request.auth?.uid);
-  if (uid == null) throw new HttpsError("unauthenticated", "Authentication is required.");
+  const uid = requireUsableAppSession(request);
   return cancelUnprovisionedDriverSignupCore({ uid });
 }
 
@@ -611,15 +615,19 @@ module.exports = {
   buildSignupCredentialContext,
   cancelUnprovisionedDriverSignup,
   cancelUnprovisionedDriverSignupCore,
+  consumeRateLimits,
   createSignupAttempt,
   decodeHmacSecret,
   deriveDriverAlias,
+  fingerprint,
   handleCancelUnprovisionedDriverSignup,
   handlePrepareDriverPhoneAuth,
   handlePrepareDriverPasswordRecovery,
   handleResumeDriverPhoneSignup,
   hashAttemptToken,
+  hmacDigest,
   isPasswordAliasUser,
+  isSmsVerifiedPasswordAliasUser,
   isSmsVerifiedPasswordAliasUser,
   normalizeNigeriaPhoneNumber,
   prepareDriverPhoneAuth,
@@ -627,6 +635,8 @@ module.exports = {
   prepareDriverPasswordRecovery,
   prepareDriverPasswordRecoveryCore,
   projectIdFromEnvironment,
+  requestIp,
   resumeDriverPhoneSignup,
   resumeDriverPhoneSignupCore,
+  safeEqual,
 };

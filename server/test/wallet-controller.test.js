@@ -1295,7 +1295,7 @@ test("initiateDeposit rejects extra request fields", async () => {
   assert.deepEqual(res.body, { error: "Only amount and receiptEmail are accepted." });
 });
 
-test("initiateDeposit uses a separate receipt email for phone-password Drivers", async () => {
+test("initiateDeposit never exposes a phone-password authentication alias", async () => {
   const flutterwaveCalls = [];
   const handler = walletController.initiateDeposit({
     wallets: {
@@ -1325,26 +1325,42 @@ test("initiateDeposit uses a separate receipt email for phone-password Drivers",
     now: () => 1770000000000,
     randomToken: () => "phone123",
   });
-  const res = createJsonResponseCapture();
-
-  await handler({
-    auth: { uid: "driver_1", appRole: "rider" },
-    user: {
-      email: "driver-v1-secretalias@uniride-production.firebaseapp.com",
+  const scenarios = [
+    {
+      auth: { uid: "driver_1", appRole: "rider" },
+      alias: "driver-v1-secretalias@uniride-production.firebaseapp.com",
+      receiptEmail: "driver.receipts@example.com",
     },
-    body: { amount: 1000, receiptEmail: "driver.receipts@example.com" },
-  }, res);
+    {
+      auth: { uid: "student_1", appRole: "student" },
+      alias: "student-v1-secretalias@uniride-production.firebaseapp.com",
+      receiptEmail: "student.receipts@example.com",
+    },
+  ];
 
-  assert.equal(res.statusCode, 201);
-  assert.equal(flutterwaveCalls.length, 1);
-  assert.equal(flutterwaveCalls[0].customerEmail, "driver.receipts@example.com");
-  assert.equal(
-    JSON.stringify(flutterwaveCalls[0]).includes("driver-v1-secretalias"),
-    false,
-  );
+  for (const scenario of scenarios) {
+    const res = createJsonResponseCapture();
+    await handler({
+      auth: scenario.auth,
+      user: { email: scenario.alias },
+      body: { amount: 1000, receiptEmail: scenario.receiptEmail },
+    }, res);
+
+    assert.equal(res.statusCode, 201);
+    assert.equal(
+      flutterwaveCalls.at(-1).customerEmail,
+      scenario.receiptEmail,
+    );
+    assert.equal(
+      JSON.stringify(flutterwaveCalls.at(-1)).includes("v1-secretalias"),
+      false,
+    );
+  }
+
+  assert.equal(flutterwaveCalls.length, scenarios.length);
 });
 
-test("initiateDeposit requires a valid receipt email for phone-password Drivers", async () => {
+test("initiateDeposit requires a valid receipt email for phone-password accounts", async () => {
   const handler = walletController.initiateDeposit({
     wallets: {},
     flutterwave: {
@@ -1356,20 +1372,26 @@ test("initiateDeposit requires a valid receipt email for phone-password Drivers"
     redirectUrl: "https://api.uniride.app/payments/flutterwave/redirect",
   });
 
-  for (const body of [
-    { amount: 1000 },
-    { amount: 1000, receiptEmail: "not-an-email" },
+  for (const alias of [
+    "driver-v1-secretalias@uniride-production.firebaseapp.com",
+    "student-v1-secretalias@uniride-production.firebaseapp.com",
   ]) {
-    const res = createJsonResponseCapture();
-    await handler({
-      auth: { uid: "driver_1", appRole: "rider" },
-      user: {
-        email: "driver-v1-secretalias@uniride-production.firebaseapp.com",
-      },
-      body,
-    }, res);
-    assert.equal(res.statusCode, 400);
-    assert.match(res.body.error, /receipt email/i);
+    for (const body of [
+      { amount: 1000 },
+      { amount: 1000, receiptEmail: "not-an-email" },
+    ]) {
+      const res = createJsonResponseCapture();
+      await handler({
+        auth: {
+          uid: alias.startsWith("driver-") ? "driver_1" : "student_1",
+          appRole: alias.startsWith("driver-") ? "rider" : "student",
+        },
+        user: { email: alias },
+        body,
+      }, res);
+      assert.equal(res.statusCode, 400);
+      assert.match(res.body.error, /receipt email/i);
+    }
   }
 });
 

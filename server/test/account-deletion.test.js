@@ -99,7 +99,23 @@ test("account deletion releases only reservations owned by the deleted Driver", 
   ]);
   const firestore = {
     collection(name) {
-      return { doc(id) { return { id, path: `${name}/${id}` }; } };
+      return {
+        doc(id) { return { id, path: `${name}/${id}` }; },
+        where(field, operator, expected) {
+          assert.equal(operator, "==");
+          return {
+            async get() {
+              const docs = [...documents.entries()]
+                .filter(([path, value]) => path.startsWith(`${name}/`) && value?.[field] === expected)
+                .map(([path, value]) => ({
+                  id: path.slice(name.length + 1),
+                  data: () => value,
+                }));
+              return { docs, empty: docs.length === 0 };
+            },
+          };
+        },
+      };
     },
     async runTransaction(callback) {
       return callback({
@@ -122,6 +138,59 @@ test("account deletion releases only reservations owned by the deleted Driver", 
   assert.equal(documents.has(`driver_identity_reservations/${foreignId}`), true);
   assert.equal(documents.has("driver_auth_identities/driver_1"), false);
   assert.equal(documents.get("driver_registration_operations/driver_1").status, "deleted");
+});
+
+test("account deletion releases User phone identity and global reservation", async () => {
+  const documents = new Map([
+    ["student_registration_operations/student_1", {
+      uid: "student_1", status: "active", phoneReservationId: "global-phone-1",
+    }],
+    ["student_auth_identities/student_1", {
+      uid: "student_1", phoneReservationId: "global-phone-1",
+    }],
+    ["account_phone_reservations/global-phone-1", {
+      ownerUid: "student_1", role: "student", active: true,
+    }],
+    ["account_phone_reservations/foreign-phone", {
+      ownerUid: "student_2", role: "student", active: true,
+    }],
+  ]);
+  const firestore = {
+    collection(name) {
+      return {
+        doc(id) { return { id, path: `${name}/${id}` }; },
+        where(field, operator, expected) {
+          assert.equal(operator, "==");
+          return {
+            async get() {
+              const docs = [...documents.entries()]
+                .filter(([path, value]) => path.startsWith(`${name}/`) && value?.[field] === expected)
+                .map(([path, value]) => ({ id: path.slice(name.length + 1), data: () => value }));
+              return { docs, empty: docs.length === 0 };
+            },
+          };
+        },
+      };
+    },
+    async runTransaction(callback) {
+      return callback({
+        async get(ref) {
+          const value = documents.get(ref.path);
+          return { exists: value != null, data: () => value };
+        },
+        delete(ref) { documents.delete(ref.path); },
+        set(ref, value, options) {
+          documents.set(ref.path, options?.merge ? { ...(documents.get(ref.path) ?? {}), ...value } : value);
+        },
+      });
+    },
+  };
+  const store = createAccountDeletionStore({ firestore });
+  await store.releaseDriverIdentityReservations("student_1");
+  assert.equal(documents.has("student_auth_identities/student_1"), false);
+  assert.equal(documents.has("account_phone_reservations/global-phone-1"), false);
+  assert.equal(documents.has("account_phone_reservations/foreign-phone"), true);
+  assert.equal(documents.get("student_registration_operations/student_1").status, "deleted");
 });
 
 test("transient deletion failure is persisted for bounded worker retry", async () => {

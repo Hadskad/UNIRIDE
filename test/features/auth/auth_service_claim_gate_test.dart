@@ -1,6 +1,7 @@
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:uniride/features/auth/auth_service.dart';
 
 void main() {
   test(
@@ -33,7 +34,7 @@ void main() {
         beginSignupIndex,
       );
       final linkIndex = authSource.indexOf(
-        'await user.linkWithCredential(phoneCredential);',
+        'await _linkAndValidateSignupPhone(',
         createUserIndex,
       );
       final serviceRegistrationIndex = authSource.indexOf(
@@ -48,11 +49,69 @@ void main() {
       expect(linkIndex, greaterThan(createUserIndex));
       expect(serviceRegistrationIndex, greaterThan(linkIndex));
       expect(authSource, contains('await _auth.verifyPhoneNumber('));
+      expect(
+        authSource,
+        contains('final linkResult = await user.linkWithCredential('),
+      );
+      expect(authSource, contains("tokenResult.claims?['phone_number']"));
       expect(studentCompleteIndex, greaterThanOrEqualTo(0));
       expect(roleSource, isNot(contains('AppRole.rider')));
       expect(roleSource, isNot(contains('administrator approval')));
     },
   );
+
+  test('driver and User signup share token-authoritative phone validation', () {
+    final source = File(
+      'lib/features/auth/auth_service.dart',
+    ).readAsStringSync();
+    final driverStart = source.indexOf(
+      'Future<void> linkAndCompleteDriverSignup',
+    );
+    final userStart = source.indexOf('Future<void> linkAndCompleteUserSignup');
+
+    expect(driverStart, greaterThanOrEqualTo(0));
+    expect(userStart, greaterThan(driverStart));
+    expect(
+      source.indexOf('_linkAndValidateSignupPhone(', driverStart),
+      inInclusiveRange(driverStart, userStart - 1),
+    );
+    expect(
+      source.indexOf('_linkAndValidateSignupPhone(', userStart),
+      greaterThan(userStart),
+    );
+    expect(source, contains("accountLabel: 'Driver'"));
+    expect(source, contains("accountLabel: 'User'"));
+  });
+
+  test('verified phone identity requires both UID and token phone', () {
+    expect(
+      verifiedPhoneIdentityMatches(
+        expectedUid: 'uid-1',
+        actualUid: 'uid-1',
+        expectedPhone: '+2348012345678',
+        tokenPhone: '+2348012345678',
+      ),
+      isTrue,
+    );
+    expect(
+      verifiedPhoneIdentityMatches(
+        expectedUid: 'uid-1',
+        actualUid: 'uid-2',
+        expectedPhone: '+2348012345678',
+        tokenPhone: '+2348012345678',
+      ),
+      isFalse,
+    );
+    expect(
+      verifiedPhoneIdentityMatches(
+        expectedUid: 'uid-1',
+        actualUid: 'uid-1',
+        expectedPhone: '+2348012345678',
+        tokenPhone: '+2348099999999',
+      ),
+      isFalse,
+    );
+  });
 
   test('driver phone entry defaults to account creation', () {
     final source = File(
@@ -79,6 +138,9 @@ void main() {
       final verificationSource = File(
         'lib/features/auth/driver_phone_verification_screen.dart',
       ).readAsStringSync();
+      final userVerificationSource = File(
+        'lib/features/auth/user_phone_verification_screen.dart',
+      ).readAsStringSync();
 
       for (final callback in [
         'verificationCompleted:',
@@ -89,7 +151,22 @@ void main() {
         expect(serviceSource, contains(callback));
         expect(verificationSource, contains(callback));
       }
-      expect(verificationSource, contains('int _generation = 0;'));
+      expect(
+        verificationSource,
+        contains('PhoneVerificationRequestCoordinator'),
+      );
+      expect(
+        verificationSource,
+        contains('_requestCoordinator.finishRequest(generation)'),
+      );
+      expect(
+        userVerificationSource,
+        contains('PhoneVerificationRequestCoordinator'),
+      );
+      expect(
+        userVerificationSource,
+        contains('_requestCoordinator.finishRequest(generation)'),
+      );
       expect(verificationSource, contains('if (_finishing) return;'));
       expect(verificationSource, contains('int _secondsLeft = 60;'));
       expect(verificationSource, contains('forceResendingToken: _resendToken'));
@@ -109,6 +186,20 @@ void main() {
     expect(source, isNot(contains('fetchDriverAccountCreationRequest(')));
     expect(source, isNot(contains('DriverAccountRequestStatusScreen(')));
   });
+
+  test(
+    'phone User access remains blocked until server finalization is synced',
+    () {
+      final source = File('lib/app/uniride_shell.dart').readAsStringSync();
+
+      expect(source, contains('profileState.claimsSync?.isSynced != true'));
+      expect(
+        source,
+        contains('widget.authService.isPhonePasswordUser(widget.user)'),
+      );
+      expect(source, contains('await widget.authService.syncUserClaims();'));
+    },
+  );
 
   test(
     'driver shell reaches rider home through the claim verification gate',

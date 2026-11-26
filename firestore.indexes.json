@@ -733,6 +733,18 @@
       "indexes": []
     },
     {
+      "collectionGroup": "student_auth_signup_attempts",
+      "fieldPath": "expiresAt",
+      "ttl": true,
+      "indexes": []
+    },
+    {
+      "collectionGroup": "account_phone_auth_rate_limits",
+      "fieldPath": "expiresAt",
+      "ttl": true,
+      "indexes": []
+    },
+    {
       "collectionGroup": "wallet_transactions",
       "fieldPath": "createdAt",
       "indexes": []

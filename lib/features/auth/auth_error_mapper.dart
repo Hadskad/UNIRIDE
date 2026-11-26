@@ -1,6 +1,28 @@
 import 'package:cloud_functions/cloud_functions.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 
+const bool exposesRawAuthDiagnostics =
+    String.fromEnvironment('APP_ENV') == 'staging';
+
+String authErrorForDisplay(Object error, {StackTrace? stackTrace}) {
+  if (!exposesRawAuthDiagnostics) return friendlyAuthError(error);
+
+  final lines = <String>[error.runtimeType.toString()];
+  if (error is FirebaseAuthException) {
+    lines.add('plugin: ${error.plugin}');
+    lines.add('code: ${error.code}');
+    lines.add('message: ${error.message ?? '<null>'}');
+  } else if (error is FirebaseFunctionsException) {
+    lines.add('plugin: ${error.plugin}');
+    lines.add('code: ${error.code}');
+    lines.add('message: ${error.message ?? '<null>'}');
+    lines.add('details: ${error.details ?? '<null>'}');
+  }
+  lines.add('raw: $error');
+  if (stackTrace != null) lines.add('stackTrace:\n$stackTrace');
+  return lines.join('\n');
+}
+
 String friendlyAuthError(Object error) {
   if (error is FirebaseFunctionsException) {
     return switch (error.code) {

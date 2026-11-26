@@ -19,6 +19,9 @@ const ACCOUNT_DELETION_REQUESTS_COLLECTION = "account_deletion_requests";
 const DRIVER_REGISTRATION_OPERATIONS_COLLECTION = "driver_registration_operations";
 const DRIVER_IDENTITY_RESERVATIONS_COLLECTION = "driver_identity_reservations";
 const DRIVER_AUTH_IDENTITIES_COLLECTION = "driver_auth_identities";
+const STUDENT_REGISTRATION_OPERATIONS_COLLECTION = "student_registration_operations";
+const STUDENT_AUTH_IDENTITIES_COLLECTION = "student_auth_identities";
+const ACCOUNT_PHONE_RESERVATIONS_COLLECTION = "account_phone_reservations";
 const PERMANENT_FUNDING_DEPOSITS_COLLECTION = "permanent_funding_deposits";
 const PERMANENT_FUNDING_REMAINDERS_COLLECTION = "permanent_funding_remainders";
 const PERMANENT_FUNDING_AUDIT_COLLECTION = "permanent_funding_audit";
@@ -138,6 +141,13 @@ function createAccountDeletionStore({ firestore, walletStore = createWalletStore
     DRIVER_IDENTITY_RESERVATIONS_COLLECTION
   );
   const driverAuthIdentities = firestore.collection(DRIVER_AUTH_IDENTITIES_COLLECTION);
+  const studentRegistrationOperations = firestore.collection(
+    STUDENT_REGISTRATION_OPERATIONS_COLLECTION
+  );
+  const studentAuthIdentities = firestore.collection(STUDENT_AUTH_IDENTITIES_COLLECTION);
+  const accountPhoneReservations = firestore.collection(
+    ACCOUNT_PHONE_RESERVATIONS_COLLECTION
+  );
 
   function requestRef(uid) {
     return requests.doc(requireNonEmptyString(uid, "uid"));
@@ -434,17 +444,32 @@ function createAccountDeletionStore({ firestore, walletStore = createWalletStore
 
   async function releaseDriverIdentityReservations(uid) {
     const normalizedUid = requireNonEmptyString(uid, "uid");
+    const ownedAccountReservations = await accountPhoneReservations
+      .where("ownerUid", "==", normalizedUid)
+      .get();
     const userRef = users.doc(normalizedUid);
     const operationRef = driverRegistrationOperations.doc(normalizedUid);
     const authIdentityRef = driverAuthIdentities.doc(normalizedUid);
+    const studentOperationRef = studentRegistrationOperations.doc(normalizedUid);
+    const studentAuthIdentityRef = studentAuthIdentities.doc(normalizedUid);
     await firestore.runTransaction(async (transaction) => {
-      const [userSnapshot, operationSnapshot, authIdentitySnapshot] = await Promise.all([
+      const [
+        userSnapshot,
+        operationSnapshot,
+        authIdentitySnapshot,
+        studentOperationSnapshot,
+        studentAuthIdentitySnapshot,
+      ] = await Promise.all([
         transaction.get(userRef),
         transaction.get(operationRef),
         transaction.get(authIdentityRef),
+        transaction.get(studentOperationRef),
+        transaction.get(studentAuthIdentityRef),
       ]);
       const user = userSnapshot.data() ?? {};
       const operation = operationSnapshot.data() ?? {};
+      const studentOperation = studentOperationSnapshot.data() ?? {};
+      const studentIdentity = studentAuthIdentitySnapshot.data() ?? {};
       const reservationIds = new Set(
         [
           asNonEmptyString(operation.phoneReservationId),
@@ -459,6 +484,20 @@ function createAccountDeletionStore({ firestore, walletStore = createWalletStore
       const reservationSnapshots = await Promise.all(
         reservationRefs.map((ref) => transaction.get(ref))
       );
+      const accountReservationIds = new Set(
+        [
+          asNonEmptyString(operation.accountPhoneReservationId),
+          asNonEmptyString(studentOperation.phoneReservationId),
+          asNonEmptyString(studentIdentity.phoneReservationId),
+          ...ownedAccountReservations.docs.map((document) => document.id),
+        ].filter(Boolean)
+      );
+      const accountReservationRefs = [...accountReservationIds].map((id) =>
+        accountPhoneReservations.doc(id)
+      );
+      const accountReservationSnapshots = await Promise.all(
+        accountReservationRefs.map((ref) => transaction.get(ref))
+      );
 
       for (let index = 0; index < reservationRefs.length; index += 1) {
         const snapshot = reservationSnapshots[index];
@@ -466,10 +505,28 @@ function createAccountDeletionStore({ firestore, walletStore = createWalletStore
           transaction.delete(reservationRefs[index]);
         }
       }
+      for (let index = 0; index < accountReservationRefs.length; index += 1) {
+        const snapshot = accountReservationSnapshots[index];
+        if (snapshot.exists && snapshot.data()?.ownerUid === normalizedUid) {
+          transaction.delete(accountReservationRefs[index]);
+        }
+      }
       if (authIdentitySnapshot.exists) transaction.delete(authIdentityRef);
+      if (studentAuthIdentitySnapshot.exists) transaction.delete(studentAuthIdentityRef);
       if (operationSnapshot.exists) {
         transaction.set(
           operationRef,
+          {
+            status: "deleted",
+            deletedAt: FieldValue.serverTimestamp(),
+            updatedAt: FieldValue.serverTimestamp(),
+          },
+          { merge: true }
+        );
+      }
+      if (studentOperationSnapshot.exists) {
+        transaction.set(
+          studentOperationRef,
           {
             status: "deleted",
             deletedAt: FieldValue.serverTimestamp(),

@@ -14,6 +14,14 @@
       },
       "oauth_client": [
         {
+          "client_id": "906194516602-opcsol6pf9vdbab3aboand0d25tar6mk.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.neurax.uniride",
+            "certificate_hash": "d6cf19167b3ef6f3ec1aea384ec4fbfb64f35be6"
+          }
+        },
+        {
           "client_id": "906194516602-1hh194hl07i6n3mge3lm527c904g3ofk.apps.googleusercontent.com",
           "client_type": 3
         }
@@ -29,6 +37,57 @@
             {
               "client_id": "906194516602-1hh194hl07i6n3mge3lm527c904g3ofk.apps.googleusercontent.com",
               "client_type": 3
+            },
+            {
+              "client_id": "906194516602-mbgce5isbtlvfbpfktit1abd9g0iltk4.apps.googleusercontent.com",
+              "client_type": 2,
+              "ios_info": {
+                "bundle_id": "com.neurax.uniride"
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:906194516602:android:29931a866d83688abd59c3",
+        "android_client_info": {
+          "package_name": "com.neurax.uniride.staging"
+        }
+      },
+      "oauth_client": [
+        {
+          "client_id": "906194516602-r7s0eeskasri6g5f7soc2pqt4382iuac.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.neurax.uniride.staging",
+            "certificate_hash": "18130d24e36d53575895acbb7dcc88fe05f1ec6d"
+          }
+        },
+        {
+          "client_id": "906194516602-1hh194hl07i6n3mge3lm527c904g3ofk.apps.googleusercontent.com",
+          "client_type": 3
+        }
+      ],
+      "api_key": [
+        {
+          "current_key": "AIzaSyCtXM9T0iR96Ul11zpCqmthJOKnzyv2T-I"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": [
+            {
+              "client_id": "906194516602-1hh194hl07i6n3mge3lm527c904g3ofk.apps.googleusercontent.com",
+              "client_type": 3
+            },
+            {
+              "client_id": "906194516602-mbgce5isbtlvfbpfktit1abd9g0iltk4.apps.googleusercontent.com",
+              "client_type": 2,
+              "ios_info": {
+                "bundle_id": "com.neurax.uniride"
+              }
             }
           ]
         }

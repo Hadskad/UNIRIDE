@@ -2,6 +2,7 @@ import 'package:cloud_functions/cloud_functions.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 
+import 'auth_error_mapper.dart';
 import 'auth_service.dart';
 import 'driver_auth_flow_scaffold.dart';
 import 'driver_phone_verification_screen.dart';
@@ -226,6 +227,10 @@ class _DriverPhoneSetupRecoveryScreenState
       });
     } on FirebaseFunctionsException catch (error) {
       if (!mounted) return;
+      if (exposesRawAuthDiagnostics) {
+        setState(() => _error = authErrorForDisplay(error));
+        return;
+      }
       final fields = error.details is Map
           ? (error.details as Map)['fields']
           : null;
@@ -243,10 +248,12 @@ class _DriverPhoneSetupRecoveryScreenState
             : null;
       });
       if (conflicts.isNotEmpty) _formKey.currentState?.validate();
-    } catch (_) {
+    } catch (error, stackTrace) {
       if (mounted) {
         setState(
-          () => _error = 'Unable to finish Driver setup. Please try again.',
+          () => _error = exposesRawAuthDiagnostics
+              ? authErrorForDisplay(error, stackTrace: stackTrace)
+              : 'Unable to finish Driver setup. Please try again.',
         );
       }
     } finally {
@@ -290,11 +297,12 @@ class _DriverPhoneSetupRecoveryScreenState
     });
     try {
       await widget.authService.cancelUnprovisionedDriverSignup();
-    } catch (_) {
+    } catch (error, stackTrace) {
       if (mounted) {
         setState(() {
-          _error =
-              'This account can no longer be cancelled here. Use normal account deletion after setup.';
+          _error = exposesRawAuthDiagnostics
+              ? authErrorForDisplay(error, stackTrace: stackTrace)
+              : 'This account can no longer be cancelled here. Use normal account deletion after setup.';
         });
       }
     } finally {

@@ -70,6 +70,7 @@ android {
         }
         create("staging") {
             dimension = "env"
+            applicationIdSuffix = ".staging"
         }
     }
 

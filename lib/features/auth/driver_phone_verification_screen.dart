@@ -3,10 +3,14 @@ import 'dart:async';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:provider/provider.dart';
 
+import '../../services/connectivity_service.dart';
 import 'auth_error_mapper.dart';
 import 'auth_service.dart';
 import 'driver_auth_flow_scaffold.dart';
+import 'phone_verification_reconnect_panel.dart';
+import 'phone_verification_request_coordinator.dart';
 
 enum DriverPhoneVerificationPurpose { signup, passwordRecovery }
 
@@ -47,7 +51,7 @@ class DriverPhoneVerificationScreen extends StatefulWidget {
       _DriverPhoneVerificationScreenState();
 }
 
-enum _VerificationStage { sending, enterCode, setPassword }
+enum _VerificationStage { sending, sendFailed, enterCode, setPassword }
 
 class _DriverPhoneVerificationScreenState
     extends State<DriverPhoneVerificationScreen> {
@@ -65,8 +69,9 @@ class _DriverPhoneVerificationScreenState
   bool _obscurePassword = true;
   bool _obscureConfirmation = true;
   int _secondsLeft = 60;
-  int _generation = 0;
   Timer? _cooldown;
+  late final PhoneVerificationRequestCoordinator _requestCoordinator;
+  bool _requestCoordinatorReady = false;
 
   bool get _isSignup => widget.purpose == DriverPhoneVerificationPurpose.signup;
 
@@ -81,7 +86,21 @@ class _DriverPhoneVerificationScreenState
   }
 
   @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (_requestCoordinatorReady) return;
+    _requestCoordinator = PhoneVerificationRequestCoordinator(
+      connectivity: context.read<ConnectivityService>(),
+    )..addListener(_handleRequestStateChanged);
+    _requestCoordinatorReady = true;
+  }
+
+  @override
   void dispose() {
+    if (_requestCoordinatorReady) {
+      _requestCoordinator.removeListener(_handleRequestStateChanged);
+      _requestCoordinator.dispose();
+    }
     _cooldown?.cancel();
     _code.dispose();
     _password.dispose();
@@ -92,6 +111,7 @@ class _DriverPhoneVerificationScreenState
   @override
   Widget build(BuildContext context) {
     final settingPassword = _stage == _VerificationStage.setPassword;
+    final sendFailed = _stage == _VerificationStage.sendFailed;
     return PopScope(
       canPop: !settingPassword && !_finishing,
       child: DriverAuthFlowScaffold(
@@ -103,11 +123,15 @@ class _DriverPhoneVerificationScreenState
             : 'SECURE RECOVERY',
         title: settingPassword
             ? 'Create a new password'
+            : sendFailed
+            ? 'Connection interrupted'
             : _stage == _VerificationStage.sending
             ? 'Sending verification code'
             : 'Verify your phone number',
         subtitle: settingPassword
             ? 'Choose a new password, then sign in again with your phone number.'
+            : sendFailed
+            ? 'We could not complete the verification request.'
             : 'Enter the 6-digit code sent to ${_maskedPhone(widget.phone)}.',
         onClose: settingPassword || _finishing
             ? null
@@ -121,6 +145,11 @@ class _DriverPhoneVerificationScreenState
           duration: const Duration(milliseconds: 220),
           child: settingPassword
               ? _buildPasswordForm()
+              : sendFailed
+              ? PhoneVerificationReconnectPanel(
+                  isOnline: _requestCoordinator.isOnline,
+                  onRetry: () => _sendCode(),
+                )
               : _stage == _VerificationStage.sending
               ? _buildSending()
               : _buildCodeForm(),
@@ -130,16 +159,27 @@ class _DriverPhoneVerificationScreenState
   }
 
   Widget _buildSending() {
-    return const Padding(
-      key: ValueKey('sending-code'),
-      padding: EdgeInsets.symmetric(vertical: 24),
+    final isOnline = _requestCoordinator.isOnline;
+    return Padding(
+      key: const ValueKey('sending-code'),
+      padding: const EdgeInsets.symmetric(vertical: 24),
       child: Column(
         children: [
-          CircularProgressIndicator(),
-          SizedBox(height: 16),
+          if (isOnline)
+            const CircularProgressIndicator()
+          else
+            const Icon(
+              Icons.cloud_off_outlined,
+              color: Color(0xFFC2410C),
+              size: 38,
+            ),
+          const SizedBox(height: 16),
           Text(
-            'Contacting Firebase securely…',
-            style: TextStyle(
+            isOnline
+                ? 'Contacting Firebase securely…'
+                : 'Connection interrupted. Waiting briefly…',
+            textAlign: TextAlign.center,
+            style: const TextStyle(
               color: Color(0xFF6D7D9F),
               fontWeight: FontWeight.w700,
             ),
@@ -304,8 +344,9 @@ class _DriverPhoneVerificationScreenState
   }
 
   Future<void> _sendCode({int? forceResendingToken}) async {
-    final generation = ++_generation;
     _cooldown?.cancel();
+    final generation = await _requestCoordinator.beginRequest();
+    if (!mounted || generation == null) return;
     if (mounted) {
       setState(() {
         _stage = _VerificationStage.sending;
@@ -318,19 +359,31 @@ class _DriverPhoneVerificationScreenState
         phone: widget.phone,
         forceResendingToken: forceResendingToken,
         verificationCompleted: (credential) {
-          if (generation != _generation) return;
+          if (!_requestCoordinator.finishRequest(generation)) return;
           unawaited(_consumeCredential(credential));
         },
         verificationFailed: (error) {
-          if (!mounted || generation != _generation) return;
+          if (!mounted) return;
+          if (_isRetryableNetworkError(error)) {
+            _requestCoordinator.requireRetry(
+              generation,
+              reason: _requestCoordinator.isOnline
+                  ? PhoneVerificationRetryReason.networkFailure
+                  : PhoneVerificationRetryReason.offline,
+            );
+            return;
+          }
+          if (!_requestCoordinator.finishRequest(generation)) return;
           setState(() {
             _stage = _VerificationStage.enterCode;
-            _error = friendlyAuthError(error);
+            _error = authErrorForDisplay(error);
             _secondsLeft = 0;
           });
         },
         codeSent: (verificationId, resendToken) {
-          if (!mounted || generation != _generation) return;
+          if (!mounted || !_requestCoordinator.markCodeSent(generation)) {
+            return;
+          }
           setState(() {
             _verificationId = verificationId;
             _resendToken = resendToken;
@@ -340,7 +393,9 @@ class _DriverPhoneVerificationScreenState
           _startCooldown();
         },
         codeAutoRetrievalTimeout: (verificationId) {
-          if (!mounted || generation != _generation) return;
+          if (!mounted || !_requestCoordinator.acceptsCallback(generation)) {
+            return;
+          }
           setState(() {
             _verificationId = verificationId;
             if (_stage == _VerificationStage.sending) {
@@ -350,13 +405,41 @@ class _DriverPhoneVerificationScreenState
         },
       );
     } catch (error) {
-      if (!mounted || generation != _generation) return;
+      if (!mounted) return;
+      if (_isRetryableNetworkError(error)) {
+        _requestCoordinator.requireRetry(
+          generation,
+          reason: _requestCoordinator.isOnline
+              ? PhoneVerificationRetryReason.networkFailure
+              : PhoneVerificationRetryReason.offline,
+        );
+        return;
+      }
+      if (!_requestCoordinator.finishRequest(generation)) return;
       setState(() {
         _stage = _VerificationStage.enterCode;
-        _error = friendlyAuthError(error);
+        _error = authErrorForDisplay(error);
         _secondsLeft = 0;
       });
     }
+  }
+
+  void _handleRequestStateChanged() {
+    if (!mounted) return;
+    setState(() {
+      if (_requestCoordinator.phase ==
+          PhoneVerificationRequestPhase.retryRequired) {
+        _stage = _VerificationStage.sendFailed;
+        _error = null;
+        _secondsLeft = 0;
+      }
+    });
+  }
+
+  bool _isRetryableNetworkError(Object error) {
+    return !_requestCoordinator.isOnline ||
+        (error is FirebaseAuthException &&
+            error.code == 'network-request-failed');
   }
 
   Future<void> _verifyManualCode() async {
@@ -370,6 +453,7 @@ class _DriverPhoneVerificationScreenState
       verificationId: verificationId,
       smsCode: _code.text.trim(),
     );
+    _requestCoordinator.cancelRequest();
     await _consumeCredential(credential);
   }
 
@@ -406,7 +490,7 @@ class _DriverPhoneVerificationScreenState
       }
       setState(() {
         _finishing = false;
-        _error = friendlyAuthError(error);
+        _error = authErrorForDisplay(error);
       });
     }
   }
@@ -438,7 +522,7 @@ class _DriverPhoneVerificationScreenState
       if (mounted && !widget.resumePasswordCompletion) {
         Navigator.of(context).pop(true);
       }
-    } catch (error) {
+    } catch (error, stackTrace) {
       if (!mounted) return;
       if (widget.authService.currentUser == null) {
         if (!widget.resumePasswordCompletion) {
@@ -448,7 +532,7 @@ class _DriverPhoneVerificationScreenState
       }
       setState(() {
         _finishing = false;
-        _error = friendlyAuthError(error);
+        _error = authErrorForDisplay(error, stackTrace: stackTrace);
       });
     }
   }

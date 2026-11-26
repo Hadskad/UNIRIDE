@@ -215,7 +215,7 @@ test(
 );
 
 test(
-  "driver auth internals are server-only, rider phone is immutable, and plate edits remain allowed",
+  "phone auth internals are server-only and verified profile phones are immutable",
   { skip: !emulatorAvailable },
   async (context) => {
     const rules = fs.readFileSync(
@@ -268,6 +268,28 @@ test(
         setDoc(doc(firestore, "driver_auth_cancellations", "driver_1"), {
           state: "deletion_pending",
         }),
+        setDoc(doc(firestore, "student_registration_operations", "student_1"), {
+          uid: "student_1",
+          status: "active",
+        }),
+        setDoc(doc(firestore, "student_auth_identities", "student_1"), {
+          uid: "student_1",
+          identityType: "phone",
+        }),
+        setDoc(doc(firestore, "student_auth_signup_attempts", "attempt_2"), {
+          state: "prepared",
+        }),
+        setDoc(doc(firestore, "student_auth_cancellations", "student_1"), {
+          state: "deletion_pending",
+        }),
+        setDoc(doc(firestore, "account_phone_reservations", "phone_hash"), {
+          ownerUid: "student_1",
+          role: "student",
+          active: true,
+        }),
+        setDoc(doc(firestore, "account_phone_auth_rate_limits", "limit_2"), {
+          count: 1,
+        }),
       ]);
     });
 
@@ -276,6 +298,16 @@ test(
     }).firestore();
     const student = environment.authenticatedContext("student_1", {
       app_role: "student",
+    }).firestore();
+    const phoneStudent = environment.authenticatedContext("student_1", {
+      app_role: "student",
+      email: "student-v1-opaque@demo-uniride.firebaseapp.com",
+      firebase: { sign_in_provider: "phone" },
+    }).firestore();
+    const passwordStudent = environment.authenticatedContext("student_1", {
+      app_role: "student",
+      email: "student-v1-opaque@demo-uniride.firebaseapp.com",
+      firebase: { sign_in_provider: "password" },
     }).firestore();
     await assertFails(
       updateDoc(doc(driver, "users", "driver_1"), {
@@ -290,6 +322,13 @@ test(
     await assertSucceeds(
       updateDoc(doc(student, "users", "student_1"), {
         phone: "+2348222222222",
+      })
+    );
+    await assertFails(getDoc(doc(phoneStudent, "users", "student_1")));
+    await assertSucceeds(getDoc(doc(passwordStudent, "users", "student_1")));
+    await assertFails(
+      updateDoc(doc(passwordStudent, "users", "student_1"), {
+        phone: "+2348333333333",
       })
     );
     await assertFails(
@@ -310,6 +349,12 @@ test(
       ["driver_auth_signup_attempts", "attempt_1"],
       ["driver_auth_rate_limits", "limit_1"],
       ["driver_auth_cancellations", "driver_1"],
+      ["student_registration_operations", "student_1"],
+      ["student_auth_identities", "student_1"],
+      ["student_auth_signup_attempts", "attempt_2"],
+      ["student_auth_cancellations", "student_1"],
+      ["account_phone_reservations", "phone_hash"],
+      ["account_phone_auth_rate_limits", "limit_2"],
     ]) {
       await assertFails(getDoc(doc(driver, collectionName, documentId)));
       await assertFails(

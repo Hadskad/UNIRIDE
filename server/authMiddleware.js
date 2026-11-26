@@ -26,6 +26,14 @@ function createVerifyTokenMiddleware({ checkRevoked = false, firebaseAuth } = {}
       const decoded = await auth.verifyIdToken(token, checkRevoked);
       req.user = decoded;
       req.auth = normalizeAuthContext(decoded);
+      if (
+        req.auth.isInternalPhoneAlias === true &&
+        req.auth.signInProvider !== "password"
+      ) {
+        return res.status(403).json({
+          error: "Sign in with your phone number and password to continue.",
+        });
+      }
       return next();
     } catch (error) {
       if (error?.code === "auth/id-token-revoked" || error?.code === "auth/user-disabled") {

@@ -1,3 +1,4 @@
+import 'package:firebase_auth/firebase_auth.dart';
 import 'package:firebase_core/firebase_core.dart';
 import 'package:flutter/foundation.dart';
 
@@ -5,6 +6,8 @@ import 'firebase_options_production.dart';
 import 'firebase_options_staging.dart';
 
 enum AppEnvironment { production, staging }
+
+bool _firebaseAuthSettingsConfigured = false;
 
 AppEnvironment get currentAppEnvironment {
   const raw = String.fromEnvironment('APP_ENV');
@@ -33,26 +36,53 @@ AppEnvironment get currentAppEnvironment {
 }
 
 Future<void> initializeFirebaseForCurrentEnvironment() async {
-  if (Firebase.apps.isNotEmpty) {
-    Firebase.app();
+  if (Firebase.apps.isEmpty) {
+    final options = _firebaseOptionsForCurrentPlatform();
+    try {
+      if (options == null) {
+        await Firebase.initializeApp();
+      } else {
+        await Firebase.initializeApp(options: options);
+      }
+    } on FirebaseException catch (e) {
+      if (e.code != 'duplicate-app') {
+        rethrow;
+      }
+    }
+  }
+
+  Firebase.app();
+  await _configureFirebaseAuthForCurrentEnvironment();
+}
+
+Future<void> _configureFirebaseAuthForCurrentEnvironment() async {
+  if (_firebaseAuthSettingsConfigured) {
     return;
   }
 
-  final options = _firebaseOptionsForCurrentPlatform();
-  try {
-    if (options == null) {
-      await Firebase.initializeApp();
-      return;
-    }
-
-    await Firebase.initializeApp(options: options);
-  } on FirebaseException catch (e) {
-    if (e.code == 'duplicate-app') {
-      Firebase.app();
-      return;
-    }
-    rethrow;
+  if (shouldForcePhoneAuthRecaptcha(
+    isWeb: kIsWeb,
+    platform: defaultTargetPlatform,
+    environment: currentAppEnvironment,
+    isDebugMode: kDebugMode,
+  )) {
+    await FirebaseAuth.instance.setSettings(forceRecaptchaFlow: true);
   }
+
+  _firebaseAuthSettingsConfigured = true;
+}
+
+@visibleForTesting
+bool shouldForcePhoneAuthRecaptcha({
+  required bool isWeb,
+  required TargetPlatform platform,
+  required AppEnvironment environment,
+  required bool isDebugMode,
+}) {
+  return !isWeb &&
+      platform == TargetPlatform.android &&
+      environment == AppEnvironment.staging &&
+      isDebugMode;
 }
 
 FirebaseOptions? _firebaseOptionsForCurrentPlatform() {

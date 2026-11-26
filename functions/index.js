@@ -16,6 +16,13 @@ const {
   prepareDriverPhoneAuth,
   resumeDriverPhoneSignup,
 } = require("./src/driverPhoneAuth");
+const {
+  cancelUnprovisionedUserSignup,
+  completeUserPhoneRegistration,
+  prepareUserPasswordRecovery,
+  prepareUserPhoneAuth,
+  resumeUserPhoneSignup,
+} = require("./src/userPhoneAuth");
 
 exports.completeUserProfile = completeUserProfile;
 exports.queueWalletIntegrityVerification = queueWalletIntegrityVerification;
@@ -31,3 +38,8 @@ exports.prepareDriverPhoneAuth = prepareDriverPhoneAuth;
 exports.prepareDriverPasswordRecovery = prepareDriverPasswordRecovery;
 exports.resumeDriverPhoneSignup = resumeDriverPhoneSignup;
 exports.cancelUnprovisionedDriverSignup = cancelUnprovisionedDriverSignup;
+exports.prepareUserPhoneAuth = prepareUserPhoneAuth;
+exports.prepareUserPasswordRecovery = prepareUserPasswordRecovery;
+exports.resumeUserPhoneSignup = resumeUserPhoneSignup;
+exports.completeUserPhoneRegistration = completeUserPhoneRegistration;
+exports.cancelUnprovisionedUserSignup = cancelUnprovisionedUserSignup;

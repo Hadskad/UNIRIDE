@@ -149,7 +149,8 @@ class _ManualPaymentCodeSheet extends StatefulWidget {
   const _ManualPaymentCodeSheet();
 
   @override
-  State<_ManualPaymentCodeSheet> createState() => _ManualPaymentCodeSheetState();
+  State<_ManualPaymentCodeSheet> createState() =>
+      _ManualPaymentCodeSheetState();
 }
 
 class _ManualPaymentCodeSheetState extends State<_ManualPaymentCodeSheet> {

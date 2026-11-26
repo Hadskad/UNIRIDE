@@ -168,8 +168,12 @@ class _RoleSelectionScreenState extends State<RoleSelectionScreen> {
         type: UserType.student,
         profile: UserProfile(id: widget.user.uid, name: name, phone: phone),
       );
-    } catch (error) {
-      if (mounted) setState(() => _error = friendlyAuthError(error));
+    } catch (error, stackTrace) {
+      if (mounted) {
+        setState(
+          () => _error = authErrorForDisplay(error, stackTrace: stackTrace),
+        );
+      }
     } finally {
       if (mounted) setState(() => _saving = false);
     }

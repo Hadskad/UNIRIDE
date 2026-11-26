@@ -2437,7 +2437,7 @@ function initiateDeposit({
       req.user?.email?.toString().trim() || req.auth?.email?.toString().trim() || null;
     const isInternalDriverAlias =
       authenticationEmail != null &&
-      /^driver-v\d+-[a-z0-9_-]+@.+\.firebaseapp\.com$/i.test(authenticationEmail);
+      /^(?:driver|student)-v\d+-[a-z0-9_-]+@.+\.firebaseapp\.com$/i.test(authenticationEmail);
     const customerEmail = isInternalDriverAlias
       ? parsed.receiptEmail
       : authenticationEmail;
