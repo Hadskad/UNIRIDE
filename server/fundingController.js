@@ -62,18 +62,25 @@ function fundingEnabled(env = process.env) {
 function parseInitiationBody(body, env = process.env) {
   const payload = body && typeof body === "object" && !Array.isArray(body) ? body : null;
   if (!payload) return { ok: false, error: "Request body must be a JSON object." };
-  const allowed = ["amount", "currency", "method", "clientRequestId"];
+  const required = ["amount", "currency", "method", "clientRequestId"];
+  const allowed = [...required, "contactEmail"];
   const keys = Object.keys(payload);
-  if (keys.length !== allowed.length || keys.some((key) => !allowed.includes(key))) {
+  if (
+    required.some((key) => !keys.includes(key)) ||
+    keys.some((key) => !allowed.includes(key))
+  ) {
     return {
       ok: false,
-      error: "Only amount, currency, method, and clientRequestId are accepted.",
+      error:
+        "Only amount, currency, method, clientRequestId, and optional contactEmail are accepted.",
     };
   }
   const amount = Number(payload.amount);
   const currency = asString(payload.currency)?.toUpperCase();
   const method = asString(payload.method)?.toLowerCase();
   const clientRequestId = asString(payload.clientRequestId);
+  const contactEmailSupplied = Object.hasOwn(payload, "contactEmail");
+  const contactEmail = asString(payload.contactEmail);
   const min = readInteger(env.MIN_DEPOSIT_NGN, DEFAULT_MIN_DEPOSIT_NGN);
   const max = Math.max(readInteger(env.MAX_DEPOSIT_NGN, DEFAULT_MAX_DEPOSIT_NGN), min);
   if (!Number.isInteger(amount)) return { ok: false, error: "Amount must be whole NGN." };
@@ -91,7 +98,15 @@ function parseInitiationBody(body, env = process.env) {
         "clientRequestId must be 8 to 128 letters, numbers, underscores, or hyphens.",
     };
   }
-  return { ok: true, amount, currency, method, clientRequestId };
+  if (
+    contactEmailSupplied &&
+    (contactEmail == null ||
+      contactEmail.length > 254 ||
+      !EMAIL_PATTERN.test(contactEmail))
+  ) {
+    return { ok: false, error: "Enter a valid contact email address." };
+  }
+  return { ok: true, amount, currency, method, clientRequestId, contactEmail };
 }
 
 function createFundingReference({ now = Date.now, randomBytes = crypto.randomBytes } = {}) {
@@ -450,10 +465,21 @@ function initiateFunding({
     if (!parsed.ok) return res.status(400).json({ error: parsed.error });
     const userId = req.auth?.uid;
     if (!userId) return res.status(401).json({ error: "Authentication required." });
-    const email = asString(req.user?.email);
-    if (!email || !EMAIL_PATTERN.test(email) || INTERNAL_ALIAS_PATTERN.test(email)) {
+    const authenticationEmail = asString(req.user?.email);
+    const authenticationEmailIsValid =
+      authenticationEmail != null &&
+      authenticationEmail.length <= 254 &&
+      EMAIL_PATTERN.test(authenticationEmail);
+    const authenticationEmailIsAlias =
+      authenticationEmailIsValid && INTERNAL_ALIAS_PATTERN.test(authenticationEmail);
+    const customerEmail = authenticationEmailIsValid
+      ? (authenticationEmailIsAlias
+          ? parsed.contactEmail ?? authenticationEmail
+          : authenticationEmail)
+      : parsed.contactEmail;
+    if (!customerEmail) {
       return res.status(409).json({
-        error: "A real Firebase account email is required for bank-transfer funding.",
+        error: "A valid customer email is required for bank-transfer funding.",
         code: "FUNDING_EMAIL_REQUIRED",
       });
     }
@@ -465,7 +491,10 @@ function initiateFunding({
       reservation = await funding.createOrLoadIntent({
         userId,
         role: "student",
-        ...parsed,
+        amount: parsed.amount,
+        currency: parsed.currency,
+        method: parsed.method,
+        clientRequestId: parsed.clientRequestId,
         ...reference,
         leaseOwner,
       });
@@ -512,7 +541,7 @@ function initiateFunding({
           txRef: reservation.intent.txRef,
           amountNaira: parsed.amount,
           expiresSeconds: BANK_TRANSFER_EXPIRY_SECONDS,
-          customerEmail: email,
+          customerEmail,
           customerName: profile?.name ?? req.user?.name ?? null,
           customerPhone: profile?.phone ?? req.user?.phone_number ?? null,
           meta: {

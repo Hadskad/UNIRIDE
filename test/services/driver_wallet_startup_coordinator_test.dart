@@ -699,11 +699,30 @@ void main() {
       );
       await tester.pump();
 
+      expect(
+        find.byKey(const ValueKey('driver-home-background')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const ValueKey('driver-home-brand-header')),
+        findsOneWidget,
+      );
+      expect(find.text('DigiCamp'), findsOneWidget);
       expect(_richTextWithPlainText('\u20A62,500.00'), findsOneWidget);
       expect(
         find.byKey(const ValueKey('driver-wallet-balance-placeholder')),
         findsNothing,
       );
+      expect(find.text('Top Up'), findsNothing);
+      final balanceCardWidth = tester
+          .getSize(find.byKey(const ValueKey('driver-wallet-balance-card')))
+          .width;
+      final withdrawalButtonWidth = tester
+          .getSize(
+            find.byKey(const ValueKey('driver-wallet-withdrawal-button')),
+          )
+          .width;
+      expect(withdrawalButtonWidth, balanceCardWidth - 48);
       var withdrawalInkWell = tester.widget<InkWell>(
         find
             .ancestor(

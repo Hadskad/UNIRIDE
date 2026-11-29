@@ -29,8 +29,10 @@ class _DriverPhoneSetupRecoveryScreenState
   final _name = TextEditingController();
   final _phone = TextEditingController();
   final _plate = TextEditingController();
+  final _password = TextEditingController();
   bool _busy = false;
   bool _phoneLocked = false;
+  bool _obscurePassword = true;
   String? _error;
   String? _plateError;
 
@@ -54,6 +56,7 @@ class _DriverPhoneSetupRecoveryScreenState
     _name.dispose();
     _phone.dispose();
     _plate.dispose();
+    _password.dispose();
     super.dispose();
   }
 
@@ -133,7 +136,7 @@ class _DriverPhoneSetupRecoveryScreenState
               controller: _plate,
               enabled: !_busy,
               textCapitalization: TextCapitalization.none,
-              textInputAction: TextInputAction.done,
+              textInputAction: TextInputAction.next,
               decoration: InputDecoration(
                 labelText: 'Plate number',
                 prefixIcon: const Icon(Icons.confirmation_number_outlined),
@@ -149,6 +152,41 @@ class _DriverPhoneSetupRecoveryScreenState
               },
               onChanged: (_) {
                 if (_plateError != null) setState(() => _plateError = null);
+              },
+            ),
+            const SizedBox(height: 12),
+            TextFormField(
+              controller: _password,
+              enabled: !_busy,
+              obscureText: _obscurePassword,
+              enableSuggestions: false,
+              autocorrect: false,
+              textInputAction: TextInputAction.done,
+              autofillHints: const [AutofillHints.password],
+              decoration: InputDecoration(
+                labelText: 'Password',
+                prefixIcon: const Icon(Icons.lock_outline_rounded),
+                suffixIcon: IconButton(
+                  tooltip: _obscurePassword ? 'Show password' : 'Hide password',
+                  onPressed: _busy
+                      ? null
+                      : () => setState(
+                          () => _obscurePassword = !_obscurePassword,
+                        ),
+                  icon: Icon(
+                    _obscurePassword
+                        ? Icons.visibility_outlined
+                        : Icons.visibility_off_outlined,
+                  ),
+                ),
+              ),
+              validator: (value) {
+                final password = value ?? '';
+                if (password.length < 6) return 'Use at least 6 characters.';
+                if (password.length > 128) {
+                  return 'Use 128 characters or fewer.';
+                }
+                return null;
               },
               onFieldSubmitted: (_) => _busy ? null : _resume(),
             ),
@@ -204,10 +242,14 @@ class _DriverPhoneSetupRecoveryScreenState
         name: _name.text.trim(),
         phone: phone,
         plateNumber: _plate.text.trim(),
+        password: _password.text,
       );
       if (session == null || !mounted) return;
       if (widget.authService.hasLinkedDriverPhone(phone)) {
-        await widget.authService.linkAndCompleteDriverSignup(session: session);
+        await widget.authService.linkAndCompleteDriverSignup(
+          session: session,
+          password: _password.text,
+        );
         return;
       }
       final completed = await Navigator.of(context).push<bool>(
@@ -215,6 +257,7 @@ class _DriverPhoneSetupRecoveryScreenState
           builder: (_) => DriverPhoneVerificationScreen.signup(
             authService: widget.authService,
             session: session,
+            signupPassword: _password.text,
           ),
         ),
       );

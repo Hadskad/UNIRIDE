@@ -3,10 +3,12 @@ import 'package:flutter/material.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import 'auth_error_mapper.dart';
+import 'auth_mode_selector.dart';
 import 'auth_service.dart';
 import 'driver_auth_flow_scaffold.dart';
 import 'driver_phone_verification_screen.dart';
 import 'nigeria_phone_number.dart';
+import 'phone_number_confirmation_dialog.dart';
 
 class DriverPhoneAuthScreen extends StatefulWidget {
   const DriverPhoneAuthScreen({super.key, required this.authService});
@@ -72,8 +74,8 @@ class _DriverPhoneAuthScreenState extends State<DriverPhoneAuthScreen> {
       onClose: _busy ? null : () => Navigator.of(context).maybePop(),
       footer: Text(
         _signUp
-            ? 'Your wallet, payment profile, and Driver role are created only after phone verification succeeds.'
-            : 'SMS recovery is available only for accounts verified under the new registration flow.',
+            ? ''
+            : '',
       ),
       child: AutofillGroup(
         child: Form(
@@ -81,6 +83,16 @@ class _DriverPhoneAuthScreenState extends State<DriverPhoneAuthScreen> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
+              AuthModeSelector(
+                signUp: _signUp,
+                enabled: !_busy,
+                onChanged: (value) => setState(() {
+                  _signUp = value;
+                  _error = null;
+                  _notice = null;
+                }),
+              ),
+              const SizedBox(height: 18),
               if (_error != null) ...[
                 _InlineNotice(message: _error!, isError: true),
                 const SizedBox(height: 14),
@@ -254,21 +266,6 @@ class _DriverPhoneAuthScreenState extends State<DriverPhoneAuthScreen> {
                       : 'Sign in',
                 ),
               ),
-              const SizedBox(height: 8),
-              TextButton(
-                onPressed: _busy
-                    ? null
-                    : () => setState(() {
-                        _signUp = !_signUp;
-                        _error = null;
-                        _notice = null;
-                      }),
-                child: Text(
-                  _signUp
-                      ? 'I already have a Driver account'
-                      : 'Create a new Driver account',
-                ),
-              ),
             ],
           ),
         ),
@@ -351,7 +348,13 @@ class _DriverPhoneAuthScreenState extends State<DriverPhoneAuthScreen> {
   Future<void> _submit() async {
     if (!(_formKey.currentState?.validate() ?? false)) return;
     final phone = normalizeNigeriaPhoneNumber(_phone.text);
-    if (_signUp && !await _confirmPhone(phone)) return;
+    if (_signUp &&
+        !await showPhoneNumberConfirmationDialog(
+          context: context,
+          phoneNumber: phone,
+        )) {
+      return;
+    }
     if (!mounted) return;
     setState(() {
       _busy = true;
@@ -360,22 +363,28 @@ class _DriverPhoneAuthScreenState extends State<DriverPhoneAuthScreen> {
     });
     try {
       if (_signUp) {
-        final session = await widget.authService.beginDriverPhoneSignup(
+        final result = await widget.authService.beginDriverPhoneSignup(
           name: _name.text.trim(),
           phone: phone,
           plateNumber: _plate.text.trim(),
           password: _password.text,
         );
         if (!mounted) return;
-        await Navigator.of(context).push<bool>(
+        final session = result.session;
+        if (session == null) {
+          Navigator.of(context).popUntil((route) => route.isFirst);
+          return;
+        }
+        final completed = await Navigator.of(context).push<bool>(
           MaterialPageRoute(
             builder: (_) => DriverPhoneVerificationScreen.signup(
               authService: widget.authService,
               session: session,
+              signupPassword: _password.text,
             ),
           ),
         );
-        if (mounted && widget.authService.currentUser != null) {
+        if (mounted && completed == true) {
           Navigator.of(context).pop();
         }
       } else {
@@ -402,10 +411,6 @@ class _DriverPhoneAuthScreenState extends State<DriverPhoneAuthScreen> {
       });
     } catch (error, stackTrace) {
       if (!mounted) return;
-      if (_signUp && widget.authService.isAliasPasswordDriver()) {
-        Navigator.of(context).pop();
-        return;
-      }
       setState(
         () => _error = authErrorForDisplay(error, stackTrace: stackTrace),
       );
@@ -460,36 +465,6 @@ class _DriverPhoneAuthScreenState extends State<DriverPhoneAuthScreen> {
     } finally {
       if (mounted) setState(() => _busy = false);
     }
-  }
-
-  Future<bool> _confirmPhone(String phone) async {
-    final result = await showDialog<bool>(
-      context: context,
-      barrierColor: Colors.black.withValues(alpha: 0.68),
-      builder: (context) => AlertDialog(
-        icon: const Icon(
-          Icons.sms_outlined,
-          color: Color(0xFF0878E8),
-          size: 34,
-        ),
-        title: const Text('Send verification code?'),
-        content: Text(
-          'We’ll send a 6-digit Firebase verification code to $phone. Confirm the number before continuing.',
-          textAlign: TextAlign.center,
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(context).pop(false),
-            child: const Text('Change number'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.of(context).pop(true),
-            child: const Text('Send code'),
-          ),
-        ],
-      ),
-    );
-    return result == true;
   }
 
   Future<void> _openLegalLink(Uri uri) async {

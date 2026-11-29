@@ -49,6 +49,14 @@ test("activation validation requires current consent and a valid 11-digit NIN/BV
     parseActivationBody({ ...valid, identityNumber: "1234567890" }, config).ok,
     false
   );
+  assert.equal(
+    parseActivationBody({
+      ...valid,
+      email: "student-v1-secret@project.firebaseapp.com",
+    }, config).ok,
+    true
+  );
+  assert.equal(parseActivationBody({ ...valid, email: "" }, config).ok, true);
 });
 
 test("account read returns only public account data and safe profile prefill", async () => {
@@ -78,6 +86,30 @@ test("account read returns only public account data and safe profile prefill", a
     email: "ada@example.com",
   });
   assert.equal(JSON.stringify(response.body).includes("identityNumber"), false);
+});
+
+test("account read never exposes a phone-auth alias as contact prefill", async () => {
+  const response = await invokeHandler(
+    getPermanentFundingAccount({
+      store: { getPublicAccount: async () => null },
+      wallets: { getUserProfile: async () => ({ name: "Phone User" }) },
+      config,
+      logger: createTestLogger(),
+    }),
+    {
+      user: {
+        uid: "student_phone_1",
+        email: "student-v1-secret@project.firebaseapp.com",
+      },
+    }
+  );
+
+  assert.equal(response.statusCode, 200);
+  assert.deepEqual(response.body.activation.prefill, {
+    fullName: "Phone User",
+    email: "",
+  });
+  assert.doesNotMatch(JSON.stringify(response.body), /student-v1-secret/);
 });
 
 test("activation returns the existing public account and never echoes identity", async () => {
@@ -121,6 +153,39 @@ test("activation returns the existing public account and never echoes identity",
   assert.equal(received.identityNumber, "12345678901");
   assert.equal(response.statusCode, 200);
   assert.equal(JSON.stringify(response.body).includes("12345678901"), false);
+});
+
+test("activation falls back to the authenticated alias when contact email is omitted", async () => {
+  let received;
+  const alias = "student-v1-secret@project.firebaseapp.com";
+  const response = await invokeHandler(
+    activatePermanentFundingAccount({
+      service: {
+        async activate(input) {
+          received = input;
+          return { state: "ACTIVE" };
+        },
+      },
+      store: { getPublicAccount: async () => ({ status: "active" }) },
+      config,
+      logger: createTestLogger(),
+    }),
+    {
+      user: { uid: "student_1", email: alias },
+      body: {
+        clientRequestId: "request_12345",
+        fullName: "Ada Student",
+        email: "",
+        identityType: "nin",
+        identityNumber: "12345678901",
+        consentAccepted: true,
+        consentVersion: "pfa-privacy-v1",
+      },
+    }
+  );
+
+  assert.equal(response.statusCode, 200);
+  assert.equal(received.email, alias);
 });
 
 test("manual review approval requires an auditable admin reason", async () => {

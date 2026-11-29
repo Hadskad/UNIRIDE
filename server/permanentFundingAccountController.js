@@ -1,6 +1,8 @@
 const { toErrorLogFields } = require("./errorUtils");
 
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const INTERNAL_ALIAS_PATTERN =
+  /^(?:driver|student)-v\d+-[a-z0-9_-]+@.+\.firebaseapp\.com$/i;
 const CLIENT_REQUEST_PATTERN = /^[A-Za-z0-9_-]{8,128}$/;
 
 function asString(value) {
@@ -57,7 +59,7 @@ function parseActivationBody(body, config) {
   if (fullName.length < 3 || fullName.length > 120 || fullName.split(" ").length < 2) {
     return { ok: false, error: "Enter your first and last name." };
   }
-  if (email.length > 254 || !EMAIL_PATTERN.test(email)) {
+  if (email && (email.length > 254 || !EMAIL_PATTERN.test(email))) {
     return { ok: false, error: "Enter a valid email address." };
   }
   if (!new Set(["nin", "bvn"]).has(identityType)) {
@@ -95,6 +97,7 @@ function getPermanentFundingAccount({ store, wallets, config, logger } = {}) {
         store.getPublicAccount(uid),
         wallets.getUserProfile?.(uid),
       ]);
+      const authenticationEmail = asString(req.user?.email);
       return res.status(200).json({
         permanentFundingAccount: account,
         activation: {
@@ -102,7 +105,9 @@ function getPermanentFundingAccount({ store, wallets, config, logger } = {}) {
           consentVersion: config.consentVersion,
           prefill: {
             fullName: profile?.name ?? "",
-            email: asString(req.user?.email),
+            email: INTERNAL_ALIAS_PATTERN.test(authenticationEmail)
+              ? ""
+              : authenticationEmail,
           },
         },
       });
@@ -125,8 +130,18 @@ function activatePermanentFundingAccount({ store, service, config, logger } = {}
     if (!parsed.ok) {
       return res.status(400).json({ error: parsed.error, code: parsed.code ?? "INVALID_REQUEST" });
     }
+    const authenticationEmail = asString(
+      req.user?.email ?? req.auth?.email
+    ).toLowerCase();
+    const email = parsed.value.email || authenticationEmail;
+    if (!email || email.length > 254 || !EMAIL_PATTERN.test(email)) {
+      return res.status(400).json({
+        error: "Enter a valid email address.",
+        code: "INVALID_REQUEST",
+      });
+    }
     try {
-      const account = await service.activate({ uid, ...parsed.value });
+      const account = await service.activate({ uid, ...parsed.value, email });
       const response = await store.getPublicAccount(uid);
       if (account.state === "RETRY_REQUIRED") {
         const retryAfterSeconds = Math.max(

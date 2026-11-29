@@ -8,6 +8,7 @@ const { Timestamp, getFirestore } = require("firebase-admin/firestore");
 const projectId = "demo-uniride-phone-auth";
 const phone = "+2348012345678";
 const secretValue = Buffer.alloc(32, 21).toString("base64");
+const reservationSecretValue = Buffer.alloc(32, 23).toString("base64");
 
 function requireEmulators() {
   assert.ok(process.env.FIREBASE_AUTH_EMULATOR_HOST, "Auth emulator is required.");
@@ -61,6 +62,8 @@ test("emulators link SMS to the alias UID before atomically provisioning Driver 
     data: { phone, mode: "sign_up", appBuildNumber: 126 },
     request: { rawRequest: { ip: "203.0.113.50", headers: {} }, app: null },
     secretValue,
+    reservationSecretValue,
+    auth: adminAuth,
     firestore,
     projectId,
   });

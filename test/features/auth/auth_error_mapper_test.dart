@@ -1,3 +1,4 @@
+import 'package:cloud_functions/cloud_functions.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:uniride/features/auth/auth_error_mapper.dart';
@@ -42,5 +43,18 @@ void main() {
     );
     expect(display, isNot(contains('app-not-authorized')));
     expect(display, isNot(contains('Sensitive native diagnostic')));
+  });
+
+  test('existing phone conflicts have a stable sign-in instruction', () {
+    final error = FirebaseFunctionsException(
+      code: 'already-exists',
+      message: 'Backend-specific conflict text.',
+      details: const {'reason': 'PHONE_ACCOUNT_CONFLICT'},
+    );
+
+    expect(
+      friendlyAuthError(error),
+      'This phone number is already associated with an account. Sign in instead.',
+    );
   });
 }

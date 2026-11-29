@@ -8,7 +8,6 @@ import '../../services/pending_withdrawal_recovery_coordinator.dart';
 import '../../services/wallet_read_model_service.dart';
 import '../../services/wallet_withdrawal_service.dart';
 import 'widgets/wallet_transactions_section.dart';
-import 'wallet_deposit_flow.dart';
 import 'wallet_withdrawal_flow.dart';
 
 class RiderWalletScreen extends StatelessWidget {
@@ -154,7 +153,6 @@ class _RiderWalletContentState extends State<RiderWalletContent>
                             )),
                   transactions: transactions,
                   onHelp: () {},
-                  onTopUp: () => startWalletDepositFlow(context),
                   onWithdraw:
                       !walletAvailable ||
                           _withdrawalLocked ||
@@ -223,7 +221,6 @@ class _RiderWalletContentState extends State<RiderWalletContent>
                 context.read<DriverWalletStartupCoordinator>().refreshActivity()
           : null,
       onHelp: () {},
-      onTopUp: () => startWalletDepositFlow(context),
       onWithdraw:
           !walletAvailable ||
               !startup.balanceServerConfirmed ||
@@ -361,7 +358,6 @@ class _RiderWalletView extends StatelessWidget {
     required this.balanceStatusMessage,
     required this.transactions,
     required this.onHelp,
-    required this.onTopUp,
     required this.onWithdraw,
     required this.withdrawalBusy,
     required this.onViewMore,
@@ -376,7 +372,6 @@ class _RiderWalletView extends StatelessWidget {
   final String? balanceStatusMessage;
   final List<WalletTransactionReadModel> transactions;
   final VoidCallback onHelp;
-  final VoidCallback onTopUp;
   final VoidCallback? onWithdraw;
   final bool withdrawalBusy;
   final VoidCallback onViewMore;
@@ -388,30 +383,82 @@ class _RiderWalletView extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return SafeArea(
-      bottom: false,
-      child: ListView(
-        padding: const EdgeInsets.fromLTRB(24, 18, 24, 128),
-        children: [
-          _RiderWalletHeader(onHelp: onHelp),
-          const SizedBox(height: 42),
-          _RiderBalanceCard(
-            balanceKobo: balanceKobo,
-            statusMessage: balanceStatusMessage,
-            onTopUp: onTopUp,
-            onWithdraw: onWithdraw,
-            withdrawalBusy: withdrawalBusy,
-            onRetry: onRetry,
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        const _RiderHomeBackground(),
+        SafeArea(
+          bottom: false,
+          child: ListView(
+            padding: const EdgeInsets.fromLTRB(24, 18, 24, 128),
+            children: [
+              _RiderWalletHeader(onHelp: onHelp),
+              const SizedBox(height: 42),
+              _RiderBalanceCard(
+                balanceKobo: balanceKobo,
+                statusMessage: balanceStatusMessage,
+                onWithdraw: onWithdraw,
+                withdrawalBusy: withdrawalBusy,
+                onRetry: onRetry,
+              ),
+              const SizedBox(height: 36),
+              WalletTransactionsSection(
+                transactions: transactions,
+                onViewMore: onViewMore,
+                isLoading: transactionsLoading,
+                emptyMessage:
+                    transactionStatusMessage ?? 'No wallet transactions yet.',
+                statusMessage: activityStatusMessage,
+                onRetry: onRetryActivity,
+              ),
+            ],
           ),
-          const SizedBox(height: 36),
-          WalletTransactionsSection(
-            transactions: transactions,
-            onViewMore: onViewMore,
-            isLoading: transactionsLoading,
-            emptyMessage:
-                transactionStatusMessage ?? 'No wallet transactions yet.',
-            statusMessage: activityStatusMessage,
-            onRetry: onRetryActivity,
+        ),
+      ],
+    );
+  }
+}
+
+class _RiderHomeBackground extends StatelessWidget {
+  const _RiderHomeBackground();
+
+  @override
+  Widget build(BuildContext context) {
+    return const DecoratedBox(
+      key: ValueKey('driver-home-background'),
+      decoration: BoxDecoration(
+        gradient: LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: [Color(0xFFFFFFFF), Color(0xFFF5FAFF)],
+        ),
+      ),
+      child: Stack(
+        clipBehavior: Clip.none,
+        children: [
+          Positioned(
+            width: 360,
+            height: 360,
+            right: -190,
+            top: -175,
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                color: Color(0x1A1AA8FF),
+                shape: BoxShape.circle,
+              ),
+            ),
+          ),
+          Positioned(
+            width: 420,
+            height: 260,
+            left: -180,
+            bottom: -155,
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                color: Color(0x141AA8FF),
+                shape: BoxShape.circle,
+              ),
+            ),
           ),
         ],
       ),
@@ -426,21 +473,43 @@ class _RiderWalletHeader extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Row(
-      crossAxisAlignment: CrossAxisAlignment.center,
-      children: [
-        Expanded(
-          child: Text(
-            'My Wallet',
-            style: Theme.of(context).textTheme.headlineSmall?.copyWith(
-              color: Colors.black,
-              fontWeight: FontWeight.w900,
-              fontSize: 32,
-              height: 1,
+    return Semantics(
+      image: true,
+      label: 'DigiCamp',
+      child: ExcludeSemantics(
+        child: Row(
+          key: const ValueKey('driver-home-brand-header'),
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            ClipRRect(
+              borderRadius: BorderRadius.circular(12),
+              child: Image.asset(
+                'assets/images/digicamp_logo.jpeg',
+                width: 58,
+                height: 58,
+                fit: BoxFit.cover,
+                filterQuality: FilterQuality.high,
+              ),
             ),
-          ),
+            const SizedBox(width: 10),
+            Flexible(
+              child: FittedBox(
+                fit: BoxFit.scaleDown,
+                child: Text(
+                  'DigiCamp',
+                  maxLines: 1,
+                  style: Theme.of(context).textTheme.headlineMedium?.copyWith(
+                    color: const Color(0xFF061A50),
+                    fontWeight: FontWeight.w900,
+                    fontStyle: FontStyle.italic,
+                    letterSpacing: -0.8,
+                  ),
+                ),
+              ),
+            ),
+          ],
         ),
-      ],
+      ),
     );
   }
 }
@@ -449,7 +518,6 @@ class _RiderBalanceCard extends StatelessWidget {
   const _RiderBalanceCard({
     required this.balanceKobo,
     required this.statusMessage,
-    required this.onTopUp,
     required this.onWithdraw,
     required this.withdrawalBusy,
     this.onRetry,
@@ -457,7 +525,6 @@ class _RiderBalanceCard extends StatelessWidget {
 
   final int? balanceKobo;
   final String? statusMessage;
-  final VoidCallback onTopUp;
   final VoidCallback? onWithdraw;
   final bool withdrawalBusy;
   final VoidCallback? onRetry;
@@ -465,6 +532,7 @@ class _RiderBalanceCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Container(
+      key: const ValueKey('driver-wallet-balance-card'),
       padding: const EdgeInsets.fromLTRB(24, 24, 24, 15),
       decoration: BoxDecoration(
         color: UnirideTheme.splashBlueTop,
@@ -510,25 +578,11 @@ class _RiderBalanceCard extends StatelessWidget {
             ),
           ],
           const SizedBox(height: 34),
-          Row(
-            children: [
-              Expanded(
-                child: _RiderWalletActionButton(
-                  label: 'Top Up',
-                  icon: Icons.add_rounded,
-                  onPressed: onTopUp,
-                ),
-              ),
-              const SizedBox(width: 14),
-              Expanded(
-                child: _RiderWalletActionButton(
-                  label: 'Withdrawal',
-                  icon: Icons.keyboard_arrow_down_rounded,
-                  onPressed: onWithdraw,
-                  busy: withdrawalBusy,
-                ),
-              ),
-            ],
+          _RiderWalletActionButton(
+            label: 'Withdrawal',
+            icon: Icons.file_download_outlined,
+            onPressed: onWithdraw,
+            busy: withdrawalBusy,
           ),
         ],
       ),
@@ -603,6 +657,7 @@ class _RiderWalletActionButton extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return SizedBox(
+      key: const ValueKey('driver-wallet-withdrawal-button'),
       height: 56,
       child: Material(
         color: UnirideTheme.splashGold,
@@ -615,23 +670,18 @@ class _RiderWalletActionButton extends StatelessWidget {
             child: Row(
               mainAxisAlignment: MainAxisAlignment.center,
               children: [
-                Container(
-                  width: 22,
-                  height: 22,
-                  decoration: BoxDecoration(
-                    color: const Color(0xFFC49A2C),
-                    borderRadius: BorderRadius.circular(6),
-                  ),
-                  child: busy
-                      ? const Padding(
-                          padding: EdgeInsets.all(4),
+                busy
+                    ? const SizedBox.square(
+                        dimension: 24,
+                        child: Padding(
+                          padding: EdgeInsets.all(3),
                           child: CircularProgressIndicator(
                             strokeWidth: 2,
                             color: Colors.black,
                           ),
-                        )
-                      : Icon(icon, color: Colors.black, size: 18),
-                ),
+                        ),
+                      )
+                    : Icon(icon, color: Colors.black, size: 28),
                 const SizedBox(width: 10),
                 Flexible(
                   child: FittedBox(
@@ -641,8 +691,8 @@ class _RiderWalletActionButton extends StatelessWidget {
                       maxLines: 1,
                       style: const TextStyle(
                         color: Colors.black,
-                        fontSize: 22,
-                        fontWeight: FontWeight.w500,
+                        fontSize: 20,
+                        fontWeight: FontWeight.w600,
                       ),
                     ),
                   ),

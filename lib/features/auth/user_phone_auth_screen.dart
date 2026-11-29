@@ -3,10 +3,12 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import 'auth_error_mapper.dart';
+import 'auth_mode_selector.dart';
 import 'auth_service.dart';
 import 'driver_auth_flow_scaffold.dart';
 import 'error_banner.dart';
 import 'nigeria_phone_number.dart';
+import 'phone_number_confirmation_dialog.dart';
 import 'user_phone_verification_screen.dart';
 
 class UserPhoneAuthScreen extends StatefulWidget {
@@ -53,8 +55,8 @@ class _UserPhoneAuthScreenState extends State<UserPhoneAuthScreen> {
       onClose: _busy ? null : () => Navigator.of(context).pop(),
       footer: Text(
         _signUp
-            ? 'Your UniRide role will be User. A phone number can belong to only one account.'
-            : 'Existing email accounts should use “Sign in with email” on the previous screen.',
+            ? ''
+            : 'Sign in with the verified phone number for your User account.',
       ),
       child: AutofillGroup(
         child: Form(
@@ -62,7 +64,7 @@ class _UserPhoneAuthScreenState extends State<UserPhoneAuthScreen> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              _ModeSelector(
+              AuthModeSelector(
                 signUp: _signUp,
                 enabled: !_busy,
                 onChanged: (value) {
@@ -244,6 +246,14 @@ class _UserPhoneAuthScreenState extends State<UserPhoneAuthScreen> {
       return;
     }
     final phone = normalizeNigeriaPhoneNumber(_phone.text);
+    if (_signUp &&
+        !await showPhoneNumberConfirmationDialog(
+          context: context,
+          phoneNumber: phone,
+        )) {
+      return;
+    }
+    if (!mounted) return;
     setState(() {
       _busy = true;
       _error = null;
@@ -251,17 +261,23 @@ class _UserPhoneAuthScreenState extends State<UserPhoneAuthScreen> {
     });
     try {
       if (_signUp) {
-        final session = await widget.authService.beginUserPhoneSignup(
+        final result = await widget.authService.beginUserPhoneSignup(
           name: _name.text.trim(),
           phone: phone,
           password: _password.text,
         );
         if (!mounted) return;
+        final session = result.session;
+        if (session == null) {
+          Navigator.of(context).popUntil((route) => route.isFirst);
+          return;
+        }
         await Navigator.of(context).push(
           MaterialPageRoute(
             builder: (_) => UserPhoneVerificationScreen.signup(
               authService: widget.authService,
               signupSession: session,
+              signupPassword: _password.text,
             ),
           ),
         );
@@ -289,10 +305,6 @@ class _UserPhoneAuthScreenState extends State<UserPhoneAuthScreen> {
       });
     } catch (error, stackTrace) {
       if (!mounted) return;
-      if (_signUp && widget.authService.isAliasPasswordUser()) {
-        Navigator.of(context).popUntil((route) => route.isFirst);
-        return;
-      }
       setState(
         () => _error = authErrorForDisplay(error, stackTrace: stackTrace),
       );
@@ -347,33 +359,6 @@ class _UserPhoneAuthScreenState extends State<UserPhoneAuthScreen> {
     } finally {
       if (mounted) setState(() => _busy = false);
     }
-  }
-}
-
-class _ModeSelector extends StatelessWidget {
-  const _ModeSelector({
-    required this.signUp,
-    required this.enabled,
-    required this.onChanged,
-  });
-
-  final bool signUp;
-  final bool enabled;
-  final ValueChanged<bool> onChanged;
-
-  @override
-  Widget build(BuildContext context) {
-    return SegmentedButton<bool>(
-      segments: const [
-        ButtonSegment(value: true, label: Text('Create account')),
-        ButtonSegment(value: false, label: Text('Sign in')),
-      ],
-      selected: {signUp},
-      onSelectionChanged: enabled
-          ? (selection) => onChanged(selection.first)
-          : null,
-      showSelectedIcon: false,
-    );
   }
 }
 

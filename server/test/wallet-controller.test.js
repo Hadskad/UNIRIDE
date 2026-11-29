@@ -1295,7 +1295,7 @@ test("initiateDeposit rejects extra request fields", async () => {
   assert.deepEqual(res.body, { error: "Only amount and receiptEmail are accepted." });
 });
 
-test("initiateDeposit never exposes a phone-password authentication alias", async () => {
+test("initiateDeposit prefers a supplied contact email and otherwise uses the alias", async () => {
   const flutterwaveCalls = [];
   const handler = walletController.initiateDeposit({
     wallets: {
@@ -1336,6 +1336,11 @@ test("initiateDeposit never exposes a phone-password authentication alias", asyn
       alias: "student-v1-secretalias@uniride-production.firebaseapp.com",
       receiptEmail: "student.receipts@example.com",
     },
+    {
+      auth: { uid: "student_2", appRole: "student" },
+      alias: "student-v1-secondalias@uniride-production.firebaseapp.com",
+      receiptEmail: null,
+    },
   ];
 
   for (const scenario of scenarios) {
@@ -1343,56 +1348,37 @@ test("initiateDeposit never exposes a phone-password authentication alias", asyn
     await handler({
       auth: scenario.auth,
       user: { email: scenario.alias },
-      body: { amount: 1000, receiptEmail: scenario.receiptEmail },
+      body: {
+        amount: 1000,
+        ...(scenario.receiptEmail == null ? {} : { receiptEmail: scenario.receiptEmail }),
+      },
     }, res);
 
     assert.equal(res.statusCode, 201);
     assert.equal(
       flutterwaveCalls.at(-1).customerEmail,
-      scenario.receiptEmail,
-    );
-    assert.equal(
-      JSON.stringify(flutterwaveCalls.at(-1)).includes("v1-secretalias"),
-      false,
+      scenario.receiptEmail ?? scenario.alias,
     );
   }
 
   assert.equal(flutterwaveCalls.length, scenarios.length);
 });
 
-test("initiateDeposit requires a valid receipt email for phone-password accounts", async () => {
-  const handler = walletController.initiateDeposit({
-    wallets: {},
-    flutterwave: {
-      async initializeWalletDepositPayment() {
-        throw new Error("should not be called");
-      },
-    },
-    logger: createTestLogger(),
-    redirectUrl: "https://api.uniride.app/payments/flutterwave/redirect",
-  });
-
+test("deposit parsing accepts an omitted contact or alias but rejects malformed email", () => {
   for (const alias of [
     "driver-v1-secretalias@uniride-production.firebaseapp.com",
     "student-v1-secretalias@uniride-production.firebaseapp.com",
   ]) {
-    for (const body of [
-      { amount: 1000 },
-      { amount: 1000, receiptEmail: "not-an-email" },
-    ]) {
-      const res = createJsonResponseCapture();
-      await handler({
-        auth: {
-          uid: alias.startsWith("driver-") ? "driver_1" : "student_1",
-          appRole: alias.startsWith("driver-") ? "rider" : "student",
-        },
-        user: { email: alias },
-        body,
-      }, res);
-      assert.equal(res.statusCode, 400);
-      assert.match(res.body.error, /receipt email/i);
-    }
+    assert.equal(walletController.parseDepositAmount({ amount: 1000 }).ok, true);
+    assert.equal(
+      walletController.parseDepositAmount({ amount: 1000, receiptEmail: alias }).ok,
+      true
+    );
   }
+  assert.equal(
+    walletController.parseDepositAmount({ amount: 1000, receiptEmail: "not-an-email" }).ok,
+    false
+  );
 });
 
 test("initiateDeposit enforces configured deposit limits", async () => {
@@ -1474,7 +1460,7 @@ test("initiateDeposit rejects checkout creation when customer email is missing",
 
   assert.equal(res.statusCode, 400);
   assert.deepEqual(res.body, {
-    error: "A customer email is required to start a Flutterwave checkout.",
+    error: "A valid customer email is required to start a Flutterwave checkout.",
   });
 });
 

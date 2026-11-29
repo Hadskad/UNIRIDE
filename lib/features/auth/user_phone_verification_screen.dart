@@ -20,6 +20,7 @@ class UserPhoneVerificationScreen extends StatefulWidget {
     super.key,
     required this.authService,
     required UserSignupSession signupSession,
+    required this.signupPassword,
   }) : purpose = UserPhoneVerificationPurpose.signup,
        session = signupSession,
        phone = signupSession.draft.phone,
@@ -31,6 +32,7 @@ class UserPhoneVerificationScreen extends StatefulWidget {
     required this.phone,
   }) : purpose = UserPhoneVerificationPurpose.passwordRecovery,
        session = null,
+       signupPassword = '',
        resumePasswordCompletion = false;
 
   const UserPhoneVerificationScreen.passwordRecoveryCompletion({
@@ -39,10 +41,12 @@ class UserPhoneVerificationScreen extends StatefulWidget {
     required this.phone,
   }) : purpose = UserPhoneVerificationPurpose.passwordRecovery,
        session = null,
+       signupPassword = '',
        resumePasswordCompletion = true;
 
   final AuthService authService;
   final UserSignupSession? session;
+  final String signupPassword;
   final String phone;
   final UserPhoneVerificationPurpose purpose;
   final bool resumePasswordCompletion;
@@ -463,9 +467,15 @@ class _UserPhoneVerificationScreenState
       if (_isSignup) {
         await widget.authService.linkAndCompleteUserSignup(
           session: widget.session!,
+          password: widget.signupPassword,
           phoneCredential: credential,
         );
-        if (mounted) Navigator.of(context).popUntil((route) => route.isFirst);
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text('Account created successfully.')),
+          );
+          Navigator.of(context).popUntil((route) => route.isFirst);
+        }
       } else {
         await widget.authService.signInForUserPasswordRecovery(
           phone: widget.phone,

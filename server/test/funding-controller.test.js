@@ -66,6 +66,18 @@ test("funding request parser rejects extra fields and non-whole amounts", () => 
   assert.equal(parseInitiationBody(request({ extra: true }).body).ok, false);
   assert.equal(parseInitiationBody(request({ amount: 1500.5 }).body).ok, false);
   assert.equal(parseInitiationBody(request().body).ok, true);
+  assert.equal(
+    parseInitiationBody(request({ contactEmail: "receipts@example.com" }).body)
+      .contactEmail,
+    "receipts@example.com"
+  );
+  assert.equal(parseInitiationBody(request({ contactEmail: null }).body).ok, false);
+  assert.equal(
+    parseInitiationBody(
+      request({ contactEmail: "student-v1-secret@project.firebaseapp.com" }).body
+    ).ok,
+    true
+  );
 });
 
 test("provider expiry requires a timezone or an explicitly configured offset", () => {
@@ -582,6 +594,63 @@ test("initiateFunding creates and returns exact-amount native instructions", asy
       durationMs: 4_123.456,
     }
   );
+});
+
+test("phone-auth Users may supply a contact email or continue with their alias", async () => {
+  const alias = "student-v1-opaque-identity@project.firebaseapp.com";
+
+  async function initiate(contactEmail) {
+    let providerInput;
+    let stored = intent();
+    const handler = initiateFunding({
+      funding: {
+        async createOrLoadIntent() {
+          return { intent: stored, created: true, ownsCreationLease: true };
+        },
+        async completeInstructions(input) {
+          stored = intent({
+            status: "AWAITING_PAYMENT",
+            initiationState: "COMPLETE",
+            payableAmount: input.payableAmount,
+            paymentInstructions: input.paymentInstructions,
+            expiresAt: input.expiresAt,
+          });
+        },
+        async getIntentForUser() {
+          return stored;
+        },
+      },
+      wallets: { async getUserProfile() { return { name: "Phone User" }; } },
+      flutterwave: {
+        async createBankTransferCharge(input) {
+          providerInput = input;
+          return {
+            status: "success",
+            meta: {
+              authorization: {
+                transfer_bank: "Wema Bank",
+                transfer_account: "1234567890",
+                transfer_amount: 1500,
+                account_expiration: "2099-10-29T10:30:00Z",
+              },
+            },
+          };
+        },
+      },
+      env: { DIRECT_BANK_TRANSFER_ENABLED: "true" },
+    });
+    const phoneRequest = request(
+      contactEmail == null ? {} : { contactEmail }
+    );
+    phoneRequest.user.email = alias;
+    const response = responseCapture();
+    await handler(phoneRequest, response);
+    assert.equal(response.statusCode, 201);
+    return providerInput.customerEmail;
+  }
+
+  assert.equal(await initiate("phone.user@example.com"), "phone.user@example.com");
+  assert.equal(await initiate(null), alias);
 });
 
 test("provider fee-adjusted payable amount creates usable instructions", async () => {

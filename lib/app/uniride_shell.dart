@@ -27,127 +27,329 @@ class UnirideShell extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final authService = context.watch<AuthService?>();
+    if (authService == null) return const _AuthUnavailable();
+    return _SessionGate(authService: authService);
+  }
+}
 
-    if (authService != null) {
-      return StreamBuilder<User?>(
-        stream: authService.authStateChanges(),
-        initialData: authService.currentUser,
-        builder: (context, snapshot) {
-          if (snapshot.connectionState == ConnectionState.waiting &&
-              !snapshot.hasData) {
-            return const _AuthLoading();
-          }
-          final user = snapshot.data;
-          if (user == null) {
-            return LoginScreen(authService: authService);
-          }
+class _SessionGate extends StatefulWidget {
+  const _SessionGate({required this.authService});
 
-          final recoveryPhone = authService.pendingDriverPasswordRecoveryPhone(
-            user,
+  final AuthService authService;
+
+  @override
+  State<_SessionGate> createState() => _SessionGateState();
+}
+
+class _SessionGateState extends State<_SessionGate> {
+  late Stream<AppSessionState> _sessionStream;
+  bool _retrying = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _sessionStream = widget.authService.sessionStateChanges();
+  }
+
+  @override
+  void didUpdateWidget(covariant _SessionGate oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.authService, widget.authService)) {
+      _sessionStream = widget.authService.sessionStateChanges();
+    }
+  }
+
+  Future<void> _retrySession() async {
+    if (_retrying) return;
+    setState(() => _retrying = true);
+    try {
+      await widget.authService.currentUser?.getIdTokenResult(true);
+    } catch (_) {
+      // Re-subscribing below exposes a sanitized session error if refresh fails.
+    }
+    if (!mounted) return;
+    setState(() {
+      _retrying = false;
+      _sessionStream = widget.authService.sessionStateChanges();
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return StreamBuilder<AppSessionState>(
+      stream: _sessionStream,
+      builder: (context, snapshot) {
+        if (!snapshot.hasData && !snapshot.hasError) {
+          return const _AuthLoading(message: 'Verifying your session');
+        }
+        final session = snapshot.data;
+        if (snapshot.hasError || session?.error != null) {
+          return _ClaimSyncError(
+            title: 'Could not verify your session',
+            message:
+                'We could not securely restore your session. Check your connection and try again.',
+            retryLabel: _retrying ? 'Checking...' : 'Try again',
+            onRetry: _retrying ? null : () => unawaited(_retrySession()),
+            onSignOut: widget.authService.signOut,
           );
-          if (recoveryPhone != null) {
-            return DriverPhoneVerificationScreen.passwordRecoveryCompletion(
-              authService: authService,
-              phone: recoveryPhone,
+        }
+
+        final user = session?.user;
+        if (user == null) {
+          return LoginScreen(authService: widget.authService);
+        }
+
+        final recoveryPhone = widget.authService
+            .pendingDriverPasswordRecoveryPhone(user);
+        if (recoveryPhone != null) {
+          return DriverPhoneVerificationScreen.passwordRecoveryCompletion(
+            authService: widget.authService,
+            phone: recoveryPhone,
+          );
+        }
+        final userRecoveryPhone = widget.authService
+            .pendingUserPasswordRecoveryPhone(user);
+        if (userRecoveryPhone != null) {
+          return UserPhoneVerificationScreen.passwordRecoveryCompletion(
+            authService: widget.authService,
+            phone: userRecoveryPhone,
+          );
+        }
+
+        if (session?.canReadAppData != true) {
+          if (widget.authService.isPhonePasswordDriver(user)) {
+            return DriverPhoneSetupRecoveryScreen(
+              authService: widget.authService,
+              user: user,
             );
           }
-          final userRecoveryPhone = authService
-              .pendingUserPasswordRecoveryPhone(user);
-          if (userRecoveryPhone != null) {
-            return UserPhoneVerificationScreen.passwordRecoveryCompletion(
-              authService: authService,
-              phone: userRecoveryPhone,
+          if (widget.authService.isPhonePasswordUser(user)) {
+            return UserPhoneSetupRecoveryScreen(
+              authService: widget.authService,
+              user: user,
             );
           }
+          return const _AuthLoading(message: 'Finishing secure sign-in');
+        }
 
-          final controller = context.watch<AppController>();
-          final cachedProfileState = _cachedCompleteProfileState(
-            controller: controller,
-            user: user,
-          );
+        final controller = context.watch<AppController>();
+        final cachedProfileState = _cachedCompleteProfileState(
+          controller: controller,
+          user: user,
+        );
+        return _ProfileGate(
+          authService: widget.authService,
+          user: user,
+          cachedProfileState: cachedProfileState,
+        );
+      },
+    );
+  }
+}
 
-          return StreamBuilder<UserProfileState>(
-            key: ValueKey(user.uid),
-            stream: authService.watchUserProfileState(user.uid),
-            initialData: cachedProfileState ?? const UserProfileState.loading(),
-            builder: (context, profileSnapshot) {
-              final profileState = _effectiveProfileState(
-                remoteState: profileSnapshot.data,
-                cachedState: cachedProfileState,
-              );
-              if (profileState == null ||
-                  profileState.status == UserProfileStatus.loading) {
-                return const _AuthLoading();
-              }
+class _ProfileGate extends StatefulWidget {
+  const _ProfileGate({
+    required this.authService,
+    required this.user,
+    required this.cachedProfileState,
+  });
 
-              if (profileState.status == UserProfileStatus.error) {
-                return _ClaimSyncError(
-                  title: 'Could not load your profile',
-                  message:
-                      'We could not verify your account profile. Please check your connection and try again.',
-                  retryLabel: 'Try again',
-                  onRetry: null,
-                  onSignOut: authService.signOut,
-                );
-              }
+  final AuthService authService;
+  final User user;
+  final UserProfileState? cachedProfileState;
 
-              switch (profileState.status) {
-                case UserProfileStatus.loading:
-                case UserProfileStatus.error:
-                  return const _AuthLoading();
-                case UserProfileStatus.missing:
-                case UserProfileStatus.incomplete:
-                  if (authService.isPhonePasswordDriver(user)) {
-                    return DriverPhoneSetupRecoveryScreen(
-                      authService: authService,
-                      user: user,
-                    );
-                  }
-                  if (authService.isPhonePasswordUser(user)) {
-                    return UserPhoneSetupRecoveryScreen(
-                      authService: authService,
-                      user: user,
-                    );
-                  }
-                  return RoleSelectionScreen(
-                    authService: authService,
-                    user: user,
-                    existingDoc: profileState.doc,
-                  );
-                case UserProfileStatus.complete:
-                  StartupTrace.mark(
-                    profileState.isFromCache
-                        ? 'profile ready (cached)'
-                        : 'profile ready (remote)',
-                    key: 'profile-ready',
-                  );
-                  final userDoc = profileState.doc;
-                  if (userDoc == null) return const _AuthLoading();
-                  final blockUntilVerified =
-                      _shouldBlockOnClaimVerification(
-                        cachedState: cachedProfileState,
-                        userDoc: userDoc,
-                      ) ||
-                      (authService.isPhonePasswordUser(user) &&
-                          !profileState.isFromCache &&
-                          profileState.claimsSync?.isSynced != true);
-                  return _ClaimReadyGate(
-                    authService: authService,
-                    user: user,
-                    userDoc: userDoc,
-                    claimsSync: profileState.claimsSync,
-                    profileIsFromCache: profileState.isFromCache,
-                    blockUntilVerified: blockUntilVerified,
-                    child: _HydratedAuthedShell(user: user, userDoc: userDoc),
-                  );
-              }
-            },
-          );
-        },
+  @override
+  State<_ProfileGate> createState() => _ProfileGateState();
+}
+
+class _ProfileGateState extends State<_ProfileGate> {
+  static const _retryDelays = <Duration>[
+    Duration(milliseconds: 300),
+    Duration(seconds: 1),
+    Duration(seconds: 3),
+  ];
+
+  late Stream<UserProfileState> _profileStream;
+  Timer? _automaticRetry;
+  int _automaticRetryCount = 0;
+  bool _retrying = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _profileStream = widget.authService.watchUserProfileState(widget.user.uid);
+  }
+
+  @override
+  void didUpdateWidget(covariant _ProfileGate oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.authService, widget.authService) ||
+        oldWidget.user.uid != widget.user.uid) {
+      _automaticRetry?.cancel();
+      _automaticRetryCount = 0;
+      _profileStream = widget.authService.watchUserProfileState(
+        widget.user.uid,
       );
     }
+  }
 
-    return const _AuthUnavailable();
+  @override
+  void dispose() {
+    _automaticRetry?.cancel();
+    super.dispose();
+  }
+
+  bool _isRetryableProfileError(Object? error) {
+    if (error is! FirebaseException) return false;
+    return const {
+      'aborted',
+      'deadline-exceeded',
+      'internal',
+      'permission-denied',
+      'resource-exhausted',
+      'unavailable',
+      'unknown',
+    }.contains(error.code);
+  }
+
+  void _scheduleAutomaticRetry(Object? error) {
+    if (!_isRetryableProfileError(error) ||
+        _automaticRetry != null ||
+        _automaticRetryCount >= _retryDelays.length) {
+      return;
+    }
+    final delay = _retryDelays[_automaticRetryCount];
+    _automaticRetryCount += 1;
+    _automaticRetry = Timer(delay, () {
+      _automaticRetry = null;
+      unawaited(_retryProfile(automatic: true));
+    });
+  }
+
+  Future<void> _retryProfile({bool automatic = false}) async {
+    if (_retrying) return;
+    if (mounted) setState(() => _retrying = true);
+    try {
+      await widget.user.getIdTokenResult(true);
+    } catch (_) {
+      // The recreated listener below will retain a sanitized failure state.
+    }
+    if (!mounted) return;
+    setState(() {
+      _retrying = false;
+      if (!automatic) _automaticRetryCount = 0;
+      _profileStream = widget.authService.watchUserProfileState(
+        widget.user.uid,
+      );
+    });
+  }
+
+  String _profileErrorMessage(Object? error) {
+    if (error is FirebaseException && error.code == 'permission-denied') {
+      return 'Your secure session changed while loading your profile. We are restoring it now.';
+    }
+    if (error is FirebaseException &&
+        const {
+          'aborted',
+          'deadline-exceeded',
+          'internal',
+          'resource-exhausted',
+          'unavailable',
+          'unknown',
+        }.contains(error.code)) {
+      return 'Your profile is temporarily unavailable. Check your connection and try again.';
+    }
+    return 'We could not safely read your account profile. Try again or sign out and contact support.';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return StreamBuilder<UserProfileState>(
+      key: ValueKey(widget.user.uid),
+      stream: _profileStream,
+      initialData:
+          widget.cachedProfileState ?? const UserProfileState.loading(),
+      builder: (context, profileSnapshot) {
+        final profileState = _effectiveProfileState(
+          remoteState: profileSnapshot.data,
+          cachedState: widget.cachedProfileState,
+        );
+        if (profileState == null ||
+            profileState.status == UserProfileStatus.loading) {
+          return const _AuthLoading();
+        }
+
+        if (profileState.status == UserProfileStatus.error) {
+          _scheduleAutomaticRetry(profileState.error);
+          if (_automaticRetryCount <= _retryDelays.length &&
+              _automaticRetry != null) {
+            return const _AuthLoading(message: 'Restoring your profile');
+          }
+          return _ClaimSyncError(
+            title: 'Could not load your profile',
+            message: _profileErrorMessage(profileState.error),
+            retryLabel: _retrying ? 'Checking...' : 'Try again',
+            onRetry: _retrying ? null : () => unawaited(_retryProfile()),
+            onSignOut: widget.authService.signOut,
+          );
+        }
+
+        _automaticRetry?.cancel();
+        _automaticRetry = null;
+        _automaticRetryCount = 0;
+
+        switch (profileState.status) {
+          case UserProfileStatus.loading:
+          case UserProfileStatus.error:
+            return const _AuthLoading();
+          case UserProfileStatus.missing:
+          case UserProfileStatus.incomplete:
+            if (widget.authService.isPhonePasswordDriver(widget.user)) {
+              return DriverPhoneSetupRecoveryScreen(
+                authService: widget.authService,
+                user: widget.user,
+              );
+            }
+            if (widget.authService.isPhonePasswordUser(widget.user)) {
+              return UserPhoneSetupRecoveryScreen(
+                authService: widget.authService,
+                user: widget.user,
+              );
+            }
+            return RoleSelectionScreen(
+              authService: widget.authService,
+              user: widget.user,
+              existingDoc: profileState.doc,
+            );
+          case UserProfileStatus.complete:
+            StartupTrace.mark(
+              profileState.isFromCache
+                  ? 'profile ready (cached)'
+                  : 'profile ready (remote)',
+              key: 'profile-ready',
+            );
+            final userDoc = profileState.doc;
+            if (userDoc == null) return const _AuthLoading();
+            final blockUntilVerified =
+                _shouldBlockOnClaimVerification(
+                  cachedState: widget.cachedProfileState,
+                  userDoc: userDoc,
+                ) ||
+                (widget.authService.isPhonePasswordUser(widget.user) &&
+                    !profileState.isFromCache &&
+                    profileState.claimsSync?.isSynced != true);
+            return _ClaimReadyGate(
+              authService: widget.authService,
+              user: widget.user,
+              userDoc: userDoc,
+              claimsSync: profileState.claimsSync,
+              profileIsFromCache: profileState.isFromCache,
+              blockUntilVerified: blockUntilVerified,
+              child: _HydratedAuthedShell(user: widget.user, userDoc: userDoc),
+            );
+        }
+      },
+    );
   }
 }
 

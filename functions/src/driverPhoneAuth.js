@@ -15,7 +15,11 @@ const {
 const { defineSecret } = require("firebase-functions/params");
 const { HttpsError, onCall } = require("firebase-functions/v2/https");
 const logger = require("firebase-functions/logger");
-const { requireUsableAppSession } = require("./authSession");
+const { requireDriverPhoneSignupSession } = require("./authSession");
+const {
+  ACCOUNT_PHONE_RESERVATION_HMAC_KEY,
+  assertPhoneAvailableForSignup,
+} = require("./accountPhoneReservations");
 
 const DRIVER_PHONE_ALIAS_HMAC_KEY = defineSecret("DRIVER_PHONE_ALIAS_HMAC_KEY");
 
@@ -202,6 +206,8 @@ async function prepareDriverPhoneAuthCore({
   data,
   request,
   secretValue,
+  reservationSecretValue,
+  auth = null,
   firestore = getFirestore(),
   now = Date.now,
   projectId = projectIdFromEnvironment(),
@@ -239,6 +245,13 @@ async function prepareDriverPhoneAuthCore({
 
   const result = { internalAlias: alias, aliasVersion: ALIAS_VERSION };
   if (mode === "sign_up") {
+    await assertPhoneAvailableForSignup({
+      auth: auth ?? getAuth(),
+      firestore,
+      phone,
+      expectedAlias: alias,
+      reservationSecretValue,
+    });
     Object.assign(result, await createSignupAttempt({
       phone,
       alias,
@@ -259,6 +272,7 @@ async function handlePrepareDriverPhoneAuth(request) {
     data: request.data,
     request,
     secretValue: DRIVER_PHONE_ALIAS_HMAC_KEY.value(),
+    reservationSecretValue: ACCOUNT_PHONE_RESERVATION_HMAC_KEY.value(),
   });
 }
 
@@ -487,7 +501,7 @@ async function resumeDriverPhoneSignupCore({
 }
 
 async function handleResumeDriverPhoneSignup(request) {
-  const uid = requireUsableAppSession(request);
+  const uid = requireDriverPhoneSignupSession(request);
   return resumeDriverPhoneSignupCore({
     uid,
     phone: request.data?.phone,
@@ -582,22 +596,25 @@ async function cancelUnprovisionedDriverSignupCore({
 }
 
 async function handleCancelUnprovisionedDriverSignup(request) {
-  const uid = requireUsableAppSession(request);
+  const uid = requireDriverPhoneSignupSession(request);
   return cancelUnprovisionedDriverSignupCore({ uid });
 }
 
-const callableOptions = {
+const aliasOptions = {
   secrets: [DRIVER_PHONE_ALIAS_HMAC_KEY],
   maxInstances: 20,
   enforceAppCheck: false,
 };
 
-const prepareDriverPhoneAuth = onCall(callableOptions, handlePrepareDriverPhoneAuth);
+const prepareDriverPhoneAuth = onCall({
+  ...aliasOptions,
+  secrets: [DRIVER_PHONE_ALIAS_HMAC_KEY, ACCOUNT_PHONE_RESERVATION_HMAC_KEY],
+}, handlePrepareDriverPhoneAuth);
 const prepareDriverPasswordRecovery = onCall(
-  callableOptions,
+  aliasOptions,
   handlePrepareDriverPasswordRecovery,
 );
-const resumeDriverPhoneSignup = onCall(callableOptions, handleResumeDriverPhoneSignup);
+const resumeDriverPhoneSignup = onCall(aliasOptions, handleResumeDriverPhoneSignup);
 const cancelUnprovisionedDriverSignup = onCall(
   { maxInstances: 20, enforceAppCheck: false },
   handleCancelUnprovisionedDriverSignup,

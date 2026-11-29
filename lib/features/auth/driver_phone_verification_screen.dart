@@ -19,6 +19,7 @@ class DriverPhoneVerificationScreen extends StatefulWidget {
     super.key,
     required this.authService,
     required DriverSignupSession session,
+    required this.signupPassword,
   }) : purpose = DriverPhoneVerificationPurpose.signup,
        signupSession = session,
        phone = session.draft.phone,
@@ -30,6 +31,7 @@ class DriverPhoneVerificationScreen extends StatefulWidget {
     required this.phone,
   }) : purpose = DriverPhoneVerificationPurpose.passwordRecovery,
        signupSession = null,
+       signupPassword = '',
        resumePasswordCompletion = false;
 
   const DriverPhoneVerificationScreen.passwordRecoveryCompletion({
@@ -38,11 +40,13 @@ class DriverPhoneVerificationScreen extends StatefulWidget {
     required this.phone,
   }) : purpose = DriverPhoneVerificationPurpose.passwordRecovery,
        signupSession = null,
+       signupPassword = '',
        resumePasswordCompletion = true;
 
   final AuthService authService;
   final DriverPhoneVerificationPurpose purpose;
   final DriverSignupSession? signupSession;
+  final String signupPassword;
   final String phone;
   final bool resumePasswordCompletion;
 
@@ -467,6 +471,7 @@ class _DriverPhoneVerificationScreenState
       if (_isSignup) {
         await widget.authService.linkAndCompleteDriverSignup(
           session: widget.signupSession!,
+          password: widget.signupPassword,
           phoneCredential: credential,
         );
         if (mounted) Navigator.of(context).pop(true);
@@ -484,10 +489,6 @@ class _DriverPhoneVerificationScreenState
       });
     } catch (error) {
       if (!mounted) return;
-      if (_isSignup && widget.authService.hasLinkedDriverPhone(widget.phone)) {
-        Navigator.of(context).pop(false);
-        return;
-      }
       setState(() {
         _finishing = false;
         _error = authErrorForDisplay(error);

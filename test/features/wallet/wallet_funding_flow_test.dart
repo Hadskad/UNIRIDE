@@ -525,6 +525,88 @@ void main() {
     },
   );
 
+  testWidgets('phone-auth Users provide a transient contact email', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({});
+    final storage = await LocalStorage.create();
+    final funding = _PhoneUserWalletFundingService(storage);
+    final connectivity = _TestConnectivityService(true);
+    addTearDown(funding.dispose);
+    addTearDown(connectivity.dispose);
+
+    await tester.pumpWidget(
+      MultiProvider(
+        providers: [
+          Provider<WalletFundingService>.value(value: funding),
+          ChangeNotifierProvider<ConnectivityService>.value(
+            value: connectivity,
+          ),
+        ],
+        child: MaterialApp(home: WalletFundingScreen(service: funding)),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField), '1500');
+    tester.testTextInput.hide();
+    final submitButton = find.widgetWithText(FilledButton, 'Get bank details');
+    await tester.ensureVisible(submitButton);
+    await tester.pumpAndSettle();
+    await tester.tap(submitButton);
+    await tester.pumpAndSettle();
+
+    expect(find.text('Payment receipt email'), findsOneWidget);
+    expect(
+      find.byKey(const ValueKey('wallet-deposit-email-dialog')),
+      findsOneWidget,
+    );
+    await tester.enterText(
+      find.byType(TextFormField),
+      'phone.user@example.com',
+    );
+    await tester.tap(find.text('Continue'));
+    await tester.pumpAndSettle();
+
+    expect(funding.contactEmails, ['phone.user@example.com']);
+    expect(find.text('Transfer to this account'), findsOneWidget);
+  });
+
+  testWidgets('phone-auth Users may continue without a contact email', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({});
+    final storage = await LocalStorage.create();
+    final funding = _PhoneUserWalletFundingService(storage);
+    final connectivity = _TestConnectivityService(true);
+    addTearDown(funding.dispose);
+    addTearDown(connectivity.dispose);
+
+    await tester.pumpWidget(
+      MultiProvider(
+        providers: [
+          Provider<WalletFundingService>.value(value: funding),
+          ChangeNotifierProvider<ConnectivityService>.value(
+            value: connectivity,
+          ),
+        ],
+        child: MaterialApp(home: WalletFundingScreen(service: funding)),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField), '1500');
+    tester.testTextInput.hide();
+    final submitButton = find.widgetWithText(FilledButton, 'Get bank details');
+    await tester.ensureVisible(submitButton);
+    await tester.pumpAndSettle();
+    await tester.tap(submitButton);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Continue without email'));
+    await tester.pumpAndSettle();
+
+    expect(funding.contactEmails, [null]);
+    expect(find.text('Transfer to this account'), findsOneWidget);
+  });
+
   testWidgets(
     'bank-transfer to funded transition is overflow-free on narrow enlarged text',
     (tester) async {
@@ -1064,7 +1146,10 @@ class _EndToEndWalletFundingService extends _CompletingWalletFundingService {
   Future<List<FundingIntent>> listUnresolved() async => const [];
 
   @override
-  Future<FundingIntent> initiateBankTransfer({required int amountNaira}) async {
+  Future<FundingIntent> initiateBankTransfer({
+    required int amountNaira,
+    String? contactEmail,
+  }) async {
     return FundingIntent(
       intentId: 'fund_end_to_end_123',
       depositId: 'deposit_123',
@@ -1079,6 +1164,27 @@ class _EndToEndWalletFundingService extends _CompletingWalletFundingService {
         accountNumber: '1234567890',
       ),
       expiresAt: DateTime.now().toUtc().add(const Duration(minutes: 30)),
+    );
+  }
+}
+
+class _PhoneUserWalletFundingService extends _EndToEndWalletFundingService {
+  _PhoneUserWalletFundingService(super.storage);
+
+  final contactEmails = <String?>[];
+
+  @override
+  bool get requiresContactEmail => true;
+
+  @override
+  Future<FundingIntent> initiateBankTransfer({
+    required int amountNaira,
+    String? contactEmail,
+  }) {
+    contactEmails.add(contactEmail);
+    return super.initiateBankTransfer(
+      amountNaira: amountNaira,
+      contactEmail: contactEmail,
     );
   }
 }

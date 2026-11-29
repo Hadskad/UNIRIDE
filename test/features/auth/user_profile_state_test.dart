@@ -108,5 +108,25 @@ void main() {
       expect(state.doc?.role, AppRole.student);
       expect(state.claimsSync?.isSynced, isTrue);
     });
+
+    test('malformed optional fields fail closed without throwing', () {
+      final state = UserProfileState.fromFirestoreData(
+        uid: 'user_1',
+        exists: true,
+        data: const {
+          'name': 'Ada',
+          'phone': '+2348000000000',
+          'role': 'rider',
+          'plateNumber': 12345,
+          'claimsSync': {'state': 1, 'errorMessage': <String>[]},
+        },
+        isFromCache: false,
+      );
+
+      expect(state.status, UserProfileStatus.incomplete);
+      expect(state.doc?.plateNumber, isNull);
+      expect(state.claimsSync?.state, isNull);
+      expect(state.claimsSync?.errorMessage, isNull);
+    });
   });
 }

@@ -1,7 +1,5 @@
 import 'package:flutter/material.dart';
 
-import '../../app/uniride_theme.dart';
-
 class DriverAuthFlowScaffold extends StatelessWidget {
   const DriverAuthFlowScaffold({
     super.key,
@@ -62,19 +60,40 @@ class DriverAuthFlowScaffold extends StatelessWidget {
     );
 
     return Scaffold(
-      backgroundColor: UnirideTheme.splashBlueTop,
+      backgroundColor: const Color(0xFFF7FBFF),
       body: Stack(
         fit: StackFit.expand,
         children: [
           const DecoratedBox(
             decoration: BoxDecoration(
               gradient: LinearGradient(
-                begin: Alignment.topCenter,
-                end: Alignment.bottomCenter,
-                colors: [
-                  UnirideTheme.splashBlueTop,
-                  UnirideTheme.splashBlueBottom,
-                ],
+                begin: Alignment.topLeft,
+                end: Alignment.bottomRight,
+                colors: [Color(0xFFFFFFFF), Color(0xFFEAF6FF)],
+              ),
+            ),
+          ),
+          const Positioned(
+            width: 330,
+            height: 330,
+            top: -190,
+            right: -170,
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                color: Color(0x181AA8FF),
+                shape: BoxShape.circle,
+              ),
+            ),
+          ),
+          const Positioned(
+            width: 360,
+            height: 250,
+            left: -190,
+            bottom: -155,
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                color: Color(0x121AA8FF),
+                shape: BoxShape.circle,
               ),
             ),
           ),
@@ -101,7 +120,7 @@ class DriverAuthFlowScaffold extends StatelessWidget {
                           border: Border.all(color: const Color(0xFFD7E5F7)),
                           boxShadow: const [
                             BoxShadow(
-                              color: Color(0x44071B45),
+                              color: Color(0x24071B45),
                               blurRadius: 34,
                               offset: Offset(0, 16),
                             ),

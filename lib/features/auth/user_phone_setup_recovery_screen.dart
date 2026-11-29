@@ -28,8 +28,10 @@ class _UserPhoneSetupRecoveryScreenState
   final _formKey = GlobalKey<FormState>();
   late final TextEditingController _name;
   late final TextEditingController _phone;
+  final _password = TextEditingController();
   bool _busy = false;
   bool _cancelling = false;
+  bool _obscurePassword = true;
   String? _error;
 
   @override
@@ -48,6 +50,7 @@ class _UserPhoneSetupRecoveryScreenState
   void dispose() {
     _name.dispose();
     _phone.dispose();
+    _password.dispose();
     super.dispose();
   }
 
@@ -114,7 +117,7 @@ class _UserPhoneSetupRecoveryScreenState
             TextFormField(
               controller: _phone,
               keyboardType: TextInputType.phone,
-              textInputAction: TextInputAction.done,
+              textInputAction: TextInputAction.next,
               decoration: const InputDecoration(
                 labelText: 'Phone number',
                 prefixIcon: Icon(Icons.phone_android_rounded),
@@ -122,6 +125,41 @@ class _UserPhoneSetupRecoveryScreenState
               validator: (value) => isValidNigeriaMobilePhoneNumber(value ?? '')
                   ? null
                   : 'Enter a valid Nigerian mobile number.',
+            ),
+            const SizedBox(height: 14),
+            TextFormField(
+              controller: _password,
+              obscureText: _obscurePassword,
+              enableSuggestions: false,
+              autocorrect: false,
+              textInputAction: TextInputAction.done,
+              autofillHints: const [AutofillHints.password],
+              decoration: InputDecoration(
+                labelText: 'Password',
+                prefixIcon: const Icon(Icons.lock_outline_rounded),
+                suffixIcon: IconButton(
+                  tooltip: _obscurePassword ? 'Show password' : 'Hide password',
+                  onPressed: () =>
+                      setState(() => _obscurePassword = !_obscurePassword),
+                  icon: Icon(
+                    _obscurePassword
+                        ? Icons.visibility_outlined
+                        : Icons.visibility_off_outlined,
+                  ),
+                ),
+              ),
+              validator: (value) {
+                final password = value ?? '';
+                if (password.length < 8) return 'Use at least 8 characters.';
+                if (password.length > 128) {
+                  return 'Use no more than 128 characters.';
+                }
+                if (!RegExp(r'[A-Za-z]').hasMatch(password) ||
+                    !RegExp(r'\d').hasMatch(password)) {
+                  return 'Include at least one letter and one number.';
+                }
+                return null;
+              },
               onFieldSubmitted: (_) => _busy ? null : _resume(),
             ),
             const SizedBox(height: 20),
@@ -159,10 +197,14 @@ class _UserPhoneSetupRecoveryScreenState
       final session = await widget.authService.prepareUserPhoneSignupRecovery(
         name: _name.text.trim(),
         phone: phone,
+        password: _password.text,
       );
       if (session == null || !mounted) return;
       if (widget.authService.hasLinkedUserPhone(phone)) {
-        await widget.authService.linkAndCompleteUserSignup(session: session);
+        await widget.authService.linkAndCompleteUserSignup(
+          session: session,
+          password: _password.text,
+        );
         return;
       }
       await Navigator.of(context).push(
@@ -170,6 +212,7 @@ class _UserPhoneSetupRecoveryScreenState
           builder: (_) => UserPhoneVerificationScreen.signup(
             authService: widget.authService,
             signupSession: session,
+            signupPassword: _password.text,
           ),
         ),
       );

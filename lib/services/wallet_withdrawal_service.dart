@@ -70,6 +70,16 @@ class DriverBankAccount {
 
   String get label => '$bankName - ****$accountNumberLast4';
 
+  Map<String, Object?> toCacheJson() => {
+    'bankAccountId': bankAccountId,
+    'bankName': bankName,
+    'bankCode': bankCode,
+    'accountNumberLast4': accountNumberLast4,
+    'accountName': accountName,
+    'isVerified': isVerified,
+    'isDefault': isDefault,
+  };
+
   static DriverBankAccount? fromJson(Map<String, dynamic> json) {
     final id = _readString(json['bankAccountId']);
     final bankName = _readString(json['bankName']);
@@ -480,6 +490,8 @@ class WalletWithdrawalService {
        _idTokenProvider = idTokenProvider;
 
   static const _pendingAttemptPrefix = 'wallet_withdrawal_pending_v2';
+  static const _bankAccountsCachePrefix = 'wallet_withdrawal_bank_accounts_v1';
+  static const _bankAccountsCacheVersion = 1;
 
   final Uri? _apiBaseUri;
   final FirebaseAuth? _auth;
@@ -551,6 +563,7 @@ class WalletWithdrawalService {
     required String accountNumber,
     required String accountName,
   }) async {
+    final cacheUid = _currentUid;
     final decoded = await _request(
       'POST',
       '/drivers/bank-accounts',
@@ -576,10 +589,17 @@ class WalletWithdrawalService {
         'Bank account response was invalid.',
       );
     }
+    if (_currentUid == cacheUid) {
+      await _cacheSavedBankAccount(account, cacheUid);
+    }
     return account;
   }
 
   Future<List<DriverBankAccount>> fetchBankAccounts() async {
+    final cacheUid = _currentUid;
+    final cached = await _readCachedBankAccounts(cacheUid);
+    if (cached != null) return cached;
+
     final decoded = await _request('GET', '/drivers/bank-accounts');
     final rawAccounts = decoded is Map ? decoded['accounts'] : null;
     if (rawAccounts is! List) {
@@ -587,13 +607,22 @@ class WalletWithdrawalService {
         'Bank account response was invalid.',
       );
     }
-    return rawAccounts
+    final accounts = rawAccounts
         .whereType<Map>()
         .map(
           (item) => DriverBankAccount.fromJson(Map<String, dynamic>.from(item)),
         )
         .whereType<DriverBankAccount>()
         .toList(growable: false);
+    if (accounts.length != rawAccounts.length) {
+      throw const WalletWithdrawalException(
+        'Bank account response was invalid.',
+      );
+    }
+    if (_currentUid == cacheUid) {
+      await _cacheBankAccounts(accounts, cacheUid);
+    }
+    return accounts;
   }
 
   Future<WalletWithdrawalQuote> fetchWithdrawalQuote({
@@ -619,6 +648,7 @@ class WalletWithdrawalService {
     required String pin,
     WalletWithdrawalQuote? quote,
   }) async {
+    final cacheUid = _currentUid;
     final normalizedBankAccountId = bankAccountId.trim();
     final attempt = await _createOrReusePendingAttempt(
       amountNaira: amountNaira,
@@ -642,6 +672,9 @@ class WalletWithdrawalService {
         },
       );
     } on WalletWithdrawalException catch (error) {
+      if (error.code == 'BANK_ACCOUNT_NOT_VERIFIED') {
+        await _clearBankAccountsCache(cacheUid);
+      }
       final withdrawal = error.withdrawal;
       if (withdrawal != null) {
         if (error.code == 'ACTIVE_WITHDRAWAL_EXISTS' &&
@@ -880,6 +913,89 @@ class WalletWithdrawalService {
     }
   }
 
+  Future<List<DriverBankAccount>?> _readCachedBankAccounts(String? uid) async {
+    final storage = _storage;
+    if (storage == null || uid == null) return null;
+    try {
+      final cached = storage.getJsonMap(_bankAccountsCacheKey(uid));
+      if (cached == null) return null;
+      if (_readInt(cached['version']) != _bankAccountsCacheVersion) {
+        await _clearBankAccountsCache(uid);
+        return null;
+      }
+      final rawAccounts = cached['accounts'];
+      if (rawAccounts is! List) {
+        await _clearBankAccountsCache(uid);
+        return null;
+      }
+      final accounts = rawAccounts
+          .whereType<Map>()
+          .map(
+            (item) =>
+                DriverBankAccount.fromJson(Map<String, dynamic>.from(item)),
+          )
+          .whereType<DriverBankAccount>()
+          .toList(growable: false);
+      if (accounts.length != rawAccounts.length) {
+        await _clearBankAccountsCache(uid);
+        return null;
+      }
+      return accounts;
+    } catch (_) {
+      await _clearBankAccountsCache(uid);
+      return null;
+    }
+  }
+
+  Future<void> _cacheSavedBankAccount(
+    DriverBankAccount account,
+    String? uid,
+  ) async {
+    final cached = await _readCachedBankAccounts(uid) ?? const [];
+    final accounts = <DriverBankAccount>[
+      for (final existing in cached)
+        if (existing.bankAccountId != account.bankAccountId)
+          DriverBankAccount(
+            bankAccountId: existing.bankAccountId,
+            bankName: existing.bankName,
+            bankCode: existing.bankCode,
+            accountNumberLast4: existing.accountNumberLast4,
+            accountName: existing.accountName,
+            isVerified: existing.isVerified,
+            isDefault: account.isDefault ? false : existing.isDefault,
+          ),
+      account,
+    ];
+    await _cacheBankAccounts(accounts, uid);
+  }
+
+  Future<void> _cacheBankAccounts(
+    List<DriverBankAccount> accounts,
+    String? uid,
+  ) async {
+    final storage = _storage;
+    if (storage == null || uid == null) return;
+    try {
+      await storage.setJsonMap(_bankAccountsCacheKey(uid), {
+        'version': _bankAccountsCacheVersion,
+        'cachedAtMs': _nowMs,
+        'accounts': [for (final account in accounts) account.toCacheJson()],
+      });
+    } catch (_) {
+      // This cache is a latency optimization and must never block withdrawal.
+    }
+  }
+
+  Future<void> _clearBankAccountsCache(String? uid) async {
+    final storage = _storage;
+    if (storage == null || uid == null) return;
+    try {
+      await storage.remove(_bankAccountsCacheKey(uid));
+    } catch (_) {
+      // A later read will continue treating an invalid cache as a miss.
+    }
+  }
+
   Future<void> _clearPendingAttempt(PendingWithdrawalAttempt attempt) async {
     final storage = _storage;
     final uid = _currentUid;
@@ -891,6 +1007,9 @@ class WalletWithdrawalService {
 
   String _pendingAttemptKey(String uid) =>
       '$_pendingAttemptPrefix.${_safeIdSegment(uid)}';
+
+  String _bankAccountsCacheKey(String uid) =>
+      '$_bankAccountsCachePrefix.${_safeIdSegment(uid)}';
 
   Future<Object?> _request(
     String method,

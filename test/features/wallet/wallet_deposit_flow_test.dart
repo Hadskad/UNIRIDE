@@ -171,4 +171,36 @@ void main() {
       findsOneWidget,
     );
   });
+
+  testWidgets('phone-password accounts may continue without a receipt email', (
+    tester,
+  ) async {
+    final service = _PhoneDriverDepositService();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Builder(
+          builder: (context) => Scaffold(
+            body: TextButton(
+              onPressed: () => startWalletDepositFlow(
+                context,
+                service: service,
+                launcher: (_) async => true,
+              ),
+              child: const Text('Top Up'),
+            ),
+          ),
+        ),
+      ),
+    );
+
+    await tester.tap(find.text('Top Up'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField), '1500');
+    await tester.tap(find.text('Next'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Continue without email'));
+    await tester.pumpAndSettle();
+
+    expect(service.calls, [(amount: 1500, receiptEmail: null)]);
+  });
 }

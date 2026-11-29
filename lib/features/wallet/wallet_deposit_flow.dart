@@ -43,8 +43,9 @@ Future<void> startWalletDepositFlow(
     final walletService = service ?? context.read<WalletDepositService>();
     String? receiptEmail;
     if (walletService.requiresReceiptEmail) {
-      receiptEmail = await _requestReceiptEmail(context);
-      if (receiptEmail == null || !context.mounted) return;
+      final decision = await requestWalletReceiptEmail(context);
+      if (decision == null || !context.mounted) return;
+      receiptEmail = decision.trim().isEmpty ? null : decision.trim();
     }
     createCheckout = (amountNaira) => walletService.initiateDeposit(
       amountNaira: amountNaira,
@@ -99,7 +100,7 @@ Future<void> startWalletDepositFlow(
   }
 }
 
-Future<String?> _requestReceiptEmail(BuildContext context) async {
+Future<String?> requestWalletReceiptEmail(BuildContext context) async {
   return showDialog<String>(
     context: context,
     builder: (_) => const _ReceiptEmailDialog(),
@@ -192,7 +193,7 @@ class _ReceiptEmailDialogState extends State<_ReceiptEmailDialog> {
                   ),
                   const SizedBox(height: 8),
                   Text(
-                    'We’ll send your Flutterwave payment receipt to this address.',
+                    'Add an email for Flutterwave receipts, or continue without one.',
                     style: Theme.of(context).textTheme.bodyMedium?.copyWith(
                       color: const Color(0xFF6D7D9F),
                       height: 1.4,
@@ -248,6 +249,13 @@ class _ReceiptEmailDialogState extends State<_ReceiptEmailDialog> {
                     ),
                   ),
                   const SizedBox(height: 8),
+                  TextButton(
+                    key: const ValueKey(
+                      'wallet-deposit-continue-without-email',
+                    ),
+                    onPressed: () => Navigator.of(context).pop(''),
+                    child: const Text('Continue without email'),
+                  ),
                   TextButton(
                     onPressed: () => Navigator.of(context).pop(),
                     child: const Text('Cancel'),

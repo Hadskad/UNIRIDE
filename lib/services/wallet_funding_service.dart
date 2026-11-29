@@ -304,13 +304,24 @@ class WalletFundingService {
 
   Duration? get lastServerRetryAfter => _lastServerRetryAfter;
 
+  bool get requiresContactEmail {
+    final email = _auth?.currentUser?.email?.trim() ?? '';
+    return RegExp(
+      r'^(?:driver|student)-v\d+-[a-z0-9_-]+@.+\.firebaseapp\.com$',
+      caseSensitive: false,
+    ).hasMatch(email);
+  }
+
   int? readPendingInitiationAmount() {
     final uid = _uid;
     if (uid == null) return null;
     return _optionalInt(_readStoredJson(_draftKey(uid))?['amount']);
   }
 
-  Future<FundingIntent> initiateBankTransfer({required int amountNaira}) async {
+  Future<FundingIntent> initiateBankTransfer({
+    required int amountNaira,
+    String? contactEmail,
+  }) async {
     final uid = _uid;
     if (uid == null) {
       throw const WalletFundingException('Sign in to fund your wallet.');
@@ -343,6 +354,8 @@ class WalletFundingService {
           'currency': 'NGN',
           'method': 'bank_transfer',
           'clientRequestId': requestId,
+          if (contactEmail?.trim().isNotEmpty == true)
+            'contactEmail': contactEmail!.trim(),
         },
       );
       final intent = _intentFromEnvelope(

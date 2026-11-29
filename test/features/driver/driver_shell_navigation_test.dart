@@ -150,7 +150,10 @@ void main() {
       expect(find.text('Receive'), findsNothing);
       expect(find.text('Settings'), findsNothing);
       expect(find.text('Rides'), findsNothing);
-      expect(find.text('My Wallet'), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('driver-home-brand-header')),
+        findsOneWidget,
+      );
       expect(find.text('Accept Rides'), findsNothing);
       expect(find.byType(RiderWalletContent), findsOneWidget);
       expect(find.byType(RiderReceivePaymentContent), findsNothing);
@@ -162,18 +165,43 @@ void main() {
       expect(find.byType(RiderReceivePaymentContent), findsOneWidget);
       expect(find.text('Accept Rides'), findsNothing);
       expect(find.text('Accepted Rides'), findsNothing);
-      expect(find.text('My Wallet'), findsNothing);
+      expect(
+        find.byKey(const ValueKey('driver-home-brand-header')),
+        findsNothing,
+      );
 
       await tester.tap(find.byIcon(Icons.home_outlined));
       await tester.pumpAndSettle();
 
-      expect(find.text('My Wallet'), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('driver-home-brand-header')),
+        findsOneWidget,
+      );
       expect(find.text('Accept Rides'), findsNothing);
 
       await tester.tap(find.byIcon(Icons.settings_outlined));
       await tester.pumpAndSettle();
 
       expect(find.byType(SettingsScreen), findsOneWidget);
+      expect(find.byKey(const ValueKey('settings-header')), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('settings-content-sheet')),
+        findsOneWidget,
+      );
+      expect(find.text('ACCOUNT'), findsOneWidget);
+      expect(find.text('PREFERENCES'), findsOneWidget);
+      await tester.scrollUntilVisible(
+        find.text('SUPPORT & LEGAL'),
+        200,
+        scrollable: find.descendant(
+          of: find.byType(SettingsScreen),
+          matching: find.byType(Scrollable),
+        ),
+      );
+      expect(find.text('SUPPORT & LEGAL'), findsOneWidget);
+      expect(find.byIcon(Icons.home_outlined), findsOneWidget);
+      expect(find.byIcon(Icons.call_received_rounded), findsOneWidget);
+      expect(find.byIcon(Icons.settings), findsOneWidget);
       expect(find.text('Driver Alert Setup'), findsNothing);
     } finally {
       semantics.dispose();

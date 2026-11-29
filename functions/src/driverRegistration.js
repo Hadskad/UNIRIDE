@@ -10,7 +10,10 @@ const {
 const { defineSecret } = require("firebase-functions/params");
 const { HttpsError, onCall } = require("firebase-functions/v2/https");
 const logger = require("firebase-functions/logger");
-const { requireUsableAppSession } = require("./authSession");
+const {
+  requireDriverPhoneSignupSession,
+  requireUsableAppSession,
+} = require("./authSession");
 
 const {
   WALLET_COLLECTION,
@@ -578,7 +581,7 @@ async function completeDriverRegistrationCore({
 }
 
 async function handleCompleteDriverRegistration(request) {
-  const uid = requireAuthenticated(request);
+  const uid = requireDriverPhoneSignupSession(request);
   if (!driverRegistrationEnabled()) {
     throw new HttpsError(
       "unavailable",

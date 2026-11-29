@@ -30,6 +30,8 @@ String friendlyAuthError(Object error) {
       'permission-denied' =>
         'This account is not allowed to perform that action.',
       'resource-exhausted' => 'Too many attempts. Try again later.',
+      'already-exists' =>
+        'This phone number is already associated with an account. Sign in instead.',
       'unavailable' || 'deadline-exceeded' =>
         'The service is temporarily unavailable. Please try again.',
       _ => error.message ?? 'The account could not be completed.',

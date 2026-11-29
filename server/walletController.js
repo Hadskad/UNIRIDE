@@ -235,7 +235,9 @@ function parseDepositAmount(body) {
   const receiptEmail = asOptionalString(payload.receiptEmail);
   if (
     payload.receiptEmail != null &&
-    (receiptEmail == null || receiptEmail.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(receiptEmail))
+    (receiptEmail == null ||
+      receiptEmail.length > 254 ||
+      !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(receiptEmail))
   ) {
     return { ok: false, error: "Enter a valid receipt email." };
   }
@@ -2435,17 +2437,19 @@ function initiateDeposit({
 
     const authenticationEmail =
       req.user?.email?.toString().trim() || req.auth?.email?.toString().trim() || null;
-    const isInternalDriverAlias =
+    const isInternalPhoneAlias =
       authenticationEmail != null &&
       /^(?:driver|student)-v\d+-[a-z0-9_-]+@.+\.firebaseapp\.com$/i.test(authenticationEmail);
-    const customerEmail = isInternalDriverAlias
-      ? parsed.receiptEmail
-      : authenticationEmail;
+    const authenticationEmailIsValid =
+      authenticationEmail != null &&
+      authenticationEmail.length <= 254 &&
+      /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(authenticationEmail);
+    const customerEmail = authenticationEmailIsValid
+      ? (isInternalPhoneAlias ? parsed.receiptEmail ?? authenticationEmail : authenticationEmail)
+      : parsed.receiptEmail;
     if (!customerEmail) {
       return res.status(400).json({
-        error: isInternalDriverAlias
-          ? "A receipt email is required to start a Flutterwave checkout."
-          : "A customer email is required to start a Flutterwave checkout.",
+        error: "A valid customer email is required to start a Flutterwave checkout.",
       });
     }
 

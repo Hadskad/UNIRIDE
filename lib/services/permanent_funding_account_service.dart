@@ -334,6 +334,7 @@ class PermanentFundingAccountService {
     PermanentFundingSecureStore? secureStore,
     HttpClient? httpClient,
     String? Function()? currentUidProvider,
+    String? Function()? currentEmailProvider,
     Future<String?> Function()? idTokenProvider,
   }) : _apiBaseUri = apiBaseUri,
        _auth = auth,
@@ -343,6 +344,7 @@ class PermanentFundingAccountService {
        _legacySecureStore = secureStore ?? FlutterPermanentFundingSecureStore(),
        _httpClient = httpClient ?? HttpClient(),
        _currentUidProvider = currentUidProvider,
+       _currentEmailProvider = currentEmailProvider,
        _idTokenProvider = idTokenProvider,
        _ownsHttpClient = httpClient == null;
 
@@ -352,11 +354,18 @@ class PermanentFundingAccountService {
   final PermanentFundingSecureStore _legacySecureStore;
   final HttpClient _httpClient;
   final String? Function()? _currentUidProvider;
+  final String? Function()? _currentEmailProvider;
   final Future<String?> Function()? _idTokenProvider;
   final bool _ownsHttpClient;
 
   bool get isConfigured => _apiBaseUri != null;
   String? get _uid => _currentUidProvider?.call() ?? _auth?.currentUser?.uid;
+  String? get _authenticationEmail {
+    final value = _currentEmailProvider?.call() ?? _auth?.currentUser?.email;
+    final normalized = value?.trim();
+    return normalized == null || normalized.isEmpty ? null : normalized;
+  }
+
   String _cacheKey(String uid) => 'wallet.permanentFundingAccount:$uid';
 
   Future<void> _writeCache(
@@ -453,6 +462,9 @@ class PermanentFundingAccountService {
     required String identityNumber,
     required String consentVersion,
   }) async {
+    final contactEmail = email.trim().isNotEmpty
+        ? email.trim()
+        : (_authenticationEmail ?? '');
     final envelope = await _request(
       method: 'POST',
       path: 'wallet/permanent-funding-account/activate',
@@ -460,7 +472,7 @@ class PermanentFundingAccountService {
       body: {
         'clientRequestId': clientRequestId,
         'fullName': fullName.trim(),
-        'email': email.trim(),
+        'email': contactEmail,
         'identityType': identityType.toLowerCase(),
         'identityNumber': identityNumber.trim(),
         'consentAccepted': true,

@@ -66,30 +66,44 @@ class _FakeWalletReadModelService extends WalletReadModelService {
 }
 
 class _FakeWalletWithdrawalService extends WalletWithdrawalService {
-  _FakeWalletWithdrawalService(this.requestCompleter) : super(apiBaseUri: null);
+  _FakeWalletWithdrawalService(this.requestCompleter, {this.bankAccounts})
+    : super(apiBaseUri: null);
 
   final Completer<WalletWithdrawalResult> requestCompleter;
+  final List<DriverBankAccount>? bankAccounts;
+  int bankAccountRequestCount = 0;
   int requestCount = 0;
+  int quoteRequestCount = 0;
+  WalletWithdrawalQuote? lastSubmittedQuote;
 
   @override
   Future<List<DriverBankAccount>> fetchBankAccounts() async {
-    return const [
-      DriverBankAccount(
-        bankAccountId: 'bank_1',
-        bankName: 'GTBank',
-        bankCode: '058',
-        accountNumberLast4: '6789',
-        accountName: 'Test Driver',
-        isVerified: true,
-        isDefault: true,
-      ),
-    ];
+    bankAccountRequestCount += 1;
+    return bankAccounts ??
+        const [
+          DriverBankAccount(
+            bankAccountId: 'bank_1',
+            bankName: 'GTBank',
+            bankCode: '058',
+            accountNumberLast4: '6789',
+            accountName: 'Test Driver',
+            isVerified: true,
+            isDefault: true,
+          ),
+        ];
   }
+
+  @override
+  Future<List<WithdrawalBank>> fetchBanks() async => const [
+    WithdrawalBank(name: 'GTBank', code: '058'),
+    WithdrawalBank(name: 'Kuda', code: '090267'),
+  ];
 
   @override
   Future<WalletWithdrawalQuote> fetchWithdrawalQuote({
     required int amountNaira,
   }) async {
+    quoteRequestCount += 1;
     return WalletWithdrawalQuote(
       amountNaira: amountNaira,
       currency: 'NGN',
@@ -123,6 +137,7 @@ class _FakeWalletWithdrawalService extends WalletWithdrawalService {
     WalletWithdrawalQuote? quote,
   }) {
     requestCount += 1;
+    lastSubmittedQuote = quote;
     return requestCompleter.future;
   }
 }
@@ -582,18 +597,49 @@ void main() {
       await tester.tap(find.text('Withdrawal'));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 350));
+      expect(
+        find.byKey(const ValueKey('withdrawal-request-sheet')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const ValueKey('withdrawal-bank-account-field')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const ValueKey('withdrawal-amount-field')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const ValueKey('withdrawal-pin-field')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const ValueKey('withdrawal-submit-button')),
+        findsOneWidget,
+      );
+      final amountFieldSize = tester.getSize(
+        find.byKey(const ValueKey('withdrawal-amount-field')),
+      );
+      final currencyBadgeSize = tester.getSize(
+        find.byKey(const ValueKey('withdrawal-currency-badge')),
+      );
+      expect(currencyBadgeSize.width, 92);
+      expect(currencyBadgeSize.width, lessThan(amountFieldSize.width / 2));
       await tester.enterText(find.byType(TextFormField).at(0), '1000');
       await tester.pump(const Duration(milliseconds: 350));
       await tester.enterText(find.byType(TextFormField).at(1), '1234');
-      expect(find.text('Service charge'), findsOneWidget);
-      expect(find.text('Bank receives'), findsOneWidget);
-      expect(find.text('₦10'), findsOneWidget);
-      expect(find.text('₦990'), findsOneWidget);
+      expect(find.text('Service charge'), findsNothing);
+      expect(find.text('Bank receives'), findsNothing);
+      expect(find.text('Checking withdrawal pricing...'), findsNothing);
+      expect(withdrawalService.quoteRequestCount, 0);
       await tester.tap(find.text('Request withdrawal'));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 350));
 
       expect(withdrawalService.requestCount, 1);
+      expect(withdrawalService.bankAccountRequestCount, 1);
+      expect(withdrawalService.quoteRequestCount, 0);
+      expect(withdrawalService.lastSubmittedQuote, isNull);
 
       requestCompleter.completeError(
         const WalletWithdrawalStatusUnknownException(),
@@ -664,6 +710,62 @@ void main() {
     expect(find.text('Wallet PIN must be exactly 4 digits.'), findsOneWidget);
     expect(withdrawalService.requestCount, 0);
     expect(find.byType(SnackBar), findsNothing);
+  });
+
+  testWidgets('withdrawal account setup and bank picker share fintech UI', (
+    tester,
+  ) async {
+    final walletController = StreamController<WalletBalanceReadModel>();
+    final readModel = _FakeWalletReadModelService(walletController.stream);
+    final withdrawalService = _FakeWalletWithdrawalService(
+      Completer<WalletWithdrawalResult>(),
+      bankAccounts: const [],
+    );
+    addTearDown(walletController.close);
+
+    await tester.pumpWidget(
+      MultiProvider(
+        providers: [
+          Provider<WalletReadModelService>.value(value: readModel),
+          Provider<WalletWithdrawalService>.value(value: withdrawalService),
+        ],
+        child: const MaterialApp(home: Scaffold(body: RiderWalletContent())),
+      ),
+    );
+
+    walletController.add(
+      WalletBalanceReadModel.fromMap(
+        userId: 'rider_123',
+        exists: true,
+        data: const {'currency': 'NGN', 'availableBalance': 2750},
+      ),
+    );
+    await tester.pump();
+
+    await tester.tap(find.text('Withdrawal'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 350));
+
+    expect(
+      find.byKey(const ValueKey('withdrawal-bank-setup-sheet')),
+      findsOneWidget,
+    );
+    expect(find.text('Add bank account'), findsOneWidget);
+    expect(
+      find.byKey(const ValueKey('withdrawal-account-number-field')),
+      findsOneWidget,
+    );
+
+    await tester.tap(find.text('GTBank'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 350));
+
+    expect(
+      find.byKey(const ValueKey('withdrawal-bank-picker-sheet')),
+      findsOneWidget,
+    );
+    expect(find.text('Select bank'), findsOneWidget);
+    expect(find.text('Kuda'), findsOneWidget);
   });
 }
 

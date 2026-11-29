@@ -1,5 +1,6 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
+const { readFileSync } = require("node:fs");
 
 const { Timestamp } = require("firebase-admin/firestore");
 const { HttpsError } = require("firebase-functions/v2/https");
@@ -15,6 +16,18 @@ const {
   decodeHmacSecret,
   deriveDriverAlias,
 } = require("../src/driverPhoneAuth");
+
+test("Driver registration completion alone accepts the narrow signup session", () => {
+  const source = readFileSync(require.resolve("../src/driverRegistration"), "utf8");
+  assert.match(
+    source,
+    /handleCompleteDriverRegistration[\s\S]*?const uid = requireDriverPhoneSignupSession\(request\)/,
+  );
+  assert.match(
+    source,
+    /function requireAdmin[\s\S]*?const uid = requireAuthenticated\(request\)/,
+  );
+});
 
 function materializeValue(value) {
   if (value?.constructor?.name === "ServerTimestampTransform") return Timestamp.now();

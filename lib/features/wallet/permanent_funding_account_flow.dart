@@ -368,16 +368,17 @@ class _ActivatePermanentFundingAccountScreenState
                     const SizedBox(height: 18),
                     _FundingTextField(
                       controller: _emailController,
-                      label: 'Email address',
+                      label: 'Email address (optional)',
                       hint: 'you@example.com',
                       icon: Icons.email_outlined,
                       keyboardType: TextInputType.emailAddress,
                       enabled: !_submitting,
                       validator: (value) {
                         final email = value?.trim() ?? '';
-                        if (!RegExp(
-                          r'^[^\s@]+@[^\s@]+\.[^\s@]+$',
-                        ).hasMatch(email)) {
+                        if (email.isNotEmpty &&
+                            !RegExp(
+                              r'^[^\s@]+@[^\s@]+\.[^\s@]+$',
+                            ).hasMatch(email)) {
                           return 'Enter a valid email address.';
                         }
                         return null;
@@ -385,11 +386,26 @@ class _ActivatePermanentFundingAccountScreenState
                     ),
                     const SizedBox(height: 7),
                     const Text(
-                      'This is used as your Flutterwave contact and does not change your DigiCamp login email.',
+                      'Optional. Flutterwave can use this for payment communication. It does not change your DigiCamp sign-in.',
                       style: TextStyle(
                         color: _muted,
                         fontSize: 12.5,
                         height: 1.35,
+                      ),
+                    ),
+                    Align(
+                      alignment: Alignment.centerLeft,
+                      child: TextButton(
+                        key: const ValueKey(
+                          'permanent-funding-continue-without-email',
+                        ),
+                        onPressed: _submitting
+                            ? null
+                            : () {
+                                _emailController.clear();
+                                FocusScope.of(context).unfocus();
+                              },
+                        child: const Text('Continue without email'),
                       ),
                     ),
                     const SizedBox(height: 20),

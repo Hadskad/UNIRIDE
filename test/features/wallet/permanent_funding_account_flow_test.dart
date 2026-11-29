@@ -39,12 +39,50 @@ void main() {
     expect(find.text('Activate Funding Account'), findsOneWidget);
     expect(find.text('Set up once. Transfer anytime.'), findsOneWidget);
     expect(find.text('Full name'), findsOneWidget);
-    expect(find.text('Email address'), findsOneWidget);
+    expect(find.text('Email address (optional)'), findsOneWidget);
     expect(find.text('NIN'), findsOneWidget);
     expect(find.text('NIN number'), findsOneWidget);
     expect(find.text('BVN'), findsNothing);
     expect(find.text('Create My Funding Account'), findsOneWidget);
     expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('activation can continue without a contact email', (
+    tester,
+  ) async {
+    final service = _PendingActivationService();
+    addTearDown(service.dispose);
+    await tester.pumpWidget(
+      Provider<PermanentFundingAccountService>.value(
+        value: service,
+        child: const MaterialApp(
+          home: ActivatePermanentFundingAccountScreen(
+            initialSnapshot: PermanentFundingAccountSnapshot(
+              status: PermanentFundingAccountStatus.notActivated,
+              activationEnabled: true,
+              prefillFullName: 'Phone User',
+              prefillEmail: 'student-v1-secret@project.firebaseapp.com',
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+    final continueWithoutEmail = find.text('Continue without email');
+    await tester.ensureVisible(continueWithoutEmail);
+    await tester.pumpAndSettle();
+    await tester.tap(continueWithoutEmail);
+    await tester.enterText(find.byType(TextFormField).at(2), '12345678901');
+    final consent = find.byType(Checkbox);
+    await tester.ensureVisible(consent);
+    await tester.tap(consent);
+    final submit = find.text('Create My Funding Account');
+    await tester.ensureVisible(submit);
+    await tester.tap(submit);
+    await tester.pump();
+
+    expect(service.submittedEmail, '');
+    expect(find.text('Enter a valid email address.'), findsNothing);
   });
 
   testWidgets(
@@ -229,6 +267,7 @@ class _PendingActivationService extends PermanentFundingAccountService {
   _PendingActivationService() : super(apiBaseUri: null);
 
   String? submittedIdentityType;
+  String? submittedEmail;
 
   @override
   Future<PermanentFundingAccountSnapshot> activate({
@@ -240,6 +279,7 @@ class _PendingActivationService extends PermanentFundingAccountService {
     required String consentVersion,
   }) {
     submittedIdentityType = identityType;
+    submittedEmail = email;
     return Completer<PermanentFundingAccountSnapshot>().future;
   }
 }

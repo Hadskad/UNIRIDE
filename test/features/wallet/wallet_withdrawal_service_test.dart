@@ -166,6 +166,115 @@ void main() {
     },
   );
 
+  test('fetchBankAccounts reuses the user-scoped local cache', () async {
+    SharedPreferences.setMockInitialValues({});
+    final storage = await LocalStorage.create();
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => server.close(force: true));
+    var requestCount = 0;
+    server.listen((request) async {
+      requestCount += 1;
+      expect(request.method, 'GET');
+      expect(request.uri.path, '/drivers/bank-accounts');
+      request.response.headers.contentType = ContentType.json;
+      request.response.write(
+        jsonEncode({
+          'accounts': [
+            {
+              'bankAccountId': 'ba_1',
+              'bankName': 'GTBank',
+              'bankCode': '058',
+              'accountNumberLast4': '6789',
+              'accountName': 'Test Driver',
+              'isVerified': true,
+              'isDefault': true,
+            },
+          ],
+        }),
+      );
+      await request.response.close();
+    });
+
+    WalletWithdrawalService createService() => WalletWithdrawalService(
+      apiBaseUri: Uri.parse('http://${server.address.host}:${server.port}'),
+      storage: storage,
+      currentUidProvider: () => 'driver_1',
+      idTokenProvider: () async => 'token',
+    );
+
+    final first = await createService().fetchBankAccounts();
+    final second = await createService().fetchBankAccounts();
+
+    expect(first.single.label, 'GTBank - ****6789');
+    expect(second.single.bankAccountId, 'ba_1');
+    expect(requestCount, 1);
+    final preferences = await SharedPreferences.getInstance();
+    final cacheKey = preferences.getKeys().singleWhere(
+      (key) => key.startsWith('wallet_withdrawal_bank_accounts_v1.'),
+    );
+    final cached = jsonDecode(preferences.getString(cacheKey)!) as Map;
+    expect(cached['version'], 1);
+    expect(jsonEncode(cached), isNot(contains('0123456789')));
+
+    final otherDriverService = WalletWithdrawalService(
+      apiBaseUri: Uri.parse('http://${server.address.host}:${server.port}'),
+      storage: storage,
+      currentUidProvider: () => 'driver_2',
+      idTokenProvider: () async => 'token',
+    );
+    await otherDriverService.fetchBankAccounts();
+    expect(requestCount, 2);
+  });
+
+  test('saveBankAccount populates cache without a follow-up GET', () async {
+    SharedPreferences.setMockInitialValues({});
+    final storage = await LocalStorage.create();
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => server.close(force: true));
+    var requestCount = 0;
+    server.listen((request) async {
+      requestCount += 1;
+      expect(request.method, 'POST');
+      expect(request.uri.path, '/drivers/bank-accounts');
+      final body = jsonDecode(await utf8.decoder.bind(request).join()) as Map;
+      expect(body['accountNumber'], '0123456789');
+      request.response.headers.contentType = ContentType.json;
+      request.response.write(
+        jsonEncode({
+          'account': {
+            'bankAccountId': 'ba_saved',
+            'bankName': 'Kuda',
+            'bankCode': '090267',
+            'accountNumberLast4': '6789',
+            'accountName': 'Test Driver',
+            'isVerified': true,
+            'isDefault': true,
+          },
+        }),
+      );
+      await request.response.close();
+    });
+
+    final service = WalletWithdrawalService(
+      apiBaseUri: Uri.parse('http://${server.address.host}:${server.port}'),
+      storage: storage,
+      currentUidProvider: () => 'driver_1',
+      idTokenProvider: () async => 'token',
+    );
+
+    await service.saveBankAccount(
+      bankName: 'Kuda',
+      bankCode: '090267',
+      accountNumber: '0123456789',
+      accountName: 'Test Driver',
+    );
+    final accounts = await service.fetchBankAccounts();
+
+    expect(accounts.single.bankAccountId, 'ba_saved');
+    expect(accounts.single.label, 'Kuda - ****6789');
+    expect(requestCount, 1);
+  });
+
   test(
     'withdrawal attempt survives restart and clears after terminal lookup',
     () async {

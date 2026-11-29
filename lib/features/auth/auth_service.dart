@@ -15,6 +15,26 @@ class AuthCancelled implements Exception {
   const AuthCancelled();
 }
 
+class AppSessionState {
+  const AppSessionState({
+    required this.user,
+    required this.signInProvider,
+    required this.canReadAppData,
+    this.error,
+  });
+
+  const AppSessionState.signedOut()
+    : user = null,
+      signInProvider = null,
+      canReadAppData = false,
+      error = null;
+
+  final User? user;
+  final String? signInProvider;
+  final bool canReadAppData;
+  final Object? error;
+}
+
 enum UserProfileStatus { loading, missing, incomplete, complete, error }
 
 @visibleForTesting
@@ -49,8 +69,12 @@ class ClaimsSyncState {
       _ => null,
     };
 
-    final state = (value['state'] as String?)?.trim();
-    final errorMessage = (value['errorMessage'] as String?)?.trim();
+    final rawState = value['state'];
+    final rawErrorMessage = value['errorMessage'];
+    final state = rawState is String ? rawState.trim() : null;
+    final errorMessage = rawErrorMessage is String
+        ? rawErrorMessage.trim()
+        : null;
     return ClaimsSyncState(
       state: state == null || state.isEmpty ? null : state,
       errorMessage: errorMessage == null || errorMessage.isEmpty
@@ -198,7 +222,8 @@ class UserDoc {
       _ => null,
     };
 
-    final plateNumber = (data['plateNumber'] as String?)?.trim();
+    final rawPlateNumber = data['plateNumber'];
+    final plateNumber = rawPlateNumber is String ? rawPlateNumber.trim() : null;
 
     return UserDoc(
       uid: uid,
@@ -268,6 +293,19 @@ class DriverSignupSession {
   final String signupAttemptToken;
 }
 
+class DriverSignupStartResult {
+  const DriverSignupStartResult._({this.session});
+
+  const DriverSignupStartResult.verificationRequired(
+    DriverSignupSession session,
+  ) : this._(session: session);
+
+  const DriverSignupStartResult.resumed() : this._();
+
+  final DriverSignupSession? session;
+  bool get resumedWithoutVerification => session == null;
+}
+
 class UserPhoneAuthPreparation {
   const UserPhoneAuthPreparation({
     required this.internalAlias,
@@ -311,6 +349,18 @@ class UserSignupSession {
   final UserSignupDraft draft;
   final String signupAttemptId;
   final String signupAttemptToken;
+}
+
+class UserSignupStartResult {
+  const UserSignupStartResult._({this.session});
+
+  const UserSignupStartResult.verificationRequired(UserSignupSession session)
+    : this._(session: session);
+
+  const UserSignupStartResult.resumed() : this._();
+
+  final UserSignupSession? session;
+  bool get resumedWithoutVerification => session == null;
 }
 
 class _DriverPasswordRecoveryMarker {
@@ -401,6 +451,33 @@ class AuthService {
 
   Stream<User?> authStateChanges() => _auth.authStateChanges();
 
+  Stream<AppSessionState> sessionStateChanges() async* {
+    await for (final user in _auth.idTokenChanges()) {
+      if (user == null) {
+        yield const AppSessionState.signedOut();
+        continue;
+      }
+      try {
+        final tokenResult = await user.getIdTokenResult();
+        final provider = tokenResult.signInProvider;
+        final requiresPassword = isInternalPhoneAliasEmail(user.email);
+        yield AppSessionState(
+          user: user,
+          signInProvider: provider,
+          canReadAppData:
+              !requiresPassword || provider == EmailAuthProvider.PROVIDER_ID,
+        );
+      } catch (error) {
+        yield AppSessionState(
+          user: user,
+          signInProvider: null,
+          canReadAppData: false,
+          error: error,
+        );
+      }
+    }
+  }
+
   Stream<UserProfileState> watchUserProfileState(String uid) async* {
     yield const UserProfileState.loading();
     try {
@@ -412,6 +489,10 @@ class AuthService {
         yield UserProfileState.fromSnapshot(uid: uid, snapshot: snapshot);
       }
     } catch (error) {
+      final diagnostic = error is FirebaseException
+          ? '${error.plugin}/${error.code}'
+          : error.runtimeType.toString();
+      debugPrint('[Auth] profile listener failed: $diagnostic');
       yield UserProfileState.error(error);
     }
   }
@@ -517,6 +598,175 @@ class AuthService {
   }
 
   bool isPhonePasswordUser([User? user]) => isAliasPasswordUser(user);
+
+  Future<User> _restoreAliasPasswordSession({
+    required String expectedUid,
+    required String password,
+    required String accountLabel,
+    required bool Function(String?) isExpectedAlias,
+    required bool Function(User) isExpectedPasswordAccount,
+  }) async {
+    final user = _auth.currentUser;
+    final email = user?.email?.trim();
+    if (user == null ||
+        user.uid != expectedUid ||
+        email == null ||
+        !isExpectedAlias(email) ||
+        !isExpectedPasswordAccount(user)) {
+      throw StateError('The $accountLabel signup session is no longer active.');
+    }
+
+    final credential = EmailAuthProvider.credential(
+      email: email,
+      password: password,
+    );
+    final result = await user.reauthenticateWithCredential(credential);
+    final reauthenticatedUser = result.user ?? _auth.currentUser;
+    if (reauthenticatedUser == null ||
+        reauthenticatedUser.uid != expectedUid ||
+        !isExpectedPasswordAccount(reauthenticatedUser)) {
+      throw StateError('Unable to restore the $accountLabel password session.');
+    }
+
+    final tokenResult = await reauthenticatedUser.getIdTokenResult(true);
+    if (tokenResult.signInProvider != EmailAuthProvider.PROVIDER_ID) {
+      throw StateError('Unable to restore the $accountLabel password session.');
+    }
+    return reauthenticatedUser;
+  }
+
+  Future<User> _signInToCompletedAliasAccount({
+    required String expectedUid,
+    required String password,
+    required String accountLabel,
+    required bool Function(String?) isExpectedAlias,
+    required bool Function(User) isExpectedPasswordAccount,
+  }) async {
+    final email = _auth.currentUser?.email?.trim();
+    if (email == null || !isExpectedAlias(email)) {
+      throw StateError('The $accountLabel signup session is no longer active.');
+    }
+
+    final result = await _auth.signInWithEmailAndPassword(
+      email: email,
+      password: password,
+    );
+    final signedInUser = result.user;
+    if (signedInUser == null ||
+        signedInUser.uid != expectedUid ||
+        !isExpectedPasswordAccount(signedInUser)) {
+      await _auth.signOut();
+      throw StateError(
+        'Unable to sign in to the completed $accountLabel account.',
+      );
+    }
+
+    final tokenResult = await signedInUser.getIdTokenResult(true);
+    if (tokenResult.signInProvider != EmailAuthProvider.PROVIDER_ID) {
+      await _auth.signOut();
+      throw StateError(
+        'Unable to sign in to the completed $accountLabel account.',
+      );
+    }
+    return signedInUser;
+  }
+
+  Future<User> _restoreDriverPasswordSession({
+    required String expectedUid,
+    required String password,
+  }) => _restoreAliasPasswordSession(
+    expectedUid: expectedUid,
+    password: password,
+    accountLabel: 'Driver',
+    isExpectedAlias: isDriverAliasEmail,
+    isExpectedPasswordAccount: (user) => isAliasPasswordDriver(user),
+  );
+
+  Future<User> _signInToCompletedDriverAccount({
+    required String expectedUid,
+    required String password,
+  }) => _signInToCompletedAliasAccount(
+    expectedUid: expectedUid,
+    password: password,
+    accountLabel: 'Driver',
+    isExpectedAlias: isDriverAliasEmail,
+    isExpectedPasswordAccount: (user) => isAliasPasswordDriver(user),
+  );
+
+  Future<User> _restoreUserPasswordSession({
+    required String expectedUid,
+    required String password,
+  }) => _restoreAliasPasswordSession(
+    expectedUid: expectedUid,
+    password: password,
+    accountLabel: 'User',
+    isExpectedAlias: isUserAliasEmail,
+    isExpectedPasswordAccount: (user) => isAliasPasswordUser(user),
+  );
+
+  Future<User> _signInToCompletedUserAccount({
+    required String expectedUid,
+    required String password,
+  }) => _signInToCompletedAliasAccount(
+    expectedUid: expectedUid,
+    password: password,
+    accountLabel: 'User',
+    isExpectedAlias: isUserAliasEmail,
+    isExpectedPasswordAccount: (user) => isAliasPasswordUser(user),
+  );
+
+  Future<void> _awaitCompletedAccountReady({
+    required String expectedUid,
+    required AppRole expectedRole,
+  }) async {
+    Object? lastError;
+    StackTrace? lastStackTrace;
+    for (var attempt = 0; attempt < 4; attempt += 1) {
+      try {
+        final user = _auth.currentUser;
+        if (user == null || user.uid != expectedUid) {
+          throw StateError('The completed account session is unavailable.');
+        }
+
+        final tokenResult = await user.getIdTokenResult(true);
+        if (tokenResult.signInProvider != EmailAuthProvider.PROVIDER_ID) {
+          throw StateError('The completed account session is not ready.');
+        }
+        if (_appRoleFromClaimValue(tokenResult.claims?['app_role']) !=
+            expectedRole) {
+          throw StateError('The completed account role is still syncing.');
+        }
+
+        final snapshot = await _firestore
+            .collection('users')
+            .doc(expectedUid)
+            .get(const GetOptions(source: Source.server));
+        final profileState = UserProfileState.fromSnapshot(
+          uid: expectedUid,
+          snapshot: snapshot,
+        );
+        if (!profileState.isComplete ||
+            profileState.doc?.role != expectedRole ||
+            profileState.claimsSync?.isSynced != true) {
+          throw StateError('The completed account profile is still syncing.');
+        }
+        return;
+      } catch (error, stackTrace) {
+        lastError = error;
+        lastStackTrace = stackTrace;
+        if (attempt < 3) {
+          await Future<void>.delayed(
+            Duration(milliseconds: 250 * (1 << attempt)),
+          );
+        }
+      }
+    }
+
+    Error.throwWithStackTrace(
+      lastError ?? StateError('The completed account is not ready.'),
+      lastStackTrace ?? StackTrace.current,
+    );
+  }
 
   bool hasLinkedDriverPhone(String phone, [User? user]) {
     final candidate = user ?? _auth.currentUser;
@@ -642,7 +892,7 @@ class AuthService {
     }
   }
 
-  Future<DriverSignupSession> beginDriverPhoneSignup({
+  Future<DriverSignupStartResult> beginDriverPhoneSignup({
     required String name,
     required String phone,
     required String plateNumber,
@@ -667,31 +917,104 @@ class AuthService {
     if (attemptId == null || attemptToken == null) {
       throw StateError('Driver signup service returned an invalid response.');
     }
-    final credential = await _auth.createUserWithEmailAndPassword(
-      email: prepared.internalAlias,
+    final activeUser = _auth.currentUser;
+    if (activeUser != null) {
+      _requireMatchingDriverSignupAccount(
+        user: activeUser,
+        expectedAlias: prepared.internalAlias,
+        phone: phone,
+      );
+      return _resumeDriverSignupFromEntry(draft: draft, password: password);
+    }
+
+    try {
+      final credential = await _auth.createUserWithEmailAndPassword(
+        email: prepared.internalAlias,
+        password: password,
+      );
+      final uid = credential.user?.uid;
+      if (uid == null) throw StateError('Driver account was not created.');
+      await saveDriverSignupDraft(uid, draft);
+      await clearPendingDriverSignupDraft();
+      return DriverSignupStartResult.verificationRequired(
+        DriverSignupSession(
+          uid: uid,
+          draft: draft,
+          signupAttemptId: attemptId,
+          signupAttemptToken: attemptToken,
+        ),
+      );
+    } on FirebaseAuthException catch (error) {
+      if (error.code != 'email-already-in-use') rethrow;
+      final credential = await _auth.signInWithEmailAndPassword(
+        email: prepared.internalAlias,
+        password: password,
+      );
+      final user = credential.user;
+      if (user == null) {
+        throw StateError('The existing Driver account could not be opened.');
+      }
+      _requireMatchingDriverSignupAccount(
+        user: user,
+        expectedAlias: prepared.internalAlias,
+        phone: phone,
+      );
+      return _resumeDriverSignupFromEntry(draft: draft, password: password);
+    }
+  }
+
+  void _requireMatchingDriverSignupAccount({
+    required User user,
+    required String expectedAlias,
+    required String phone,
+  }) {
+    if (!isAliasPasswordDriver(user) ||
+        user.email?.trim().toLowerCase() !=
+            expectedAlias.trim().toLowerCase()) {
+      throw StateError(
+        'A different account is already signed in. Sign out before creating this Driver account.',
+      );
+    }
+    final savedDraft = readDriverSignupDraft(user.uid);
+    if (savedDraft != null && savedDraft.phone.trim() != phone.trim()) {
+      throw StateError(
+        'This Driver account does not match the pending phone signup. Sign out and use the correct phone number.',
+      );
+    }
+  }
+
+  Future<DriverSignupStartResult> _resumeDriverSignupFromEntry({
+    required DriverSignupDraft draft,
+    required String password,
+  }) async {
+    final session = await prepareDriverPhoneSignupRecovery(
+      name: draft.name,
+      phone: draft.phone,
+      plateNumber: draft.plateNumber,
       password: password,
+      rejectCompletedAccount: true,
     );
-    final uid = credential.user?.uid;
-    if (uid == null) throw StateError('Driver account was not created.');
-    await saveDriverSignupDraft(uid, draft);
     await clearPendingDriverSignupDraft();
-    return DriverSignupSession(
-      uid: uid,
-      draft: draft,
-      signupAttemptId: attemptId,
-      signupAttemptToken: attemptToken,
-    );
+    return session == null
+        ? const DriverSignupStartResult.resumed()
+        : DriverSignupStartResult.verificationRequired(session);
   }
 
   Future<DriverSignupSession?> prepareDriverPhoneSignupRecovery({
     required String name,
     required String phone,
     required String plateNumber,
+    required String password,
+    bool rejectCompletedAccount = false,
   }) async {
     final user = _auth.currentUser;
     if (user == null || !isAliasPasswordDriver(user)) {
       throw StateError('A phone-based Driver account is required.');
     }
+    await _restoreDriverPasswordSession(
+      expectedUid: user.uid,
+      password: password,
+    );
     await saveDriverSignupDraft(
       user.uid,
       DriverSignupDraft(name: name, phone: phone, plateNumber: plateNumber),
@@ -701,7 +1024,23 @@ class AuthService {
       'phone': phone.trim(),
     });
     if (result.data['alreadyProvisioned'] == true) {
+      if (rejectCompletedAccount) {
+        await clearDriverSignupDraft(user.uid);
+        await clearPendingDriverSignupDraft();
+        await _auth.signOut();
+        throw StateError(
+          'This Driver account is already complete. Sign in instead.',
+        );
+      }
       await ensureClaimRole(AppRole.rider, syncClaimsIfNeeded: true);
+      await _signInToCompletedDriverAccount(
+        expectedUid: user.uid,
+        password: password,
+      );
+      await _awaitCompletedAccountReady(
+        expectedUid: user.uid,
+        expectedRole: AppRole.rider,
+      );
       await clearDriverSignupDraft(user.uid);
       return null;
     }
@@ -710,6 +1049,14 @@ class AuthService {
         name: name,
         phone: phone,
         plateNumber: plateNumber,
+      );
+      await _signInToCompletedDriverAccount(
+        expectedUid: user.uid,
+        password: password,
+      );
+      await _awaitCompletedAccountReady(
+        expectedUid: user.uid,
+        expectedRole: AppRole.rider,
       );
       await clearDriverSignupDraft(user.uid);
       return null;
@@ -772,6 +1119,7 @@ class AuthService {
 
   Future<void> linkAndCompleteDriverSignup({
     required DriverSignupSession session,
+    required String password,
     PhoneAuthCredential? phoneCredential,
   }) async {
     var user = _auth.currentUser;
@@ -789,12 +1137,24 @@ class AuthService {
       accountLabel: 'Driver',
       cancelUnprovisionedSignup: cancelUnprovisionedDriverSignup,
     );
+    await _restoreDriverPasswordSession(
+      expectedUid: session.uid,
+      password: password,
+    );
     await completeDriverRegistration(
       name: session.draft.name,
       phone: session.draft.phone,
       plateNumber: session.draft.plateNumber,
       signupAttemptId: session.signupAttemptId,
       signupAttemptToken: session.signupAttemptToken,
+    );
+    await _signInToCompletedDriverAccount(
+      expectedUid: session.uid,
+      password: password,
+    );
+    await _awaitCompletedAccountReady(
+      expectedUid: session.uid,
+      expectedRole: AppRole.rider,
     );
     await clearDriverSignupDraft(session.uid);
     await clearPendingDriverSignupDraft();
@@ -1016,7 +1376,15 @@ class AuthService {
     final data = result.data;
     final alias = (data['internalAlias'] ?? '').toString().trim();
     final aliasVersion = data['aliasVersion'];
-    if (alias.isEmpty || aliasVersion is! int) {
+    final signupAttemptId = (data['signupAttemptId'] as String?)?.trim();
+    final signupAttemptToken = (data['signupAttemptToken'] as String?)?.trim();
+    if (!isUserAliasEmail(alias) ||
+        aliasVersion != 1 ||
+        (signUp &&
+            (signupAttemptId == null ||
+                signupAttemptId.isEmpty ||
+                signupAttemptToken == null ||
+                signupAttemptToken.isEmpty))) {
       throw StateError(
         'User authentication service returned an invalid response.',
       );
@@ -1024,8 +1392,8 @@ class AuthService {
     return UserPhoneAuthPreparation(
       internalAlias: alias,
       aliasVersion: aliasVersion,
-      signupAttemptId: (data['signupAttemptId'] as String?)?.trim(),
-      signupAttemptToken: (data['signupAttemptToken'] as String?)?.trim(),
+      signupAttemptId: signupAttemptId,
+      signupAttemptToken: signupAttemptToken,
     );
   }
 
@@ -1046,7 +1414,7 @@ class AuthService {
     }
   }
 
-  Future<UserSignupSession> beginUserPhoneSignup({
+  Future<UserSignupStartResult> beginUserPhoneSignup({
     required String name,
     required String phone,
     required String password,
@@ -1059,37 +1427,110 @@ class AuthService {
       );
     }
     final draft = UserSignupDraft(name: name, phone: phone);
-    await savePendingUserSignupDraft(draft);
     final prepared = await prepareUserPhoneAuth(phone: phone, signUp: true);
     final attemptId = prepared.signupAttemptId;
     final attemptToken = prepared.signupAttemptToken;
     if (attemptId == null || attemptToken == null) {
       throw StateError('User signup service returned an invalid response.');
     }
-    final credential = await _auth.createUserWithEmailAndPassword(
-      email: prepared.internalAlias,
+    final activeUser = _auth.currentUser;
+    if (activeUser != null) {
+      _requireMatchingUserSignupAccount(
+        user: activeUser,
+        expectedAlias: prepared.internalAlias,
+        phone: phone,
+      );
+      await savePendingUserSignupDraft(draft);
+      return _resumeUserSignupFromEntry(draft: draft, password: password);
+    }
+
+    await savePendingUserSignupDraft(draft);
+    try {
+      final credential = await _auth.createUserWithEmailAndPassword(
+        email: prepared.internalAlias,
+        password: password,
+      );
+      final uid = credential.user?.uid;
+      if (uid == null) throw StateError('User account was not created.');
+      await saveUserSignupDraft(uid, draft);
+      await clearPendingUserSignupDraft();
+      return UserSignupStartResult.verificationRequired(
+        UserSignupSession(
+          uid: uid,
+          draft: draft,
+          signupAttemptId: attemptId,
+          signupAttemptToken: attemptToken,
+        ),
+      );
+    } on FirebaseAuthException catch (error) {
+      if (error.code != 'email-already-in-use') rethrow;
+      final credential = await _auth.signInWithEmailAndPassword(
+        email: prepared.internalAlias,
+        password: password,
+      );
+      final user = credential.user;
+      if (user == null) {
+        throw StateError('The existing User account could not be opened.');
+      }
+      _requireMatchingUserSignupAccount(
+        user: user,
+        expectedAlias: prepared.internalAlias,
+        phone: phone,
+      );
+      return _resumeUserSignupFromEntry(draft: draft, password: password);
+    }
+  }
+
+  void _requireMatchingUserSignupAccount({
+    required User user,
+    required String expectedAlias,
+    required String phone,
+  }) {
+    if (!isAliasPasswordUser(user) ||
+        user.email?.trim().toLowerCase() !=
+            expectedAlias.trim().toLowerCase()) {
+      throw StateError(
+        'A different account is already signed in. Sign out before creating this User account.',
+      );
+    }
+    final savedDraft = readUserSignupDraft(user.uid);
+    if (savedDraft != null && savedDraft.phone.trim() != phone.trim()) {
+      throw StateError(
+        'This User account does not match the pending phone signup. Sign out and use the correct phone number.',
+      );
+    }
+  }
+
+  Future<UserSignupStartResult> _resumeUserSignupFromEntry({
+    required UserSignupDraft draft,
+    required String password,
+  }) async {
+    final session = await prepareUserPhoneSignupRecovery(
+      name: draft.name,
+      phone: draft.phone,
       password: password,
+      rejectCompletedAccount: true,
     );
-    final uid = credential.user?.uid;
-    if (uid == null) throw StateError('User account was not created.');
-    await saveUserSignupDraft(uid, draft);
     await clearPendingUserSignupDraft();
-    return UserSignupSession(
-      uid: uid,
-      draft: draft,
-      signupAttemptId: attemptId,
-      signupAttemptToken: attemptToken,
-    );
+    return session == null
+        ? const UserSignupStartResult.resumed()
+        : UserSignupStartResult.verificationRequired(session);
   }
 
   Future<UserSignupSession?> prepareUserPhoneSignupRecovery({
     required String name,
     required String phone,
+    required String password,
+    bool rejectCompletedAccount = false,
   }) async {
     final user = _auth.currentUser;
     if (user == null || !isAliasPasswordUser(user)) {
       throw StateError('A phone-based User account is required.');
     }
+    await _restoreUserPasswordSession(
+      expectedUid: user.uid,
+      password: password,
+    );
     final draft = UserSignupDraft(name: name, phone: phone);
     await saveUserSignupDraft(user.uid, draft);
     final callable = _functions.httpsCallable('resumeUserPhoneSignup');
@@ -1097,12 +1538,36 @@ class AuthService {
       'phone': phone.trim(),
     });
     if (result.data['alreadyProvisioned'] == true) {
+      if (rejectCompletedAccount) {
+        await clearUserSignupDraft(user.uid);
+        await clearPendingUserSignupDraft();
+        await _auth.signOut();
+        throw StateError(
+          'This User account is already complete. Sign in instead.',
+        );
+      }
       await ensureClaimRole(AppRole.student, syncClaimsIfNeeded: true);
+      await _signInToCompletedUserAccount(
+        expectedUid: user.uid,
+        password: password,
+      );
+      await _awaitCompletedAccountReady(
+        expectedUid: user.uid,
+        expectedRole: AppRole.student,
+      );
       await clearUserSignupDraft(user.uid);
       return null;
     }
     if (result.data['registrationRetryRequired'] == true) {
       await completeUserPhoneRegistration(name: name, phone: phone);
+      await _signInToCompletedUserAccount(
+        expectedUid: user.uid,
+        password: password,
+      );
+      await _awaitCompletedAccountReady(
+        expectedUid: user.uid,
+        expectedRole: AppRole.student,
+      );
       await clearUserSignupDraft(user.uid);
       return null;
     }
@@ -1158,6 +1623,7 @@ class AuthService {
 
   Future<void> linkAndCompleteUserSignup({
     required UserSignupSession session,
+    required String password,
     PhoneAuthCredential? phoneCredential,
   }) async {
     var user = _auth.currentUser;
@@ -1173,11 +1639,23 @@ class AuthService {
       accountLabel: 'User',
       cancelUnprovisionedSignup: cancelUnprovisionedUserSignup,
     );
+    await _restoreUserPasswordSession(
+      expectedUid: session.uid,
+      password: password,
+    );
     await completeUserPhoneRegistration(
       name: session.draft.name,
       phone: session.draft.phone,
       signupAttemptId: session.signupAttemptId,
       signupAttemptToken: session.signupAttemptToken,
+    );
+    await _signInToCompletedUserAccount(
+      expectedUid: session.uid,
+      password: password,
+    );
+    await _awaitCompletedAccountReady(
+      expectedUid: session.uid,
+      expectedRole: AppRole.student,
     );
     await clearUserSignupDraft(session.uid);
     await clearPendingUserSignupDraft();

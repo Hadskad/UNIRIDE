@@ -88,6 +88,9 @@ class _WalletFundingScreenState extends State<WalletFundingScreen>
   int _manualCheckCooldownSeconds = 0;
   bool _matchingActivityRefreshPending = false;
   bool _lastKnownOnline = true;
+  String? _contactEmail;
+  bool _contactEmailDecisionMade = false;
+  bool _contactEmailPromptOpen = false;
 
   @override
   void initState() {
@@ -239,12 +242,33 @@ class _WalletFundingScreenState extends State<WalletFundingScreen>
 
   Future<void> _initiate(int amount, {bool recovering = false}) async {
     if (_busy) return;
+    if (_service!.requiresContactEmail && !_contactEmailDecisionMade) {
+      if (_contactEmailPromptOpen) return;
+      _contactEmailPromptOpen = true;
+      try {
+        // Recovery may start from didChangeDependencies. Yield once so route
+        // insertion never happens while this screen is being built.
+        await Future<void>.delayed(Duration.zero);
+        if (!mounted) return;
+        final contactEmail = await requestWalletReceiptEmail(context);
+        if (!mounted || contactEmail == null) return;
+        _contactEmail = contactEmail.trim().isEmpty
+            ? null
+            : contactEmail.trim();
+        _contactEmailDecisionMade = true;
+      } finally {
+        _contactEmailPromptOpen = false;
+      }
+    }
     setState(() {
       _busy = true;
       _error = null;
     });
     try {
-      final intent = await _service!.initiateBankTransfer(amountNaira: amount);
+      final intent = await _service!.initiateBankTransfer(
+        amountNaira: amount,
+        contactEmail: _contactEmail,
+      );
       if (!mounted) return;
       _setIntent(intent, checkedAt: DateTime.now());
     } on WalletFundingException catch (error) {

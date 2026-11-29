@@ -133,6 +133,40 @@ void main() {
   );
 
   test(
+    'activation uses the authenticated alias when contact email is skipped',
+    () async {
+      Map<String, dynamic>? submitted;
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => server.close(force: true));
+      server.listen((request) async {
+        submitted = jsonDecode(await utf8.decoder.bind(request).join());
+        request.response.headers.contentType = ContentType.json;
+        request.response.write(jsonEncode(_activeEnvelope));
+        await request.response.close();
+      });
+      final service = PermanentFundingAccountService(
+        apiBaseUri: Uri.parse('http://127.0.0.1:${server.port}'),
+        cacheStore: _MemoryCacheStore(),
+        currentUidProvider: () => 'student_1',
+        currentEmailProvider: () => 'student-v1-secret@project.firebaseapp.com',
+        idTokenProvider: () async => 'token_1',
+      );
+      addTearDown(service.dispose);
+
+      await service.activate(
+        clientRequestId: 'pfa_123456789012',
+        fullName: 'Ada Student',
+        email: '',
+        identityType: 'nin',
+        identityNumber: '12345678901',
+        consentVersion: 'pfa-privacy-v1',
+      );
+
+      expect(submitted?['email'], 'student-v1-secret@project.firebaseapp.com');
+    },
+  );
+
+  test(
     'authorization failures never expose stale cached account details',
     () async {
       final store = _MemoryCacheStore();

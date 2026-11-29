@@ -5,7 +5,7 @@ const { FieldValue, Timestamp, getFirestore } = require("firebase-admin/firestor
 const { defineSecret } = require("firebase-functions/params");
 const { HttpsError, onCall } = require("firebase-functions/v2/https");
 const logger = require("firebase-functions/logger");
-const { requireUsableAppSession } = require("./authSession");
+const { requireUserPhoneSignupSession } = require("./authSession");
 
 const {
   consumeRateLimits,
@@ -25,6 +25,7 @@ const {
   ACCOUNT_PHONE_RESERVATION_HMAC_KEY,
   accountPhoneReservationId,
   assertAccountPhoneReservationAvailable,
+  assertPhoneAvailableForSignup,
 } = require("./accountPhoneReservations");
 const { buildUserProfileUpdate } = require("./profileUpdate");
 const {
@@ -64,10 +65,36 @@ function asNonEmptyString(value) {
 
 function normalizeName(value) {
   const name = asNonEmptyString(value);
-  if (name == null || name.length > 120) {
+  if (name == null || name.length < 2 || name.length > 120) {
     throw new HttpsError("invalid-argument", "Enter your full name.");
   }
   return name;
+}
+
+function assertCompatibleRegistrationClaims({ authUser, operationExists }) {
+  const claims = authUser?.customClaims;
+  if (claims == null) return;
+  if (typeof claims !== "object" || Array.isArray(claims)) {
+    throw new HttpsError(
+      "failed-precondition",
+      "User account claims are invalid.",
+    );
+  }
+  if (!operationExists && Object.keys(claims).length > 0) {
+    throw new HttpsError(
+      "failed-precondition",
+      "This account already has incompatible User claims.",
+    );
+  }
+  if (
+    (claims.role != null && claims.role !== "authenticated") ||
+    (claims.app_role != null && claims.app_role !== "student")
+  ) {
+    throw new HttpsError(
+      "failed-precondition",
+      "This account already has an incompatible role.",
+    );
+  }
 }
 
 function assertValidRegistrationIdentity({
@@ -182,6 +209,8 @@ async function prepareUserPhoneAuthCore({
   data,
   request,
   secretValue,
+  reservationSecretValue,
+  auth = null,
   firestore = getFirestore(),
   now = Date.now,
   projectId = projectIdFromEnvironment(),
@@ -224,6 +253,13 @@ async function prepareUserPhoneAuthCore({
 
   const result = { internalAlias: alias, aliasVersion: ALIAS_VERSION };
   if (mode === "sign_up") {
+    await assertPhoneAvailableForSignup({
+      auth: auth ?? getAuth(),
+      firestore,
+      phone,
+      expectedAlias: alias,
+      reservationSecretValue,
+    });
     Object.assign(result, await createSignupAttempt({
       phone,
       alias,
@@ -278,6 +314,8 @@ function assertValidSignupAttempt({ snapshot, credential, uid, nowMs }) {
   const attempt = snapshot.data() ?? {};
   const expiresAtMs = attempt.expiresAt?.toMillis?.() ?? 0;
   if (
+    attempt.schemaVersion !== 1 ||
+    attempt.mode !== "sign_up" ||
     attempt.state !== "prepared" ||
     expiresAtMs <= nowMs ||
     (attempt.ownerUid != null && attempt.ownerUid !== uid) ||
@@ -342,10 +380,16 @@ async function provisionUserRegistration({
     if (operation.status === "deleted") {
       throw new HttpsError("failed-precondition", "This User account was deleted.");
     }
-    if (cancellationSnapshot.exists && !operationSnapshot.exists) {
+    if (cancellationSnapshot.exists) {
       throw new HttpsError("failed-precondition", "This User signup was cancelled.");
     }
     assertAccountPhoneReservationAvailable(reservationSnapshot, uid);
+    if (reservationSnapshot.exists) {
+      assertOwnedActivePhoneReservation({
+        snapshot: reservationSnapshot,
+        uid,
+      });
+    }
 
     if (!operationSnapshot.exists) {
       assertValidSignupAttempt({
@@ -649,6 +693,10 @@ async function completeUserPhoneRegistrationCore({
     .collection(REGISTRATION_OPERATIONS_COLLECTION)
     .doc(uid)
     .get();
+  assertCompatibleRegistrationClaims({
+    authUser,
+    operationExists: existingOperation.exists,
+  });
   let credential;
   if (existingOperation.exists) {
     const phone = normalizeNigeriaPhoneNumber(data?.phone);
@@ -705,6 +753,11 @@ async function completeUserPhoneRegistrationCore({
     };
   } catch (error) {
     await recordRegistrationFailure({ uid, stage, error, firestore });
+    logger.error("user_phone_registration_completion_failed", {
+      uid,
+      stage,
+      code: asNonEmptyString(error?.code)?.slice(0, 80) ?? "internal",
+    });
     throw new HttpsError(
       "internal",
       "Your User profile was saved, but activation could not finish. Please try again.",
@@ -833,6 +886,14 @@ async function prepareUserPasswordRecoveryCore({
   const identity = identitySnapshot.data() ?? {};
   const profile = profileSnapshot.data() ?? {};
   const operation = operationSnapshot.data() ?? {};
+  const phoneReservationId = asNonEmptyString(identity.phoneReservationId);
+  const reservationSnapshot = phoneReservationId == null
+    ? null
+    : await firestore
+        .collection(ACCOUNT_PHONE_RESERVATIONS_COLLECTION)
+        .doc(phoneReservationId)
+        .get();
+  const reservation = reservationSnapshot?.data() ?? {};
   if (
     !identitySnapshot.exists ||
     identity.schemaVersion !== 2 ||
@@ -841,6 +902,7 @@ async function prepareUserPasswordRecoveryCore({
     identity.primaryPhoneE164 !== phone ||
     identity.verification?.status !== "verified" ||
     identity.verification?.method !== "firebase_phone_auth" ||
+    identity.verification?.verifiedAt == null ||
     identity.credential?.strategy !== "firebase_password_alias_with_linked_phone" ||
     identity.credential?.aliasVersion !== ALIAS_VERSION ||
     `${identity.credential?.alias ?? ""}`.toLowerCase() !== alias.toLowerCase() ||
@@ -849,7 +911,18 @@ async function prepareUserPasswordRecoveryCore({
     profile.phone !== phone ||
     profile.deleted === true ||
     !operationSnapshot.exists ||
-    operation.status !== "active"
+    operation.schemaVersion !== 1 ||
+    operation.uid !== user.uid ||
+    operation.status !== "active" ||
+    operation.source !== "phone_password_sms_verified_mobile" ||
+    operation.alias !== alias ||
+    operation.phone !== phone ||
+    operation.phoneReservationId !== phoneReservationId ||
+    reservationSnapshot?.exists !== true ||
+    reservation.schemaVersion !== 1 ||
+    reservation.ownerUid !== user.uid ||
+    reservation.role !== "student" ||
+    reservation.active !== true
   ) {
     throw passwordRecoveryUnavailable();
   }
@@ -952,46 +1025,30 @@ async function cancelUnprovisionedUserSignupCore({
   return { ok: true };
 }
 
-function requireAuthenticated(request) {
-  return requireUsableAppSession(request);
-}
-
 async function handlePrepareUserPhoneAuth(request) {
   return prepareUserPhoneAuthCore({
     data: request.data,
     request,
     secretValue: USER_PHONE_ALIAS_HMAC_KEY.value(),
+    reservationSecretValue: ACCOUNT_PHONE_RESERVATION_HMAC_KEY.value(),
   });
 }
 
 async function handleResumeUserPhoneSignup(request) {
   return resumeUserPhoneSignupCore({
-    uid: requireAuthenticated(request),
+    uid: requireUserPhoneSignupSession(request),
     phone: request.data?.phone,
     secretValue: USER_PHONE_ALIAS_HMAC_KEY.value(),
   });
 }
 
 async function handleCompleteUserPhoneRegistration(request) {
-  const uid = requireAuthenticated(request);
-  const firestore = getFirestore();
-  const operation = await firestore
-    .collection(REGISTRATION_OPERATIONS_COLLECTION)
-    .doc(uid)
-    .get();
-  if (!userPhoneSignupEnabled() && !operation.exists) {
-    throw new HttpsError(
-      "unavailable",
-      "User registration is temporarily unavailable. Please try again later.",
-      { reason: "USER_PHONE_SIGNUP_DISABLED" },
-    );
-  }
+  const uid = requireUserPhoneSignupSession(request);
   return completeUserPhoneRegistrationCore({
     uid,
     data: request.data,
     aliasSecretValue: USER_PHONE_ALIAS_HMAC_KEY.value(),
     reservationSecretValue: ACCOUNT_PHONE_RESERVATION_HMAC_KEY.value(),
-    firestore,
   });
 }
 
@@ -1004,7 +1061,9 @@ async function handlePrepareUserPasswordRecovery(request) {
 }
 
 async function handleCancelUnprovisionedUserSignup(request) {
-  return cancelUnprovisionedUserSignupCore({ uid: requireAuthenticated(request) });
+  return cancelUnprovisionedUserSignupCore({
+    uid: requireUserPhoneSignupSession(request),
+  });
 }
 
 const aliasOptions = {
@@ -1013,7 +1072,10 @@ const aliasOptions = {
   enforceAppCheck: false,
 };
 
-const prepareUserPhoneAuth = onCall(aliasOptions, handlePrepareUserPhoneAuth);
+const prepareUserPhoneAuth = onCall({
+  ...aliasOptions,
+  secrets: [USER_PHONE_ALIAS_HMAC_KEY, ACCOUNT_PHONE_RESERVATION_HMAC_KEY],
+}, handlePrepareUserPhoneAuth);
 const resumeUserPhoneSignup = onCall(aliasOptions, handleResumeUserPhoneSignup);
 const prepareUserPasswordRecovery = onCall(
   aliasOptions,

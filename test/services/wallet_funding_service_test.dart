@@ -110,6 +110,7 @@ void main() {
       SharedPreferences.setMockInitialValues({});
       final storage = await LocalStorage.create();
       final requestIds = <String>[];
+      final contactEmails = <String?>[];
       var attempts = 0;
       final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
       server.listen((request) async {
@@ -117,6 +118,7 @@ void main() {
             jsonDecode(await utf8.decoder.bind(request).join())
                 as Map<String, dynamic>;
         requestIds.add(body['clientRequestId']! as String);
+        contactEmails.add(body['contactEmail'] as String?);
         attempts += 1;
         if (attempts == 1) {
           final socket = await request.response.detachSocket();
@@ -143,7 +145,10 @@ void main() {
       addTearDown(service.dispose);
 
       await expectLater(
-        service.initiateBankTransfer(amountNaira: 1500),
+        service.initiateBankTransfer(
+          amountNaira: 1500,
+          contactEmail: 'phone.user@example.com',
+        ),
         throwsA(
           isA<WalletFundingException>().having(
             (error) => error.outcomeUnknown,
@@ -153,12 +158,24 @@ void main() {
         ),
       );
       expect(service.readPendingInitiationAmount(), 1500);
+      final preferences = await SharedPreferences.getInstance();
+      expect(
+        preferences.getString('wallet.funding.draft:student_1'),
+        isNot(contains('phone.user@example.com')),
+      );
 
-      final recovered = await service.initiateBankTransfer(amountNaira: 1500);
+      final recovered = await service.initiateBankTransfer(
+        amountNaira: 1500,
+        contactEmail: 'phone.user@example.com',
+      );
 
       expect(recovered.status, FundingStatus.awaitingPayment);
       expect(requestIds, hasLength(2));
       expect(requestIds[1], requestIds[0]);
+      expect(contactEmails, [
+        'phone.user@example.com',
+        'phone.user@example.com',
+      ]);
     },
   );
 

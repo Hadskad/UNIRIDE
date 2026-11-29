@@ -74,186 +74,161 @@ class _SettingsScreenState extends State<SettingsScreen> {
         authService != null &&
         _isPasswordAccount(firebaseUser);
 
-    return Scaffold(
-      backgroundColor: UnirideTheme.splashBlueTop,
-      appBar: AppBar(
+    return AnnotatedRegion<SystemUiOverlayStyle>(
+      value: SystemUiOverlayStyle.light,
+      child: Scaffold(
         backgroundColor: UnirideTheme.splashBlueTop,
-        foregroundColor: Colors.white,
-        elevation: 0,
-        surfaceTintColor: Colors.transparent,
-        title: const Text(
-          'SETTINGS',
-          style: TextStyle(fontWeight: FontWeight.w900),
-        ),
-      ),
-      body: SafeArea(
-        top: false,
-        child: Container(
-          decoration: const BoxDecoration(
-            color: Colors.white,
-            borderRadius: BorderRadius.only(
-              topLeft: Radius.circular(22),
-              topRight: Radius.circular(22),
-            ),
-          ),
-          child: ListView(
-            padding: const EdgeInsets.fromLTRB(16, 18, 16, 18),
-            children: [
-              _SectionTitle('ACCOUNT PROFILE'),
-              const SizedBox(height: 10),
-              _AccountCard(
-                name: name.isEmpty ? '—' : name,
-                identifier: identifier,
-                initials: _initials(name),
-              ),
-              if (canChangePassword) ...[
-                const SizedBox(height: 10),
-                _SettingsTile(
-                  icon: Icons.lock_outline,
-                  title: 'Change Password',
-                  trailing: const Icon(Icons.chevron_right),
-                  onTap: _busy
-                      ? null
-                      : () =>
-                            authService.isPhonePasswordDriver(firebaseUser) ||
-                                authService.isPhonePasswordUser(firebaseUser)
-                            ? _changePhoneAccountPassword(authService)
-                            : _sendPasswordReset(
-                                authService: authService,
-                                email: firebaseUser.email,
-                              ),
+        body: Column(
+          children: [
+            const _SettingsHeader(),
+            Expanded(
+              child: Container(
+                key: const ValueKey('settings-content-sheet'),
+                decoration: const BoxDecoration(
+                  gradient: LinearGradient(
+                    begin: Alignment.topLeft,
+                    end: Alignment.bottomRight,
+                    colors: [Color(0xFFFFFFFF), Color(0xFFF5F8FF)],
+                  ),
+                  borderRadius: BorderRadius.only(
+                    topLeft: Radius.circular(30),
+                    topRight: Radius.circular(30),
+                  ),
                 ),
-              ],
-              const SizedBox(height: 10),
-              _SettingsTile(
-                icon: Icons.password_outlined,
-                title: _walletPinTileTitle,
-                trailing: _walletPinStatusLoading || _walletPinBusy
-                    ? const SizedBox(
-                        width: 18,
-                        height: 18,
-                        child: CircularProgressIndicator(strokeWidth: 2),
-                      )
-                    : const Icon(Icons.chevron_right),
-                onTap: _busy || _walletPinStatusLoading || _walletPinBusy
-                    ? null
-                    : _handleWalletPinTileTap,
-              ),
-              const SizedBox(height: 18),
-              _SectionTitle('GENERAL'),
-              const SizedBox(height: 10),
-              if (fcm != null) ...[
-                ValueListenableBuilder<FcmDiagnostics>(
-                  valueListenable: fcm.diagnosticsListenable,
-                  builder: (context, diagnostics, _) {
-                    return _SettingsTile(
-                      icon: Icons.notifications_active_outlined,
-                      title: 'Notification Diagnostics',
-                      trailing: Text(
-                        _diagnosticSummary(diagnostics),
-                        style: Theme.of(context).textTheme.labelMedium
-                            ?.copyWith(
-                              fontWeight: FontWeight.w900,
-                              color: _diagnosticSummaryColor(diagnostics),
-                            ),
+                child: ListView(
+                  padding: const EdgeInsets.fromLTRB(20, 24, 20, 28),
+                  children: [
+                    const _SectionTitle('ACCOUNT'),
+                    const SizedBox(height: 14),
+                    _AccountCard(
+                      name: name.isEmpty ? '—' : name,
+                      identifier: identifier,
+                      initials: _initials(name),
+                    ),
+                    if (canChangePassword) ...[
+                      const SizedBox(height: 14),
+                      _SettingsTile(
+                        icon: Icons.lock_outline_rounded,
+                        title: 'Change Password',
+                        onTap: _busy
+                            ? null
+                            : () =>
+                                  authService.isPhonePasswordDriver(
+                                        firebaseUser,
+                                      ) ||
+                                      authService.isPhonePasswordUser(
+                                        firebaseUser,
+                                      )
+                                  ? _changePhoneAccountPassword(authService)
+                                  : _sendPasswordReset(
+                                      authService: authService,
+                                      email: firebaseUser.email,
+                                    ),
                       ),
+                    ],
+                    const SizedBox(height: 10),
+                    _SettingsTile(
+                      icon: Icons.more_horiz_rounded,
+                      title: _walletPinTileTitle,
+                      trailing: _walletPinStatusLoading || _walletPinBusy
+                          ? const SizedBox.square(
+                              dimension: 20,
+                              child: CircularProgressIndicator(strokeWidth: 2),
+                            )
+                          : null,
+                      onTap: _busy || _walletPinStatusLoading || _walletPinBusy
+                          ? null
+                          : _handleWalletPinTileTap,
+                    ),
+                    const SizedBox(height: 28),
+                    const _SectionTitle('PREFERENCES'),
+                    const SizedBox(height: 14),
+                    if (fcm != null)
+                      ValueListenableBuilder<FcmDiagnostics>(
+                        valueListenable: fcm.diagnosticsListenable,
+                        builder: (context, diagnostics, _) {
+                          return _SettingsTile(
+                            icon: Icons.notifications_none_rounded,
+                            title: 'Notifications',
+                            subtitle: 'Payment alerts and important updates',
+                            trailing: _NotificationStatus(
+                              enabled:
+                                  _diagnosticSummary(diagnostics) == 'Ready',
+                            ),
+                            onTap: _busy
+                                ? null
+                                : () => _openNotificationDiagnostics(fcm),
+                          );
+                        },
+                      )
+                    else
+                      const _SettingsTile(
+                        icon: Icons.notifications_none_rounded,
+                        title: 'Notifications',
+                        subtitle: 'Payment alerts and important updates',
+                        trailing: _NotificationStatus(enabled: false),
+                        onTap: null,
+                      ),
+                    const SizedBox(height: 28),
+                    const _SectionTitle('SUPPORT & LEGAL'),
+                    const SizedBox(height: 14),
+                    _SettingsTile(
+                      icon: Icons.shield_outlined,
+                      title: 'Privacy Policy',
+                      onTap: _busy ? null : _openPrivacyPolicy,
+                    ),
+                    const SizedBox(height: 10),
+                    _SettingsTile(
+                      icon: Icons.description_outlined,
+                      title: 'Terms of Service',
+                      onTap: _busy ? null : _openTermsOfService,
+                    ),
+                    const SizedBox(height: 10),
+                    _SettingsTile(
+                      icon: Icons.chat_bubble_outline_rounded,
+                      title: 'Help & Support',
+                      onTap: _busy ? null : _openSupportHelp,
+                    ),
+                    const SizedBox(height: 24),
+                    _SettingsActionTile(
+                      key: const ValueKey('settings-log-out'),
+                      icon: Icons.logout_rounded,
+                      title: 'Log Out',
+                      busy: _busy,
                       onTap: _busy
                           ? null
-                          : () => _openNotificationDiagnostics(fcm),
-                    );
-                  },
-                ),
-                const SizedBox(height: 10),
-              ],
-              _SettingsTile(
-                icon: Icons.shield_outlined,
-                title: 'Privacy Policy',
-                trailing: const Icon(Icons.chevron_right),
-                onTap: _busy ? null : _openPrivacyPolicy,
-              ),
-              const SizedBox(height: 10),
-              _SettingsTile(
-                icon: Icons.shield_outlined,
-                title: 'Terms of Service',
-                trailing: const Icon(Icons.chevron_right),
-                onTap: _busy ? null : _openTermsOfService,
-              ),
-              const SizedBox(height: 10),
-              _SettingsTile(
-                icon: Icons.help_outline,
-                title: 'Support & Help',
-                trailing: const Icon(Icons.chevron_right),
-                onTap: _busy ? null : _openSupportHelp,
-              ),
-              const SizedBox(height: 22),
-              SizedBox(
-                height: 52,
-                child: FilledButton(
-                  style: FilledButton.styleFrom(
-                    backgroundColor: UnirideTheme.splashBlueTop,
-                    foregroundColor: Colors.white,
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(16),
+                          : () => _confirmLogout(
+                              controller: controller,
+                              authService: authService,
+                            ),
                     ),
-                    textStyle: const TextStyle(
-                      fontWeight: FontWeight.w900,
-                      letterSpacing: 0.5,
+                    const SizedBox(height: 10),
+                    _SettingsActionTile(
+                      key: const ValueKey('settings-delete-account'),
+                      icon: Icons.delete_outline_rounded,
+                      title: 'Delete Account',
+                      onTap: _busy
+                          ? null
+                          : () => _confirmDeleteAccount(
+                              controller: controller,
+                              authService: authService,
+                              accountService: accountService,
+                            ),
                     ),
-                  ),
-                  onPressed: _busy
-                      ? null
-                      : () => _confirmLogout(
-                          controller: controller,
-                          authService: authService,
-                        ),
-                  child: _busy
-                      ? const SizedBox(
-                          width: 18,
-                          height: 18,
-                          child: CircularProgressIndicator(
-                            strokeWidth: 2,
-                            color: Colors.white,
-                          ),
-                        )
-                      : const Text('LOGOUT'),
+                    const SizedBox(height: 16),
+                    Text(
+                      'v 1.0.7',
+                      textAlign: TextAlign.center,
+                      style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                        color: const Color(0xFF5D6A89),
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ],
                 ),
               ),
-              const SizedBox(height: 10),
-              SizedBox(
-                height: 52,
-                child: OutlinedButton(
-                  style: OutlinedButton.styleFrom(
-                    foregroundColor: const Color(0xFFD32F2F),
-                    side: const BorderSide(color: Color(0xFFD32F2F)),
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(16),
-                    ),
-                    textStyle: const TextStyle(
-                      fontWeight: FontWeight.w900,
-                      letterSpacing: 0.5,
-                    ),
-                  ),
-                  onPressed: _busy
-                      ? null
-                      : () => _confirmDeleteAccount(
-                          controller: controller,
-                          authService: authService,
-                          accountService: accountService,
-                        ),
-                  child: const Text('DELETE ACCOUNT'),
-                ),
-              ),
-              const SizedBox(height: 10),
-              Text(
-                'v 1.0.7',
-                textAlign: TextAlign.center,
-                style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                  color: Colors.black.withValues(alpha: 0.55),
-                  fontWeight: FontWeight.w700,
-                ),
-              ),
-            ],
-          ),
+            ),
+          ],
         ),
       ),
     );
@@ -1297,6 +1272,63 @@ class _CopyRow extends StatelessWidget {
   }
 }
 
+class _SettingsHeader extends StatelessWidget {
+  const _SettingsHeader();
+
+  @override
+  Widget build(BuildContext context) {
+    return SizedBox(
+      key: const ValueKey('settings-header'),
+      height: 168,
+      child: Stack(
+        fit: StackFit.expand,
+        clipBehavior: Clip.hardEdge,
+        children: [
+          const DecoratedBox(
+            decoration: BoxDecoration(
+              gradient: LinearGradient(
+                begin: Alignment.topLeft,
+                end: Alignment.bottomRight,
+                colors: [Color(0xFF0875D1), Color(0xFF064EA9)],
+              ),
+            ),
+          ),
+          Positioned(
+            width: 260,
+            height: 260,
+            right: -95,
+            top: -145,
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                color: Colors.white.withValues(alpha: 0.08),
+                shape: BoxShape.circle,
+              ),
+            ),
+          ),
+          SafeArea(
+            bottom: false,
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(24, 18, 24, 26),
+              child: Align(
+                alignment: Alignment.bottomLeft,
+                child: Text(
+                  'Settings',
+                  style: Theme.of(context).textTheme.displaySmall?.copyWith(
+                    color: Colors.white,
+                    fontWeight: FontWeight.w800,
+                    letterSpacing: -0.8,
+                    height: 1,
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
 class _SectionTitle extends StatelessWidget {
   const _SectionTitle(this.text);
 
@@ -1307,8 +1339,10 @@ class _SectionTitle extends StatelessWidget {
     return Text(
       text,
       style: Theme.of(context).textTheme.labelLarge?.copyWith(
-        fontWeight: FontWeight.w900,
-        color: Colors.black.withValues(alpha: 0.75),
+        fontSize: 16,
+        fontWeight: FontWeight.w800,
+        color: const Color(0xFF566483),
+        letterSpacing: 0.1,
       ),
     );
   }
@@ -1327,24 +1361,48 @@ class _AccountCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Card(
-      elevation: 3,
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
-      child: Padding(
-        padding: const EdgeInsets.fromLTRB(14, 14, 14, 14),
+    return Semantics(
+      container: true,
+      label: '$name, $identifier',
+      child: Container(
+        key: const ValueKey('settings-account-card'),
+        constraints: const BoxConstraints(minHeight: 92),
+        padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 16),
+        decoration: BoxDecoration(
+          color: const Color(0xFFEFF6FF),
+          borderRadius: BorderRadius.circular(18),
+          border: Border.all(color: const Color(0xFFD4E3F7)),
+          boxShadow: const [
+            BoxShadow(
+              color: Color(0x14004EAA),
+              blurRadius: 18,
+              offset: Offset(0, 8),
+            ),
+          ],
+        ),
         child: Row(
           children: [
-            CircleAvatar(
-              radius: 26,
-              backgroundColor: Colors.black.withValues(alpha: 0.08),
+            Container(
+              width: 58,
+              height: 58,
+              alignment: Alignment.center,
+              decoration: BoxDecoration(
+                color: const Color(0xFFD9E9FF),
+                borderRadius: BorderRadius.circular(17),
+              ),
               child: Text(
                 initials,
-                style: const TextStyle(fontWeight: FontWeight.w900),
+                style: const TextStyle(
+                  color: Color(0xFF0759B5),
+                  fontSize: 22,
+                  fontWeight: FontWeight.w500,
+                ),
               ),
             ),
-            const SizedBox(width: 12),
+            const SizedBox(width: 16),
             Expanded(
               child: Column(
+                mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(
@@ -1352,7 +1410,9 @@ class _AccountCard extends StatelessWidget {
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: Theme.of(context).textTheme.titleMedium?.copyWith(
-                      fontWeight: FontWeight.w900,
+                      color: const Color(0xFF07133F),
+                      fontSize: 20,
+                      fontWeight: FontWeight.w800,
                     ),
                   ),
                   const SizedBox(height: 4),
@@ -1361,11 +1421,20 @@ class _AccountCard extends StatelessWidget {
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                      color: Colors.black.withValues(alpha: 0.65),
-                      fontWeight: FontWeight.w600,
+                      color: const Color(0xFF566483),
+                      fontSize: 16,
+                      fontWeight: FontWeight.w500,
                     ),
                   ),
                 ],
+              ),
+            ),
+            const SizedBox(width: 8),
+            const ExcludeSemantics(
+              child: Icon(
+                Icons.chevron_right_rounded,
+                color: Color(0xFF69748E),
+                size: 28,
               ),
             ),
           ],
@@ -1379,42 +1448,187 @@ class _SettingsTile extends StatelessWidget {
   const _SettingsTile({
     required this.icon,
     required this.title,
-    required this.trailing,
     required this.onTap,
+    this.subtitle,
+    this.trailing,
   });
 
   final IconData icon;
   final String title;
-  final Widget trailing;
+  final String? subtitle;
+  final Widget? trailing;
   final VoidCallback? onTap;
 
   @override
   Widget build(BuildContext context) {
     return Material(
       color: Colors.white,
-      borderRadius: BorderRadius.circular(16),
+      borderRadius: BorderRadius.circular(18),
       child: InkWell(
         onTap: onTap,
-        borderRadius: BorderRadius.circular(16),
+        borderRadius: BorderRadius.circular(18),
         child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 14),
+          constraints: const BoxConstraints(minHeight: 68),
+          padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 14),
           decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(16),
-            border: Border.all(color: Colors.black.withValues(alpha: 0.08)),
+            borderRadius: BorderRadius.circular(18),
+            border: Border.all(color: const Color(0xFFDCE5F2)),
+            boxShadow: const [
+              BoxShadow(
+                color: Color(0x0F061A50),
+                blurRadius: 14,
+                offset: Offset(0, 6),
+              ),
+            ],
           ),
           child: Row(
             children: [
-              Icon(icon, color: Colors.black.withValues(alpha: 0.75)),
-              const SizedBox(width: 12),
+              Icon(icon, color: const Color(0xFF075DBB), size: 27),
+              const SizedBox(width: 18),
+              Expanded(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      title,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: Theme.of(context).textTheme.titleMedium?.copyWith(
+                        color: const Color(0xFF07133F),
+                        fontWeight: FontWeight.w800,
+                      ),
+                    ),
+                    if (subtitle != null) ...[
+                      const SizedBox(height: 2),
+                      Text(
+                        subtitle!,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                          color: const Color(0xFF566483),
+                          fontSize: 13,
+                          fontWeight: FontWeight.w500,
+                          height: 1.2,
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+              const SizedBox(width: 10),
+              trailing ??
+                  const Icon(
+                    Icons.chevron_right_rounded,
+                    color: Color(0xFF69748E),
+                    size: 28,
+                  ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _NotificationStatus extends StatelessWidget {
+  const _NotificationStatus({required this.enabled});
+
+  final bool enabled;
+
+  @override
+  Widget build(BuildContext context) {
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Semantics(
+          label: enabled
+              ? 'Notifications are ready'
+              : 'Notifications need attention',
+          child: ExcludeSemantics(
+            child: AnimatedContainer(
+              duration: const Duration(milliseconds: 180),
+              width: 48,
+              height: 28,
+              padding: const EdgeInsets.all(3),
+              alignment: enabled ? Alignment.centerRight : Alignment.centerLeft,
+              decoration: BoxDecoration(
+                color: enabled
+                    ? const Color(0xFF0875E1)
+                    : const Color(0xFFBCC6D8),
+                borderRadius: BorderRadius.circular(999),
+              ),
+              child: const DecoratedBox(
+                decoration: BoxDecoration(
+                  color: Colors.white,
+                  shape: BoxShape.circle,
+                  boxShadow: [
+                    BoxShadow(color: Color(0x33000000), blurRadius: 4),
+                  ],
+                ),
+                child: SizedBox.square(dimension: 22),
+              ),
+            ),
+          ),
+        ),
+        const SizedBox(width: 8),
+        const Icon(
+          Icons.chevron_right_rounded,
+          color: Color(0xFF69748E),
+          size: 28,
+        ),
+      ],
+    );
+  }
+}
+
+class _SettingsActionTile extends StatelessWidget {
+  const _SettingsActionTile({
+    super.key,
+    required this.icon,
+    required this.title,
+    required this.onTap,
+    this.busy = false,
+  });
+
+  final IconData icon;
+  final String title;
+  final VoidCallback? onTap;
+  final bool busy;
+
+  @override
+  Widget build(BuildContext context) {
+    return Material(
+      color: const Color(0xFFFFE9EC),
+      borderRadius: BorderRadius.circular(18),
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(18),
+        child: Container(
+          constraints: const BoxConstraints(minHeight: 64),
+          padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 14),
+          child: Row(
+            children: [
+              if (busy)
+                const SizedBox.square(
+                  dimension: 26,
+                  child: CircularProgressIndicator(
+                    strokeWidth: 2.5,
+                    color: Color(0xFFE31225),
+                  ),
+                )
+              else
+                Icon(icon, color: const Color(0xFFE31225), size: 29),
+              const SizedBox(width: 20),
               Expanded(
                 child: Text(
                   title,
-                  style: Theme.of(
-                    context,
-                  ).textTheme.bodyLarge?.copyWith(fontWeight: FontWeight.w800),
+                  style: Theme.of(context).textTheme.titleMedium?.copyWith(
+                    color: const Color(0xFFE31225),
+                    fontWeight: FontWeight.w800,
+                  ),
                 ),
               ),
-              trailing,
             ],
           ),
         ),

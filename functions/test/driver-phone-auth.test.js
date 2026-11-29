@@ -1,8 +1,10 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
+const { readFileSync } = require("node:fs");
 
 const { Timestamp } = require("firebase-admin/firestore");
 const { HttpsError } = require("firebase-functions/v2/https");
+const { accountPhoneReservationId } = require("../src/accountPhoneReservations");
 
 const {
   assertValidSignupAttempt,
@@ -18,6 +20,31 @@ const {
 } = require("../src/driverPhoneAuth");
 
 const secret = Buffer.alloc(32, 7);
+const reservationSecret = Buffer.alloc(32, 17).toString("base64");
+
+function authWithoutPhoneUser() {
+  return {
+    async getUserByPhoneNumber() {
+      throw Object.assign(new Error("not found"), { code: "auth/user-not-found" });
+    },
+  };
+}
+
+test("only Driver setup recovery handlers accept the narrow phone session", () => {
+  const source = readFileSync(require.resolve("../src/driverPhoneAuth"), "utf8");
+  assert.equal(
+    source.match(/requireDriverPhoneSignupSession\(request\)/g)?.length,
+    2,
+  );
+  assert.match(
+    source,
+    /handleResumeDriverPhoneSignup[\s\S]*?const uid = requireDriverPhoneSignupSession\(request\)/,
+  );
+  assert.match(
+    source,
+    /handleCancelUnprovisionedDriverSignup[\s\S]*?const uid = requireDriverPhoneSignupSession\(request\)/,
+  );
+});
 
 test("Nigerian driver phones normalize to one E.164 identity", () => {
   for (const value of [
@@ -168,13 +195,15 @@ function rateLimitFirestore() {
   };
 }
 
-test("signup preparation is feature-gated and rate-limited without account lookup", async () => {
+test("signup preparation is feature-gated and rate-limited after account preflight", async () => {
   const previous = process.env.DRIVER_PHONE_SIGNUP_ENABLED;
   const firestore = rateLimitFirestore();
   const input = {
     data: { phone: "+2348012345678", mode: "sign_up", appBuildNumber: 126 },
     request: { rawRequest: { ip: "203.0.113.10", headers: {} }, app: null },
     secretValue: secret.toString("base64"),
+    reservationSecretValue: reservationSecret,
+    auth: authWithoutPhoneUser(),
     firestore,
     now: () => 1_770_000_000_000,
     projectId: "demo-uniride",
@@ -201,6 +230,116 @@ test("signup preparation is feature-gated and rate-limited without account looku
       prepareDriverPhoneAuthCore(input),
       (error) => error instanceof HttpsError && error.code === "resource-exhausted",
     );
+  } finally {
+    if (previous == null) delete process.env.DRIVER_PHONE_SIGNUP_ENABLED;
+    else process.env.DRIVER_PHONE_SIGNUP_ENABLED = previous;
+  }
+});
+
+test("Driver signup rejects another account's phone before creating an SMS attempt", async () => {
+  const previous = process.env.DRIVER_PHONE_SIGNUP_ENABLED;
+  const firestore = rateLimitFirestore();
+  try {
+    process.env.DRIVER_PHONE_SIGNUP_ENABLED = "true";
+    await assert.rejects(
+      prepareDriverPhoneAuthCore({
+        data: { phone: "+2348012345678", mode: "sign_up", appBuildNumber: 126 },
+        request: { rawRequest: { ip: "203.0.113.11", headers: {} }, app: null },
+        secretValue: secret.toString("base64"),
+        reservationSecretValue: reservationSecret,
+        auth: {
+          async getUserByPhoneNumber() {
+            return {
+              uid: "student_1",
+              email: "student@example.com",
+              disabled: false,
+              providerData: [{ providerId: "password" }, { providerId: "phone" }],
+            };
+          },
+        },
+        firestore,
+        now: () => 1_770_000_000_000,
+        projectId: "demo-uniride",
+      }),
+      (error) =>
+        error instanceof HttpsError &&
+        error.code === "already-exists" &&
+        error.details?.reason === "PHONE_ACCOUNT_CONFLICT",
+    );
+    assert.equal(
+      [...firestore.documents.keys()].some((key) =>
+        key.startsWith("driver_auth_signup_attempts/"),
+      ),
+      false,
+    );
+  } finally {
+    if (previous == null) delete process.env.DRIVER_PHONE_SIGNUP_ENABLED;
+    else process.env.DRIVER_PHONE_SIGNUP_ENABLED = previous;
+  }
+});
+
+test("Driver signup rejects an active global phone reservation before SMS", async () => {
+  const previous = process.env.DRIVER_PHONE_SIGNUP_ENABLED;
+  const firestore = rateLimitFirestore();
+  const phone = "+2348012345678";
+  const reservationId = accountPhoneReservationId(phone, reservationSecret);
+  firestore.documents.set(`account_phone_reservations/${reservationId}`, {
+    schemaVersion: 1,
+    ownerUid: "student_without_auth_phone",
+    role: "student",
+    active: true,
+  });
+  try {
+    process.env.DRIVER_PHONE_SIGNUP_ENABLED = "true";
+    await assert.rejects(
+      prepareDriverPhoneAuthCore({
+        data: { phone, mode: "sign_up", appBuildNumber: 126 },
+        request: { rawRequest: { ip: "203.0.113.13", headers: {} }, app: null },
+        secretValue: secret.toString("base64"),
+        reservationSecretValue: reservationSecret,
+        auth: authWithoutPhoneUser(),
+        firestore,
+        now: () => 1_770_000_000_000,
+        projectId: "demo-uniride",
+      }),
+      (error) => error?.code === "already-exists" &&
+        error.details?.reason === "PHONE_ACCOUNT_CONFLICT",
+    );
+  } finally {
+    if (previous == null) delete process.env.DRIVER_PHONE_SIGNUP_ENABLED;
+    else process.env.DRIVER_PHONE_SIGNUP_ENABLED = previous;
+  }
+});
+
+test("Driver signup preserves recovery for its matching incomplete password alias", async () => {
+  const previous = process.env.DRIVER_PHONE_SIGNUP_ENABLED;
+  const firestore = rateLimitFirestore();
+  const projectId = "demo-uniride";
+  const phone = "+2348012345678";
+  const alias = deriveDriverAlias({ phone, secret, projectId });
+  try {
+    process.env.DRIVER_PHONE_SIGNUP_ENABLED = "true";
+    const result = await prepareDriverPhoneAuthCore({
+      data: { phone, mode: "sign_up", appBuildNumber: 126 },
+      request: { rawRequest: { ip: "203.0.113.12", headers: {} }, app: null },
+      secretValue: secret.toString("base64"),
+      reservationSecretValue: reservationSecret,
+      auth: {
+        async getUserByPhoneNumber() {
+          return {
+            uid: "driver_incomplete",
+            email: alias,
+            disabled: false,
+            providerData: [{ providerId: "password" }, { providerId: "phone" }],
+          };
+        },
+      },
+      firestore,
+      now: () => 1_770_000_000_000,
+      projectId,
+    });
+    assert.ok(result.signupAttemptId);
+    assert.ok(result.signupAttemptToken);
   } finally {
     if (previous == null) delete process.env.DRIVER_PHONE_SIGNUP_ENABLED;
     else process.env.DRIVER_PHONE_SIGNUP_ENABLED = previous;

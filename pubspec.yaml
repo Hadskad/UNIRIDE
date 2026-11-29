@@ -88,6 +88,7 @@ flutter:
     - assets/images/Blue Wallet with Rising Naira Coin.png
     - assets/images/Glossy Blue Bank Transfer Icon.png
     - assets/images/Glossy Blue Wallet with Naira Coin.png
+    - assets/images/digicamp_logo.jpeg
 
   # An image asset can refer to one or more resolution-specific "variants", see
   # https://flutter.dev/to/resolution-aware-images
