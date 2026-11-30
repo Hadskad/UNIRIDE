@@ -34,6 +34,17 @@ function splitCustomerName(fullName) {
 
 const PROVISIONING_CHECKPOINTS_MS = [2_000, 7_000, 17_000, 35_000, 60_000, 90_000, 150_000, 240_000, 300_000];
 const AMBIGUOUS_PROVIDER_CODES = new Set(["10409", "10503", "1900409", "1900500"]);
+const OWNERSHIP_CONFLICT_CODES = new Set([
+  "pfa/customer-conflict",
+  "pfa/virtual-account-conflict",
+  "PFA_CUSTOMER_BINDING_CONFLICT",
+  "PFA_PROVIDER_REFERENCE_CONFLICT",
+  "PFA_PROVIDER_CUSTOMER_CONFLICT",
+]);
+const RESUME_MESSAGE =
+  "We could not confirm whether Flutterwave completed setup. Re-enter your NIN to safely resume this request.";
+const SERVICE_UNAVAILABLE_MESSAGE =
+  "Funding account setup is temporarily unavailable. Please try again later.";
 
 function timestampToMs(value) {
   if (typeof value?.toMillis === "function") return Number(value.toMillis());
@@ -59,7 +70,11 @@ function providerErrorCode(error) {
 function classifyProviderError(error) {
   const status = Number(error?.statusCode ?? 0);
   const code = providerErrorCode(error);
+  if (OWNERSHIP_CONFLICT_CODES.has(code)) return "ownership_conflict";
   if (AMBIGUOUS_PROVIDER_CODES.has(code)) return "ambiguous";
+  if (["PFA_PROVIDER_CIRCUIT_OPEN", "PFA_PROVIDER_UNAVAILABLE"].includes(code)) {
+    return "provider_configuration";
+  }
   if (status === 401 || status === 403 || status === 404) {
     return "provider_configuration";
   }
@@ -102,11 +117,20 @@ function publicProviderValidation(error, identityType = "nin") {
   const validation = Array.isArray(validations)
     ? validations.find((entry) => entry?.message != null)
     : null;
-  const message = sanitizePublicProviderMessage(validation?.message ?? error?.message);
+  const fieldName = `${validation?.field_name ?? validation?.field ?? ""}`.toLowerCase();
+  const providerMessage = sanitizePublicProviderMessage(validation?.message);
+  let fallback =
+    `Flutterwave could not verify this ${identityType.toUpperCase()}. Check that the ${identityType.toUpperCase()} and full name are correct, then try again.`;
+  if (fieldName.includes("name")) {
+    fallback = "Flutterwave could not verify the full name. Enter the name exactly as it appears on the NIN, then try again.";
+  } else if (fieldName.includes("email")) {
+    fallback = "Flutterwave rejected the email address. Check it and try again.";
+  } else if (fieldName.includes("nin") || fieldName.includes("identity")) {
+    fallback = "Flutterwave could not verify this NIN. Check the 11-digit NIN and full name, then try again.";
+  }
   return {
     code: "PFA_PROVIDER_VALIDATION_FAILED",
-    message: message ??
-      `Flutterwave could not verify this ${identityType.toUpperCase()}. Check that the ${identityType.toUpperCase()} and full name are correct, then try again.`,
+    message: providerMessage ?? fallback,
   };
 }
 
@@ -183,8 +207,55 @@ function createPermanentFundingAccountService({
     }
   }
 
-  async function findProvisionedAccount(account) {
-    if (asNonEmptyString(account?.providerCustomerId) == null) return null;
+  let activationCircuitCache = { checkedAt: 0, open: false, retryAfterMs: 0 };
+
+  async function ensureActivationCircuitClosed() {
+    if (typeof store.getProviderActivationCircuit !== "function") return;
+    if (Date.now() - activationCircuitCache.checkedAt >= 5_000) {
+      const circuit = await store.getProviderActivationCircuit();
+      activationCircuitCache = { checkedAt: Date.now(), ...circuit };
+    }
+    if (!activationCircuitCache.open) return;
+    const error = new Error(SERVICE_UNAVAILABLE_MESSAGE);
+    error.code = "PFA_PROVIDER_CIRCUIT_OPEN";
+    error.statusCode = 503;
+    error.retryAfterMs = Math.max(1_000, Number(activationCircuitCache.retryAfterMs) || 60_000);
+    throw error;
+  }
+
+  async function recordProviderConfigurationFailure(error) {
+    if (providerErrorCode(error) === "PFA_PROVIDER_CIRCUIT_OPEN") {
+      return activationCircuitCache;
+    }
+    if (typeof store.recordProviderActivationFailure !== "function") return null;
+    let circuit;
+    try {
+      circuit = await store.recordProviderActivationFailure({
+        code: providerErrorCode(error),
+      });
+    } catch (circuitError) {
+      logger?.error?.({
+        event: "permanent_funding_provider_activation_circuit_update_failed",
+        code: providerErrorCode(circuitError),
+      });
+      return null;
+    }
+    activationCircuitCache = { checkedAt: Date.now(), ...circuit };
+    if (circuit?.open) {
+      logger?.error?.({
+        event: "permanent_funding_provider_activation_circuit_opened",
+        code: providerErrorCode(error),
+        retryAfterMs: circuit.retryAfterMs,
+      });
+    }
+    return circuit;
+  }
+
+  async function inspectProvisionedAccount(account, { deadlineAtMs = null } = {}) {
+    if (asNonEmptyString(account?.providerCustomerId) == null) {
+      return { outcome: "not_found", account: null };
+    }
+    await ensureActivationCircuitClosed();
     const provider = requireProvider();
     const pageSize = 50;
     const providerTimeoutMs = Number(config.activationProviderTimeoutMs) || 8_000;
@@ -200,23 +271,61 @@ function createPermanentFundingAccountService({
         Number(config.reconciliationMaxPages) || 5
       )
     );
+    const matchingByFingerprint = new Map();
+    let completed = false;
     for (let page = 1; page <= maxPages; page += 1) {
+      const remainingMs = deadlineAtMs == null
+        ? providerTimeoutMs
+        : Math.max(0, Number(deadlineAtMs) - Date.now());
+      if (remainingMs < 1_000) {
+        const error = new Error("Permanent funding account lookup will continue in the background.");
+        error.code = "PFA_PROVISIONING_LOOKUP_DEFERRED";
+        error.statusCode = 408;
+        error.provider = "flutterwave";
+        error.providerTransportError = true;
+        throw error;
+      }
       await reserveCapacity(1);
       const response = await provider.listVirtualAccounts({
         reference: account.reference,
         page,
         size: pageSize,
         traceId: account.traceId,
-        timeoutMs: providerTimeoutMs,
+        timeoutMs: Math.min(providerTimeoutMs, remainingMs),
       });
-      const found = response.data.find(
+      for (const candidate of Array.isArray(response.data) ? response.data : []) {
+        if (asNonEmptyString(candidate?.reference) !== account.reference) continue;
+        const stableKey = [
+          asNonEmptyString(candidate?.id),
+          asNonEmptyString(candidate?.reference),
+          asNonEmptyString(candidate?.customer_id),
+          `${candidate?.account_type ?? ""}`.toLowerCase(),
+          asNonEmptyString(candidate?.account_number),
+        ].join("|");
+        matchingByFingerprint.set(stableKey, candidate);
+      }
+      if (!hasNextProviderPage(response, page, pageSize)) {
+        completed = true;
+        break;
+      }
+    }
+    if (completed) {
+      const matching = [...matchingByFingerprint.values()];
+      if (matching.length === 0) return { outcome: "not_found", account: null };
+      const exact = matching.filter(
         (candidate) =>
-          asNonEmptyString(candidate?.reference) === account.reference &&
           asNonEmptyString(candidate?.customer_id) === account.providerCustomerId &&
           `${candidate?.account_type ?? ""}`.toLowerCase() === "static"
       );
-      if (found != null) return found;
-      if (!hasNextProviderPage(response, page, pageSize)) return null;
+      if (matching.length === 1 && exact.length === 1) {
+        return { outcome: "exact_match", account: exact[0] };
+      }
+      return {
+        outcome: matching.length > 1
+          ? "multiple_conflicting_records"
+          : "ownership_mismatch",
+        account: null,
+      };
     }
     const error = new Error(
       "Flutterwave virtual-account lookup exceeded the safe pagination limit."
@@ -224,6 +333,11 @@ function createPermanentFundingAccountService({
     error.code = "PFA_PROVISIONING_LOOKUP_INCOMPLETE";
     error.statusCode = 503;
     throw error;
+  }
+
+  async function findProvisionedAccount(account) {
+    const result = await inspectProvisionedAccount(account);
+    return result.outcome === "exact_match" ? result.account : null;
   }
 
   async function reconcileProvisioning(account, { finalAttempt = false } = {}) {
@@ -241,6 +355,7 @@ function createPermanentFundingAccountService({
     });
     try {
       if (account.providerCustomerId == null) {
+        await ensureActivationCircuitClosed();
         const provider = requireProvider();
         const name = splitCustomerName(account.fullName);
         await reserveCapacity(1);
@@ -261,15 +376,25 @@ function createPermanentFundingAccountService({
           provisioningAgeMs: timing.elapsed,
         });
       }
-      const found = await findProvisionedAccount(account);
-      if (found != null) {
+      const inspection = await inspectProvisionedAccount(account);
+      if (inspection.outcome === "exact_match") {
         logger?.info?.({
           event: "permanent_funding_provisioning_reconcile_found",
           uid: account.uid,
           accountVersion: account.accountVersion,
           provisioningAgeMs: timing.elapsed,
         });
-        return store.markActive({ uid: account.uid, providerAccount: found });
+        return store.markActive({ uid: account.uid, providerAccount: inspection.account });
+      }
+      if (["ownership_mismatch", "multiple_conflicting_records"].includes(inspection.outcome)) {
+        return store.markProvisioningReview({
+          uid: account.uid,
+          code: inspection.outcome === "ownership_mismatch"
+            ? "PFA_PROVIDER_OWNERSHIP_CONFLICT"
+            : "PFA_PROVIDER_MULTIPLE_ACCOUNTS",
+          message:
+            "Flutterwave returned account details that do not match this DigiCamp reservation. Please contact DigiCamp support.",
+        });
       }
       logger?.info?.({
         event: "permanent_funding_provisioning_reconcile_not_found",
@@ -279,11 +404,11 @@ function createPermanentFundingAccountService({
         finalCheck,
       });
       if (finalCheck) {
-        return store.markProvisioningReview({
+        return store.markRetryRequired({
           uid: account.uid,
-          code: "PFA_PROVISIONING_REVIEW_REQUIRED",
-          message:
-            "Flutterwave has not confirmed your funding account. Please contact DigiCamp support.",
+          code: "PFA_CONFIRMATION_UNAVAILABLE",
+          message: RESUME_MESSAGE,
+          userAction: "reenter_identity",
         });
       }
       return store.markReconciliationPending({
@@ -295,15 +420,50 @@ function createPermanentFundingAccountService({
       });
     } catch (error) {
       const classification = classifyProviderError(error);
-      let reviewResult = null;
-      if (finalCheck || ["provider_configuration", "internal"].includes(classification)) {
-        reviewResult = await store.markProvisioningReview({
+      let result;
+      if (classification === "provider_configuration") {
+        const circuit = await recordProviderConfigurationFailure(error);
+        result = await store.markRetryRequired({
+          uid: account.uid,
+          code: "PFA_SERVICE_UNAVAILABLE",
+          providerCode: providerErrorCode(error),
+          message: SERVICE_UNAVAILABLE_MESSAGE,
+          retryAfterMs: Math.max(
+            Number(error?.retryAfterMs) || 0,
+            Number(circuit?.retryAfterMs) || 60_000
+          ),
+          userAction: "retry_after",
+        });
+      } else if (classification === "ownership_conflict") {
+        result = await store.markProvisioningReview({
           uid: account.uid,
           code: providerErrorCode(error),
-          message: "Flutterwave account confirmation requires DigiCamp support review.",
+          message:
+            "Flutterwave returned account details that do not match this DigiCamp reservation. Please contact DigiCamp support.",
+        });
+      } else if (classification === "internal") {
+        result = await store.markRetryRequired({
+          uid: account.uid,
+          code: "PFA_SERVICE_UNAVAILABLE",
+          providerCode: providerErrorCode(error),
+          message: SERVICE_UNAVAILABLE_MESSAGE,
+          retryAfterMs: 60_000,
+          userAction: "retry_after",
+        });
+      } else if (finalCheck) {
+        const waitForProvider = classification === "rate_limited";
+        result = await store.markRetryRequired({
+          uid: account.uid,
+          code: waitForProvider ? "PFA_PROVIDER_BUSY" : "PFA_CONFIRMATION_UNAVAILABLE",
+          providerCode: providerErrorCode(error),
+          message: waitForProvider
+            ? "Flutterwave is busy right now. Wait a moment and try again."
+            : RESUME_MESSAGE,
+          retryAfterMs: waitForProvider ? error?.retryAfterMs : null,
+          userAction: waitForProvider ? "retry_after" : "reenter_identity",
         });
       } else {
-        await store.markReconciliationPending({
+        result = await store.markReconciliationPending({
           uid: account.uid,
           code: providerErrorCode(error),
           providerType: error?.providerErrorType,
@@ -321,8 +481,7 @@ function createPermanentFundingAccountService({
         statusCode: Number(error?.statusCode ?? 0),
         provisioningAgeMs: timing.elapsed,
       });
-      if (reviewResult != null) return reviewResult;
-      throw error;
+      return result;
     }
   }
 
@@ -340,6 +499,7 @@ function createPermanentFundingAccountService({
       return run(Math.min(Number(config.activationProviderTimeoutMs) || 8_000, remainingMs));
     };
     try {
+      await ensureActivationCircuitClosed();
       await reserveCapacity(1);
       return await runWithinBudget();
     } catch (error) {
@@ -351,6 +511,7 @@ function createPermanentFundingAccountService({
         code: providerErrorCode(error),
         statusCode: Number(error?.statusCode ?? 0),
       });
+      await ensureActivationCircuitClosed();
       await reserveCapacity(1);
       return runWithinBudget();
     }
@@ -380,8 +541,7 @@ function createPermanentFundingAccountService({
       error.statusCode = 503;
       throw error;
     }
-    const provider = requireProvider();
-    const name = splitCustomerName(fullName);
+    const submittedName = splitCustomerName(fullName);
     const identity = providerIdentity(uid);
     const provisioningStartedAtMs = Date.now();
     const activationDeadlineAtMs =
@@ -401,22 +561,44 @@ function createPermanentFundingAccountService({
       identityClaims,
       consentVersion,
       foregroundDeadlineAt: new Date(
-        provisioningStartedAtMs + (Number(config.provisioningForegroundDeadlineMs) || 60_000)
+        provisioningStartedAtMs + (Number(config.provisioningForegroundDeadlineMs) || 25_000)
       ),
       reconciliationDeadlineAt: new Date(
         provisioningStartedAtMs +
           (Number(config.provisioningReconciliationDeadlineMs) || 300_000)
       ),
+      resumeAvailableAt: new Date(
+        provisioningStartedAtMs +
+          (Number(config.provisioningResumeAfterMs) || 90_000)
+      ),
       firstRecoveryAt: new Date(activationDeadlineAtMs + 1_000),
       ...identity,
     });
     let account = reservation.account;
+    const name = account.fullName == null
+      ? submittedName
+      : splitCustomerName(account.fullName);
     if (account.state === "ACTIVE") return account;
-    if (account.state === "RECONCILING_CREATE") {
+    if (account.providerCustomerId != null) {
       try {
-        const reconciled = await findProvisionedAccount(account);
+        const inspection = await inspectProvisionedAccount(account, {
+          deadlineAtMs: activationDeadlineAtMs,
+        });
+        const reconciled = inspection.outcome === "exact_match"
+          ? inspection.account
+          : null;
         if (reconciled != null) {
           return store.markActive({ uid, providerAccount: reconciled });
+        }
+        if (["ownership_mismatch", "multiple_conflicting_records"].includes(inspection.outcome)) {
+          return store.markProvisioningReview({
+            uid,
+            code: inspection.outcome === "ownership_mismatch"
+              ? "PFA_PROVIDER_OWNERSHIP_CONFLICT"
+              : "PFA_PROVIDER_MULTIPLE_ACCOUNTS",
+            message:
+              "Flutterwave returned account details that do not match this DigiCamp reservation. Please contact DigiCamp support.",
+          });
         }
       } catch (_) {
         // The same provider idempotency keys below make an in-request retry safe.
@@ -424,6 +606,7 @@ function createPermanentFundingAccountService({
     }
 
     try {
+      const provider = requireProvider();
       if (account.providerCustomerId == null) {
         const customer = await callCreateWithSingleRecovery({
           uid,
@@ -488,9 +671,9 @@ function createPermanentFundingAccountService({
           retryAfterMs: error?.retryAfterMs,
         });
       }
-      if (["provider_configuration", "internal"].includes(classification)) {
+      if (classification === "ownership_conflict") {
         logger?.error?.({
-          event: "permanent_funding_activation_system_review_required",
+          event: "permanent_funding_activation_ownership_review_required",
           uid,
           code,
           statusCode: Number(error?.statusCode ?? 0),
@@ -499,21 +682,67 @@ function createPermanentFundingAccountService({
         return store.markProvisioningReview({
           uid,
           code,
-          message: "Funding account setup is temporarily unavailable. Please contact DigiCamp support.",
+          message:
+            "Flutterwave returned account details that do not match this DigiCamp reservation. Please contact DigiCamp support.",
+        });
+      }
+      if (["provider_configuration", "internal"].includes(classification)) {
+        const circuit = classification === "provider_configuration"
+          ? await recordProviderConfigurationFailure(error)
+          : null;
+        logger?.error?.({
+          event: "permanent_funding_activation_service_unavailable",
+          uid,
+          code,
+          statusCode: Number(error?.statusCode ?? 0),
+          classification,
+          circuitOpen: circuit?.open === true,
+        });
+        return store.markRetryRequired({
+          uid,
+          code: "PFA_SERVICE_UNAVAILABLE",
+          providerCode: code,
+          message: SERVICE_UNAVAILABLE_MESSAGE,
+          retryAfterMs: Math.max(
+            Number(error?.retryAfterMs) || 0,
+            Number(circuit?.retryAfterMs) || 60_000
+          ),
+          userAction: "retry_after",
         });
       }
       if (classification === "conflict") {
         try {
-          const found = await findProvisionedAccount(account);
-          if (found != null) return store.markActive({ uid, providerAccount: found });
-        } catch (_) {
-          // The conflict remains fenced for review below even if the provider
-          // status lookup is temporarily unavailable.
+          const inspection = await inspectProvisionedAccount(account, {
+            deadlineAtMs: activationDeadlineAtMs,
+          });
+          if (inspection.outcome === "exact_match") {
+            return store.markActive({ uid, providerAccount: inspection.account });
+          }
+          if (["ownership_mismatch", "multiple_conflicting_records"].includes(inspection.outcome)) {
+            return store.markProvisioningReview({
+              uid,
+              code: inspection.outcome === "ownership_mismatch"
+                ? "PFA_PROVIDER_OWNERSHIP_CONFLICT"
+                : "PFA_PROVIDER_MULTIPLE_ACCOUNTS",
+              message:
+                "Flutterwave returned account details that do not match this DigiCamp reservation. Please contact DigiCamp support.",
+            });
+          }
+        } catch (lookupError) {
+          logger?.warn?.({
+            event: "permanent_funding_conflict_lookup_unavailable",
+            uid,
+            code: providerErrorCode(lookupError),
+            statusCode: Number(lookupError?.statusCode ?? 0),
+          });
         }
-        return store.markProvisioningReview({
+        const timing = provisioningTiming(account, config);
+        return store.markReconciliationPending({
           uid,
           code,
-          message: "Flutterwave returned a conflicting account result. Please contact DigiCamp support.",
+          message: "Checking whether Flutterwave created the account.",
+          stage: "confirmation",
+          delayMs: timing.delayMs,
         });
       }
       const publicError = publicProviderValidation(error, identityType);
@@ -760,6 +989,7 @@ function createPermanentFundingAccountService({
     approveReviewDeposit,
     deactivate,
     findProvisionedAccount,
+    inspectProvisionedAccount,
     prepareAccountDeletion,
     processChargeId,
     reconcileProvisioningReview,

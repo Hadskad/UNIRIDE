@@ -11,7 +11,9 @@ This runbook covers the Flutterwave V4 static NGN virtual-account integration. T
 5. The worker retrieves the charge from Flutterwave, validates success, NGN currency, bank-transfer method, customer ownership, and limits, then posts the wallet, ledger, accounting journal, provider claim, remainder, and counters in one Firestore transaction.
 6. A closed-window charge scan recovers events that were not delivered. Lease tokens, global provider-transaction claims, and deterministic financial IDs make processing safe across retries and multiple worker instances.
 
-Provisioning has a 60-second foreground budget and a five-minute automated safety window. Network, timeout, and provider 5xx outcomes are retried only with the original idempotency key. The worker confirms virtual accounts by the original reference. At 60 seconds the app becomes non-blocking; at five minutes an unresolved account enters `PROVISIONING_REVIEW` while retaining its identity claim, reference, customer binding, and idempotency keys. It must never be converted to a fresh activation merely because a request timed out. Records created by the previous API with a null recovery timestamp become worker-eligible only after 60 seconds, preventing both permanent stranding and rolling-deployment races.
+Provisioning has a 20-second API request budget, a 25-second foreground UI budget, a 90-second safe-resume threshold, and a five-minute automated safety window. Network, timeout, and provider 5xx outcomes are retried only with the original idempotency key. The worker confirms virtual accounts by the original reference. At 25 seconds the app becomes non-blocking. At 90 seconds the user may re-enter the same NIN to resume the original reservation while the worker continues reconciling. At five minutes, an unresolved but non-conflicting request becomes `RETRY_REQUIRED` with `userAction=reenter_identity`; it does not enter manual review. The identity claim, reference, customer binding, and idempotency keys remain reserved throughout. `PROVISIONING_REVIEW` is reserved for concrete provider ownership or integrity contradictions. An uncertain request must never be converted to a fresh activation merely because it timed out. Records created by the previous API with a null recovery timestamp remain worker-recoverable after the legacy grace window, preventing both permanent stranding and rolling-deployment races.
+
+Three provider configuration failures within one minute open the shared Firestore-backed activation circuit for one minute. The API and worker then stop attempting new provisioning calls and return a retryable service-unavailable outcome while deposit ingestion and reconciliation remain operational. A generic HTTP 409 is treated as uncertain until a reference lookup proves an exact match or an ownership mismatch.
 
 A credit and a reviewed-deposit approval recheck customer ownership inside the wallet transaction. Customer and virtual account indexes bind the provider customer to one UID and account version. A late charge can use a historical binding after same-UID replacement. Conflicting or incomplete bindings stay in the webhook retry queue with `PFA_CUSTOMER_BINDING_CONFLICT`; investigate against provider evidence before releasing funds. Legacy current bindings can be checked against the current account and its virtual account index. An incomplete historical binding requires operator reconciliation before automatic credit.
 
@@ -34,8 +36,9 @@ Configure both API and worker with environment-matched credentials:
 - `PFA_DAILY_AUTO_CREDIT_MAX_NGN` set to the approved risk limit
 - `PFA_MONTHLY_AUTO_CREDIT_MAX_NGN` set to the approved risk limit and not lower than the daily limit
 - `PFA_PROVIDER_REQUESTS_PER_MINUTE=400`
-- `PFA_PROVISIONING_FOREGROUND_DEADLINE_MS=60000`
+- `PFA_PROVISIONING_FOREGROUND_DEADLINE_MS=25000`
 - `PFA_PROVISIONING_RECONCILIATION_DEADLINE_MS=300000`
+- `PFA_PROVISIONING_RESUME_AFTER_MS=90000`
 - `PFA_ACTIVATION_PROVIDER_TIMEOUT_MS=8000`
 - `PFA_ACTIVATION_REQUEST_BUDGET_MS=20000`
 - `PFA_RECONCILE_INTERVAL_MS=1000` (the permanent-account recovery loop; its charge-scan cursor remains five minutes, and `FUNDING_RECONCILE_INTERVAL_MS=5000` remains unchanged for one-time funding)
@@ -70,7 +73,7 @@ After reviewing and retaining the audit report, apply only the eligible repairs 
 2. Deploy the profile-completion Function that atomically provisions Student wallets.
 3. Deploy the API with activation disabled. Confirm `/health/deep` reports permanent funding disabled rather than degraded.
 4. Run the wallet-provisioning audit, review its output, apply only eligible repairs, and prove the follow-up audit has no unexplained records.
-5. Deploy the worker and confirm fresh `wallet_worker_runtime` heartbeats for the `permanentFunding` job. Deploy worker support for `PROVISIONING_REVIEW` before enabling the hardened API response fields.
+5. Deploy the worker and confirm fresh `wallet_worker_runtime` heartbeats for the `permanentFunding` job. Deploy worker support for resumable provisioning and evidence-only `PROVISIONING_REVIEW` before enabling the hardened API response fields.
 6. Configure the Flutterwave staging webhook and enable webhook retries.
 7. Deploy the mobile build.
 8. Set approved daily/monthly limits, then enable staging activation.
@@ -87,7 +90,7 @@ After reviewing and retaining the audit report, apply only the eligible repairs 
 - Confirm the approved V3/V4 account and credential arrangement with Flutterwave, including that the V3 one-time flow remains operational while V4 static accounts are exercised.
 - Confirm NIN does not appear in Firestore, logs, analytics, local cache, error reporting, or API responses. Apply the same check to the retained legacy BVN compatibility path.
 - Exercise an ambiguous provider timeout and verify reconciliation finds the existing account without creating another.
-- Verify the setup screen stops blocking at 60 seconds, continues with server-directed polling, and never shows a second activation form. Verify unresolved provisioning moves to manual review at five minutes without releasing its identity claim.
+- Verify the setup screen stops blocking at 25 seconds and continues with server-directed polling. At 90 seconds verify it offers a same-request NIN resume, retains the identity claim/reference/idempotency keys, and never creates a fresh reservation. Verify unresolved non-conflicting provisioning becomes resumable at five minutes, while an intentionally mismatched customer/reference enters manual review.
 - Verify customer and virtual-account POST recovery reuses the exact original idempotency key, reference, and payload. Confirm a status-less internal exception is not classified as a provider retry.
 - Verify Flutterwave validation messages are sanitized before display and that 401/403 results page operations without exposing credentials or raw provider bodies.
 - Send successful deposits containing whole naira and fractional kobo; verify exact balance, carried remainder, ledger, journal balance, and duplicate-webhook idempotency.
@@ -107,10 +110,10 @@ Alert on:
 - `/health/deep` degradation or stale wallet-worker heartbeat;
 - permanent-funding deep-health failures, including missing OAuth configuration or a missing/failing `permanentFunding` worker job;
 - oldest ready/retry webhook age, webhook retry growth, or expired processing leases;
-- provisioning records stuck in `RECONCILING_CREATE`, any `PROVISIONING_REVIEW` older than five additional minutes, or unexpected `ACTION_REQUIRED` growth;
+- provisioning records stuck in `RECONCILING_CREATE`, resumable-request age/count, any `PROVISIONING_REVIEW` older than five additional minutes, or unexpected `ACTION_REQUIRED` growth;
 - identity-claim audit failures, duplicate-conflict rate, and unusually old `reserved` claims;
 - charge-scan cursor age and scan failures;
-- provider 401/403, 429, timeout, or 5xx rates;
+- provider 401/403, 429, timeout, or 5xx rates, and `permanent_funding_provider_activation_circuit_opened`;
 - review queue age/count and approval audit failures;
 - accounting imbalance, provider-claim conflict, or unexpected duplicate IDs;
 - unusual deposit volume, velocity, fee variance, or daily/monthly limit pressure.
@@ -124,7 +127,7 @@ Logs must contain internal IDs and provider error codes only. Never log identity
 - Credential exposure: rotate the Flutterwave credentials and webhook secret, update both services, redeploy, then verify OAuth and signed webhook traffic.
 - Identity HMAC key exposure: disable activation, retain the compromised key in the keyring for duplicate detection, add a new current key, deploy both services, run the identity-claim audit, and follow an approved migration before removing the old key.
 - Stuck deposit: compare the Flutterwave charge with the customer index and deposit/claim records. Approve only through `POST /admin/permanent-funding/deposits/:chargeId/approve` with a 10–500 character reason.
-- Stuck provisioning: page through `GET /admin/permanent-funding/accounts/provisioning-review?limit=50&pageToken=<nextPageToken>`, then use `POST /admin/permanent-funding/accounts/:uid/reconcile-provisioning`. Close only after an available authoritative provider check through `POST /admin/permanent-funding/accounts/:uid/close-provisioning-review` with a 10–500 character reason. Never manually assign an account or release its identity claim.
+- Stuck provisioning: first inspect `reasonCode` and `userAction`. A `reenter_identity` result is user-resumable and is not an admin review. For a proven ownership contradiction, page through `GET /admin/permanent-funding/accounts/provisioning-review?limit=50&pageToken=<nextPageToken>`, then use `POST /admin/permanent-funding/accounts/:uid/reconcile-provisioning`. Close only after an available authoritative provider check through `POST /admin/permanent-funding/accounts/:uid/close-provisioning-review` with a 10–500 character reason. Never manually assign an account or release its identity claim.
 - Compromised/reassigned account: use `POST /admin/permanent-funding/accounts/:uid/suspend` with a reason. Use `/replace` only after review; it deactivates the provider account and permits a new account version.
 
 Do not manually edit wallet balances, deposit claims, remainder documents, accounting journals, or limit counters.

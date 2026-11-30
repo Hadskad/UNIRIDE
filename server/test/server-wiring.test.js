@@ -140,12 +140,13 @@ test("deployment manifests contain only API and wallet-worker services", () => {
     assert.match(source, /PFA_RECONCILE_INTERVAL_MS[\s\S]*value: "1000"/);
     assert.match(
       source,
-      /PFA_PROVISIONING_FOREGROUND_DEADLINE_MS[\s\S]*value: "60000"/
+      /PFA_PROVISIONING_FOREGROUND_DEADLINE_MS[\s\S]*value: "25000"/
     );
     assert.match(
       source,
       /PFA_PROVISIONING_RECONCILIATION_DEADLINE_MS[\s\S]*value: "300000"/
     );
+    assert.match(source, /PFA_PROVISIONING_RESUME_AFTER_MS[\s\S]*value: "90000"/);
     assert.match(source, /PFA_ACTIVATION_REQUEST_BUDGET_MS[\s\S]*value: "20000"/);
     assert.match(
       source,

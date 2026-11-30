@@ -24,6 +24,26 @@ void main() {
     expect(snapshot.foregroundDeadlineAt, isNotNull);
   });
 
+  test(
+    'resumable account metadata exposes the safe user action and cooldown',
+    () {
+      final snapshot = PermanentFundingAccountSnapshot.fromEnvelope({
+        'permanentFundingAccount': {
+          'status': 'action_required',
+          'message': 'Re-enter your NIN to safely resume this request.',
+          'reasonCode': 'PFA_CONFIRMATION_UNAVAILABLE',
+          'userAction': 'reenter_identity',
+          'retryAfterMs': 12000,
+        },
+      });
+
+      expect(snapshot.status, PermanentFundingAccountStatus.actionRequired);
+      expect(snapshot.reasonCode, 'PFA_CONFIRMATION_UNAVAILABLE');
+      expect(snapshot.userAction, PermanentFundingUserAction.reenterIdentity);
+      expect(snapshot.retryAfter, const Duration(seconds: 12));
+    },
+  );
+
   test('active details are locally cached without identity data', () async {
     final store = _MemoryCacheStore();
     final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);

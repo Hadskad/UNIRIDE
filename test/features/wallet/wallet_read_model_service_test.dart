@@ -436,9 +436,65 @@ void main() {
     ]);
     await tester.pumpAndSettle();
 
+    expect(
+      find.byKey(const ValueKey('student-wallet-brand-header')),
+      findsOneWidget,
+    );
+    expect(
+      find.byKey(const ValueKey('student-wallet-balance-card')),
+      findsOneWidget,
+    );
+    expect(
+      find.byKey(const ValueKey('student-wallet-balance-artwork')),
+      findsOneWidget,
+    );
+    expect(
+      find.byKey(const ValueKey('student-wallet-top-up-button')),
+      findsOneWidget,
+    );
+    expect(
+      find.byKey(const ValueKey('student-wallet-pay-card')),
+      findsOneWidget,
+    );
     expect(find.text('Wallet Transactions'), findsOneWidget);
     expect(find.text('Payment to Musa Driver'), findsOneWidget);
     expect(find.text('-\u20A6300'), findsOneWidget);
+  });
+
+  testWidgets('StudentWalletScreen remains usable on a compact viewport', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(320, 640);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final walletController = StreamController<WalletBalanceReadModel>();
+    addTearDown(walletController.close);
+
+    await tester.pumpWidget(
+      Provider<WalletReadModelService>.value(
+        value: _FakeWalletReadModelService(walletController.stream),
+        child: const MaterialApp(home: StudentWalletScreen()),
+      ),
+    );
+
+    walletController.add(
+      WalletBalanceReadModel.fromMap(
+        userId: 'student_compact',
+        exists: true,
+        data: const {'currency': 'NGN', 'availableBalance': 1500},
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(tester.takeException(), isNull);
+    expect(find.text('Top Up'), findsOneWidget);
+    expect(find.text('Pay'), findsOneWidget);
+    expect(
+      find.byKey(const ValueKey('student-wallet-home-scroll-view')),
+      findsOneWidget,
+    );
   });
 
   testWidgets('StudentWalletScreen does not present a missing wallet as zero', (

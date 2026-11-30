@@ -72,7 +72,8 @@ test("activation fails closed until valid daily and monthly limits are configure
   assert.equal(unsafeTiming.provisioningTimingReady, false);
   assert.equal(unsafeTiming.activationEnabled, false);
   assert.equal(unsafeTiming.activationRequestBudgetMs, 20000);
-  assert.equal(unsafeTiming.provisioningForegroundDeadlineMs, 60000);
+  assert.equal(unsafeTiming.provisioningForegroundDeadlineMs, 25000);
+  assert.equal(unsafeTiming.provisioningResumeAfterMs, 90000);
 
   const unsafe = permanentFundingConfig({
     PERMANENT_FUNDING_ACTIVATION_ENABLED: "true",

@@ -225,10 +225,10 @@ void main() {
       expect(paymentService.fetchCount, 1);
       expect(find.text('Pay Driver'), findsNothing);
       expect(find.text('Pay with QR Code'), findsOneWidget);
-      expect(find.text('Enter Payment Code'), findsOneWidget);
+      expect(find.text('Enter Payment Code'), findsNothing);
       expect(
         find.text(
-          'Couldn\'t get the assigned driver payment details. Try again or use the driver QR code or payment code instead.',
+          'Couldn\'t get the assigned driver payment details. Try again or scan the driver QR code instead.',
         ),
         findsOneWidget,
       );
@@ -242,16 +242,14 @@ void main() {
   );
 
   testWidgets(
-    'ScanToPayScreen manual payment code reuses the normal payment flow',
+    'ScanToPayScreen primary surface is QR-only on a compact viewport',
     (tester) async {
-      final paymentService = _FakeStudentQrPaymentService(
-        profile: const DriverPaymentProfile(
-          driverId: 'driver_1',
-          displayName: 'Ada Driver',
-          paymentCode: 'a1b2c',
-          canReceivePayment: true,
-        ),
-      );
+      tester.view.physicalSize = const Size(320, 640);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      final paymentService = _FakeStudentQrPaymentService();
 
       await tester.pumpWidget(
         MultiProvider(
@@ -272,23 +270,19 @@ void main() {
       );
 
       await tester.pumpAndSettle();
-      await tester.tap(find.text('Enter Payment Code'));
-      await tester.pumpAndSettle();
 
-      await tester.enterText(find.byType(TextField), 'A1B2C');
-      await tester.tap(find.text('Continue'));
-      await tester.pumpAndSettle();
-
-      expect(paymentService.resolveCount, 1);
-      expect(paymentService.lastResolvedEntry, 'a1b2c');
-      expect(paymentService.fetchCount, 0);
-      expect(find.text('Pay Driver'), findsOneWidget);
-      final screen = tester.widget<PayDriverScreen>(
-        find.byType(PayDriverScreen),
+      expect(tester.takeException(), isNull);
+      expect(find.text('Enter Payment Code'), findsNothing);
+      expect(find.text('Pay with QR Code'), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('scan-to-pay-brand-header')),
+        findsOneWidget,
       );
-      expect(screen.previewProfile, isNull);
-      expect(screen.recipient.type, QrPaymentRecipientType.paymentCode);
-      expect(screen.recipient.value, 'a1b2c');
+      expect(
+        find.byKey(const ValueKey('scan-to-pay-qr-action')),
+        findsOneWidget,
+      );
+      expect(paymentService.resolveCount, 0);
     },
   );
 

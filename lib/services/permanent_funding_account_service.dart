@@ -54,6 +54,26 @@ enum PermanentFundingAccountPhase {
   manualReview,
 }
 
+enum PermanentFundingUserAction {
+  none,
+  wait,
+  retryAfter,
+  reenterIdentity,
+  editDetails,
+  contactSupport,
+}
+
+PermanentFundingUserAction _userActionFromWire(Object? value) {
+  return switch ((value ?? '').toString().trim().toLowerCase()) {
+    'wait' => PermanentFundingUserAction.wait,
+    'retry_after' => PermanentFundingUserAction.retryAfter,
+    'reenter_identity' => PermanentFundingUserAction.reenterIdentity,
+    'edit_details' => PermanentFundingUserAction.editDetails,
+    'contact_support' => PermanentFundingUserAction.contactSupport,
+    _ => PermanentFundingUserAction.none,
+  };
+}
+
 PermanentFundingAccountPhase _phaseFromWire(Object? value) {
   return switch ((value ?? '').toString().trim().toLowerCase()) {
     'foreground_confirmation' =>
@@ -107,6 +127,14 @@ Duration _pollDuration(Object? value) {
   return Duration(milliseconds: milliseconds.clamp(1000, 30000));
 }
 
+Duration? _optionalRetryDuration(Object? value) {
+  final milliseconds = value is num
+      ? value.toInt()
+      : int.tryParse('${value ?? ''}');
+  if (milliseconds == null || milliseconds <= 0) return null;
+  return Duration(milliseconds: milliseconds.clamp(1000, 300000));
+}
+
 class PermanentFundingAccountDetails {
   const PermanentFundingAccountDetails({
     required this.accountNumber,
@@ -153,6 +181,9 @@ class PermanentFundingAccountSnapshot {
     this.foregroundDeadlineAt,
     this.canLeave = false,
     this.errorCode,
+    this.reasonCode,
+    this.userAction = PermanentFundingUserAction.none,
+    this.retryAfter,
     this.activationEnabled = false,
     this.consentVersion = 'pfa-privacy-v2',
     this.prefillFullName = '',
@@ -198,6 +229,9 @@ class PermanentFundingAccountSnapshot {
       ),
       canLeave: account['canLeave'] == true,
       errorCode: _optionalString(account['errorCode']),
+      reasonCode: _optionalString(account['reasonCode']),
+      userAction: _userActionFromWire(account['userAction']),
+      retryAfter: _optionalRetryDuration(account['retryAfterMs']),
       activationEnabled: activation['enabled'] == true,
       consentVersion:
           _optionalString(activation['consentVersion']) ?? 'pfa-privacy-v2',
@@ -235,6 +269,9 @@ class PermanentFundingAccountSnapshot {
   final DateTime? foregroundDeadlineAt;
   final bool canLeave;
   final String? errorCode;
+  final String? reasonCode;
+  final PermanentFundingUserAction userAction;
+  final Duration? retryAfter;
   final bool activationEnabled;
   final String consentVersion;
   final String prefillFullName;

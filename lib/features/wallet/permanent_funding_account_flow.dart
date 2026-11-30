@@ -118,6 +118,7 @@ class _ActivatePermanentFundingAccountScreenState
     _snapshot = widget.initialSnapshot;
     _nameController = TextEditingController(text: _snapshot.prefillFullName);
     _emailController = TextEditingController(text: _snapshot.prefillEmail);
+    _applySnapshotRetryDelay(_snapshot);
     if (_snapshot.status == PermanentFundingAccountStatus.pending) {
       _schedulePoll();
     }
@@ -146,6 +147,20 @@ class _ActivatePermanentFundingAccountScreenState
     _pollTimer = Timer(delay, _refreshStatus);
   }
 
+  void _applySnapshotRetryDelay(PermanentFundingAccountSnapshot snapshot) {
+    _retryTimer?.cancel();
+    final retryAfter = snapshot.retryAfter;
+    if (retryAfter == null) {
+      _retryAvailableAt = null;
+      return;
+    }
+    _retryAvailableAt = DateTime.now().add(retryAfter);
+    _retryTimer = Timer(retryAfter, () {
+      if (!mounted) return;
+      setState(() => _retryAvailableAt = null);
+    });
+  }
+
   Future<void> _refreshStatus() async {
     try {
       final snapshot = await _service.getAccount(allowLocalCache: false);
@@ -159,6 +174,7 @@ class _ActivatePermanentFundingAccountScreenState
         );
         return;
       }
+      _applySnapshotRetryDelay(snapshot);
       setState(() {
         _snapshot = snapshot;
         _error = null;
@@ -220,6 +236,7 @@ class _ActivatePermanentFundingAccountScreenState
         );
         return;
       }
+      _applySnapshotRetryDelay(snapshot);
       setState(() => _snapshot = snapshot);
       if (snapshot.status == PermanentFundingAccountStatus.pending) {
         _schedulePoll();
@@ -304,6 +321,8 @@ class _ActivatePermanentFundingAccountScreenState
             'Permanent funding account activation is not available right now. Your other funding options still work.',
       );
     }
+    final isSafeResume =
+        _snapshot.userAction == PermanentFundingUserAction.reenterIdentity;
     return Center(
       child: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 620),
@@ -315,7 +334,9 @@ class _ActivatePermanentFundingAccountScreenState
               const _HeroIcon(icon: Icons.account_balance_rounded),
               const SizedBox(height: 20),
               Text(
-                'Set up once. Transfer anytime.',
+                isSafeResume
+                    ? 'Resume your setup safely.'
+                    : 'Set up once. Transfer anytime.',
                 textAlign: TextAlign.center,
                 style: Theme.of(context).textTheme.headlineMedium?.copyWith(
                   color: _navy,
@@ -326,8 +347,10 @@ class _ActivatePermanentFundingAccountScreenState
                 ),
               ),
               const SizedBox(height: 12),
-              const Text(
-                'Complete a quick verification to get your permanent DigiCamp funding account.',
+              Text(
+                isSafeResume
+                    ? 'Re-enter the same NIN. DigiCamp will continue the original request without creating a duplicate.'
+                    : 'Complete a quick verification to get your permanent DigiCamp funding account.',
                 textAlign: TextAlign.center,
                 style: TextStyle(color: _muted, fontSize: 16, height: 1.45),
               ),
@@ -352,7 +375,7 @@ class _ActivatePermanentFundingAccountScreenState
                       hint: 'First and last name',
                       icon: Icons.person_outline_rounded,
                       textCapitalization: TextCapitalization.words,
-                      enabled: !_submitting,
+                      enabled: !_submitting && !isSafeResume,
                       validator: (value) {
                         final normalized = value?.trim().replaceAll(
                           RegExp(r'\s+'),
@@ -372,7 +395,7 @@ class _ActivatePermanentFundingAccountScreenState
                       hint: 'you@example.com',
                       icon: Icons.email_outlined,
                       keyboardType: TextInputType.emailAddress,
-                      enabled: !_submitting,
+                      enabled: !_submitting && !isSafeResume,
                       validator: (value) {
                         final email = value?.trim() ?? '';
                         if (email.isNotEmpty &&
@@ -386,7 +409,7 @@ class _ActivatePermanentFundingAccountScreenState
                     ),
                     const SizedBox(height: 7),
                     const Text(
-                      'Optional. Flutterwave can use this for payment communication. It does not change your DigiCamp sign-in.',
+                      'Payment receipts will be sent to your email, if provided.',
                       style: TextStyle(
                         color: _muted,
                         fontSize: 12.5,
@@ -399,7 +422,7 @@ class _ActivatePermanentFundingAccountScreenState
                         key: const ValueKey(
                           'permanent-funding-continue-without-email',
                         ),
-                        onPressed: _submitting
+                        onPressed: _submitting || isSafeResume
                             ? null
                             : () {
                                 _emailController.clear();
@@ -458,8 +481,15 @@ class _ActivatePermanentFundingAccountScreenState
               ],
               const SizedBox(height: 24),
               _GradientButton(
-                label: 'Create My Funding Account',
-                busyLabel: 'Creating your account…',
+                label: isSafeResume
+                    ? 'Resume Funding Account Setup'
+                    : _snapshot.userAction ==
+                          PermanentFundingUserAction.editDetails
+                    ? 'Try Again'
+                    : 'Create My Funding Account',
+                busyLabel: isSafeResume
+                    ? 'Resuming your setup…'
+                    : 'Creating your account…',
                 icon: Icons.account_balance_rounded,
                 busy: _submitting,
                 onPressed: _submit,
@@ -514,7 +544,7 @@ class _ActivatePermanentFundingAccountScreenState
         title: 'We’re reviewing your setup',
         message:
             _snapshot.message ??
-            'Flutterwave has not confirmed your funding account. Please contact DigiCamp support.',
+            'Flutterwave returned account details that do not match this DigiCamp reservation. Please contact DigiCamp support.',
         footnote: 'Do not submit another activation request.',
         actionLabel: 'Check again',
         onAction: _refreshStatus,

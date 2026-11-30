@@ -143,7 +143,11 @@ function activatePermanentFundingAccount({ store, service, config, logger } = {}
     try {
       const account = await service.activate({ uid, ...parsed.value, email });
       const response = await store.getPublicAccount(uid);
-      if (account.state === "RETRY_REQUIRED") {
+      if (
+        account.state === "RETRY_REQUIRED" &&
+        (account.userAction == null || account.userAction === "retry_after") &&
+        (account.reasonCode == null || account.reasonCode === "PFA_PROVIDER_BUSY")
+      ) {
         const retryAfterSeconds = Math.max(
           1,
           Math.ceil(Number(account.retryAfterMs ?? 15_000) / 1000)
@@ -154,6 +158,9 @@ function activatePermanentFundingAccount({ store, service, config, logger } = {}
             response.message ??
             "Flutterwave is busy right now. Wait a moment and try again.",
           code: response.errorCode ?? "PFA_PROVIDER_BUSY",
+          reasonCode: response.reasonCode ?? "PFA_PROVIDER_BUSY",
+          userAction: "retry_after",
+          retryAfterMs: Number(account.retryAfterMs ?? 15_000),
         });
       }
       return res.status(account.state === "ACTIVE" ? 200 : 202).json({

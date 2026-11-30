@@ -395,5 +395,8 @@ test("provider throttling returns Retry-After without exposing provider details"
   assert.deepEqual(response.body, {
     error: "Flutterwave is busy right now. Wait a moment and try again.",
     code: "PFA_PROVIDER_BUSY",
+    reasonCode: "PFA_PROVIDER_BUSY",
+    userAction: "retry_after",
+    retryAfterMs: 12_000,
   });
 });

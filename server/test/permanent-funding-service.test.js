@@ -103,12 +103,17 @@ test("activation sends identity only to Flutterwave and persists no raw NIN/BVN"
   assert.equal(
     reservationCall.foregroundDeadlineAt.getTime() -
       reservationCall.firstRecoveryAt.getTime(),
-    39_000
+    4_000
   );
   assert.equal(
     reservationCall.reconciliationDeadlineAt.getTime() -
       reservationCall.foregroundDeadlineAt.getTime(),
-    240_000
+    275_000
+  );
+  assert.equal(
+    reservationCall.resumeAvailableAt.getTime() -
+      reservationCall.foregroundDeadlineAt.getTime(),
+    65_000
   );
   assert.deepEqual(splitCustomerName("Ada Lovelace Student"), {
     firstName: "Ada",
@@ -170,7 +175,7 @@ test("provider validation messages are preserved without echoing identity", asyn
   assert.equal(result.state, "ACTION_REQUIRED");
   assert.equal(
     actionRequired.message,
-    "provider validation failed"
+    "Flutterwave could not verify this BVN. Check that the BVN and full name are correct, then try again."
   );
   assert.equal(actionRequired.message.includes("12345678901"), false);
 });
@@ -345,7 +350,7 @@ test("provisioning lookup paginates and matches both reference and customer", as
           ? {
             data: [{
               id: "va_wrong_customer",
-              reference: account.reference,
+              reference: "PFA-unrelated-reference",
               customer_id: "cus_other",
               account_type: "static",
             }],
@@ -368,6 +373,104 @@ test("provisioning lookup paginates and matches both reference and customer", as
 
   assert.equal((await service.findProvisionedAccount(account)).id, "va_lookup");
   assert.deepEqual(pages, [1, 2]);
+});
+
+test("provisioning inspection deduplicates a provider record repeated across pages", async () => {
+  const account = {
+    uid: "student_duplicate_page",
+    reference: "PFA-duplicate-page-reference",
+    providerCustomerId: "cus_duplicate_page",
+    traceId: "5".repeat(64),
+  };
+  const providerAccount = {
+    id: "va_duplicate_page",
+    reference: account.reference,
+    customer_id: account.providerCustomerId,
+    account_type: "STATIC",
+    account_number: "1234567890",
+  };
+  const service = createPermanentFundingAccountService({
+    store: { reserveProviderCapacity: async () => ({ granted: true }) },
+    flutterwave: {
+      createV4Customer: async () => ({}),
+      createStaticVirtualAccount: async () => ({}),
+      listVirtualAccounts: async ({ page }) => ({
+        data: [providerAccount],
+        pageInfo: { total_pages: 2, current_page: page },
+      }),
+      retrieveV4Charge: async () => ({}),
+    },
+    config: config({ reconciliationMaxPages: 5 }),
+  });
+
+  assert.deepEqual(await service.inspectProvisionedAccount(account), {
+    outcome: "exact_match",
+    account: providerAccount,
+  });
+});
+
+test("provisioning inspection reports ownership evidence instead of treating it as absent", async () => {
+  const account = {
+    uid: "student_conflict",
+    reference: "PFA-conflict-reference",
+    providerCustomerId: "cus_expected",
+    traceId: "7".repeat(64),
+  };
+  const service = createPermanentFundingAccountService({
+    store: { reserveProviderCapacity: async () => ({ granted: true }) },
+    flutterwave: {
+      createV4Customer: async () => ({}),
+      createStaticVirtualAccount: async () => ({}),
+      listVirtualAccounts: async () => ({
+        data: [{
+          id: "va_other_owner",
+          reference: account.reference,
+          customer_id: "cus_other",
+          account_type: "static",
+        }],
+        pageInfo: { total_pages: 1 },
+      }),
+      retrieveV4Charge: async () => ({}),
+    },
+    config: config(),
+  });
+
+  assert.deepEqual(await service.inspectProvisionedAccount(account), {
+    outcome: "ownership_mismatch",
+    account: null,
+  });
+});
+
+test("foreground provisioning lookup defers before its response deadline", async () => {
+  let lookupCalls = 0;
+  const service = createPermanentFundingAccountService({
+    store: { reserveProviderCapacity: async () => ({ granted: true }) },
+    flutterwave: {
+      createV4Customer: async () => ({}),
+      createStaticVirtualAccount: async () => ({}),
+      listVirtualAccounts: async () => {
+        lookupCalls += 1;
+        return { data: [], pageInfo: { total_pages: 1 } };
+      },
+      retrieveV4Charge: async () => ({}),
+    },
+    config: config(),
+  });
+
+  await assert.rejects(
+    service.inspectProvisionedAccount(
+      {
+        uid: "student_deadline",
+        reference: "PFA-deadline-reference",
+        providerCustomerId: "cus_deadline",
+        traceId: "6".repeat(64),
+      },
+      { deadlineAtMs: Date.now() + 500 }
+    ),
+    (error) => error.code === "PFA_PROVISIONING_LOOKUP_DEFERRED" &&
+      error.providerTransportError === true
+  );
+  assert.equal(lookupCalls, 0);
 });
 
 test("provider error classification retries only typed provider uncertainty", () => {
@@ -407,6 +510,82 @@ test("pending public accounts expose safe server-directed polling only", () => {
   assert.equal(serialized.includes("secret-claim"), false);
   assert.equal(serialized.includes("secret-reference"), false);
   assert.equal(serialized.includes("cus_secret"), false);
+});
+
+test("uncertain provisioning becomes resumable after the approved grace period", () => {
+  const result = publicAccount({
+    state: "RECONCILING_CREATE",
+    publicStatus: "pending",
+    accountVersion: 2,
+    identityType: "nin",
+    identityClaimId: "secret-claim",
+    reference: "PFA-secret-reference",
+    providerCustomerId: "cus_secret",
+    provisioningStartedAt: new Date(Date.now() - 100_000),
+    resumeAvailableAt: new Date(Date.now() - 1_000),
+    foregroundDeadlineAt: new Date(Date.now() - 70_000),
+    nextAttemptAt: new Date(Date.now() + 10_000),
+    updatedAt: new Date(),
+  });
+
+  assert.equal(result.status, "action_required");
+  assert.equal(result.reasonCode, "PFA_CONFIRMATION_UNAVAILABLE");
+  assert.equal(result.userAction, "reenter_identity");
+  assert.match(result.message, /Re-enter your NIN/);
+  assert.equal(JSON.stringify(result).includes("secret-reference"), false);
+});
+
+test("a generic provider conflict without contradictory evidence keeps reconciling", async () => {
+  let pending;
+  const account = {
+    uid: "student_generic_conflict",
+    state: "PROVISIONING_ACCOUNT",
+    accountVersion: 1,
+    fullName: "Ada Student",
+    email: "ada@example.com",
+    reference: "PFA-generic-conflict",
+    accountIdempotencyKey: "a".repeat(64),
+    customerIdempotencyKey: "b".repeat(64),
+    traceId: "c".repeat(64),
+    providerCustomerId: "cus_conflict",
+    provisioningStartedAt: new Date(),
+    reconciliationDeadlineAt: new Date(Date.now() + 300_000),
+  };
+  const providerError = new Error("conflict");
+  providerError.statusCode = 409;
+  providerError.provider = "flutterwave";
+  const service = createPermanentFundingAccountService({
+    store: {
+      reserveActivation: async () => ({ account }),
+      reserveProviderCapacity: async () => ({ granted: true }),
+      markProvisioningReview: async () => {
+        throw new Error("generic conflicts must not enter review");
+      },
+      markReconciliationPending: async (input) => {
+        pending = input;
+        return { ...account, state: "RECONCILING_CREATE" };
+      },
+    },
+    flutterwave: {
+      createV4Customer: async () => ({}),
+      createStaticVirtualAccount: async () => { throw providerError; },
+      listVirtualAccounts: async () => ({ data: [], pageInfo: { total_pages: 1 } }),
+      retrieveV4Charge: async () => ({}),
+    },
+    config: config(),
+  });
+
+  const result = await service.activate({
+    uid: account.uid,
+    clientRequestId: "request_generic_conflict",
+    fullName: account.fullName,
+    email: account.email,
+    identityType: "nin",
+    identityNumber: "12345678901",
+    consentVersion: "pfa-privacy-v1",
+  });
+  assert.equal(result.state, "RECONCILING_CREATE");
+  assert.equal(pending.code, "HTTP_409");
 });
 
 test("ambiguous virtual-account creation replays once with the exact provider identity", async () => {
@@ -521,8 +700,8 @@ test("provider throttling retains the identity reservation for same-key retry", 
   assert.equal(retryRequired.retryAfterMs, 12_000);
 });
 
-test("expired provisioning uncertainty escalates without releasing identity", async () => {
-  let review;
+test("expired provisioning uncertainty becomes safely resumable without releasing identity", async () => {
+  let retry;
   const account = {
     uid: "student_review",
     state: "RECONCILING_CREATE",
@@ -536,9 +715,9 @@ test("expired provisioning uncertainty escalates without releasing identity", as
   const service = createPermanentFundingAccountService({
     store: {
       reserveProviderCapacity: async () => ({ granted: true }),
-      async markProvisioningReview(input) {
-        review = input;
-        return { ...account, state: "PROVISIONING_REVIEW" };
+      async markRetryRequired(input) {
+        retry = input;
+        return { ...account, state: "RETRY_REQUIRED" };
       },
     },
     flutterwave: {
@@ -551,12 +730,13 @@ test("expired provisioning uncertainty escalates without releasing identity", as
   });
 
   const result = await service.reconcileProvisioning(account);
-  assert.equal(result.state, "PROVISIONING_REVIEW");
-  assert.equal(review.code, "PFA_PROVISIONING_REVIEW_REQUIRED");
-  assert.equal(Object.hasOwn(review, "releaseIdentity"), false);
+  assert.equal(result.state, "RETRY_REQUIRED");
+  assert.equal(retry.code, "PFA_CONFIRMATION_UNAVAILABLE");
+  assert.equal(retry.userAction, "reenter_identity");
+  assert.equal(Object.hasOwn(retry, "releaseIdentity"), false);
 });
 
-test("provider configuration failures enter review without being reported as an unhandled retry", async () => {
+test("provider configuration failures remain resumable and do not enter user review", async () => {
   const account = {
     uid: "student_provider_config_review",
     state: "RECONCILING_CREATE",
@@ -569,9 +749,10 @@ test("provider configuration failures enter review without being reported as an 
   const service = createPermanentFundingAccountService({
     store: {
       reserveProviderCapacity: async () => ({ granted: true }),
-      markProvisioningReview: async () => ({
+      markRetryRequired: async (input) => ({
         ...account,
-        state: "PROVISIONING_REVIEW",
+        ...input,
+        state: "RETRY_REQUIRED",
       }),
     },
     flutterwave: {
@@ -589,7 +770,9 @@ test("provider configuration failures enter review without being reported as an 
   });
 
   const result = await service.reconcileProvisioning(account);
-  assert.equal(result.state, "PROVISIONING_REVIEW");
+  assert.equal(result.state, "RETRY_REQUIRED");
+  assert.equal(result.code, "PFA_SERVICE_UNAVAILABLE");
+  assert.equal(result.userAction, "retry_after");
 });
 
 test("deactivation waits for provisioning to settle instead of orphaning an account", async () => {

@@ -14,7 +14,7 @@ class StudentBottomNavBar extends StatelessWidget {
   final StudentNavDestination current;
   final ValueChanged<StudentNavDestination> onDestinationSelected;
 
-  static const double height = 86;
+  static const double height = 92;
   static const double reservedBodyHeight = height + 10;
 
   @override
@@ -26,7 +26,7 @@ class StudentBottomNavBar extends StatelessWidget {
         child: DecoratedBox(
           decoration: BoxDecoration(
             color: Colors.white,
-            borderRadius: const BorderRadius.vertical(top: Radius.circular(28)),
+            borderRadius: const BorderRadius.vertical(top: Radius.circular(32)),
             boxShadow: [
               BoxShadow(
                 color: Colors.black.withValues(alpha: 0.10),
@@ -36,7 +36,7 @@ class StudentBottomNavBar extends StatelessWidget {
             ],
           ),
           child: Padding(
-            padding: const EdgeInsets.fromLTRB(18, 0, 18, 8),
+            padding: const EdgeInsets.fromLTRB(14, 8, 14, 8),
             child: Row(
               children: [
                 _StudentNavItem(
@@ -51,8 +51,8 @@ class StudentBottomNavBar extends StatelessWidget {
                 _StudentNavItem(
                   destination: StudentNavDestination.scanToPay,
                   current: current,
-                  icon: Icons.add_card_outlined,
-                  selectedIcon: Icons.add_card,
+                  icon: Icons.qr_code_scanner_outlined,
+                  selectedIcon: Icons.qr_code_scanner_rounded,
                   label: 'Scan to Pay',
                   onSelected: onDestinationSelected,
                 ),
@@ -111,27 +111,26 @@ class _StudentNavItem extends StatelessWidget {
             child: SizedBox(
               height: StudentBottomNavBar.height,
               child: Column(
-                mainAxisAlignment: MainAxisAlignment.start,
+                mainAxisAlignment: MainAxisAlignment.center,
                 children: [
                   AnimatedContainer(
                     duration: const Duration(milliseconds: 180),
                     curve: Curves.easeOutCubic,
-                    width: selected ? 48 : 0,
-                    height: 4,
-                    margin: const EdgeInsets.only(bottom: 14),
+                    width: 72,
+                    height: 38,
                     decoration: BoxDecoration(
                       color: selected
-                          ? UnirideTheme.splashBlueTop
+                          ? const Color(0xFFE9F3FF)
                           : Colors.transparent,
-                      borderRadius: BorderRadius.circular(999),
+                      borderRadius: BorderRadius.circular(18),
+                    ),
+                    child: Icon(
+                      selected ? selectedIcon : icon,
+                      color: contentColor,
+                      size: 27,
                     ),
                   ),
-                  Icon(
-                    selected ? selectedIcon : icon,
-                    color: contentColor,
-                    size: 26,
-                  ),
-                  const SizedBox(height: 6),
+                  const SizedBox(height: 5),
                   Padding(
                     padding: const EdgeInsets.symmetric(horizontal: 2),
                     child: Text(

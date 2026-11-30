@@ -52,9 +52,11 @@ services:
       - key: PFA_PROVIDER_REQUESTS_PER_MINUTE
         value: "400"
       - key: PFA_PROVISIONING_FOREGROUND_DEADLINE_MS
-        value: "60000"
+        value: "25000"
       - key: PFA_PROVISIONING_RECONCILIATION_DEADLINE_MS
         value: "300000"
+      - key: PFA_PROVISIONING_RESUME_AFTER_MS
+        value: "90000"
       - key: PFA_ACTIVATION_PROVIDER_TIMEOUT_MS
         value: "8000"
       - key: PFA_ACTIVATION_REQUEST_BUDGET_MS
@@ -130,9 +132,11 @@ services:
       - key: PFA_PROVIDER_REQUESTS_PER_MINUTE
         value: "400"
       - key: PFA_PROVISIONING_FOREGROUND_DEADLINE_MS
-        value: "60000"
+        value: "25000"
       - key: PFA_PROVISIONING_RECONCILIATION_DEADLINE_MS
         value: "300000"
+      - key: PFA_PROVISIONING_RESUME_AFTER_MS
+        value: "90000"
       - key: PFA_ACTIVATION_PROVIDER_TIMEOUT_MS
         value: "8000"
       - key: PFA_ACTIVATION_REQUEST_BUDGET_MS

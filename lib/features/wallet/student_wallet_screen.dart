@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:ui' show ImageFilter;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -306,44 +307,122 @@ class _WalletView extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return SafeArea(
-      bottom: false,
-      child: ListView(
-        padding: const EdgeInsets.fromLTRB(20, 17, 20, 120),
-        children: [
-          Text(
-            'My Wallet',
-            style: Theme.of(context).textTheme.headlineSmall?.copyWith(
-              color: Colors.black,
-              fontWeight: FontWeight.w900,
-              fontSize: 22,
-              height: 1.1,
+    return DecoratedBox(
+      decoration: const BoxDecoration(
+        gradient: LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: [Color(0xFFFFFFFF), Color(0xFFF5F9FF)],
+        ),
+      ),
+      child: SafeArea(
+        bottom: false,
+        child: LayoutBuilder(
+          builder: (context, viewport) {
+            final compact = viewport.maxWidth < 380;
+            final horizontalPadding = compact ? 16.0 : 20.0;
+            return ListView(
+              key: const ValueKey('student-wallet-home-scroll-view'),
+              padding: EdgeInsets.fromLTRB(
+                horizontalPadding,
+                compact ? 14 : 20,
+                horizontalPadding,
+                120,
+              ),
+              children: [
+                Center(
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 720),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        const _DigiCampWalletHeader(),
+                        SizedBox(height: compact ? 24 : 30),
+                        _BalanceCard(
+                          balanceKobo: balanceKobo,
+                          statusMessage: balanceStatusMessage,
+                          onTopUp: onTopUp,
+                          onDetails: onDetails,
+                        ),
+                        if (permanentFundingAccount?.details
+                            case final details?) ...[
+                          const SizedBox(height: 14),
+                          _PermanentFundingAccountCard(
+                            details: details,
+                            onTap: onPermanentFundingAccount,
+                          ),
+                        ],
+                        SizedBox(height: compact ? 20 : 26),
+                        _WalletQuickActions(onPay: onPay),
+                        SizedBox(height: compact ? 24 : 30),
+                        WalletTransactionsSection(
+                          transactions: transactions,
+                          onViewMore: onViewMore,
+                          cardBorderRadius: 24,
+                          horizontalPadding: compact ? 16 : 20,
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ],
+            );
+          },
+        ),
+      ),
+    );
+  }
+}
+
+class _DigiCampWalletHeader extends StatelessWidget {
+  const _DigiCampWalletHeader();
+
+  @override
+  Widget build(BuildContext context) {
+    return Semantics(
+      image: true,
+      label: 'DigiCamp',
+      child: ExcludeSemantics(
+        child: Row(
+          key: const ValueKey('student-wallet-brand-header'),
+          children: [
+            ClipRRect(
+              borderRadius: BorderRadius.circular(10),
+              child: Image.asset(
+                'assets/images/digicamp_logo.jpeg',
+                width: 52,
+                height: 52,
+                fit: BoxFit.cover,
+                filterQuality: FilterQuality.high,
+              ),
             ),
-          ),
-          const SizedBox(height: 22),
-          _BalanceCard(
-            balanceKobo: balanceKobo,
-            statusMessage: balanceStatusMessage,
-            onTopUp: onTopUp,
-            onDetails: onDetails,
-          ),
-          if (permanentFundingAccount?.details case final details?) ...[
-            const SizedBox(height: 12),
-            _PermanentFundingAccountCard(
-              details: details,
-              onTap: onPermanentFundingAccount,
+            const SizedBox(width: 10),
+            Flexible(
+              child: FittedBox(
+                fit: BoxFit.scaleDown,
+                alignment: Alignment.centerLeft,
+                child: Text(
+                  'DigiCamp',
+                  maxLines: 1,
+                  style: Theme.of(context).textTheme.headlineMedium?.copyWith(
+                    color: const Color(0xFF0754B5),
+                    fontWeight: FontWeight.w900,
+                    letterSpacing: -0.9,
+                  ),
+                ),
+              ),
+            ),
+            const SizedBox(width: 16),
+            Container(
+              width: 2,
+              height: 44,
+              decoration: BoxDecoration(
+                color: const Color(0xFFBBD3F6),
+                borderRadius: BorderRadius.circular(999),
+              ),
             ),
           ],
-          const SizedBox(height: 26),
-          _WalletQuickActions(onPay: onPay),
-          const SizedBox(height: 30),
-          WalletTransactionsSection(
-            transactions: transactions,
-            onViewMore: onViewMore,
-            cardBorderRadius: 20,
-            horizontalPadding: 18,
-          ),
-        ],
+        ),
       ),
     );
   }
@@ -524,81 +603,96 @@ class _BalanceCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Container(
-      padding: const EdgeInsets.fromLTRB(15, 8, 15, 15),
-      decoration: BoxDecoration(
-        color: UnirideTheme.splashBlueTop,
-        borderRadius: BorderRadius.circular(25),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Text(
-            'Available Balance',
-            style: Theme.of(context).textTheme.titleMedium?.copyWith(
-              color: Colors.white,
-              fontWeight: FontWeight.w500,
-            ),
-          ),
-          const SizedBox(height: 19),
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.center,
-            children: [
-              Expanded(child: _WalletAmount(amountKobo: balanceKobo)),
-              const SizedBox(width: 15),
-              /*Container(
-                width: 52,
-                height: 52,
-                decoration: const BoxDecoration(
-                  color: Colors.white,
-                  shape: BoxShape.circle,
-                ),
-                child: const Icon(
-                  Icons.visibility_off_outlined,
-                  color: Colors.black,
-                  size: 25,
-                ),
-              ),*/
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final compact = constraints.maxWidth < 380;
+        final baseHeight = (constraints.maxWidth * 0.50).clamp(190.0, 278.0);
+        final cardHeight = baseHeight + (statusMessage == null ? 0 : 34);
+        return Container(
+          key: const ValueKey('student-wallet-balance-card'),
+          height: cardHeight,
+          clipBehavior: Clip.antiAlias,
+          decoration: BoxDecoration(
+            color: UnirideTheme.splashBlueTop,
+            borderRadius: BorderRadius.circular(compact ? 22 : 28),
+            boxShadow: const [
+              BoxShadow(
+                color: Color(0x2B004DA8),
+                blurRadius: 24,
+                offset: Offset(0, 12),
+              ),
             ],
           ),
-          if (statusMessage != null) ...[
-            const SizedBox(height: 10),
-            Text(
-              statusMessage!,
-              style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                color: Colors.white.withValues(alpha: 0.82),
-                fontWeight: FontWeight.w500,
-              ),
-            ),
-          ],
-          const SizedBox(height: 20),
-          Row(
+          child: Stack(
+            fit: StackFit.expand,
             children: [
-              Expanded(
+              Image.asset(
+                'assets/images/DigiCamp Wallet with Naira Coins.png',
+                key: const ValueKey('student-wallet-balance-artwork'),
+                fit: BoxFit.cover,
+                alignment: Alignment.center,
+                filterQuality: FilterQuality.high,
+              ),
+              const DecoratedBox(
+                decoration: BoxDecoration(
+                  gradient: LinearGradient(
+                    begin: Alignment.centerLeft,
+                    end: Alignment.centerRight,
+                    colors: [Color(0x52001E61), Color(0x00001E61)],
+                    stops: [0, 0.62],
+                  ),
+                ),
+              ),
+              Positioned(
+                left: compact ? 18 : 24,
+                top: compact ? 16 : 22,
+                width: constraints.maxWidth * 0.56,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'Available Balance',
+                      style: Theme.of(context).textTheme.titleMedium?.copyWith(
+                        color: Colors.white,
+                        fontSize: compact ? 16 : 19,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    SizedBox(height: compact ? 10 : 14),
+                    _WalletAmount(amountKobo: balanceKobo),
+                    if (statusMessage != null) ...[
+                      const SizedBox(height: 7),
+                      Text(
+                        statusMessage!,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                          color: Colors.white.withValues(alpha: 0.86),
+                          fontWeight: FontWeight.w500,
+                          height: 1.2,
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+              Positioned(
+                left: compact ? 14 : 20,
+                right: compact ? 14 : 20,
+                bottom: compact ? 14 : 18,
                 child: _WalletActionButton(
                   label: 'Top Up',
                   backgroundColor: UnirideTheme.splashGold,
-                  foregroundColor: Colors.black,
+                  foregroundColor: const Color(0xFF073A91),
                   icon: Icons.add_rounded,
-                  iconBackgroundColor: const Color(0xFFC49A2C),
+                  iconBackgroundColor: const Color(0xFFFFDB55),
                   onPressed: onTopUp,
                 ),
               ),
-              const SizedBox(width: 14),
-              /* Expanded(
-                child: _WalletActionButton(
-                  label: 'Details',
-                  backgroundColor: Colors.white,
-                  foregroundColor: Colors.black,
-                  icon: Icons.keyboard_arrow_down_rounded,
-                  iconBackgroundColor: const Color(0xFFB4B4B4),
-                  onPressed: onDetails,
-                ),
-              ),*/
             ],
           ),
-        ],
-      ),
+        );
+      },
     );
   }
 }
@@ -675,29 +769,44 @@ class _WalletActionButton extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return SizedBox(
-      height: 40,
-      child: FilledButton.icon(
-        onPressed: onPressed,
-        style: FilledButton.styleFrom(
-          backgroundColor: backgroundColor,
-          foregroundColor: foregroundColor,
-          elevation: 0,
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(14),
+      height: 54,
+      child: Material(
+        color: backgroundColor,
+        borderRadius: BorderRadius.circular(999),
+        elevation: 4,
+        shadowColor: const Color(0x660E3A88),
+        child: InkWell(
+          key: const ValueKey('student-wallet-top-up-button'),
+          onTap: onPressed,
+          borderRadius: BorderRadius.circular(999),
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Container(
+                width: 34,
+                height: 34,
+                decoration: BoxDecoration(
+                  color: iconBackgroundColor,
+                  borderRadius: BorderRadius.circular(11),
+                  boxShadow: const [
+                    BoxShadow(color: Color(0x22000000), blurRadius: 6),
+                  ],
+                ),
+                child: Icon(icon, color: foregroundColor, size: 26),
+              ),
+              const SizedBox(width: 14),
+              Text(
+                label,
+                maxLines: 1,
+                style: TextStyle(
+                  color: foregroundColor,
+                  fontSize: 21,
+                  fontWeight: FontWeight.w900,
+                ),
+              ),
+            ],
           ),
-          padding: const EdgeInsets.symmetric(horizontal: 10),
-          textStyle: const TextStyle(fontSize: 21, fontWeight: FontWeight.w500),
         ),
-        icon: Container(
-          width: 20,
-          height: 20,
-          decoration: BoxDecoration(
-            color: iconBackgroundColor,
-            borderRadius: BorderRadius.circular(5),
-          ),
-          child: Icon(icon, color: Colors.black, size: 17),
-        ),
-        label: Text(label, maxLines: 1, overflow: TextOverflow.ellipsis),
       ),
     );
   }
@@ -710,19 +819,10 @@ class _WalletQuickActions extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Row(
-      children: [
-        Expanded(
-          child: _WalletQuickActionCard(
-            title: 'Pay',
-            subtitle: 'Scan to pay quick & easy',
-            icon: Icons.qr_code_scanner_rounded,
-            accentColor: UnirideTheme.splashBlueTop,
-            accentAlignment: Alignment.bottomLeft,
-            onPressed: onPay,
-          ),
-        ),
-      ],
+    return _WalletQuickActionCard(
+      title: 'Pay',
+      subtitle: 'Scan to pay quick & easy',
+      onPressed: onPay,
     );
   }
 }
@@ -731,116 +831,156 @@ class _WalletQuickActionCard extends StatelessWidget {
   const _WalletQuickActionCard({
     required this.title,
     required this.subtitle,
-    required this.icon,
-    required this.accentColor,
-    required this.accentAlignment,
     required this.onPressed,
   });
 
   final String title;
   final String subtitle;
-  final IconData icon;
-  final Color accentColor;
-  final Alignment accentAlignment;
   final VoidCallback onPressed;
 
   @override
   Widget build(BuildContext context) {
-    return Material(
-      color: Colors.white,
-      borderRadius: BorderRadius.circular(24),
-      elevation: 4,
-      shadowColor: Colors.black.withValues(alpha: 0.08),
-      child: InkWell(
-        borderRadius: BorderRadius.circular(24),
-        onTap: onPressed,
-        child: Container(
-          height: 218,
-          padding: const EdgeInsets.fromLTRB(16, 16, 16, 16),
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final compact = constraints.maxWidth < 380;
+        final cardHeight = (constraints.maxWidth / 3).clamp(148.0, 220.0);
+        return Container(
+          key: const ValueKey('student-wallet-pay-card'),
+          height: cardHeight,
           decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(24),
-            border: Border.all(color: const Color(0xFFE8EEF7)),
-            gradient: const LinearGradient(
-              begin: Alignment.topCenter,
-              end: Alignment.bottomCenter,
-              colors: [Colors.white, Color(0xFFFBFDFF)],
-            ),
-          ),
-          child: Stack(
-            clipBehavior: Clip.none,
-            children: [
-              Positioned(
-                left: -16,
-                bottom: -16,
-                child: Container(
-                  width: 58,
-                  height: 58,
-                  decoration: BoxDecoration(
-                    color: accentColor,
-                    borderRadius: BorderRadius.circular(40),
-                  ),
-                ),
-              ),
-              Column(
-                crossAxisAlignment: CrossAxisAlignment.center,
-                children: [
-                  Container(
-                    width: 56,
-                    height: 56,
-                    decoration: BoxDecoration(
-                      color: const Color(0xFFF3F7FF),
-                      shape: BoxShape.circle,
-                    ),
-                    child: Icon(
-                      icon,
-                      color: UnirideTheme.splashBlueTop,
-                      size: 30,
-                    ),
-                  ),
-                  const Spacer(),
-                  Text(
-                    title,
-                    textAlign: TextAlign.center,
-                    style: Theme.of(context).textTheme.titleLarge?.copyWith(
-                      color: const Color(0xFF101828),
-                      fontWeight: FontWeight.w800,
-                    ),
-                  ),
-                  const SizedBox(height: 4),
-                  Text(
-                    subtitle,
-                    textAlign: TextAlign.center,
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                    style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                      color: const Color(0xFF667085),
-                      fontWeight: FontWeight.w500,
-                      height: 1.25,
-                    ),
-                  ),
-                  const SizedBox(height: 20),
-                  Align(
-                    alignment: Alignment.centerRight,
-                    child: Container(
-                      width: 36,
-                      height: 36,
-                      decoration: const BoxDecoration(
-                        color: UnirideTheme.splashBlueTop,
-                        shape: BoxShape.circle,
-                      ),
-                      child: const Icon(
-                        Icons.arrow_forward_rounded,
-                        color: Colors.white,
-                        size: 21,
-                      ),
-                    ),
-                  ),
-                ],
+            borderRadius: BorderRadius.circular(compact ? 22 : 28),
+            boxShadow: const [
+              BoxShadow(
+                color: Color(0x1F004D9E),
+                blurRadius: 22,
+                offset: Offset(0, 10),
               ),
             ],
           ),
-        ),
-      ),
+          child: Material(
+            color: Colors.white,
+            borderRadius: BorderRadius.circular(compact ? 22 : 28),
+            clipBehavior: Clip.antiAlias,
+            child: InkWell(
+              onTap: onPressed,
+              child: Ink(
+                decoration: BoxDecoration(
+                  color: const Color(0xFFF7FAFF),
+                  borderRadius: BorderRadius.circular(compact ? 22 : 28),
+                  border: Border.all(color: const Color(0xFFCDE1FA)),
+                ),
+                child: Stack(
+                  fit: StackFit.expand,
+                  children: [
+                    ImageFiltered(
+                      imageFilter: ImageFilter.blur(sigmaX: 2.4, sigmaY: 2.4),
+                      child: Transform.scale(
+                        scale: 1.04,
+                        child: Image.asset(
+                          'assets/images/Pay Card Scan Waves.png',
+                          key: const ValueKey('student-wallet-pay-background'),
+                          fit: BoxFit.cover,
+                          alignment: Alignment.center,
+                          filterQuality: FilterQuality.high,
+                        ),
+                      ),
+                    ),
+                    const ColoredBox(color: Color(0x20FFFFFF)),
+                    Padding(
+                      padding: EdgeInsets.symmetric(
+                        horizontal: compact ? 14 : 20,
+                        vertical: compact ? 16 : 20,
+                      ),
+                      child: Row(
+                        children: [
+                          Container(
+                            width: compact ? 66 : 80,
+                            height: compact ? 66 : 80,
+                            decoration: BoxDecoration(
+                              color: Colors.white.withValues(alpha: 0.92),
+                              borderRadius: BorderRadius.circular(
+                                compact ? 18 : 22,
+                              ),
+                              boxShadow: const [
+                                BoxShadow(
+                                  color: Color(0x1A0754B5),
+                                  blurRadius: 16,
+                                  offset: Offset(0, 6),
+                                ),
+                              ],
+                            ),
+                            child: Icon(
+                              Icons.qr_code_scanner_rounded,
+                              color: const Color(0xFF0754B5),
+                              size: compact ? 44 : 54,
+                            ),
+                          ),
+                          SizedBox(width: compact ? 12 : 18),
+                          Container(
+                            width: 2,
+                            height: compact ? 62 : 76,
+                            color: const Color(0xFFBBD3F6),
+                          ),
+                          SizedBox(width: compact ? 12 : 18),
+                          Expanded(
+                            child: Column(
+                              mainAxisSize: MainAxisSize.min,
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  title,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: Theme.of(context)
+                                      .textTheme
+                                      .headlineSmall
+                                      ?.copyWith(
+                                        color: const Color(0xFF061542),
+                                        fontSize: compact ? 25 : 30,
+                                        fontWeight: FontWeight.w900,
+                                        height: 1,
+                                      ),
+                                ),
+                                const SizedBox(height: 8),
+                                Text(
+                                  subtitle,
+                                  maxLines: 2,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: Theme.of(context).textTheme.bodyMedium
+                                      ?.copyWith(
+                                        color: const Color(0xFF5F6688),
+                                        fontSize: compact ? 13 : 16,
+                                        fontWeight: FontWeight.w600,
+                                        height: 1.2,
+                                      ),
+                                ),
+                              ],
+                            ),
+                          ),
+                          SizedBox(width: compact ? 8 : 14),
+                          Container(
+                            width: compact ? 44 : 56,
+                            height: compact ? 44 : 56,
+                            decoration: const BoxDecoration(
+                              color: Color(0xFF0754B5),
+                              shape: BoxShape.circle,
+                            ),
+                            child: Icon(
+                              Icons.arrow_forward_rounded,
+                              color: Colors.white,
+                              size: compact ? 25 : 31,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        );
+      },
     );
   }
 }

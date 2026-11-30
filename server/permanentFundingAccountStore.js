@@ -63,6 +63,13 @@ function customerBindingError() {
   throw error;
 }
 
+function providerOwnershipConflict(code, message) {
+  const error = new Error(message);
+  error.code = code;
+  error.statusCode = 409;
+  return error;
+}
+
 function requireString(value, fieldName) {
   const normalized = asNonEmptyString(value);
   if (normalized == null) throw new Error(`${fieldName} is required.`);
@@ -243,6 +250,7 @@ function serializeAccount(snapshot) {
     provisioningStartedAt: data.provisioningStartedAt ?? null,
     foregroundDeadlineAt: data.foregroundDeadlineAt ?? null,
     reconciliationDeadlineAt: data.reconciliationDeadlineAt ?? null,
+    resumeAvailableAt: data.resumeAvailableAt ?? null,
     accountNumber: data.accountNumber ?? null,
     bankName: data.bankName ?? null,
     accountName: data.accountName ?? null,
@@ -256,6 +264,8 @@ function serializeAccount(snapshot) {
     lastProviderErrorType: data.lastProviderErrorType ?? null,
     publicErrorCode: data.publicErrorCode ?? null,
     publicErrorMessage: data.publicErrorMessage ?? null,
+    reasonCode: data.reasonCode ?? null,
+    userAction: data.userAction ?? null,
     retryAfterMs: data.retryAfterMs != null && Number.isFinite(Number(data.retryAfterMs))
       ? Math.max(0, Number(data.retryAfterMs))
       : null,
@@ -272,15 +282,31 @@ function publicAccount(account, { fractionalRemainderKobo = 0 } = {}) {
   if (account == null) {
     return { status: "not_activated", fractionalRemainderKobo: 0 };
   }
+  const nowMs = Date.now();
+  const provisioningStartedMs = account.provisioningStartedAt?.toMillis?.() ??
+    account.provisioningStartedAt?.getTime?.() ?? null;
+  const resumeAvailableMs = account.resumeAvailableAt?.toMillis?.() ??
+    account.resumeAvailableAt?.getTime?.() ??
+    (Number.isFinite(provisioningStartedMs) ? provisioningStartedMs + 90_000 : null);
+  const canResumeReconciliation =
+    new Set([
+      "PROVISIONING_CUSTOMER",
+      "PROVISIONING_ACCOUNT",
+      "RECONCILING_CREATE",
+    ]).has(account.state) &&
+    Number.isFinite(resumeAvailableMs) &&
+    nowMs >= resumeAvailableMs;
+  const publicStatus = canResumeReconciliation
+    ? "action_required"
+    : account.publicStatus;
   const result = {
-    status: account.publicStatus,
+    status: publicStatus,
     accountVersion: account.accountVersion,
     identityType: account.identityType,
     fractionalRemainderKobo: Math.max(0, Number(fractionalRemainderKobo) || 0),
     updatedAt: timestampToIso(account.updatedAt),
   };
-  if (account.publicStatus === "pending") {
-    const nowMs = Date.now();
+  if (publicStatus === "pending") {
     const foregroundDeadlineMs = account.foregroundDeadlineAt?.toMillis?.() ??
       account.foregroundDeadlineAt?.getTime?.() ?? null;
     const nextAttemptMs = account.nextAttemptAt?.toMillis?.() ??
@@ -293,11 +319,15 @@ function publicAccount(account, { fractionalRemainderKobo = 0 } = {}) {
       ? "background_confirmation"
       : "foreground_confirmation";
     result.message = account.publicErrorMessage ?? (inManualReview
-      ? "Flutterwave has not confirmed your funding account. Please contact DigiCamp support."
+      ? "Flutterwave returned account details that do not match this DigiCamp reservation. Please contact DigiCamp support."
       : foregroundExpired
       ? "We are still confirming your funding account. You can leave this screen safely."
       : "We are confirming your funding account with Flutterwave.");
     result.canLeave = foregroundExpired || inManualReview;
+    result.reasonCode = inManualReview
+      ? account.reasonCode ?? "PFA_PROVISIONING_REVIEW_REQUIRED"
+      : account.reasonCode ?? account.publicErrorCode ?? null;
+    result.userAction = inManualReview ? "contact_support" : "wait";
     result.foregroundDeadlineAt = timestampToIso(account.foregroundDeadlineAt);
     if (Number.isFinite(nextAttemptMs)) {
       result.nextPollAfterMs = Math.max(1_000, Math.min(30_000, nextAttemptMs - nowMs + 750));
@@ -306,7 +336,7 @@ function publicAccount(account, { fractionalRemainderKobo = 0 } = {}) {
     }
     if (account.publicErrorCode != null) result.errorCode = account.publicErrorCode;
   }
-  if (account.publicStatus === "active") {
+  if (publicStatus === "active") {
     result.account = {
       accountNumber: account.accountNumber,
       bankName: account.bankName,
@@ -314,14 +344,22 @@ function publicAccount(account, { fractionalRemainderKobo = 0 } = {}) {
       currency: account.currency,
     };
   }
-  if (account.publicStatus === "action_required") {
+  if (publicStatus === "action_required") {
     result.message =
-      account.lastErrorMessage ??
+      (canResumeReconciliation
+        ? "We could not yet confirm whether Flutterwave completed setup. Re-enter your NIN to safely resume this request."
+        : account.lastErrorMessage) ??
       "We could not finish creating your account. Please enter your details again.";
+    result.reasonCode = canResumeReconciliation
+      ? "PFA_CONFIRMATION_UNAVAILABLE"
+      : account.reasonCode ?? account.publicErrorCode ?? null;
+    result.userAction = canResumeReconciliation
+      ? "reenter_identity"
+      : account.userAction ?? "edit_details";
     if (account.publicErrorCode != null) result.errorCode = account.publicErrorCode;
     if (account.retryAfterMs != null) result.retryAfterMs = account.retryAfterMs;
   }
-  if (account.publicStatus === "suspended") {
+  if (publicStatus === "suspended") {
     result.message =
       "This funding account is unavailable. Contact DigiCamp support if you need help.";
   }
@@ -407,6 +445,7 @@ function createPermanentFundingAccountStore({ firestore, wallets } = {}) {
     traceId,
     foregroundDeadlineAt,
     reconciliationDeadlineAt,
+    resumeAvailableAt,
     firstRecoveryAt,
   } = {}) {
     const normalizedUid = requireString(uid, "uid");
@@ -615,6 +654,9 @@ function createPermanentFundingAccountStore({ firestore, wallets } = {}) {
         reconciliationDeadlineAt: reconciliationDeadlineAt instanceof Date
           ? reconciliationDeadlineAt
           : new Date(Date.now() + 5 * 60_000),
+        resumeAvailableAt: resumeAvailableAt instanceof Date
+          ? resumeAvailableAt
+          : new Date(Date.now() + 90_000),
         accountNumber: null,
         bankName: null,
         accountName: null,
@@ -636,6 +678,8 @@ function createPermanentFundingAccountStore({ firestore, wallets } = {}) {
         lastProviderErrorType: null,
         publicErrorCode: null,
         publicErrorMessage: null,
+        reasonCode: null,
+        userAction: "wait",
         retryAfterMs: null,
         createdAt: existingSnapshot.data()?.createdAt ?? now,
         updatedAt: now,
@@ -774,7 +818,10 @@ function createPermanentFundingAccountStore({ firestore, wallets } = {}) {
       "account_name"
     );
     const currency = requireString(providerAccount?.currency ?? "NGN", "currency").toUpperCase();
-    if (currency !== "NGN" || providerAccount?.account_type !== "static") {
+    if (
+      currency !== "NGN" ||
+      `${providerAccount?.account_type ?? ""}`.trim().toLowerCase() !== "static"
+    ) {
       throw new Error("Flutterwave returned an invalid permanent account.");
     }
     if (!/^[0-9]{10,20}$/.test(accountNumber)) {
@@ -825,13 +872,19 @@ function createPermanentFundingAccountStore({ firestore, wallets } = {}) {
         throw identityUnavailableError();
       }
       if (asNonEmptyString(providerAccount?.reference) !== asNonEmptyString(account.reference)) {
-        throw new Error("Flutterwave account reference does not match the reservation.");
+        throw providerOwnershipConflict(
+          "PFA_PROVIDER_REFERENCE_CONFLICT",
+          "Flutterwave account reference does not match the reservation."
+        );
       }
       if (
         asNonEmptyString(providerAccount?.customer_id) !==
         customerId
       ) {
-        throw new Error("Flutterwave account customer does not match the reservation.");
+        throw providerOwnershipConflict(
+          "PFA_PROVIDER_CUSTOMER_CONFLICT",
+          "Flutterwave account customer does not match the reservation."
+        );
       }
       if (customerIndex.get("uid") !== normalizedUid || customerIndex.get("accountVersion") !== account.accountVersion ||
           customerIndex.get("providerCustomerId") !== customerId ||
@@ -858,6 +911,8 @@ function createPermanentFundingAccountStore({ firestore, wallets } = {}) {
           lastErrorMessage: null,
           publicErrorCode: null,
           publicErrorMessage: null,
+          reasonCode: null,
+          userAction: null,
           retryAfterMs: null,
           deactivationReason: FieldValue.delete(),
           activatedAt: now,
@@ -929,6 +984,8 @@ function createPermanentFundingAccountStore({ firestore, wallets } = {}) {
           lastProviderErrorType: asNonEmptyString(providerType),
           publicErrorCode: asNonEmptyString(publicErrorCode),
           publicErrorMessage: safeMessage(publicErrorMessage),
+          reasonCode: asNonEmptyString(publicErrorCode) ?? normalizedCode,
+          userAction: "wait",
           retryAfterMs: null,
           leaseOwner: null,
           leaseToken: null,
@@ -941,7 +998,14 @@ function createPermanentFundingAccountStore({ firestore, wallets } = {}) {
     return getAccount(uid);
   }
 
-  async function markRetryRequired({ uid, code, message, retryAfterMs = null } = {}) {
+  async function markRetryRequired({
+    uid,
+    code,
+    message,
+    retryAfterMs = null,
+    userAction = "retry_after",
+    providerCode = null,
+  } = {}) {
     const ref = accountRef(uid);
     await firestore.runTransaction(async (transaction) => {
       const snapshot = await transaction.get(ref);
@@ -955,13 +1019,15 @@ function createPermanentFundingAccountStore({ firestore, wallets } = {}) {
         leaseOwner: null,
         leaseToken: null,
         leaseExpiresAt: null,
-        lastErrorCode: normalizedCode,
+        lastErrorCode: asNonEmptyString(providerCode) ?? normalizedCode,
         lastErrorMessage: safeMessage(message) ?? "Wait a moment and try again.",
         publicErrorCode: normalizedCode,
         publicErrorMessage: safeMessage(message),
+        reasonCode: normalizedCode,
+        userAction: asNonEmptyString(userAction) ?? "retry_after",
         retryAfterMs: retryAfterMs != null && Number.isFinite(Number(retryAfterMs))
           ? Math.max(1_000, Math.min(5 * 60_000, Number(retryAfterMs)))
-          : 15_000,
+          : null,
         updatedAt: FieldValue.serverTimestamp(),
       }, { merge: true });
     });
@@ -989,10 +1055,12 @@ function createPermanentFundingAccountStore({ firestore, wallets } = {}) {
         leaseExpiresAt: null,
         lastErrorCode: normalizedCode,
         lastErrorMessage: safeMessage(message) ??
-          "Flutterwave has not confirmed your funding account. Please contact DigiCamp support.",
+          "Flutterwave returned account details that do not match this DigiCamp reservation. Please contact DigiCamp support.",
         publicErrorCode: "PFA_PROVISIONING_REVIEW_REQUIRED",
         publicErrorMessage: safeMessage(message) ??
-          "Flutterwave has not confirmed your funding account. Please contact DigiCamp support.",
+          "Flutterwave returned account details that do not match this DigiCamp reservation. Please contact DigiCamp support.",
+        reasonCode: normalizedCode,
+        userAction: "contact_support",
         updatedAt: now,
       }, { merge: true });
       transaction.set(auditRef, {
@@ -1013,6 +1081,7 @@ function createPermanentFundingAccountStore({ firestore, wallets } = {}) {
     uid,
     code,
     message,
+    userAction = "edit_details",
     actorId = null,
     actorReason = null,
   } = {}) {
@@ -1052,6 +1121,12 @@ function createPermanentFundingAccountStore({ firestore, wallets } = {}) {
           lastErrorMessage:
             safeMessage(message) ??
             "Please re-enter your verification details and try again.",
+          publicErrorCode: asNonEmptyString(code) ?? "PROVISIONING_FAILED",
+          publicErrorMessage:
+            safeMessage(message) ??
+            "Please re-enter your verification details and try again.",
+          reasonCode: asNonEmptyString(code) ?? "PROVISIONING_FAILED",
+          userAction: asNonEmptyString(userAction) ?? "edit_details",
           retryAfterMs: null,
           identityClaimId: releaseClaim
             ? FieldValue.delete()
@@ -2355,6 +2430,46 @@ function createPermanentFundingAccountStore({ firestore, wallets } = {}) {
     return { granted: false, retryAfterMs: minuteStartMs + 60_000 - nowMs };
   }
 
+  async function getProviderActivationCircuit() {
+    const snapshot = await runtime.doc("provider_activation_circuit").get();
+    const openUntilMs = snapshot.data()?.openUntil?.toMillis?.() ?? 0;
+    return {
+      open: openUntilMs > Date.now(),
+      retryAfterMs: Math.max(0, openUntilMs - Date.now()),
+    };
+  }
+
+  async function recordProviderActivationFailure({ code } = {}) {
+    const ref = runtime.doc("provider_activation_circuit");
+    return firestore.runTransaction(async (transaction) => {
+      const snapshot = await transaction.get(ref);
+      const data = snapshot.data() ?? {};
+      const nowMs = Date.now();
+      const windowStartedMs = data.windowStartedAt?.toMillis?.() ?? 0;
+      const withinWindow = nowMs - windowStartedMs < 60_000;
+      const failureCount = (withinWindow ? Number(data.failureCount ?? 0) : 0) + 1;
+      const openUntilMs = failureCount >= 3 ? nowMs + 60_000 : 0;
+      transaction.set(
+        ref,
+        {
+          failureCount,
+          windowStartedAt: withinWindow
+            ? data.windowStartedAt
+            : new Date(nowMs),
+          openUntil: openUntilMs > 0 ? new Date(openUntilMs) : null,
+          lastErrorCode: asNonEmptyString(code),
+          updatedAt: FieldValue.serverTimestamp(),
+        },
+        { merge: true }
+      );
+      return {
+        open: openUntilMs > nowMs,
+        retryAfterMs: Math.max(0, openUntilMs - nowMs),
+        failureCount,
+      };
+    });
+  }
+
   async function claimChargeScan({
     workerId,
     leaseMs,
@@ -2455,6 +2570,8 @@ function createPermanentFundingAccountStore({ firestore, wallets } = {}) {
     getPublicAccount,
     getRemainderKobo,
     reserveActivation,
+    getProviderActivationCircuit,
+    recordProviderActivationFailure,
     markCustomerCreated,
     markActive,
     markReconciliationPending,

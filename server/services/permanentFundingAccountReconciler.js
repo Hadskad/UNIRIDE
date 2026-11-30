@@ -70,6 +70,18 @@ function createPermanentFundingAccountReconciler({
             accountVersion: account.accountVersion,
           });
         }
+        else if (
+          result?.state === "RETRY_REQUIRED" &&
+          result?.userAction === "reenter_identity"
+        ) {
+          summary.provisioningResumable += 1;
+          logger?.info?.({
+            event: "permanent_funding_provisioning_resume_required",
+            uid: account.uid,
+            accountVersion: account.accountVersion,
+            reasonCode: result.reasonCode ?? result.publicErrorCode ?? null,
+          });
+        }
         else summary.provisioningPending += 1;
       } catch (error) {
         summary.provisioningFailed += 1;
@@ -252,6 +264,7 @@ function createPermanentFundingAccountReconciler({
       provisioningPending: 0,
       provisioningFailed: 0,
       provisioningReview: 0,
+      provisioningResumable: 0,
       webhooksClaimed: 0,
       webhooksProcessed: 0,
       webhooksIgnored: 0,

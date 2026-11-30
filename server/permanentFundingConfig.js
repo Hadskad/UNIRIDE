@@ -1,7 +1,8 @@
 const { MAX_WHOLE_NAIRA } = require("./money");
 const DEFAULT_PER_TRANSACTION_LIMIT_NAIRA = 20_000;
 const DEFAULT_PROVIDER_REQUESTS_PER_MINUTE = 400;
-const DEFAULT_PROVISIONING_FOREGROUND_DEADLINE_MS = 60_000;
+const DEFAULT_PROVISIONING_FOREGROUND_DEADLINE_MS = 25_000;
+const DEFAULT_PROVISIONING_RESUME_AFTER_MS = 90_000;
 const DEFAULT_PROVISIONING_RECONCILIATION_DEADLINE_MS = 5 * 60_000;
 const DEFAULT_ACTIVATION_PROVIDER_TIMEOUT_MS = 8_000;
 const DEFAULT_ACTIVATION_REQUEST_BUDGET_MS = 20_000;
@@ -69,6 +70,9 @@ function permanentFundingConfig(env = process.env) {
   const requestedReconciliationDeadlineMs =
     readPositiveInteger(env.PFA_PROVISIONING_RECONCILIATION_DEADLINE_MS) ??
     DEFAULT_PROVISIONING_RECONCILIATION_DEADLINE_MS;
+  const requestedResumeAfterMs =
+    readPositiveInteger(env.PFA_PROVISIONING_RESUME_AFTER_MS) ??
+    DEFAULT_PROVISIONING_RESUME_AFTER_MS;
   const requestedProviderTimeoutMs =
     readPositiveInteger(env.PFA_ACTIVATION_PROVIDER_TIMEOUT_MS) ??
     DEFAULT_ACTIVATION_PROVIDER_TIMEOUT_MS;
@@ -82,6 +86,8 @@ function permanentFundingConfig(env = process.env) {
     requestedActivationBudgetMs <= 20_000 &&
     requestedForegroundDeadlineMs >= requestedActivationBudgetMs + 5_000 &&
     requestedForegroundDeadlineMs <= 120_000 &&
+    requestedResumeAfterMs >= requestedForegroundDeadlineMs &&
+    requestedResumeAfterMs <= requestedReconciliationDeadlineMs &&
     requestedReconciliationDeadlineMs >= requestedForegroundDeadlineMs &&
     requestedReconciliationDeadlineMs <= 15 * 60_000;
 
@@ -127,6 +133,9 @@ function permanentFundingConfig(env = process.env) {
     provisioningReconciliationDeadlineMs: provisioningTimingReady
       ? requestedReconciliationDeadlineMs
       : DEFAULT_PROVISIONING_RECONCILIATION_DEADLINE_MS,
+    provisioningResumeAfterMs: provisioningTimingReady
+      ? requestedResumeAfterMs
+      : DEFAULT_PROVISIONING_RESUME_AFTER_MS,
     activationProviderTimeoutMs: provisioningTimingReady
       ? requestedProviderTimeoutMs
       : DEFAULT_ACTIVATION_PROVIDER_TIMEOUT_MS,
@@ -150,6 +159,7 @@ module.exports = {
   DEFAULT_PER_TRANSACTION_LIMIT_NAIRA,
   DEFAULT_PROVIDER_REQUESTS_PER_MINUTE,
   DEFAULT_PROVISIONING_FOREGROUND_DEADLINE_MS,
+  DEFAULT_PROVISIONING_RESUME_AFTER_MS,
   DEFAULT_PROVISIONING_RECONCILIATION_DEADLINE_MS,
   DEFAULT_ACTIVATION_PROVIDER_TIMEOUT_MS,
   DEFAULT_ACTIVATION_REQUEST_BUDGET_MS,

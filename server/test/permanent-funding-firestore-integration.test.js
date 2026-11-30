@@ -162,6 +162,35 @@ test(
 );
 
 test(
+  "provider activation circuit is shared and opens after repeated configuration failures",
+  { skip: !emulatorAvailable, timeout: 30_000 },
+  async (context) => {
+    const projectId = process.env.GCLOUD_PROJECT ?? "demo-uniride-funding";
+    const app = initializeApp(
+      { projectId },
+      `pfa-provider-circuit-${process.pid}-${Date.now()}`
+    );
+    context.after(() => deleteApp(app));
+    const firestore = getFirestore(app);
+    const store = createPermanentFundingAccountStore({
+      firestore,
+      wallets: createWalletStore({ firestore }),
+    });
+    await firestore
+      .collection("permanent_funding_runtime")
+      .doc("provider_activation_circuit")
+      .delete();
+
+    assert.equal((await store.recordProviderActivationFailure({ code: "HTTP_403" })).open, false);
+    assert.equal((await store.recordProviderActivationFailure({ code: "HTTP_403" })).open, false);
+    const opened = await store.recordProviderActivationFailure({ code: "HTTP_403" });
+    assert.equal(opened.open, true);
+    assert.ok(opened.retryAfterMs > 0);
+    assert.equal((await store.getProviderActivationCircuit()).open, true);
+  }
+);
+
+test(
   "stranded provisioning is worker-recoverable and review retains the identity fence",
   { skip: !emulatorAvailable, timeout: 30_000 },
   async (context) => {
@@ -403,7 +432,7 @@ test(
         account_bank_name: "Flutterwave MFB",
         account_name: "DigiCamp - Ada Test Student",
         currency: "NGN",
-        account_type: "static",
+        account_type: "STATIC",
         reference: `PFA-retry-${suffix}`,
         customer_id: `cus_${suffix}`,
       },

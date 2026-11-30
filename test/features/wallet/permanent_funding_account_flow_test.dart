@@ -229,6 +229,41 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
+  testWidgets('uncertain setup offers a same-request resume instead of review', (
+    tester,
+  ) async {
+    final service = PermanentFundingAccountService(apiBaseUri: null);
+    addTearDown(service.dispose);
+    await tester.pumpWidget(
+      Provider<PermanentFundingAccountService>.value(
+        value: service,
+        child: const MaterialApp(
+          home: ActivatePermanentFundingAccountScreen(
+            initialSnapshot: PermanentFundingAccountSnapshot(
+              status: PermanentFundingAccountStatus.actionRequired,
+              activationEnabled: true,
+              prefillFullName: 'Ada Student',
+              prefillEmail: 'ada@example.com',
+              message:
+                  'We could not confirm whether Flutterwave completed setup. Re-enter your NIN to safely resume this request.',
+              reasonCode: 'PFA_CONFIRMATION_UNAVAILABLE',
+              userAction: PermanentFundingUserAction.reenterIdentity,
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+
+    expect(find.text('Resume your setup safely.'), findsOneWidget);
+    expect(find.text('Resume Funding Account Setup'), findsOneWidget);
+    expect(find.text('We’re reviewing your setup'), findsNothing);
+    final fields = tester.widgetList<TextFormField>(find.byType(TextFormField));
+    expect(fields.elementAt(0).enabled, isFalse);
+    expect(fields.elementAt(1).enabled, isFalse);
+    expect(fields.elementAt(2).enabled, isTrue);
+  });
+
   testWidgets('manual review never presents a duplicate activation form', (
     tester,
   ) async {

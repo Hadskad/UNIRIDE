@@ -1,10 +1,10 @@
 import 'dart:async';
+import 'dart:ui' show ImageFilter;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/foundation.dart';
 import 'package:provider/provider.dart';
 
-import '../../../app/uniride_theme.dart';
 import '../../../app/app_startup_coordinator.dart';
 import '../../../app/startup_trace.dart';
 import '../../../services/student_qr_payment_service.dart';
@@ -110,9 +110,6 @@ class _ScanToPayScreenState extends State<ScanToPayScreen> {
         onQrCodePressed: _resolvingDriverPayment || _scanLaunchInProgress
             ? null
             : () => unawaited(_openQrScanner()),
-        onPaymentCodePressed: _resolvingDriverPayment || _scanLaunchInProgress
-            ? null
-            : () => unawaited(_openManualPaymentCodeEntry()),
       ),
       bottomNavigationBar: widget.showBottomNavigationBar
           ? StudentBottomNavBar(
@@ -308,15 +305,6 @@ class _ScanToPayScreenState extends State<ScanToPayScreen> {
     await _openPaymentForEntry(value);
   }
 
-  Future<void> _openManualPaymentCodeEntry() async {
-    final entry = await _showManualPaymentCodeSheet();
-    if (!mounted) return;
-    final value = entry?.trim();
-    if (value == null || value.isEmpty) return;
-
-    await _openPaymentForEntry(value);
-  }
-
   Future<String?> _showManualPaymentCodeSheet() {
     return showModalBottomSheet<String>(
       context: context,
@@ -394,7 +382,7 @@ class _ScanToPayScreenState extends State<ScanToPayScreen> {
       setState(() {
         _resolvingDriverPayment = false;
         _entryErrorMessage = assignedDriverShortcut
-            ? 'Unable to load the assigned driver payment details. Try again or use the driver QR code or payment code instead.'
+            ? 'Unable to load the assigned driver payment details. Try again or scan the driver QR code instead.'
             : 'Unable to load driver profile.';
       });
     }
@@ -440,9 +428,9 @@ class _ScanToPayScreenState extends State<ScanToPayScreen> {
     switch (error.code) {
       case 'DRIVER_PROFILE_NOT_FOUND':
       case 'DRIVER_PAYMENT_DISABLED':
-        return 'Couldn\'t get the assigned driver payment details. Try again or use the driver QR code or payment code instead.';
+        return 'Couldn\'t get the assigned driver payment details. Try again or scan the driver QR code instead.';
       default:
-        return 'Unable to load the assigned driver payment details. Try again or use the driver QR code or payment code instead.';
+        return 'Unable to load the assigned driver payment details. Try again or scan the driver QR code instead.';
     }
   }
 }
@@ -455,7 +443,6 @@ class _ScanToPayView extends StatelessWidget {
     required this.canRetryAssignedDriver,
     required this.onRetryAssignedDriver,
     required this.onQrCodePressed,
-    required this.onPaymentCodePressed,
   });
 
   final bool resolvingDriverPayment;
@@ -464,68 +451,91 @@ class _ScanToPayView extends StatelessWidget {
   final bool canRetryAssignedDriver;
   final VoidCallback? onRetryAssignedDriver;
   final VoidCallback? onQrCodePressed;
-  final VoidCallback? onPaymentCodePressed;
 
   @override
   Widget build(BuildContext context) {
-    return SafeArea(
-      bottom: false,
-      child: ListView(
-        padding: const EdgeInsets.fromLTRB(20, 15, 20, 120),
-        children: [
-          const _ScanToPayHeader(),
-          const SizedBox(height: 40),
-          Text(
-            'Scan to pay',
-            style: Theme.of(context).textTheme.displaySmall?.copyWith(
-              color: Colors.black,
-              fontWeight: FontWeight.w900,
-              fontSize: 25,
-              height: 1.05,
-            ),
-          ),
-          const SizedBox(height: 10),
-          Text(
-            'Scan a driver QR code or enter their payment code.',
-            style: Theme.of(context).textTheme.titleLarge?.copyWith(
-              color: const Color(0xFF6B7280),
-              fontSize: 15,
-              fontWeight: FontWeight.w500,
-              height: 1.25,
-            ),
-          ),
-          if (resolvingDriverPayment) ...[
-            const SizedBox(height: 24),
-            const _PaymentLoadCard(),
-          ],
-          if (scannerPreparationMessage != null) ...[
-            const SizedBox(height: 24),
-            _PaymentLoadCard(message: scannerPreparationMessage!),
-          ],
-          if (entryErrorMessage != null) ...[
-            const SizedBox(height: 24),
-            _PaymentErrorCard(
-              message: entryErrorMessage!,
-              onRetryAssignedDriver: canRetryAssignedDriver
-                  ? onRetryAssignedDriver
-                  : null,
-            ),
-          ],
-          const SizedBox(height: 30),
-          _PayActionCard(
-            title: 'Pay with QR Code',
-            icon: Icons.qr_code_scanner_rounded,
-            onPressed: onQrCodePressed,
-          ),
-          const SizedBox(height: 14),
-          _PayActionCard(
-            title: 'Enter Payment Code',
-            icon: Icons.keyboard_rounded,
-            backgroundColor: const Color(0xFFF8FAFC),
-            foregroundColor: const Color(0xFF0F172A),
-            onPressed: onPaymentCodePressed,
-          ),
-        ],
+    return DecoratedBox(
+      decoration: const BoxDecoration(
+        gradient: LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: [Color(0xFFFFFFFF), Color(0xFFF3F8FF)],
+        ),
+      ),
+      child: SafeArea(
+        bottom: false,
+        child: LayoutBuilder(
+          builder: (context, viewport) {
+            final compact = viewport.maxWidth < 380;
+            final horizontalPadding = compact ? 16.0 : 20.0;
+            return ListView(
+              key: const ValueKey('scan-to-pay-scroll-view'),
+              padding: EdgeInsets.fromLTRB(
+                horizontalPadding,
+                compact ? 14 : 20,
+                horizontalPadding,
+                120,
+              ),
+              children: [
+                Center(
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 720),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        const _ScanToPayHeader(),
+                        SizedBox(height: compact ? 30 : 38),
+                        Text(
+                          'Scan to pay',
+                          style: Theme.of(context).textTheme.displaySmall
+                              ?.copyWith(
+                                color: const Color(0xFF061542),
+                                fontWeight: FontWeight.w900,
+                                fontSize: compact ? 27 : 32,
+                                height: 1.05,
+                                letterSpacing: -0.7,
+                              ),
+                        ),
+                        const SizedBox(height: 10),
+                        Text(
+                          'Scan a driver’s DigiCamp QR code to pay quickly and securely.',
+                          style: Theme.of(context).textTheme.titleLarge
+                              ?.copyWith(
+                                color: const Color(0xFF5F6688),
+                                fontSize: compact ? 14 : 16,
+                                fontWeight: FontWeight.w500,
+                                height: 1.4,
+                              ),
+                        ),
+                        if (resolvingDriverPayment) ...[
+                          const SizedBox(height: 24),
+                          const _PaymentLoadCard(),
+                        ],
+                        if (scannerPreparationMessage != null) ...[
+                          const SizedBox(height: 24),
+                          _PaymentLoadCard(message: scannerPreparationMessage!),
+                        ],
+                        if (entryErrorMessage != null) ...[
+                          const SizedBox(height: 24),
+                          _PaymentErrorCard(
+                            message: entryErrorMessage!,
+                            onRetryAssignedDriver: canRetryAssignedDriver
+                                ? onRetryAssignedDriver
+                                : null,
+                          ),
+                        ],
+                        SizedBox(height: compact ? 26 : 32),
+                        _PayActionCard(onPressed: onQrCodePressed),
+                        const SizedBox(height: 18),
+                        const _ScannerTipCard(),
+                      ],
+                    ),
+                  ),
+                ),
+              ],
+            );
+          },
+        ),
       ),
     );
   }
@@ -536,14 +546,57 @@ class _ScanToPayHeader extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Center(
-      child: Text(
-        'Scan to Pay',
-        style: Theme.of(context).textTheme.headlineSmall?.copyWith(
-          color: Colors.black,
-          fontWeight: FontWeight.w800,
+    return Row(
+      key: const ValueKey('scan-to-pay-brand-header'),
+      children: [
+        ClipRRect(
+          borderRadius: BorderRadius.circular(9),
+          child: Image.asset(
+            'assets/images/digicamp_logo.jpeg',
+            width: 46,
+            height: 46,
+            fit: BoxFit.cover,
+            filterQuality: FilterQuality.high,
+          ),
         ),
-      ),
+        const SizedBox(width: 9),
+        Flexible(
+          child: FittedBox(
+            fit: BoxFit.scaleDown,
+            alignment: Alignment.centerLeft,
+            child: Text(
+              'DigiCamp',
+              maxLines: 1,
+              style: Theme.of(context).textTheme.headlineSmall?.copyWith(
+                color: const Color(0xFF0754B5),
+                fontWeight: FontWeight.w900,
+                letterSpacing: -0.7,
+              ),
+            ),
+          ),
+        ),
+        const SizedBox(width: 14),
+        Container(
+          width: 2,
+          height: 38,
+          decoration: BoxDecoration(
+            color: const Color(0xFFBBD3F6),
+            borderRadius: BorderRadius.circular(999),
+          ),
+        ),
+        const SizedBox(width: 14),
+        Flexible(
+          child: Text(
+            'Scan to Pay',
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: Theme.of(context).textTheme.titleMedium?.copyWith(
+              color: const Color(0xFF061542),
+              fontWeight: FontWeight.w800,
+            ),
+          ),
+        ),
+      ],
     );
   }
 }
@@ -633,67 +686,195 @@ class _PaymentErrorCard extends StatelessWidget {
 }
 
 class _PayActionCard extends StatelessWidget {
-  const _PayActionCard({
-    required this.title,
-    required this.icon,
-    required this.onPressed,
-    this.backgroundColor = UnirideTheme.splashBlueTop,
-    this.foregroundColor = Colors.white,
-  });
+  const _PayActionCard({required this.onPressed});
 
-  final String title;
-  final IconData icon;
   final VoidCallback? onPressed;
-  final Color backgroundColor;
-  final Color foregroundColor;
 
   @override
   Widget build(BuildContext context) {
     final enabled = onPressed != null;
-    return Opacity(
-      opacity: enabled ? 1 : 0.7,
-      child: Material(
-        color: backgroundColor,
-        borderRadius: BorderRadius.circular(22),
-        child: InkWell(
-          borderRadius: BorderRadius.circular(22),
-          onTap: onPressed,
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(20, 23, 20, 23),
-            child: Row(
-              children: [
-                Container(
-                  width: 48,
-                  height: 48,
-                  decoration: BoxDecoration(
-                    color: foregroundColor.withValues(alpha: 0.08),
-                    borderRadius: BorderRadius.circular(14),
-                  ),
-                  child: Icon(icon, color: foregroundColor, size: 28),
-                ),
-                const SizedBox(width: 18),
-                Expanded(
-                  child: Text(
-                    title,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: Theme.of(context).textTheme.headlineSmall?.copyWith(
-                      color: foregroundColor,
-                      fontWeight: FontWeight.w700,
-                      fontSize: 20,
-                    ),
-                  ),
-                ),
-                const SizedBox(width: 14),
-                Icon(
-                  Icons.arrow_forward_rounded,
-                  color: foregroundColor,
-                  size: 34,
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final compact = constraints.maxWidth < 380;
+        final cardHeight = (constraints.maxWidth * 0.44).clamp(158.0, 230.0);
+        final radius = compact ? 22.0 : 28.0;
+        return Opacity(
+          opacity: enabled ? 1 : 0.68,
+          child: Container(
+            key: const ValueKey('scan-to-pay-qr-action'),
+            height: cardHeight,
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(radius),
+              boxShadow: const [
+                BoxShadow(
+                  color: Color(0x22004D9E),
+                  blurRadius: 24,
+                  offset: Offset(0, 12),
                 ),
               ],
             ),
+            child: Material(
+              color: const Color(0xFFF7FAFF),
+              borderRadius: BorderRadius.circular(radius),
+              clipBehavior: Clip.antiAlias,
+              child: InkWell(
+                onTap: onPressed,
+                child: Ink(
+                  decoration: BoxDecoration(
+                    borderRadius: BorderRadius.circular(radius),
+                    border: Border.all(color: const Color(0xFFCDE1FA)),
+                  ),
+                  child: Stack(
+                    fit: StackFit.expand,
+                    children: [
+                      ImageFiltered(
+                        imageFilter: ImageFilter.blur(sigmaX: 2.4, sigmaY: 2.4),
+                        child: Transform.scale(
+                          scale: 1.04,
+                          child: Image.asset(
+                            'assets/images/Pay Card Scan Waves.png',
+                            fit: BoxFit.cover,
+                            alignment: Alignment.center,
+                            filterQuality: FilterQuality.high,
+                          ),
+                        ),
+                      ),
+                      const ColoredBox(color: Color(0x2AFFFFFF)),
+                      Padding(
+                        padding: EdgeInsets.symmetric(
+                          horizontal: compact ? 14 : 22,
+                          vertical: compact ? 18 : 22,
+                        ),
+                        child: Row(
+                          children: [
+                            Container(
+                              width: compact ? 68 : 82,
+                              height: compact ? 68 : 82,
+                              decoration: BoxDecoration(
+                                color: Colors.white.withValues(alpha: 0.94),
+                                borderRadius: BorderRadius.circular(
+                                  compact ? 18 : 22,
+                                ),
+                                boxShadow: const [
+                                  BoxShadow(
+                                    color: Color(0x1A0754B5),
+                                    blurRadius: 16,
+                                    offset: Offset(0, 6),
+                                  ),
+                                ],
+                              ),
+                              child: Icon(
+                                Icons.qr_code_scanner_rounded,
+                                color: const Color(0xFF0754B5),
+                                size: compact ? 44 : 54,
+                              ),
+                            ),
+                            SizedBox(width: compact ? 13 : 20),
+                            Expanded(
+                              child: Column(
+                                mainAxisSize: MainAxisSize.min,
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    'Pay with QR Code',
+                                    maxLines: 2,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: Theme.of(context)
+                                        .textTheme
+                                        .headlineSmall
+                                        ?.copyWith(
+                                          color: const Color(0xFF061542),
+                                          fontWeight: FontWeight.w900,
+                                          fontSize: compact ? 20 : 25,
+                                          height: 1.08,
+                                        ),
+                                  ),
+                                  const SizedBox(height: 7),
+                                  Text(
+                                    'Open the secure scanner',
+                                    maxLines: 2,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: Theme.of(context)
+                                        .textTheme
+                                        .bodyMedium
+                                        ?.copyWith(
+                                          color: const Color(0xFF5F6688),
+                                          fontSize: compact ? 12.5 : 15,
+                                          fontWeight: FontWeight.w600,
+                                          height: 1.2,
+                                        ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            SizedBox(width: compact ? 8 : 14),
+                            Container(
+                              width: compact ? 44 : 56,
+                              height: compact ? 44 : 56,
+                              decoration: const BoxDecoration(
+                                color: Color(0xFF0754B5),
+                                shape: BoxShape.circle,
+                              ),
+                              child: Icon(
+                                Icons.arrow_forward_rounded,
+                                color: Colors.white,
+                                size: compact ? 25 : 31,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
           ),
-        ),
+        );
+      },
+    );
+  }
+}
+
+class _ScannerTipCard extends StatelessWidget {
+  const _ScannerTipCard();
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.fromLTRB(16, 14, 16, 14),
+      decoration: BoxDecoration(
+        color: const Color(0xFFF7FBFF),
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(color: const Color(0xFFD8E8FA)),
+      ),
+      child: Row(
+        children: [
+          Container(
+            width: 38,
+            height: 38,
+            decoration: BoxDecoration(
+              color: const Color(0xFFE4F1FF),
+              borderRadius: BorderRadius.circular(12),
+            ),
+            child: const Icon(
+              Icons.center_focus_strong_rounded,
+              color: Color(0xFF0754B5),
+              size: 22,
+            ),
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Text(
+              'Keep the entire driver QR code inside the scanner frame.',
+              style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                color: const Color(0xFF46536F),
+                fontWeight: FontWeight.w600,
+                height: 1.3,
+              ),
+            ),
+          ),
+        ],
       ),
     );
   }
