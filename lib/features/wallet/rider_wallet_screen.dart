@@ -7,6 +7,7 @@ import '../../services/driver_wallet_startup_coordinator.dart';
 import '../../services/pending_withdrawal_recovery_coordinator.dart';
 import '../../services/wallet_read_model_service.dart';
 import '../../services/wallet_withdrawal_service.dart';
+import '../support/support_icon_button.dart';
 import 'widgets/wallet_transactions_section.dart';
 import 'wallet_withdrawal_flow.dart';
 
@@ -152,7 +153,6 @@ class _RiderWalletContentState extends State<RiderWalletContent>
                               withdrawals,
                             )),
                   transactions: transactions,
-                  onHelp: () {},
                   onWithdraw:
                       !walletAvailable ||
                           _withdrawalLocked ||
@@ -220,7 +220,6 @@ class _RiderWalletContentState extends State<RiderWalletContent>
           ? () =>
                 context.read<DriverWalletStartupCoordinator>().refreshActivity()
           : null,
-      onHelp: () {},
       onWithdraw:
           !walletAvailable ||
               !startup.balanceServerConfirmed ||
@@ -357,7 +356,6 @@ class _RiderWalletView extends StatelessWidget {
     required this.balanceKobo,
     required this.balanceStatusMessage,
     required this.transactions,
-    required this.onHelp,
     required this.onWithdraw,
     required this.withdrawalBusy,
     required this.onViewMore,
@@ -371,7 +369,6 @@ class _RiderWalletView extends StatelessWidget {
   final int? balanceKobo;
   final String? balanceStatusMessage;
   final List<WalletTransactionReadModel> transactions;
-  final VoidCallback onHelp;
   final VoidCallback? onWithdraw;
   final bool withdrawalBusy;
   final VoidCallback onViewMore;
@@ -392,7 +389,7 @@ class _RiderWalletView extends StatelessWidget {
           child: ListView(
             padding: const EdgeInsets.fromLTRB(24, 18, 24, 128),
             children: [
-              _RiderWalletHeader(onHelp: onHelp),
+              const _RiderWalletHeader(),
               const SizedBox(height: 42),
               _RiderBalanceCard(
                 balanceKobo: balanceKobo,
@@ -467,49 +464,56 @@ class _RiderHomeBackground extends StatelessWidget {
 }
 
 class _RiderWalletHeader extends StatelessWidget {
-  const _RiderWalletHeader({required this.onHelp});
-
-  final VoidCallback onHelp;
+  const _RiderWalletHeader();
 
   @override
   Widget build(BuildContext context) {
-    return Semantics(
-      image: true,
-      label: 'DigiCamp',
-      child: ExcludeSemantics(
-        child: Row(
-          key: const ValueKey('driver-home-brand-header'),
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            ClipRRect(
-              borderRadius: BorderRadius.circular(12),
-              child: Image.asset(
-                'assets/images/digicamp_logo.jpeg',
-                width: 58,
-                height: 58,
-                fit: BoxFit.cover,
-                filterQuality: FilterQuality.high,
-              ),
-            ),
-            const SizedBox(width: 10),
-            Flexible(
-              child: FittedBox(
-                fit: BoxFit.scaleDown,
-                child: Text(
-                  'DigiCamp',
-                  maxLines: 1,
-                  style: Theme.of(context).textTheme.headlineMedium?.copyWith(
-                    color: const Color(0xFF061A50),
-                    fontWeight: FontWeight.w900,
-                    fontStyle: FontStyle.italic,
-                    letterSpacing: -0.8,
+    return Row(
+      key: const ValueKey('driver-home-brand-header'),
+      children: [
+        const SizedBox(width: 46),
+        Expanded(
+          child: Semantics(
+            image: true,
+            label: 'DigiCamp',
+            child: ExcludeSemantics(
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  ClipRRect(
+                    borderRadius: BorderRadius.circular(12),
+                    child: Image.asset(
+                      'assets/images/digicamp_logo.jpeg',
+                      width: 58,
+                      height: 58,
+                      fit: BoxFit.cover,
+                      filterQuality: FilterQuality.high,
+                    ),
                   ),
-                ),
+                  const SizedBox(width: 10),
+                  Flexible(
+                    child: FittedBox(
+                      fit: BoxFit.scaleDown,
+                      child: Text(
+                        'DigiCamp',
+                        maxLines: 1,
+                        style: Theme.of(context).textTheme.headlineMedium
+                            ?.copyWith(
+                              color: const Color(0xFF061A50),
+                              fontWeight: FontWeight.w900,
+                              fontStyle: FontStyle.italic,
+                              letterSpacing: -0.8,
+                            ),
+                      ),
+                    ),
+                  ),
+                ],
               ),
             ),
-          ],
+          ),
         ),
-      ),
+        const SupportIconButton(key: ValueKey('driver-home-support-button')),
+      ],
     );
   }
 }

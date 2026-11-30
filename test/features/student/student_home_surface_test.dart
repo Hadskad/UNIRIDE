@@ -28,6 +28,10 @@ void main() {
     expect(find.byType(StudentWalletScreen), findsOneWidget);
     expect(find.byType(ScanToPayScreen), findsNothing);
     expect(find.byType(SettingsScreen), findsNothing);
+    expect(
+      find.byKey(const ValueKey('student-home-support-button')),
+      findsOneWidget,
+    );
   });
 
   testWidgets('student navigation exposes only wallet destinations', (

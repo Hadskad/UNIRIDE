@@ -9,6 +9,7 @@ import '../../app/uniride_theme.dart';
 import '../../app/startup_trace.dart';
 import '../../services/permanent_funding_account_service.dart';
 import '../../services/wallet_read_model_service.dart';
+import '../support/support_icon_button.dart';
 import '../pay-receive/scan_to_pay/scan_to_pay_screen.dart';
 import '../settings/settings_screen.dart';
 import '../student/student_bottom_nav_bar.dart';
@@ -212,7 +213,6 @@ class _StudentWalletBodyState extends State<_StudentWalletBody>
               balanceStatusMessage: _walletStatusMessage(snapshot),
               transactions: transactions,
               permanentFundingAccount: _permanentFundingAccount,
-              onHelp: () {},
               onTopUp: _openFundingMethodSelection,
               onPermanentFundingAccount: _openPermanentFundingAccount,
               onPay: _openPayWithQrFlow,
@@ -286,7 +286,6 @@ class _WalletView extends StatelessWidget {
     required this.balanceStatusMessage,
     required this.transactions,
     required this.permanentFundingAccount,
-    required this.onHelp,
     required this.onTopUp,
     required this.onPermanentFundingAccount,
     required this.onPay,
@@ -298,7 +297,6 @@ class _WalletView extends StatelessWidget {
   final String? balanceStatusMessage;
   final List<WalletTransactionReadModel> transactions;
   final PermanentFundingAccountSnapshot? permanentFundingAccount;
-  final VoidCallback onHelp;
   final VoidCallback onTopUp;
   final VoidCallback onPermanentFundingAccount;
   final VoidCallback onPay;
@@ -379,51 +377,60 @@ class _DigiCampWalletHeader extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Semantics(
-      image: true,
-      label: 'DigiCamp',
-      child: ExcludeSemantics(
-        child: Row(
-          key: const ValueKey('student-wallet-brand-header'),
-          children: [
-            ClipRRect(
-              borderRadius: BorderRadius.circular(10),
-              child: Image.asset(
-                'assets/images/digicamp_logo.jpeg',
-                width: 52,
-                height: 52,
-                fit: BoxFit.cover,
-                filterQuality: FilterQuality.high,
-              ),
-            ),
-            const SizedBox(width: 10),
-            Flexible(
-              child: FittedBox(
-                fit: BoxFit.scaleDown,
-                alignment: Alignment.centerLeft,
-                child: Text(
-                  'DigiCamp',
-                  maxLines: 1,
-                  style: Theme.of(context).textTheme.headlineMedium?.copyWith(
-                    color: const Color(0xFF0754B5),
-                    fontWeight: FontWeight.w900,
-                    letterSpacing: -0.9,
+    return Row(
+      key: const ValueKey('student-wallet-brand-header'),
+      children: [
+        Expanded(
+          child: Semantics(
+            image: true,
+            label: 'DigiCamp',
+            child: ExcludeSemantics(
+              child: Row(
+                children: [
+                  ClipRRect(
+                    borderRadius: BorderRadius.circular(10),
+                    child: Image.asset(
+                      'assets/images/digicamp_logo.jpeg',
+                      width: 52,
+                      height: 52,
+                      fit: BoxFit.cover,
+                      filterQuality: FilterQuality.high,
+                    ),
                   ),
-                ),
+                  const SizedBox(width: 10),
+                  Flexible(
+                    child: FittedBox(
+                      fit: BoxFit.scaleDown,
+                      alignment: Alignment.centerLeft,
+                      child: Text(
+                        'DigiCamp',
+                        maxLines: 1,
+                        style: Theme.of(context).textTheme.headlineMedium
+                            ?.copyWith(
+                              color: const Color(0xFF0754B5),
+                              fontWeight: FontWeight.w900,
+                              letterSpacing: -0.9,
+                            ),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 16),
+                  Container(
+                    width: 2,
+                    height: 44,
+                    decoration: BoxDecoration(
+                      color: const Color(0xFFBBD3F6),
+                      borderRadius: BorderRadius.circular(999),
+                    ),
+                  ),
+                ],
               ),
             ),
-            const SizedBox(width: 16),
-            Container(
-              width: 2,
-              height: 44,
-              decoration: BoxDecoration(
-                color: const Color(0xFFBBD3F6),
-                borderRadius: BorderRadius.circular(999),
-              ),
-            ),
-          ],
+          ),
         ),
-      ),
+        const SizedBox(width: 12),
+        const SupportIconButton(key: ValueKey('student-home-support-button')),
+      ],
     );
   }
 }

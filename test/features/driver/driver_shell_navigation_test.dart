@@ -154,6 +154,10 @@ void main() {
         find.byKey(const ValueKey('driver-home-brand-header')),
         findsOneWidget,
       );
+      expect(
+        find.byKey(const ValueKey('driver-home-support-button')),
+        findsOneWidget,
+      );
       expect(find.text('Accept Rides'), findsNothing);
       expect(find.byType(RiderWalletContent), findsOneWidget);
       expect(find.byType(RiderReceivePaymentContent), findsNothing);
