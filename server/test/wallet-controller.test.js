@@ -413,6 +413,7 @@ test("wallet PIN setup stores a hash and payDriver verifies PIN before charging"
   assert.equal(storedSecurity.walletPinAlgorithm, "scrypt_v1");
 
   let paymentInput;
+  const payLogger = createCapturingLogger();
   const payHandler = walletController.payDriver({
     wallets: withPaymentAttemptTracking({
       async getWalletSecurity(userId) {
@@ -435,10 +436,11 @@ test("wallet PIN setup stores a hash and payDriver verifies PIN before charging"
           serviceChargeAmount: 10,
           walletDebitAmount: input.amount + 10,
           walletBalance: 1200,
+          transactionDiagnostics: { attemptCount: 2, durationMs: 7 },
         };
       },
     }),
-    logger: createTestLogger(),
+    logger: payLogger,
     now: () => 123456789,
     randomToken: () => "abcdef12",
   });
@@ -447,6 +449,7 @@ test("wallet PIN setup stores a hash and payDriver verifies PIN before charging"
   await payHandler(
     {
       auth: { uid: "student_1", appRole: "student" },
+      requestId: "lt-run-hot_6-0",
       body: {
         driverId: "driver_1",
         amount: 300,
@@ -470,6 +473,15 @@ test("wallet PIN setup stores a hash and payDriver verifies PIN before charging"
   assert.equal("serviceChargeAmount" in paymentInput, false);
   assert.equal("walletDebitAmount" in paymentInput, false);
   assert.equal(paymentInput.pinFailureStateToClear, null);
+  const successLog = payLogger.entries.find((entry) => entry.event === "wallet_pay_driver_success");
+  assert.equal(successLog.requestId, "lt-run-hot_6-0");
+  assert.equal(successLog.loadTestPhase, "hot_6");
+  assert.equal(successLog.transactionAttemptCount, 2);
+  assert.equal(successLog.transactionDurationMs, 7);
+  assert.equal(successLog.preTransactionDurationMs, 0);
+  assert.equal(successLog.totalDurationMs, 0);
+  assert.equal(payLogger.entries.some((entry) => entry.pin === "1234"), false);
+  assert.equal(JSON.stringify(payLogger.entries).includes("qrpay_student_123"), false);
 });
 
 test("payDriver resolves a payment code once and returns authoritative identity", async () => {
@@ -535,6 +547,54 @@ test("payDriver resolves a payment code once and returns authoritative identity"
   assert.equal(res.body.driverId, "driver_1");
   assert.equal(res.body.driverDisplayName, "Ada Driver");
   assert.equal(JSON.stringify(logger.entries).includes("a1b2c"), false);
+});
+
+test("payDriver logs failed transaction diagnostics without changing the public error", async () => {
+  const security = await walletController.createWalletPinHash("1234");
+  const logger = createCapturingLogger();
+  const handler = walletController.payDriver({
+    wallets: withPaymentAttemptTracking({
+      async getWalletSecurity() {
+        return security;
+      },
+      async recordWalletPinFailure() {
+        throw new Error("correct PIN should not record a failure");
+      },
+      async payDriverWithWallet(input) {
+        input.transactionDiagnosticsSink.attemptCount = 3;
+        input.transactionDiagnosticsSink.durationMs = 19;
+        const error = new Error("Firestore transaction contention exhausted retries.");
+        error.code = "ABORTED";
+        throw error;
+      },
+    }),
+    logger,
+    now: () => 123456789,
+    randomToken: () => "abcdef12",
+  });
+  const res = createJsonResponseCapture();
+
+  await handler({
+    auth: { uid: "student_1", appRole: "student" },
+    requestId: "lt_qrload1_fault_restart_1",
+    body: {
+      driverId: "driver_1",
+      amount: 300,
+      clientRequestId: "qrpay_failed_diagnostics_123",
+      pin: "1234",
+    },
+  }, res);
+
+  assert.equal(res.statusCode, 500);
+  assert.deepEqual(res.body, {
+    error: "Unable to pay driver.",
+    code: "PAY_DRIVER_FAILED",
+  });
+  const failure = logger.entries.find((entry) => entry.event === "wallet_pay_driver_failed");
+  assert.equal(failure.loadTestPhase, "fault_restart");
+  assert.equal(failure.storeErrorCode, "ABORTED");
+  assert.equal(failure.transactionAttemptCount, 3);
+  assert.equal(failure.transactionDurationMs, 19);
 });
 
 test("payDriver preserves PIN errors when payment-code resolution finds nothing", async () => {
