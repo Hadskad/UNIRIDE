@@ -1568,6 +1568,9 @@ test("payDriverWithWallet moves QR payment money atomically and records audit ro
 
   assert.equal(result.walletBalance, 1190);
   assert.equal(result.driverAmount, 300);
+  assert.equal(result.transactionDiagnostics.attemptCount, 1);
+  assert.equal(Number.isSafeInteger(result.transactionDiagnostics.durationMs), true);
+  assert.equal(result.transactionDiagnostics.durationMs >= 0, true);
   assert.equal(studentWallet.availableBalance, 1190);
   assert.equal(studentWallet.totalSpent, 310);
   assert.equal(driverWallet.availableBalance, 800);
@@ -2135,6 +2138,7 @@ test("payDriverWithWallet rejects disabled drivers and insufficient balance", as
     canReceivePayment: false,
   });
 
+  const disabledDiagnostics = {};
   await assert.rejects(
     () =>
       store.payDriverWithWallet({
@@ -2143,9 +2147,15 @@ test("payDriverWithWallet rejects disabled drivers and insufficient balance", as
         driverId: "driver_1",
         amount: 50,
         clientRequestId: "qrpay_disabled",
+        transactionDiagnosticsSink: disabledDiagnostics,
       }),
-    /Driver cannot receive payment/
+    (error) => {
+      assert.match(error.message, /Driver cannot receive payment/);
+      return true;
+    }
   );
+  assert.equal(disabledDiagnostics.attemptCount, 1);
+  assert.equal(Number.isSafeInteger(disabledDiagnostics.durationMs), true);
 
   firestore.documents.set("driver_payment_profiles/driver_1", {
     driverId: "driver_1",

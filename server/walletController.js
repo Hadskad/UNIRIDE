@@ -57,6 +57,18 @@ const SUPPORTED_WITHDRAWAL_PROTOCOL_VERSIONS = new Set([
 ]);
 const ALLOWED_DEPOSIT_ROLES = new Set(["student", "rider"]);
 
+function paymentLoadTestPhase(requestId) {
+  const normalized = typeof requestId === "string" ? requestId.trim() : "";
+  const clean = /^lt-[a-z0-9]{1,20}-(smoke|warmup|hot_\d+|distributed_\d+|steady)-\d+$/.exec(
+    normalized
+  );
+  if (clean) return clean[1];
+  const fault = /^lt_[a-z0-9]{1,20}_fault_(lost_response|timeout|restart)_\d+(?:_(?:status|arm|state))?$/.exec(
+    normalized
+  );
+  return fault ? `fault_${fault[1]}` : null;
+}
+
 function readRequestHeader(req, name) {
   const fromGetter = req?.get?.(name);
   if (typeof fromGetter === "string") return fromGetter.trim();
@@ -1349,6 +1361,9 @@ function payDriver({
   randomToken = createRandomToken,
 } = {}) {
   return async (req, res) => {
+    const paymentRequestStartedAtMs = now();
+    const loadTestPhase = paymentLoadTestPhase(req.requestId);
+    const loadTestRequestId = loadTestPhase == null ? null : req.requestId;
     const userId = req.auth?.uid;
     if (!userId) {
       return res.status(401).json({ error: "Authentication required." });
@@ -1378,6 +1393,7 @@ function payDriver({
     let paymentSecurity = null;
     let pinAuthorized = false;
     let resolvedDriverId = parsed.driverId;
+    const storeTransactionDiagnostics = {};
     const markAttemptFailed = async ({ code, message, reviewRequired = false }) => {
       // PIN failures belong to wallet-security auditing. A payment operation is
       // only created after authorization, and is written once with its terminal
@@ -1491,10 +1507,18 @@ function payDriver({
         authorizationCredentialUpdatedAt:
           security.walletPinUpdatedAt ?? null,
         pinFailureStateToClear: walletPinFailureStateToClear(security),
+        transactionDiagnosticsSink: storeTransactionDiagnostics,
       });
+      const paymentCompletedAtMs = now();
+      const totalDurationMs = Math.max(
+        0,
+        paymentCompletedAtMs - paymentRequestStartedAtMs
+      );
 
       logger?.info?.({
         event: result.idempotent ? "wallet_pay_driver_idempotent" : "wallet_pay_driver_success",
+        requestId: loadTestRequestId,
+        loadTestPhase,
         userId,
         driverId: resolvedDriverId,
         txId: result.txId,
@@ -1506,6 +1530,16 @@ function payDriver({
           result.pricingPolicyVersion ?? pricing.pricingPolicyVersion,
         paymentOperationSchemaVersion:
           result.paymentOperationSchemaVersion ?? null,
+        transactionAttemptCount:
+          result.transactionDiagnostics?.attemptCount ?? null,
+        transactionDurationMs:
+          result.transactionDiagnostics?.durationMs ?? null,
+        preTransactionDurationMs: Math.max(
+          0,
+          totalDurationMs -
+            Number(result.transactionDiagnostics?.durationMs ?? 0)
+        ),
+        totalDurationMs,
       });
 
       return res.status(200).json({
@@ -1536,9 +1570,17 @@ function payDriver({
       });
       logger?.error?.({
         event: "wallet_pay_driver_failed",
+        requestId: loadTestRequestId,
+        loadTestPhase,
         userId,
         driverId: resolvedDriverId,
         code,
+        storeErrorCode: error?.code ?? null,
+        transactionAttemptCount:
+          storeTransactionDiagnostics.attemptCount ?? null,
+        transactionDurationMs:
+          storeTransactionDiagnostics.durationMs ?? null,
+        totalDurationMs: Math.max(0, now() - paymentRequestStartedAtMs),
         err: String(error),
       });
       return res.status(statusCode).json({ error: message, code });

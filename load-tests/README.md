@@ -1,5 +1,10 @@
 # Staging native-funding load-test runbook
 
+The dedicated user-to-driver QR payment certification suite is documented in
+[`QR_PAYMENT_RUNBOOK.md`](./QR_PAYMENT_RUNBOOK.md). It has its own fail-closed
+staging guards, deterministic workload, financial audit, reliability campaign,
+and evidence-bundling workflow; use that runbook for QR payment rollout work.
+
 This suite certifies the app-controlled NGN bank-transfer funding path against
 the existing staging API, staging wallet worker, staging Firebase project, and
 Flutterwave test mode. It does not replace Flutterwave, manufacture webhooks,

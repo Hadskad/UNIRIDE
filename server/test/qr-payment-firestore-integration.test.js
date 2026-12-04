@@ -262,3 +262,72 @@ test("the emulator serializes cancellation and competing submissions of the same
     .where("activityOwnerId", "==", driverId).get();
   assert.equal(receipts.size, paid ? 1 : 0);
 });
+
+test("6, 10, and 15 distinct students can concurrently pay one driver exactly once", {
+  skip: !process.env.FIRESTORE_EMULATOR_HOST,
+  timeout: 120_000,
+}, async (context) => {
+  const tag = randomUUID();
+  const app = initializeApp({
+    projectId: process.env.GCLOUD_PROJECT ?? "demo-uniride-funding",
+  }, tag);
+  context.after(() => deleteApp(app));
+  const firestore = getFirestore(app);
+  const wallets = createWalletStore({ firestore });
+
+  for (const concurrency of [6, 10, 15]) {
+    const driverId = `driver_${concurrency}_${tag}`;
+    const driverWallet = firestore.collection("wallets").doc(driverId);
+    const students = Array.from({ length: concurrency }, (_, index) => ({
+      id: `student_${concurrency}_${index}_${tag}`,
+      requestId: `qrpay_wave_${concurrency}_${String(index).padStart(2, "0")}`,
+    }));
+    await Promise.all([
+      driverWallet.set(signedWallet(driverId, { role: "rider" }, firestore)),
+      firestore.collection("driver_payment_profiles").doc(driverId).set({
+        driverId,
+        displayName: `Driver ${concurrency}`,
+        isActive: true,
+        canReceivePayment: true,
+      }),
+      ...students.map(({ id }) => firestore.collection("wallets").doc(id).set(
+        signedWallet(id, {
+          ...buildWalletDocument({ userId: id, role: "student" }),
+          availableBalance: 500,
+        }, firestore)
+      )),
+    ]);
+
+    const results = await Promise.all(students.map(({ id, requestId }, index) =>
+      wallets.payDriverWithWallet({
+        txId: `${tag}_${concurrency}_${index}`,
+        studentId: id,
+        driverId,
+        amount: 50,
+        clientRequestId: requestId,
+      })
+    ));
+    assert.equal(new Set(results.map((result) => result.txId)).size, concurrency);
+    assert.equal(results.every((result) => result.idempotent === false), true);
+
+    const [driverAfter, receipts, studentWallets] = await Promise.all([
+      driverWallet.get(),
+      firestore.collection("wallet_transactions").where("activityOwnerId", "==", driverId).get(),
+      Promise.all(students.map(({ id }) => firestore.collection("wallets").doc(id).get())),
+    ]);
+    assert.equal(driverAfter.data().availableBalance, concurrency * 50);
+    assert.equal(driverAfter.data().walletVersion, concurrency);
+    assert.equal(driverAfter.data().totalReceived, concurrency * 50);
+    assert.equal(receipts.size, concurrency);
+    for (const studentWallet of studentWallets) {
+      assert.equal(studentWallet.data().availableBalance, 440);
+      assert.equal(studentWallet.data().walletVersion, 2);
+      assert.equal(studentWallet.data().totalSpent, 60);
+    }
+    for (const result of results) {
+      const ledgers = await firestore.collection("wallet_ledger")
+        .where("transactionId", "==", result.txId).get();
+      assert.equal(ledgers.size, 2);
+    }
+  }
+});

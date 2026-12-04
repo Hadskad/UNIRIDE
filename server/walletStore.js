@@ -5848,6 +5848,7 @@ function createWalletStore({ firestore = firebase.firestore(), seal } = {}) {
     studentDisplayName = null,
     authorizationCredentialUpdatedAt = null,
     pinFailureStateToClear = null,
+    transactionDiagnosticsSink = null,
   } = {}) {
     const normalizedTxId = requireNonEmptyString(txId, "txId");
     const normalizedStudentId = requireNonEmptyString(studentId, "studentId");
@@ -5881,7 +5882,14 @@ function createWalletStore({ firestore = firebase.firestore(), seal } = {}) {
     });
     const studentSecurityRef = walletSecurityRef(normalizedStudentId);
 
-    return firestore.runTransaction(async (transaction) => {
+    const transactionStartedAtMs = Date.now();
+    let transactionAttemptCount = 0;
+    const paymentPromise = firestore.runTransaction(async (transaction) => {
+      // Firestore can invoke a transaction callback more than once when a
+      // document changes concurrently. Counting callback invocations gives the
+      // load-test and production logs contention evidence without adding any
+      // database work to the financial transaction.
+      transactionAttemptCount += 1;
       const paymentOperationSnapshot = await transaction.get(paymentAttemptRef);
       const paymentOperation = serializeWalletPaymentAttempt(
         paymentOperationSnapshot
@@ -6234,6 +6242,25 @@ function createWalletStore({ firestore = firebase.firestore(), seal } = {}) {
           WALLET_PAYMENT_OPERATION_SCHEMA_VERSION,
       };
     });
+    let paymentResult;
+    let transactionDiagnostics;
+    try {
+      paymentResult = await paymentPromise;
+    } finally {
+      transactionDiagnostics = {
+        attemptCount: transactionAttemptCount,
+        durationMs: Date.now() - transactionStartedAtMs,
+      };
+      if (transactionDiagnosticsSink != null &&
+          typeof transactionDiagnosticsSink === "object") {
+        transactionDiagnosticsSink.attemptCount = transactionDiagnostics.attemptCount;
+        transactionDiagnosticsSink.durationMs = transactionDiagnostics.durationMs;
+      }
+    }
+    return {
+      ...paymentResult,
+      transactionDiagnostics,
+    };
   }
 
   function adminPaymentAttemptQuery({

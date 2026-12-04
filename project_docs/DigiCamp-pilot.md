@@ -30,3 +30,28 @@ Day	Minimum outcome
 
 
 With 21 founder hours, Day 7 is a conditional decision point, not a promised launch. Any failed or unperformed P0 gate keeps real-money traffic paused.
+
+
+
+
+#!/bin/bash
+set -euo pipefail
+
+cd "$CM_BUILD_DIR"
+
+flutter --version | head -1 | grep -F "Flutter 3.41.3"
+xcodebuild -version | head -1 | grep -Fx "Xcode 27.2"
+test "$(pod --version)" = "1.17.0"
+
+test -f ios/Podfile.lock
+
+flutter pub get
+
+cd ios
+pod install --deployment
+cd ..
+
+git diff --exit-code -- ios/Podfile.lock
+
+plutil -lint ios/Runner/Info.plist
+plutil -lint ios/Runner/Runner.entitlements
