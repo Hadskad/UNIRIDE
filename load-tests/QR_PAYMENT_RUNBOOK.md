@@ -13,13 +13,24 @@ instance count, rules, indexes, flags, or release SHA.
 
 ## Decisions required before spending or running load
 
-The release owner must supply these values; the harness does not guess them:
+The release owner must supply the frozen release-candidate Git SHA. In plain
+language, this is the permanent ID of the exact version of the code being
+tested. The same SHA must be deployed to the staging API and worker. Freezing
+it prevents a later code change from making the three results incomparable or
+allowing an untested version to reach production.
 
-1. The frozen release-candidate Git SHA deployed to both staging services and
-   built into the staging Android APK.
-2. Three unique clean-run IDs and the Nigerian campus peak windows for them.
-3. Confirmation that no unrelated staging traffic will overlap each run.
-4. After all three characterization runs, the fixed API p95 and p99 SLOs.
+The remaining campaign choices are fixed as follows:
+
+1. Use three easy-to-identify clean-run IDs: `morning`, `noon`, and `evening`.
+   If a run must be discarded and repeated, append a number such as
+   `morning2`; never reuse a fixture pool.
+2. Start the runs at 07:00, 12:00, and 18:00 West Africa Time respectively.
+   Each run uses the same profile; there are no separate complicated peak
+   configurations.
+3. No unrelated test, deployment, or staging traffic may overlap a run.
+4. Physical-device and degraded-network testing are deferred to a separate
+   hands-on exercise and do not block this automated campaign.
+5. After all three characterization runs, the fixed API p95 and p99 SLOs.
    Enter those in `qr-payment-profile.json`, switch `mode` to
    `certification`, commit the decision, and rerun. Do not set or relax SLOs
    after seeing certification results.
@@ -67,7 +78,7 @@ $env:LOAD_TEST_CONFIRM_API_BASE_URL = $env:API_BASE_URL
 $env:GCLOUD_PROJECT = 'uniride-staging'
 $env:LOAD_TEST_FIREBASE_PROJECT_ID = 'uniride-staging'
 $env:LOAD_TEST_CONFIRM_PROJECT = 'uniride-staging'
-$env:LOAD_TEST_RUN_ID = '<unique-run-id>'
+$env:LOAD_TEST_RUN_ID = 'morning' # change to noon or evening for the other runs
 $env:LOAD_TEST_RELEASE_SHA = '<deployed-release-sha>'
 $env:LOAD_TEST_QR_PROFILE = './qr-payment-profile.json'
 $env:LOAD_TEST_WALLET_FIXTURES = "./.secrets/$($env:LOAD_TEST_RUN_ID)-qr-payment-fixtures.json"
@@ -213,49 +224,14 @@ and actual sets, balanced integer-kobo postings, one receipt, exactly two
 ledgers, immutable counterparties/pricing, and final balances/totals/versions,
 including pending and fractional balances. Any finding exits nonzero.
 
-## 8. Physical Android evidence
+## 8. Deferred physical check
 
-Build and install the exact staging release APK from the candidate SHA on one
-low-end and one typical supported phone. Both phones must already be signed in
-to dedicated mobile-only staging actors funded through Flutterwave test mode.
-Do not use any actor from the clean 520-student/50-driver pool or the reliability
-pool: app-generated request IDs are intentionally independent of the k6
-expected set. Seal the clean financial audit first, then collect mobile evidence
-and retain a separate admin transaction/integrity export for these actors.
-Put the student on **Scan to pay** and the driver
-on **Receive Payment**, with the QR visible. Install Appium 2 and UiAutomator2,
-start one Appium server, and set:
-
-```powershell
-$env:APPIUM_SERVER_URL = 'http://127.0.0.1:4723'
-$env:LOAD_TEST_ANDROID_PACKAGE = 'com.neurax.uniride.staging'
-$env:LOAD_TEST_CONFIRM_ANDROID_PACKAGE = $env:LOAD_TEST_ANDROID_PACKAGE
-$env:LOAD_TEST_APK_SHA256 = '<sha256-of-installed-release-apk>'
-$env:LOAD_TEST_CONFIRM_APK_SHA256 = $env:LOAD_TEST_APK_SHA256
-$env:LOAD_TEST_STUDENT_UDID = '<student-phone-adb-serial>'
-$env:LOAD_TEST_DRIVER_UDID = '<driver-phone-adb-serial>'
-$env:LOAD_TEST_STUDENT_PIN = '<fixture-pin>'
-$env:LOAD_TEST_PAYMENT_AMOUNT_NGN = '50'
-$env:LOAD_TEST_MOBILE_SAMPLES = '25'
-$env:LOAD_TEST_MOBILE_MIN_INTERVAL_MS = '7000'
-$env:LOAD_TEST_DEVICE_DIRECTION = 'low_end_student_typical_driver'
-$env:LOAD_TEST_NETWORK_PROFILE = 'healthy'
-node load-tests/mobile/android-payment-timing.mjs
-```
-
-Repeat with `typical_student_low_end_driver`. Then apply an external,
-independently verified 250–400 ms RTT, 1–2 Mbps, 1–2% loss profile and repeat
-both directions with `LOAD_TEST_NETWORK_PROFILE=degraded`. The four files total
-100 samples. The recorder uses monotonic external timing from confirmation to
-visible student success and a new server-confirmed driver receipt; it also
-records staging clock offsets before and after. The seven-second confirmation
-spacing keeps each physical student below the real 10-payments/minute limiter;
-do not reduce it below six seconds. Use
-`LOAD_TEST_MOBILE_CANARY=true` only for 1–25 sample setup checks.
-
-The authenticated driver observer remains authoritative for balance delivery.
-The physical driver view supplies independent release-app visibility evidence.
-Repeat at least one lost-response case on each device/network profile.
+Physical-device and degraded-network testing are intentionally outside this
+automated campaign. Perform the hands-on app check separately after the clean
+financial audit. Do not use actors from the clean or reliability pools. The
+optional `load-tests/mobile/android-payment-timing.mjs` helper remains available
+if external timing is useful, but no Android or network-emulation artifact is
+required by the automated evidence gate.
 
 ## 9. Separate reliability campaign
 
@@ -287,18 +263,17 @@ return the original transaction. Never restart or send traffic to production.
 
 ## 10. Seal the evidence
 
-After placing the exported server log and all four physical reports alongside
-the generated artifacts, run:
+After placing the exported server log alongside the generated artifacts, run:
 
 ```powershell
 node load-tests/bundle-qr-payment-evidence.cjs `
   --run-id $env:LOAD_TEST_RUN_ID
 ```
 
-The command refuses incomplete or failed preflight/analysis/audit sets and
-creates a SHA-256 evidence manifest. Add resource screenshots, correlated
-transaction-retry log export, fault-proxy evidence, and the human run notes to
-the retained run folder.
+The command refuses incomplete or failed preflight/analysis/audit/observer sets
+and creates a SHA-256 evidence manifest. Add resource screenshots, correlated
+transaction-retry log export, fault-proxy evidence, any separately collected
+physical evidence, and the human run notes to the retained run folder.
 
 Safety and reliability are zero-tolerance gates. Characterization reports
 speed but cannot pass speed. Only the later unchanged certification workload,

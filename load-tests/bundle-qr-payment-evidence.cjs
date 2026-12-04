@@ -35,25 +35,18 @@ async function main() {
     '-server-analysis.json',
     '-server-per-request.csv',
     '-qr-payment-audit.json',
-    '-android-low_end_student_typical_driver-healthy.json',
-    '-android-typical_student_low_end_driver-healthy.json',
-    '-android-low_end_student_typical_driver-degraded.json',
-    '-android-typical_student_low_end_driver-degraded.json',
   ];
   const names = (await readdir(resultsDir)).filter((name) => name.startsWith(`${runId}-`));
   const missing = requiredSuffixes
     .map((suffix) => `${runId}${suffix}`)
     .filter((name) => !names.includes(name));
   if (missing.length) throw new Error(`Evidence bundle is incomplete:\n${missing.join('\n')}`);
-  const mobileSuffixes = requiredSuffixes.filter((suffix) => suffix.includes('-android-'));
-  const [preflight, analysis, serverAnalysis, audit, observerText, ...mobileReports] = await Promise.all([
+  const [preflight, analysis, serverAnalysis, audit, observerText] = await Promise.all([
     readFile(path.join(resultsDir, `${runId}-qr-payment-preflight.json`), 'utf8').then(JSON.parse),
     readFile(path.join(resultsDir, `${runId}-qr-payment-analysis.json`), 'utf8').then(JSON.parse),
     readFile(path.join(resultsDir, `${runId}-server-analysis.json`), 'utf8').then(JSON.parse),
     readFile(path.join(resultsDir, `${runId}-qr-payment-audit.json`), 'utf8').then(JSON.parse),
     readFile(path.join(resultsDir, `${runId}-driver-observer.ndjson`), 'utf8'),
-    ...mobileSuffixes.map((suffix) =>
-      readFile(path.join(resultsDir, `${runId}${suffix}`), 'utf8').then(JSON.parse)),
   ]);
   if (preflight.passed !== true || analysis.complete !== true ||
       serverAnalysis.complete !== true || audit.passed !== true ||
@@ -74,21 +67,6 @@ async function main() {
       observerCompleted[0].passed !== true || observerCompleted[0].driverCount < 1) {
     throw new Error('Driver-observer evidence is incomplete or failed.');
   }
-  const apkShas = new Set();
-  for (const report of mobileReports) {
-    if (report.schemaVersion !== 1 || report.runId !== runId ||
-        report.releaseSha !== preflight.releaseSha || report.passed !== true ||
-        report.canary !== false || report.sampleCount !== 25 ||
-        !Array.isArray(report.samples) || report.samples.length !== 25 ||
-        !Array.isArray(report.clocks) || report.clocks.length !== 2 ||
-        !/^[a-f0-9]{64}$/.test(report.apkSha ?? '')) {
-      throw new Error('A formal Android timing report is incomplete or belongs to another release.');
-    }
-    apkShas.add(report.apkSha);
-  }
-  if (apkShas.size !== 1) {
-    throw new Error('Android timing reports do not use one identical candidate APK.');
-  }
   const outputPath = path.resolve(values.output ??
     path.join(resultsDir, `${runId}-evidence-manifest.json`));
   const files = [];
@@ -105,7 +83,6 @@ async function main() {
     projectId: preflight.projectId,
     generatedAt: new Date().toISOString(),
     complete: true,
-    androidApkSha256: [...apkShas][0],
     files,
   };
   await mkdir(path.dirname(outputPath), { recursive: true });
