@@ -597,6 +597,51 @@ test("payDriver logs failed transaction diagnostics without changing the public 
   assert.equal(failure.transactionDurationMs, 19);
 });
 
+test("payDriver records a controlled spending pause as a definitive failure", async () => {
+  const security = await walletController.createWalletPinHash("1234");
+  let recordedFailure = null;
+  const handler = walletController.payDriver({
+    wallets: withPaymentAttemptTracking({
+      async getWalletSecurity() {
+        return security;
+      },
+      async recordWalletPinFailure() {
+        throw new Error("correct PIN should not record a failure");
+      },
+      async markWalletPaymentAttemptFailed(input) {
+        recordedFailure = input;
+      },
+      async payDriverWithWallet() {
+        const error = new Error("Wallet spending is paused.");
+        error.code = "WALLET_SPENDING_PAUSED";
+        throw error;
+      },
+    }),
+    logger: createTestLogger(),
+    now: () => 123456789,
+    randomToken: () => "abcdef12",
+  });
+  const res = createJsonResponseCapture();
+
+  await handler({
+    auth: { uid: "student_1", appRole: "student" },
+    body: {
+      driverId: "driver_1",
+      amount: 300,
+      clientRequestId: "qrpay_paused_123",
+      pin: "1234",
+    },
+  }, res);
+
+  assert.equal(res.statusCode, 503);
+  assert.deepEqual(res.body, {
+    error: "Wallet payments are temporarily paused.",
+    code: "WALLET_SPENDING_PAUSED",
+  });
+  assert.equal(recordedFailure.failureCode, "WALLET_SPENDING_PAUSED");
+  assert.equal(recordedFailure.reviewRequired, false);
+});
+
 test("payDriver preserves PIN errors when payment-code resolution finds nothing", async () => {
   const security = await walletController.createWalletPinHash("1234");
   let transferCalled = false;
@@ -2667,6 +2712,58 @@ test("withdrawal webhook durably wakes verification for a pending transfer", asy
   assert.equal(calls[0].providerStatus, "NEW");
 });
 
+test("withdrawal webhook reports a durable candidate identity contradiction", async () => {
+  const logger = createCapturingLogger();
+  const handler = walletController.handleFlutterwaveDepositWebhook({
+    wallets: {
+      async findWithdrawalAttemptByReference() {
+        return {
+          attemptId: "wd_conflict_attempt_1",
+          withdrawalId: "wd_conflict",
+          driverId: "driver_1",
+          providerTransferId: null,
+          providerReference: "UNIRIDEWDconflict123",
+        };
+      },
+      async findWithdrawalAttemptByTransferId() {
+        throw new Error("reference lookup should resolve the attempt");
+      },
+      async recordWithdrawalWebhookEvent() {
+        return { contradiction: true };
+      },
+    },
+    flutterwave: {},
+    logger,
+    verifyWebhookSignature: () => true,
+  });
+  const res = createJsonResponseCapture();
+
+  await handler({
+    headers: {},
+    body: {
+      event: "transfer.completed",
+      data: {
+        id: "trf_conflict_2",
+        reference: "UNIRIDEWDconflict123",
+        status: "PENDING",
+      },
+    },
+  }, res);
+
+  assert.equal(res.statusCode, 200);
+  assert.deepEqual(res.body, {
+    success: true,
+    queued: false,
+    reason: "provider_identity_contradiction",
+  });
+  assert.equal(
+    logger.entries.some(
+      (entry) => entry.event === "wallet_withdrawal_webhook_identity_contradiction"
+    ),
+    true
+  );
+});
+
 test("handleFlutterwaveDepositWebhook ignores signed payloads without deposit identifiers", async () => {
   const handler = walletController.handleFlutterwaveDepositWebhook({
     wallets: {},
@@ -3384,6 +3481,45 @@ test("requestWithdrawal requires an explicit kill-switch enable in gateway mode"
 
   assert.equal(res.statusCode, 503);
   assert.equal(res.body.code, "WITHDRAWALS_DISABLED");
+  assert.equal(called, false);
+});
+
+test("requestWithdrawal canary allowlist fails closed before wallet or provider work", async () => {
+  const previous = {
+    transport: process.env.WITHDRAWAL_PROVIDER_TRANSPORT,
+    enabled: process.env.WITHDRAWALS_ENABLED,
+    canary: process.env.WITHDRAWAL_CANARY_DRIVER_IDS_JSON,
+  };
+  process.env.WITHDRAWAL_PROVIDER_TRANSPORT = "fly_gateway_v1";
+  process.env.WITHDRAWALS_ENABLED = "true";
+  process.env.WITHDRAWAL_CANARY_DRIVER_IDS_JSON = JSON.stringify(["driver_canary"]);
+  let called = false;
+  const unavailable = async () => { called = true; };
+  const handler = walletController.requestWithdrawal({
+    wallets: { getWalletSecurity: unavailable },
+    flutterwave: { createDirectBankTransfer: unavailable },
+    logger: createTestLogger(),
+    now: FIXED_WITHDRAWAL_REQUEST_NOW,
+  });
+  const res = createJsonResponseCapture();
+
+  try {
+    await handler({
+      auth: { uid: "driver_not_allowed", appRole: "rider" },
+      headers: { "x-uniride-withdrawal-protocol": "3" },
+      body: {},
+    }, res);
+  } finally {
+    if (previous.transport == null) delete process.env.WITHDRAWAL_PROVIDER_TRANSPORT;
+    else process.env.WITHDRAWAL_PROVIDER_TRANSPORT = previous.transport;
+    if (previous.enabled == null) delete process.env.WITHDRAWALS_ENABLED;
+    else process.env.WITHDRAWALS_ENABLED = previous.enabled;
+    if (previous.canary == null) delete process.env.WITHDRAWAL_CANARY_DRIVER_IDS_JSON;
+    else process.env.WITHDRAWAL_CANARY_DRIVER_IDS_JSON = previous.canary;
+  }
+
+  assert.equal(res.statusCode, 503);
+  assert.equal(res.body.code, "WITHDRAWAL_CANARY_RESTRICTED");
   assert.equal(called, false);
 });
 

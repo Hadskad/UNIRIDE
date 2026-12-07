@@ -21,7 +21,18 @@ function asNonEmptyString(value) {
 }
 
 class PayoutGatewayError extends Error {
-  constructor(message, { code, statusCode, dispatchOutcome, retryable, responseBody } = {}) {
+  constructor(
+    message,
+    {
+      code,
+      statusCode,
+      dispatchOutcome,
+      retryable,
+      responseBody,
+      recoveryProven,
+      retryAfterMs,
+    } = {}
+  ) {
     super(message);
     this.name = "PayoutGatewayError";
     this.code = code ?? "PAYOUT_GATEWAY_ERROR";
@@ -29,6 +40,11 @@ class PayoutGatewayError extends Error {
     this.dispatchOutcome = dispatchOutcome ?? "outcome_unknown";
     this.retryable = retryable !== false;
     this.responseBody = responseBody ?? null;
+    this.recoveryProven = recoveryProven === true;
+    this.retryAfterMs =
+      Number.isFinite(Number(retryAfterMs)) && Number(retryAfterMs) > 0
+        ? Number(retryAfterMs)
+        : null;
   }
 }
 
@@ -115,6 +131,7 @@ function createPayoutGatewayClient({
   now = Date.now,
   randomNonce = () => crypto.randomBytes(16).toString("hex"),
   timeoutMs = DEFAULT_TIMEOUT_MS,
+  ambiguousRecoveryEnabled = false,
 } = {}) {
   const base = new URL(asNonEmptyString(baseUrl) ?? "");
   if (base.protocol !== "https:") throw new Error("Payout gateway URL must use HTTPS.");
@@ -201,6 +218,8 @@ function createPayoutGatewayClient({
           dispatchOutcome,
           retryable: gatewayError.retryable !== false,
           responseBody: response.body,
+          recoveryProven: gatewayError.recoveryProven === true,
+          retryAfterMs: gatewayError.retryAfterMs,
         }
       );
     }
@@ -216,9 +235,16 @@ function createPayoutGatewayClient({
     return response.body;
   }
 
-  async function submitTransfer(input, replayOnly) {
+  async function submitTransfer(input, mode) {
+    const replayOnly = mode === "replay";
+    const recovery = mode === "recover";
+    const path = replayOnly
+      ? "/internal/v1/transfers:replay"
+      : recovery
+        ? "/internal/v1/transfers:recover"
+        : "/internal/v1/transfers:create";
     const result = await call(
-      replayOnly ? "/internal/v1/transfers:replay" : "/internal/v1/transfers:create",
+      path,
       {
         bankCode: input.accountBank,
         accountNumber: input.accountNumber,
@@ -247,7 +273,35 @@ function createPayoutGatewayClient({
   }
 
   async function checkReadiness() {
-    await call("/internal/v1/readiness", {});
+    const result = await call("/internal/v1/readiness", {});
+    if (
+      ambiguousRecoveryEnabled &&
+      !Array.isArray(result.capabilities)
+    ) {
+      throw new PayoutGatewayError(
+        "Payout gateway readiness did not include recovery capabilities.",
+        {
+          code: "GATEWAY_CAPABILITY_MISSING",
+          dispatchOutcome: "not_sent",
+          retryable: true,
+          responseBody: result,
+        }
+      );
+    }
+    if (
+      ambiguousRecoveryEnabled &&
+      !result.capabilities.includes("ambiguous_recovery_v1")
+    ) {
+      throw new PayoutGatewayError(
+        "Payout gateway does not advertise ambiguous recovery support.",
+        {
+          code: "GATEWAY_CAPABILITY_MISSING",
+          dispatchOutcome: "not_sent",
+          retryable: true,
+          responseBody: result,
+        }
+      );
+    }
     return true;
   }
 
@@ -257,8 +311,11 @@ function createPayoutGatewayClient({
     providerKeyVersion: GATEWAY_KEY_VERSION,
     canDispatchTransfer,
     checkReadiness,
-    createDirectBankTransfer: (input) => submitTransfer(input, false),
-    replayDirectBankTransfer: (input) => submitTransfer(input, true),
+    createDirectBankTransfer: (input) => submitTransfer(input, "create"),
+    replayDirectBankTransfer: (input) => submitTransfer(input, "replay"),
+    recoverDirectBankTransfer: ambiguousRecoveryEnabled
+      ? (input) => submitTransfer(input, "recover")
+      : undefined,
     retrieveTransfer,
   };
 }

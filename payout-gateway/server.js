@@ -3,7 +3,11 @@ assertMoneyRuntime();
 const crypto = require("crypto");
 const http = require("http");
 
-const { createFlutterwaveClient, requestJson } = require("../server/flutterwaveClient");
+const {
+  createFlutterwaveClient,
+  getProviderResponseMetadata,
+  requestJson,
+} = require("../server/flutterwaveClient");
 const {
   decodeHmacSecret,
   verifyGatewayRequest,
@@ -20,6 +24,7 @@ const MAX_NONCES = 10_000;
 const ALLOWED_PATHS = new Set([
   "/internal/v1/readiness",
   "/internal/v1/transfers:create",
+  "/internal/v1/transfers:recover",
   "/internal/v1/transfers:replay",
   "/internal/v1/transfers:retrieve",
 ]);
@@ -86,12 +91,20 @@ function providerSafeRequestId(value, namespace) {
 }
 
 class GatewayRequestError extends Error {
-  constructor(message, { code = "INVALID_REQUEST", statusCode = 400 } = {}) {
+  constructor(
+    message,
+    {
+      code = "INVALID_REQUEST",
+      statusCode = 400,
+      dispatchOutcome = "not_sent",
+      retryable = false,
+    } = {}
+  ) {
     super(message);
     this.code = code;
     this.statusCode = statusCode;
-    this.dispatchOutcome = "not_sent";
-    this.retryable = false;
+    this.dispatchOutcome = dispatchOutcome;
+    this.retryable = retryable;
   }
 }
 
@@ -197,13 +210,16 @@ function sendJson(res, statusCode, body) {
   res.end(payload);
 }
 
-function providerFailure(error) {
+function providerFailure(error, { recovery = false } = {}) {
   const statusCode = Number(error?.statusCode);
-  const definitelyRejected =
+  const deterministicClientRejection =
     Number.isInteger(statusCode) &&
     statusCode >= 400 &&
     statusCode < 500 &&
     ![408, 409, 425, 429].includes(statusCode);
+  const recoveryProven = recovery === true && error?.idempotencyCacheHit === true;
+  const definitelyRejected =
+    deterministicClientRejection && (!recovery || recoveryProven);
   return {
     statusCode: definitelyRejected ? 422 : 502,
     code: definitelyRejected ? "PROVIDER_REJECTED" : "PROVIDER_OUTCOME_UNKNOWN",
@@ -212,6 +228,11 @@ function providerFailure(error) {
       : "Flutterwave transfer outcome is unknown.",
     dispatchOutcome: definitelyRejected ? "provider_rejected" : "outcome_unknown",
     retryable: !definitelyRejected,
+    recoveryProven,
+    retryAfterMs:
+      Number.isFinite(Number(error?.retryAfterMs)) && Number(error.retryAfterMs) > 0
+        ? Math.min(Number(error.retryAfterMs), 5 * 60 * 1000)
+        : null,
     providerCode:
       asNonEmptyString(error?.responseBody?.error?.code?.toString?.()) ??
       asNonEmptyString(error?.responseBody?.code?.toString?.()),
@@ -276,12 +297,29 @@ function createGatewayHandler({
   journal = createMemoryGatewayJournal(),
   rateLimiter = createRateLimiter(),
   submissionsPaused = false,
+  ambiguousRecoveryEnabled = false,
+  providerIdempotencyTtlMs = null,
 } = {}) {
   if (!flutterwave?.getTransferAccessToken || !flutterwave?.createDirectBankTransfer) {
     throw new Error("Flutterwave transfer client is required.");
   }
   if (!(hmacKeys instanceof Map) || hmacKeys.size === 0) throw new Error("Payout gateway HMAC keys are required.");
   const configuredCallbackUrl = validateHttpsUrl(callbackUrl, "FLW_TRANSFER_CALLBACK_URL");
+  const recoveryTtlMs = Number(providerIdempotencyTtlMs);
+  if (
+    ambiguousRecoveryEnabled &&
+    (!Number.isSafeInteger(recoveryTtlMs) || recoveryTtlMs <= 0)
+  ) {
+    throw new Error(
+      "PAYOUT_PROVIDER_IDEMPOTENCY_TTL_SECONDS is required when ambiguous recovery is enabled."
+    );
+  }
+  if (ambiguousRecoveryEnabled && !journal?.claimOperationRecovery) {
+    throw new Error("The payout journal does not support ambiguous recovery.");
+  }
+  const recoveryWindowMs = ambiguousRecoveryEnabled
+    ? Math.floor(recoveryTtlMs * 0.9)
+    : 0;
 
   return async function gatewayHandler(req, res) {
     const startedAt = now();
@@ -365,22 +403,46 @@ function createGatewayHandler({
         if (!exactObject(body, [])) throw new GatewayRequestError("Readiness body must be empty.");
         journal.healthCheck(startedAt);
         await flutterwave.getTransferAccessToken();
-        return sendJson(res, 200, { status: "ready", gatewayRequestId });
+        return sendJson(res, 200, {
+          status: "ready",
+          gatewayRequestId,
+          capabilities: ambiguousRecoveryEnabled
+            ? ["ambiguous_recovery_v1"]
+            : [],
+        });
       }
       const replayOnly = requestUrl.pathname === "/internal/v1/transfers:replay";
-      if (replayOnly || requestUrl.pathname === "/internal/v1/transfers:create") {
-        operation = replayOnly ? "replay" : "create";
+      const recoveryOnly = requestUrl.pathname === "/internal/v1/transfers:recover";
+      if (
+        replayOnly ||
+        recoveryOnly ||
+        requestUrl.pathname === "/internal/v1/transfers:create"
+      ) {
+        operation = replayOnly ? "replay" : recoveryOnly ? "recover" : "create";
         statusCode = 201;
         const input = validateCreateBody(body);
         if (input.callbackUrl !== configuredCallbackUrl) {
           throw new GatewayRequestError("Create transfer callback URL does not match gateway configuration.");
         }
         const payloadDigest = journal.payloadDigest(input);
-        if (!replayOnly && submissionsPaused) {
+        if (!replayOnly && !recoveryOnly && submissionsPaused) {
           return sendJson(res, 503, {
             gatewayRequestId,
             error: { code: "PAYOUT_SUBMISSIONS_PAUSED", message: "Payout submissions are paused.",
-              dispatchOutcome: "outcome_unknown", retryable: true },
+              // This guard runs before a journal entry is created and before
+              // any provider call, so retrying the same locked attempt is safe.
+              dispatchOutcome: "not_sent", retryable: true },
+          });
+        }
+        if (recoveryOnly && !ambiguousRecoveryEnabled) {
+          return sendJson(res, 503, {
+            gatewayRequestId,
+            error: {
+              code: "AMBIGUOUS_RECOVERY_DISABLED",
+              message: "Automatic ambiguous transfer recovery is disabled.",
+              dispatchOutcome: "outcome_unknown",
+              retryable: false,
+            },
           });
         }
         const saved = replayOnly ? journal.getOperation(input.providerIdempotencyKey) : null;
@@ -392,10 +454,27 @@ function createGatewayHandler({
               dispatchOutcome: "outcome_unknown", retryable: false },
           });
         }
+        const recoveryClaimToken = recoveryOnly
+          ? crypto.randomBytes(24).toString("hex")
+          : null;
         const journalResult = replayOnly
-          ? (saved.payloadDigest === payloadDigest
+          ? (saved == null
+            ? { action: "missing" }
+            : saved.payloadDigest === payloadDigest
             ? { action: saved.state, response: saved.response, error: saved.error }
             : { action: "conflict" })
+          : recoveryOnly
+            ? journal.claimOperationRecovery({
+                idempotencyKey: input.providerIdempotencyKey,
+                payloadDigest,
+                metadata: {
+                  withdrawalId: input.withdrawalId,
+                  attemptId: input.attemptId,
+                  providerReference: input.reference,
+                },
+                claimToken: recoveryClaimToken,
+                nowMs: startedAt,
+              })
           : journal.beginOperation({
           idempotencyKey: input.providerIdempotencyKey,
           payloadDigest,
@@ -410,6 +489,17 @@ function createGatewayHandler({
           throw new GatewayRequestError("Idempotency key was already used with a different payload.", {
             code: "IDEMPOTENCY_PAYLOAD_MISMATCH",
             statusCode: 409,
+          });
+        }
+        if (journalResult.action === "missing") {
+          return sendJson(res, 409, {
+            gatewayRequestId,
+            error: {
+              code: "RECOVERY_JOURNAL_ENTRY_MISSING",
+              message: "The original payout journal entry is unavailable.",
+              dispatchOutcome: "outcome_unknown",
+              retryable: false,
+            },
           });
         }
         if (journalResult.action === "completed") {
@@ -444,6 +534,17 @@ function createGatewayHandler({
             },
           });
         }
+        if (journalResult.action === "not_due") {
+          return sendJson(res, 409, {
+            gatewayRequestId,
+            error: {
+              code: "RECOVERY_NOT_DUE",
+              message: "The payout recovery attempt is not due yet.",
+              dispatchOutcome: "outcome_unknown",
+              retryable: true,
+            },
+          });
+        }
         if (journalResult.action === "unresolved") {
           return sendJson(res, 409, {
             gatewayRequestId,
@@ -455,7 +556,39 @@ function createGatewayHandler({
             },
           });
         }
-        journalOperation = { idempotencyKey: input.providerIdempotencyKey };
+        if (
+          recoveryOnly &&
+          startedAt - Number(journalResult.operation?.createdAt) >= recoveryWindowMs
+        ) {
+          journal.failOperation({
+            idempotencyKey: input.providerIdempotencyKey,
+            error: {
+              code: "RECOVERY_WINDOW_EXPIRED",
+              message: "The provider idempotency recovery window has expired.",
+              dispatchOutcome: "outcome_unknown",
+              retryable: false,
+            },
+            rejected: false,
+            nowMs: now(),
+            recoveryClaimToken,
+            lastErrorClass: "RECOVERY_WINDOW_EXPIRED",
+          });
+          return sendJson(res, 409, {
+            gatewayRequestId,
+            error: {
+              code: "RECOVERY_WINDOW_EXPIRED",
+              message: "The provider idempotency recovery window has expired.",
+              dispatchOutcome: "outcome_unknown",
+              retryable: false,
+            },
+          });
+        }
+        journalOperation = {
+          idempotencyKey: input.providerIdempotencyKey,
+          recoveryClaimToken,
+          recovery: recoveryOnly,
+          input,
+        };
         transfer = await flutterwave.createDirectBankTransfer({
           accountBank: input.bankCode,
           accountNumber: input.accountNumber,
@@ -472,22 +605,36 @@ function createGatewayHandler({
         operation = "retrieve";
         const input = validateRetrieveBody(body);
         transfer = await flutterwave.retrieveTransfer(input.transferId, {
-          idempotencyKey: providerSafeRequestId(
-            input.providerIdempotencyKey,
-            "RETRIEVEIDEMPOTENCY"
-          ),
           traceId: providerSafeRequestId(input.providerTraceId, "RETRIEVETRACE"),
         });
       }
+      const providerResponseMetadata = getProviderResponseMetadata(transfer);
       const normalized = normalizeTransfer(transfer);
       if (!normalized.id || !normalized.reference) {
         throw new Error("Flutterwave response did not include transfer identity.");
+      }
+      if (
+        journalOperation?.recovery &&
+        (normalized.reference !== journalOperation.input.reference ||
+          normalized.amount !== journalOperation.input.amountNaira ||
+          normalized.currency !== journalOperation.input.currency)
+      ) {
+        throw new GatewayRequestError(
+          "Recovered Flutterwave transfer identity does not match the locked payout.",
+          {
+            code: "PROVIDER_IDENTITY_MISMATCH",
+            statusCode: 409,
+            dispatchOutcome: "outcome_unknown",
+            retryable: false,
+          }
+        );
       }
       if (journalOperation) {
         journal.completeOperation({
           idempotencyKey: journalOperation.idempotencyKey,
           response: normalized,
           nowMs: now(),
+          recoveryClaimToken: journalOperation.recoveryClaimToken,
         });
       }
       logger.info?.({
@@ -496,9 +643,21 @@ function createGatewayHandler({
         operation,
         providerTransferId: normalized.id,
         providerStatus: normalized.status,
+        providerIdempotencyCacheHit:
+          providerResponseMetadata?.idempotencyCacheHit === true,
         durationMs: now() - startedAt,
       });
-      return sendJson(res, statusCode, { gatewayRequestId, transfer: normalized });
+      return sendJson(res, statusCode, {
+        gatewayRequestId,
+        transfer: normalized,
+        ...(journalOperation?.recovery
+          ? {
+              recovered: true,
+              providerIdempotencyCacheHit:
+                providerResponseMetadata?.idempotencyCacheHit === true,
+            }
+          : {}),
+      });
     } catch (error) {
       const failure = error instanceof GatewayRequestError
         ? {
@@ -507,8 +666,9 @@ function createGatewayHandler({
             message: error.message,
             dispatchOutcome: error.dispatchOutcome,
             retryable: error.retryable,
+            recoveryProven: false,
           }
-        : providerFailure(error);
+        : providerFailure(error, { recovery: journalOperation?.recovery === true });
       if (journalOperation) {
         try {
           journal.failOperation({
@@ -518,6 +678,11 @@ function createGatewayHandler({
               failure.retryable === false &&
               ["not_sent", "provider_rejected"].includes(failure.dispatchOutcome),
             nowMs: now(),
+            recoveryClaimToken: journalOperation.recoveryClaimToken,
+            lastErrorClass: failure.code,
+            lastProviderHttpStatus: Number.isInteger(Number(error?.statusCode))
+              ? Number(error.statusCode)
+              : null,
           });
         } catch (journalError) {
           logger.error?.({
@@ -549,6 +714,8 @@ function createGatewayHandler({
           dispatchOutcome: failure.dispatchOutcome,
           retryable: failure.retryable,
           providerCode: failure.providerCode ?? null,
+          recoveryProven: failure.recoveryProven === true,
+          retryAfterMs: failure.retryAfterMs ?? null,
         },
       });
     }
@@ -587,6 +754,20 @@ function buildProductionServer(env = process.env) {
     path: env.PAYOUT_JOURNAL_PATH ?? "/data/payout-gateway.sqlite",
     hmacSecret: env.PAYOUT_JOURNAL_HMAC_SECRET,
   });
+  const ambiguousRecoveryEnabled = env.PAYOUT_AMBIGUOUS_RECOVERY_ENABLED === "true";
+  const providerIdempotencyTtlSeconds = Number(
+    env.PAYOUT_PROVIDER_IDEMPOTENCY_TTL_SECONDS
+  );
+  if (
+    ambiguousRecoveryEnabled &&
+    (!Number.isSafeInteger(providerIdempotencyTtlSeconds) ||
+      providerIdempotencyTtlSeconds <= 0)
+  ) {
+    journal.close();
+    throw new Error(
+      "PAYOUT_PROVIDER_IDEMPOTENCY_TTL_SECONDS must be a positive integer when ambiguous recovery is enabled."
+    );
+  }
   const handler = createGatewayHandler({
     flutterwave,
     hmacKeys,
@@ -594,6 +775,10 @@ function buildProductionServer(env = process.env) {
     logger,
     journal,
     submissionsPaused: env.PAYOUT_SUBMISSIONS_PAUSED === "true",
+    ambiguousRecoveryEnabled,
+    providerIdempotencyTtlMs: ambiguousRecoveryEnabled
+      ? providerIdempotencyTtlSeconds * 1000
+      : null,
   });
   const server = http.createServer(handler);
   server.requestTimeout = 40_000;

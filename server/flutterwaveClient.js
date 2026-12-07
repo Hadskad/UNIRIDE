@@ -2,6 +2,8 @@ const { assertMoneyRuntime, parseProviderJson, MAX_WHOLE_NAIRA } = require("./mo
 const https = require("https");
 const { URL } = require("url");
 
+const PROVIDER_RESPONSE_METADATA = Symbol("providerResponseMetadata");
+
 function asNonEmptyString(value) {
   if (typeof value !== "string") return null;
   const trimmed = value.trim();
@@ -12,6 +14,23 @@ function asNumber(value) {
   if (typeof value === "number" && Number.isFinite(value)) return value;
   const parsed = Number(value);
   return Number.isFinite(parsed) ? parsed : null;
+}
+
+function attachProviderResponseMetadata(value, metadata) {
+  if (value == null || typeof value !== "object") return value;
+  Object.defineProperty(value, PROVIDER_RESPONSE_METADATA, {
+    value: Object.freeze({ ...(metadata ?? {}) }),
+    configurable: false,
+    enumerable: false,
+    writable: false,
+  });
+  return value;
+}
+
+function getProviderResponseMetadata(value) {
+  return value != null && typeof value === "object"
+    ? value[PROVIDER_RESPONSE_METADATA] ?? null
+    : null;
 }
 
 function asDiagnosticString(value, maxLength = 500) {
@@ -117,6 +136,8 @@ function createFlutterwaveHttpError({ method, url, statusCode, responseBody, res
   // Retained for internal retry/classification logic. Callers must not log the
   // full response because it may contain customer or transaction information.
   error.responseBody = responseBody;
+  error.idempotencyCacheHit =
+    responseHeaders?.["x-idempotency-cache-hit"]?.toString().toLowerCase() === "true";
   return error;
 }
 
@@ -543,10 +564,19 @@ function createFlutterwaveClient({
       },
     });
 
-    return response.body?.data ?? response.body ?? null;
+    return attachProviderResponseMetadata(
+      response.body?.data ?? response.body ?? null,
+      {
+        idempotencyCacheHit:
+          response.headers?.["x-idempotency-cache-hit"]
+            ?.toString()
+            .toLowerCase() === "true",
+        statusCode: response.statusCode ?? null,
+      }
+    );
   }
 
-  async function retrieveTransfer(transferId, { idempotencyKey, traceId } = {}) {
+  async function retrieveTransfer(transferId, { traceId } = {}) {
     const id = asNonEmptyString(transferId);
     if (id == null) throw new Error("Invalid Flutterwave transfer id.");
     const token = await getTransferAccessToken();
@@ -554,9 +584,7 @@ function createFlutterwaveClient({
       Authorization: `Bearer ${token}`,
     };
     const safeTraceId = asNonEmptyString(traceId);
-    const safeIdempotencyKey = asNonEmptyString(idempotencyKey);
     if (safeTraceId != null) headers["X-Trace-Id"] = safeTraceId;
-    if (safeIdempotencyKey != null) headers["X-Idempotency-Key"] = safeIdempotencyKey;
 
     const response = await request({
       method: "GET",
@@ -829,6 +857,7 @@ function createFlutterwaveClient({
 }
 
 module.exports = {
+  getProviderResponseMetadata,
   createFlutterwaveClient,
   createFlutterwaveHttpError,
   requestJson,

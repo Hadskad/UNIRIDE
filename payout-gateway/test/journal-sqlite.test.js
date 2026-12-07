@@ -67,6 +67,62 @@ test("SQLite payout journal persists idempotency and nonce claims across restart
       assert.deepEqual(recovered.beginOperation({
         idempotencyKey: interruptedKey, payloadDigest, metadata, nowMs: 1_061_000,
       }), { action: "unresolved" });
+      const recovery = recovered.claimOperationRecovery({
+        idempotencyKey: interruptedKey,
+        payloadDigest,
+        metadata,
+        claimToken: "claim_1",
+        nowMs: 1_061_000,
+      });
+      assert.equal(recovery.action, "recover");
+      assert.equal(recovery.operation.recoveryCount, 1);
+      assert.deepEqual(recovered.claimOperationRecovery({
+        idempotencyKey: interruptedKey,
+        payloadDigest,
+        metadata,
+        claimToken: "claim_2",
+        nowMs: 1_061_001,
+      }), { action: "pending", leaseUntil: 1_121_000 });
+      assert.throws(
+        () => recovered.completeOperation({
+          idempotencyKey: interruptedKey,
+          response,
+          nowMs: 1_061_002,
+          recoveryClaimToken: "claim_2",
+        }),
+        /not journaled/
+      );
+      recovered.completeOperation({
+        idempotencyKey: interruptedKey,
+        response,
+        nowMs: 1_061_003,
+        recoveryClaimToken: "claim_1",
+      });
+      assert.deepEqual(recovered.getOperation(interruptedKey).response, response);
+      // Late work from the original request cannot replace terminal recovery
+      // evidence. An identical completion is idempotent; failures and
+      // conflicting completions leave the recovered row untouched.
+      recovered.completeOperation({
+        idempotencyKey: interruptedKey,
+        response,
+        nowMs: 1_061_004,
+      });
+      recovered.failOperation({
+        idempotencyKey: interruptedKey,
+        error: { code: "LATE_FAILURE" },
+        rejected: true,
+        nowMs: 1_061_005,
+      });
+      assert.throws(
+        () => recovered.completeOperation({
+          idempotencyKey: interruptedKey,
+          response: { ...response, id: "transfer_conflict" },
+          nowMs: 1_061_006,
+        }),
+        /not journaled/
+      );
+      assert.equal(recovered.getOperation(interruptedKey).state, "completed");
+      assert.deepEqual(recovered.getOperation(interruptedKey).response, response);
     } finally {
       recovered.close();
     }

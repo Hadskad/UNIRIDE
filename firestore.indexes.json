@@ -491,6 +491,20 @@
       ]
     },
     {
+      "collectionGroup": "withdrawal_attempts",
+      "queryScope": "COLLECTION",
+      "fields": [
+        {
+          "fieldPath": "status",
+          "order": "ASCENDING"
+        },
+        {
+          "fieldPath": "dispatchStatus",
+          "order": "ASCENDING"
+        }
+      ]
+    },
+    {
       "collectionGroup": "driver_bank_accounts",
       "queryScope": "COLLECTION",
       "fields": [

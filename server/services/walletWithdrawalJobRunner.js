@@ -17,6 +17,17 @@ const DEFAULT_LEASE_MS = 60_000;
 const DEFAULT_IDLE_MS = 1_000;
 const DEFAULT_HEARTBEAT_MS = 30_000;
 const MAX_BACKOFF_MS = 5 * 60 * 1000;
+const RECOVERY_RETRY_CAPS_MS = Object.freeze([
+  5_000,
+  15_000,
+  30_000,
+  60_000,
+  120_000,
+  300_000,
+]);
+const STALLED_RECOVERY_DELAY_MS = 30 * 60 * 1000;
+const RECOVERY_WARNING_AGE_MS = 10 * 60 * 1000;
+const RECOVERY_CRITICAL_AGE_MS = 60 * 60 * 1000;
 
 function positiveInteger(value, fallback, minimum = 1) {
   const parsed = Number(value);
@@ -35,6 +46,30 @@ function retryDelayMs(attemptCount, phase, random = Math.random) {
   return Math.max(1_000, Math.trunc(raw * jitter));
 }
 
+function recoveryRetryDelayMs(attemptCount, random = Math.random, retryAfterMs = null) {
+  const index = Math.max(
+    0,
+    Math.min(RECOVERY_RETRY_CAPS_MS.length - 1, Number(attemptCount ?? 1) - 1)
+  );
+  const cap = RECOVERY_RETRY_CAPS_MS[index];
+  const jittered = Math.max(
+    1_000,
+    Math.floor(Math.max(0, Math.min(1, Number(random()))) * cap)
+  );
+  const providerDelay = Number(retryAfterMs);
+  return Number.isFinite(providerDelay) && providerDelay > 0
+    ? Math.max(jittered, Math.min(providerDelay, MAX_BACKOFF_MS))
+    : jittered;
+}
+
+function timestampMillis(value) {
+  if (value == null) return null;
+  if (typeof value.toMillis === "function") return value.toMillis();
+  if (value instanceof Date) return value.getTime();
+  const parsed = Number(value);
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
 function isTerminalWithdrawal(withdrawal) {
   return (
     withdrawal?.status === "successful" ||
@@ -49,22 +84,27 @@ function isDeterministicNotSent(error) {
   return Number.isInteger(statusCode) && statusCode >= 400 && statusCode < 500 && statusCode !== 429;
 }
 
+function isRetryableDefinitelyNotSent(error) {
+  return error?.dispatchOutcome === "not_sent" && error?.retryable !== false;
+}
+
 function contradictionCode(error) {
   if (error?.code === "wallet/withdrawal-dispatch-identity-mismatch") {
     return "DISPATCH_PAYLOAD_FINGERPRINT_MISMATCH";
   }
-  if (error?.code === "DISPATCH_REPLAY_UNRESOLVED") {
-    return "DISPATCH_REPLAY_UNRESOLVED";
-  }
   if (error?.code === "IDEMPOTENCY_PAYLOAD_MISMATCH") {
     return "PROVIDER_IDEMPOTENCY_MISMATCH";
+  }
+  if (error?.code === "RECOVERY_JOURNAL_ENTRY_MISSING") {
+    return "RECOVERY_JOURNAL_ENTRY_MISSING";
   }
   if (error?.code === "REPLAYED_REQUEST") {
     return "GATEWAY_REQUEST_REPLAY_CONTRADICTION";
   }
   if (
     error?.code === "wallet/withdrawal-provider-details-mismatch" ||
-    error?.code === "wallet/withdrawal-provider-identity-mismatch"
+    error?.code === "wallet/withdrawal-provider-identity-mismatch" ||
+    error?.code === "PROVIDER_IDENTITY_MISMATCH"
   ) {
     return "PROVIDER_IDENTITY_MISMATCH";
   }
@@ -97,6 +137,7 @@ function createWalletWithdrawalJobRunner({
   now = Date.now,
   random = Math.random,
   submissionsPaused = false,
+  ambiguousRecoveryEnabled = false,
   randomToken = () => crypto.randomBytes(18).toString("hex"),
 } = {}) {
   if (!wallets?.claimDueWithdrawalJobs) {
@@ -104,6 +145,9 @@ function createWalletWithdrawalJobRunner({
   }
   if (!wallets?.renewWithdrawalJobLease) {
     throw new Error("Withdrawal job lease renewal is unavailable.");
+  }
+  if (!wallets?.releaseWithdrawalDispatchForRetry) {
+    throw new Error("Withdrawal dispatch retry store is unavailable.");
   }
   if (!flutterwave?.createDirectBankTransfer || !flutterwave?.retrieveTransfer) {
     throw new Error("Withdrawal provider is unavailable.");
@@ -117,6 +161,7 @@ function createWalletWithdrawalJobRunner({
   const safeHeartbeatMs = positiveInteger(heartbeatMs, DEFAULT_HEARTBEAT_MS, 1_000);
   let stopping = false;
   let lastHeartbeatAt = 0;
+  let lastGatewayReady = false;
 
   async function markReview(job, reason, code, evidence = null) {
     await wallets.markWithdrawalReview({
@@ -192,6 +237,7 @@ function createWalletWithdrawalJobRunner({
     }
 
     let recoveryClaimToken = null;
+    let recoveryWasStalled = false;
     if (attempt.dispatchStatus === "pending") {
       if (submissionsPaused) {
         await reschedule(job, "dispatch", new Error("Payout submissions are paused."), 30_000);
@@ -215,6 +261,9 @@ function createWalletWithdrawalJobRunner({
           beforeProvider: false,
         });
       }
+      recoveryWasStalled =
+        attempt.dispatchStatus === "dispatch_recovery_stalled" ||
+        attempt.dispatchRecoveryStalledAt != null;
       recoveryClaimToken = job.leaseToken;
       const recovery = await wallets.claimWithdrawalDispatchRecovery({
         attemptId: attempt.attemptId,
@@ -244,10 +293,7 @@ function createWalletWithdrawalJobRunner({
         throw error;
       }
       await validateDispatchIdentity(withdrawal, attempt, bankAccount);
-      const submit = recoveryClaimToken
-        ? flutterwave.replayDirectBankTransfer
-        : flutterwave.createDirectBankTransfer;
-      const providerTransfer = await submit({
+      const dispatchInput = {
         accountBank: bankAccount.bankCode,
         accountNumber: decryptBankAccountNumber(bankAccount.encryptedAccountNumber),
         amountNaira: withdrawalProviderAmount(withdrawal),
@@ -262,14 +308,49 @@ function createWalletWithdrawalJobRunner({
           driverId: withdrawal.driverId,
           attemptId: attempt.attemptId,
         },
-      });
+      };
+      let providerTransfer;
+      let recoverySource = null;
+      if (recoveryClaimToken && attempt.candidateProviderTransferId) {
+        recoverySource = "webhook_candidate";
+        providerTransfer = await flutterwave.retrieveTransfer(
+          attempt.candidateProviderTransferId,
+          {
+            idempotencyKey: attempt.providerIdempotencyKey,
+            traceId: attempt.traceId,
+          }
+        );
+      } else if (
+        recoveryClaimToken &&
+        ambiguousRecoveryEnabled &&
+        !recoveryWasStalled &&
+        typeof flutterwave.recoverDirectBankTransfer === "function"
+      ) {
+        recoverySource = "provider_idempotency";
+        providerTransfer = await flutterwave.recoverDirectBankTransfer(dispatchInput);
+      } else {
+        recoverySource = recoveryClaimToken ? "journal_replay" : "initial_dispatch";
+        const submit = recoveryClaimToken
+          ? flutterwave.replayDirectBankTransfer
+          : flutterwave.createDirectBankTransfer;
+        providerTransfer = await submit(dispatchInput);
+      }
       const fields = readTransferFields(providerTransfer);
       if (!fields.transferId || !fields.reference) {
         const error = new Error("Provider response is missing transfer identity fields.");
         error.code = "PROVIDER_INCOMPLETE_RESPONSE";
         throw error;
       }
+      if (recoveryClaimToken && (fields.amount == null || !fields.currency)) {
+        const error = new Error(
+          "Recovered provider response is missing amount or currency identity."
+        );
+        error.code = "PROVIDER_INCOMPLETE_RESPONSE";
+        throw error;
+      }
       if (
+        (recoverySource === "webhook_candidate" &&
+          fields.transferId !== attempt.candidateProviderTransferId) ||
         fields.reference !== attempt.providerReference ||
         (fields.amount != null && fields.amount !== withdrawalProviderAmount(withdrawal)) ||
         (fields.currency && fields.currency !== withdrawal.currency)
@@ -288,8 +369,15 @@ function createWalletWithdrawalJobRunner({
         recoveryClaimToken,
       });
       if (persisted?.updated !== true) {
-        const error = new Error("Provider transfer identity could not be persisted.");
-        error.code = "wallet/withdrawal-provider-identity-mismatch";
+        const error = new Error(
+          persisted?.conflict === true
+            ? "Provider transfer identity conflicts with the persisted transfer."
+            : "The withdrawal dispatch claim was superseded before persistence."
+        );
+        error.code =
+          persisted?.conflict === true
+            ? "wallet/withdrawal-provider-identity-mismatch"
+            : "wallet/withdrawal-dispatch-claim-lost";
         throw error;
       }
       await wallets.advanceWithdrawalJobToVerification({
@@ -302,6 +390,7 @@ function createWalletWithdrawalJobRunner({
         withdrawalId: withdrawal.withdrawalId,
         attemptId: attempt.attemptId,
         providerTransferId: fields.transferId,
+        recoverySource,
       });
       return "dispatched";
     } catch (error) {
@@ -316,12 +405,28 @@ function createWalletWithdrawalJobRunner({
       if (recoveryClaimToken) {
         const durableProviderRejection =
           isDeterministicNotSent(error) &&
-          error?.dispatchOutcome === "provider_rejected";
+          error?.dispatchOutcome === "provider_rejected" &&
+          (error?.recoveryProven === true ||
+            error?.responseBody?.replayed === true ||
+            error?.responseBody?.error?.recoveryProven === true);
+        // Once the provider's confirmed idempotency window has closed, never
+        // resume money-moving POST recovery merely because a later read-only
+        // journal lookup was still unresolved. The stalled state is durable;
+        // only webhook/provider identity evidence or an operator can resolve it.
+        const stalled =
+          recoveryWasStalled || error?.code === "RECOVERY_WINDOW_EXPIRED";
         // A PROVIDER_REJECTED gateway response is written to the durable
         // journal before it is returned. Other non-sent recovery errors can
         // reflect correctable gateway configuration drift, so keep them
         // processing while the original provider outcome remains unknown.
         const retryable = !durableProviderRejection;
+        const delayMs = stalled
+          ? STALLED_RECOVERY_DELAY_MS
+          : recoveryRetryDelayMs(
+              attempt.dispatchRecoveryCount ?? job.attemptCount,
+              random,
+              error?.retryAfterMs
+            );
         const failure = await wallets.markWithdrawalDispatchRecoveryFailed({
           attemptId: attempt.attemptId,
           claimToken: recoveryClaimToken,
@@ -330,7 +435,8 @@ function createWalletWithdrawalJobRunner({
             : "Payout gateway durably recorded the provider rejection.",
           retryable,
           definitivelyRejected: durableProviderRejection,
-          nextRecoveryAt: new Date(now() + retryDelayMs(job.attemptCount, "dispatch", random)),
+          stalled,
+          nextRecoveryAt: new Date(now() + delayMs),
           rawSafeProviderResponse: sanitizeProviderTransferData(error?.responseBody ?? null),
         });
         if (failure.safeToReverse) {
@@ -352,6 +458,18 @@ function createWalletWithdrawalJobRunner({
           await wallets.completeWithdrawalJob({ jobId: job.jobId, leaseToken: job.leaseToken });
           return "review_required";
         }
+        await reschedule(job, "dispatch", error, delayMs);
+        return "rescheduled";
+      }
+      if (isRetryableDefinitelyNotSent(error)) {
+        await wallets.releaseWithdrawalDispatchForRetry({
+          withdrawalId: withdrawal.withdrawalId,
+          attemptId: attempt.attemptId,
+          reason: "Transfer dispatch was not sent and will be retried.",
+          rawSafeProviderResponse: sanitizeProviderTransferData(
+            error?.responseBody ?? null
+          ),
+        });
         await reschedule(job, "dispatch", error);
         return "rescheduled";
       }
@@ -483,6 +601,42 @@ function createWalletWithdrawalJobRunner({
         await wallets.completeWithdrawalJob({ jobId: job.jobId, leaseToken: job.leaseToken });
         return "complete";
       }
+      const dispatchStartedAtMs = timestampMillis(attempt.dispatchStartedAt);
+      const ambiguityAgeMs =
+        dispatchStartedAtMs == null ? null : Math.max(0, now() - dispatchStartedAtMs);
+      const isAmbiguous = [
+        "dispatch_unknown",
+        "dispatch_recovery_waiting",
+        "dispatch_recovery_started",
+        "dispatch_recovery_stalled",
+      ].includes(attempt.dispatchStatus);
+      if (isAmbiguous && ambiguityAgeMs != null) {
+        const level =
+          ambiguityAgeMs >= RECOVERY_CRITICAL_AGE_MS
+            ? "critical"
+            : ambiguityAgeMs >= RECOVERY_WARNING_AGE_MS
+              ? "warning"
+              : null;
+        if (level != null) {
+          const recorded = await wallets.recordWithdrawalRecoveryAlert?.({
+            attemptId: attempt.attemptId,
+            level,
+            nowMs: now(),
+          });
+          if (recorded?.emitted !== false) {
+            const fields = {
+              event: "wallet_withdrawal_recovery_alert",
+              level,
+              withdrawalId: withdrawal.withdrawalId,
+              attemptId: attempt.attemptId,
+              ambiguityAgeMs,
+              recoveryCount: attempt.dispatchRecoveryCount,
+            };
+            if (level === "critical") logger?.error?.(fields);
+            else logger?.warn?.(fields);
+          }
+        }
+      }
       const awaitingSafeReversal =
         attempt.status === "failed" && attempt.dispatchStatus === "failed_before_provider";
       if (
@@ -559,29 +713,35 @@ function createWalletWithdrawalJobRunner({
   }
 
   async function reportRuntime(status = "running", lastError = null) {
-    if (!wallets?.updateWithdrawalDispatcherRuntime) return;
     let gatewayReady = false;
-    try {
-      gatewayReady = flutterwave?.checkReadiness
-        ? await flutterwave.checkReadiness()
-        : flutterwave?.canDispatchTransfer?.() !== false;
-    } catch (error) {
-      lastError = error?.message ?? String(error);
+    if (status !== "stopped") {
+      try {
+        gatewayReady = flutterwave?.checkReadiness
+          ? await flutterwave.checkReadiness()
+          : flutterwave?.canDispatchTransfer?.() !== false;
+      } catch (error) {
+        lastError = error?.message ?? String(error);
+      }
     }
-    await wallets.updateWithdrawalDispatcherRuntime({
-      workerId: id,
-      status,
-      gatewayReady,
-      providerTransport: flutterwave.providerTransport,
-      nowMs: now(),
-      lastError,
-    });
+    if (wallets?.updateWithdrawalDispatcherRuntime) {
+      await wallets.updateWithdrawalDispatcherRuntime({
+        workerId: id,
+        status,
+        gatewayReady,
+        providerTransport: flutterwave.providerTransport,
+        nowMs: now(),
+        lastError,
+      });
+    }
+    lastGatewayReady = gatewayReady;
     lastHeartbeatAt = now();
+    return gatewayReady;
   }
 
   async function runOnce() {
     const current = now();
     if (current - lastHeartbeatAt >= safeHeartbeatMs) await reportRuntime();
+    if (!lastGatewayReady) return { claimed: 0, results: [] };
     const jobs = await wallets.claimDueWithdrawalJobs({
       workerId: id,
       nowMs: current,
@@ -634,5 +794,6 @@ function createWalletWithdrawalJobRunner({
 module.exports = {
   createWalletWithdrawalJobRunner,
   isDeterministicNotSent,
+  recoveryRetryDelayMs,
   retryDelayMs,
 };

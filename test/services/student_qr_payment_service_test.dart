@@ -107,6 +107,22 @@ void main() {
     );
   });
 
+  test('payment status accepts only allowlisted recovery reason codes', () {
+    final accepted = QrPaymentStatusResult.fromJson(const {
+      'status': 'not_completed',
+      'clientRequestId': 'qrpay_student_123',
+      'reasonCode': 'INSUFFICIENT_BALANCE',
+    });
+    final rejected = QrPaymentStatusResult.fromJson(const {
+      'status': 'not_completed',
+      'clientRequestId': 'qrpay_student_456',
+      'reasonCode': 'INTERNAL_LEDGER_DIAGNOSTIC',
+    });
+
+    expect(accepted?.reasonCode, 'INSUFFICIENT_BALANCE');
+    expect(rejected?.reasonCode, isNull);
+  });
+
   test('isWalletPinSet reads wallet PIN status with bearer token', () async {
     SharedPreferences.setMockInitialValues({});
     final storage = await LocalStorage.create();
@@ -446,6 +462,45 @@ void main() {
     },
   );
 
+  test('a controlled spending pause is a definitive rejection', () async {
+    SharedPreferences.setMockInitialValues({});
+    final storage = await LocalStorage.create();
+    final service = StudentQrPaymentService(
+      apiBaseUri: Uri.parse('https://example.test'),
+      storage: storage,
+      currentUidProvider: () => 'student_1',
+      idTokenProvider: () async => 'token_1',
+      nowMsProvider: () => 1000,
+      httpClient: MockClient(
+        (_) async => http.Response(
+          jsonEncode({
+            'error': 'Wallet payments are temporarily paused.',
+            'code': 'WALLET_SPENDING_PAUSED',
+          }),
+          503,
+          headers: {HttpHeaders.contentTypeHeader: ContentType.json.mimeType},
+        ),
+      ),
+    );
+    addTearDown(service.dispose);
+
+    await expectLater(
+      service.payDriverWithRecovery(
+        recipient: QrPaymentRecipient.driverId('driver_1'),
+        amountNaira: 300,
+        pin: '1234',
+      ),
+      throwsA(
+        isA<StudentQrPaymentException>().having(
+          (error) => error.code,
+          'code',
+          'WALLET_SPENDING_PAUSED',
+        ),
+      ),
+    );
+    expect(await service.readPendingQrPaymentAttempt(), isNull);
+  });
+
   test(
     'payDriverWithRecovery returns a completed recovery without posting or validating the PIN',
     () async {
@@ -575,6 +630,7 @@ void main() {
           return {
             'status': 'not_completed',
             'clientRequestId': 'qrpay_student_123',
+            'reasonCode': 'PAYMENT_CANCELLED',
           };
         }
         expect(request.method, 'GET');
@@ -609,6 +665,45 @@ void main() {
         'qrpay_student_123',
       );
       expect(cancelled?.isNotCompleted, isTrue);
+      expect(cancelled?.reasonCode, 'PAYMENT_CANCELLED');
+      expect(await service.readPendingQrPaymentAttempt(), isNull);
+    },
+  );
+
+  test(
+    'recoverPendingQrPayment resolves but does not return another recipient attempt',
+    () async {
+      SharedPreferences.setMockInitialValues({});
+      final storage = await LocalStorage.create();
+      await storage.setJsonMap('student_qr_payment_pending_v1.student_1', {
+        'clientRequestId': 'qrpay_student_123',
+        'driverId': 'driver_1',
+        'amountNaira': 300,
+        'createdAtMs': 1000,
+        'updatedAtMs': 1000,
+        'requestSentAtMs': 1000,
+      });
+      final server = await _startJsonServer(
+        (_) async => {
+          'status': 'not_completed',
+          'clientRequestId': 'qrpay_student_123',
+          'reasonCode': 'INSUFFICIENT_BALANCE',
+        },
+      );
+      addTearDown(() => server.close(force: true));
+      final service = StudentQrPaymentService(
+        apiBaseUri: Uri.parse('http://127.0.0.1:${server.port}'),
+        storage: storage,
+        currentUidProvider: () => 'student_1',
+        idTokenProvider: () async => 'token_1',
+      );
+      addTearDown(service.dispose);
+
+      final recovery = await service.recoverPendingQrPayment(
+        recipient: QrPaymentRecipient.driverId('driver_2'),
+      );
+
+      expect(recovery, isNull);
       expect(await service.readPendingQrPaymentAttempt(), isNull);
     },
   );

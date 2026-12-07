@@ -136,25 +136,21 @@ class _PayDriverScreenState extends State<PayDriverScreen> {
 
   Future<void> _showRecovery(QrPaymentRecoveryResult result) async {
     final sameRecipient = result.attempt.recipient.matches(widget.recipient);
+    if (!mounted || !sameRecipient) return;
     setState(() {
       _pendingAttempt = result.isSuccessful || result.isNotCompleted
           ? null
           : result.attempt;
       if (result.isNotCompleted) {
-        _errorMessage =
-            'The previous payment did not go through. You can make a new payment.';
+        _errorMessage = qrPaymentRecoveryMessage(result.reasonCode);
       } else if (result.isSuccessful) {
-        _errorMessage = sameRecipient
-            ? null
-            : 'The previous payment was confirmed.';
+        _errorMessage = null;
       }
     });
-    if (_pendingAttempt != null &&
-        sameRecipient &&
-        _amountController.text.trim().isEmpty) {
+    if (_pendingAttempt != null && _amountController.text.trim().isEmpty) {
       _amountController.text = result.attempt.amountNaira.toString();
     }
-    if (result.isSuccessful && sameRecipient && !_showingRecoveredReceipt) {
+    if (result.isSuccessful && !_showingRecoveredReceipt) {
       _showingRecoveredReceipt = true;
       await _showSuccess(result.payment!);
       if (mounted) Navigator.of(context).pop();

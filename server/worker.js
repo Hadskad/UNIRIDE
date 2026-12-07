@@ -110,6 +110,11 @@ function buildWorkerConfig(env = process.env) {
     concurrency: readPositiveInteger(env, "WALLET_RECONCILE_CONCURRENCY", 4),
     accountDeletionBatchSize: readPositiveInteger(env, "ACCOUNT_DELETION_BATCH_SIZE", 25),
     payoutSubmissionsPaused: readBoolean(env, "PAYOUT_SUBMISSIONS_PAUSED", false),
+    ambiguousRecoveryEnabled: readBoolean(
+      env,
+      "PAYOUT_AMBIGUOUS_RECOVERY_ENABLED",
+      false
+    ),
     withdrawalJobRunnerEnabled: readBoolean(env, "WITHDRAWAL_JOB_RUNNER_ENABLED", true),
     withdrawalJobBatchSize: readPositiveInteger(env, "WITHDRAWAL_JOB_BATCH_SIZE", 25),
     withdrawalJobConcurrency: readPositiveInteger(env, "WITHDRAWAL_JOB_CONCURRENCY", 4),
@@ -252,6 +257,7 @@ async function main() {
         leaseMs: config.withdrawalJobLeaseMs,
         idleMs: config.withdrawalJobIdleMs,
         submissionsPaused: config.payoutSubmissionsPaused || process.env.WALLET_SPENDING_PAUSED !== "false",
+        ambiguousRecoveryEnabled: config.ambiguousRecoveryEnabled,
       })
     : null;
   const runtimeReporter = createWalletWorkerRuntimeReporter({

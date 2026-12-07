@@ -12,6 +12,7 @@ kill_timeout = 30
   PAYOUT_JOURNAL_PATH = "/data/payout-gateway.sqlite"
   FLW_TRANSFER_API_BASE_URL = "https://f4bexperience.flutterwave.com"
   FLW_IDP_BASE_URL = "https://idp.flutterwave.com/realms/flutterwave/protocol/openid-connect"
+  PAYOUT_AMBIGUOUS_RECOVERY_ENABLED = "false"
 
 [[mounts]]
   source = "payout_gateway_data"

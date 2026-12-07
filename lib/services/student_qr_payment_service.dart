@@ -68,6 +68,58 @@ class DriverPaymentProfile {
   }
 }
 
+const _qrPaymentRecoveryReasonCodes = {
+  'ACCOUNT_DELETION_PENDING',
+  'DRIVER_PAYMENT_DISABLED',
+  'DRIVER_PROFILE_NOT_FOUND',
+  'IDEMPOTENCY_CONFLICT',
+  'INSUFFICIENT_BALANCE',
+  'PAYMENT_CANCELLED',
+  'PAYMENT_NOT_COMMITTED',
+  'PAYMENT_NOT_COMPLETED',
+  'PAYMENT_REVIEW_REQUIRED',
+  'SELF_PAYMENT_NOT_ALLOWED',
+  'WALLET_INTEGRITY_HOLD',
+  'WALLET_NOT_FOUND',
+  'WALLET_SPENDING_PAUSED',
+};
+
+String? _readQrPaymentRecoveryReasonCode(Object? value) {
+  final code = _readString(value)?.toUpperCase();
+  return _qrPaymentRecoveryReasonCodes.contains(code) ? code : null;
+}
+
+String qrPaymentRecoveryMessage(String? reasonCode) {
+  switch (reasonCode) {
+    case 'ACCOUNT_DELETION_PENDING':
+      return 'The previous payment was not completed because account deletion is in progress.';
+    case 'DRIVER_PAYMENT_DISABLED':
+      return 'The previous payment was not completed because this Driver cannot receive payments.';
+    case 'DRIVER_PROFILE_NOT_FOUND':
+      return 'The previous payment was not completed because the Driver payment profile is unavailable.';
+    case 'IDEMPOTENCY_CONFLICT':
+      return 'The previous payment could not be matched safely. Check your wallet activity before trying again.';
+    case 'INSUFFICIENT_BALANCE':
+      return 'The previous payment was not completed because your wallet balance was insufficient.';
+    case 'PAYMENT_CANCELLED':
+      return 'The previous payment was cancelled. You can make a new payment.';
+    case 'PAYMENT_REVIEW_REQUIRED':
+      return 'The previous payment needs review. Check your wallet activity before trying again.';
+    case 'SELF_PAYMENT_NOT_ALLOWED':
+      return 'The previous payment was not completed because you cannot pay your own Driver account.';
+    case 'WALLET_INTEGRITY_HOLD':
+      return 'The previous payment was not completed because your wallet is under review.';
+    case 'WALLET_NOT_FOUND':
+      return 'The previous payment was not completed because your wallet is unavailable.';
+    case 'WALLET_SPENDING_PAUSED':
+      return 'Wallet payments are temporarily paused. Please try again later.';
+    case 'PAYMENT_NOT_COMMITTED':
+    case 'PAYMENT_NOT_COMPLETED':
+    default:
+      return 'The previous payment did not go through. You can make a new payment.';
+  }
+}
+
 enum QrPaymentRecipientType { driverId, paymentCode }
 
 /// A locally parsed payment target. It identifies the recipient without
@@ -300,11 +352,13 @@ class QrPaymentStatusResult {
     required this.status,
     required this.clientRequestId,
     this.payment,
+    this.reasonCode,
   });
 
   final String status;
   final String clientRequestId;
   final QrPaymentResult? payment;
+  final String? reasonCode;
 
   bool get isSuccessful => status == 'successful' && payment != null;
   bool get isNotCompleted => status == 'not_completed';
@@ -327,6 +381,7 @@ class QrPaymentStatusResult {
     return QrPaymentStatusResult(
       status: status,
       clientRequestId: clientRequestId,
+      reasonCode: _readQrPaymentRecoveryReasonCode(json['reasonCode']),
     );
   }
 }
@@ -336,11 +391,13 @@ class QrPaymentRecoveryResult {
     required this.attempt,
     required this.status,
     this.payment,
+    this.reasonCode,
   });
 
   final PendingQrPaymentAttempt attempt;
   final String status;
   final QrPaymentResult? payment;
+  final String? reasonCode;
 
   bool get isSuccessful => status == 'successful' && payment != null;
   bool get isNotCompleted => status == 'not_completed';
@@ -739,19 +796,35 @@ class StudentQrPaymentService {
     if (_disposed || uid == null) return Future.value(null);
     final inFlight = _recoveryInFlight;
     if (inFlight != null) {
-      return _recoveryUid == uid
+      final recovery = _recoveryUid == uid
           ? inFlight
-          : inFlight.then((_) => recoverPendingQrPayment());
+          : inFlight.then((_) => recoverPendingQrPayment(recipient: recipient));
+      return _recoveryForRecipient(recovery, recipient);
     }
     if (_paymentBusy) return Future.value(null);
 
     _recoveryTimer?.cancel();
     _recoveryTimer = null;
     _recoveryUid = uid;
-    return _recoveryInFlight = _recover(uid).whenComplete(() {
+    final recovery = _recover(uid).whenComplete(() {
       if (_recoveryUid != uid) return;
       _recoveryInFlight = null;
       _recoveryUid = null;
+    });
+    _recoveryInFlight = recovery;
+    return _recoveryForRecipient(recovery, recipient);
+  }
+
+  Future<QrPaymentRecoveryResult?> _recoveryForRecipient(
+    Future<QrPaymentRecoveryResult?> recovery,
+    QrPaymentRecipient? recipient,
+  ) {
+    if (recipient == null) return recovery;
+    return recovery.then((result) {
+      if (result == null || !result.attempt.recipient.matches(recipient)) {
+        return null;
+      }
+      return result;
     });
   }
 
@@ -833,6 +906,7 @@ class StudentQrPaymentService {
             ? status.status
             : 'pending',
         payment: status.payment,
+        reasonCode: status.reasonCode,
       );
     } on Exception {
       return null;
@@ -1024,6 +1098,7 @@ class StudentQrPaymentService {
       'WALLET_PIN_NOT_SET',
       'INSUFFICIENT_BALANCE',
       'WALLET_INTEGRITY_HOLD',
+      'WALLET_SPENDING_PAUSED',
       'DRIVER_PAYMENT_DISABLED',
       'DRIVER_PROFILE_NOT_FOUND',
       'SELF_PAYMENT_NOT_ALLOWED',

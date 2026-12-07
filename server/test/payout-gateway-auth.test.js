@@ -191,6 +191,107 @@ test("payout gateway client classifies ambiguous create network failures and ope
   );
 });
 
+test("payout gateway client exposes recovery only when enabled and requires gateway capability", async () => {
+  const paths = [];
+  const input = {
+    accountBank: "058",
+    accountNumber: "0123456789",
+    amountNaira: 990,
+    currency: "NGN",
+    callbackUrl: "https://api.uniride.app/webhooks/flutterwave",
+    narration: "UniRide Driver Withdrawal",
+    reference: "UNIRIDEWDdriver120260815abc123",
+    idempotencyKey: "UNIRIDEWD1234567890abcdef",
+    traceId: "UNIRIDEWDdriver120260815abc123",
+    meta: { withdrawalId: "withdrawal_123456", attemptId: "withdrawal_123456_attempt_1" },
+  };
+  const client = createPayoutGatewayClient({
+    baseUrl: "https://digicamp-payout-service.fly.dev",
+    keyId: "v1",
+    hmacSecret: HMAC_SECRET,
+    ambiguousRecoveryEnabled: true,
+    now: () => 1786800000000,
+    randomNonce: () => "0123456789abcdef0123456789abcdef",
+    request: async (request) => {
+      const path = new URL(request.url).pathname;
+      paths.push(path);
+      if (path === "/internal/v1/readiness") {
+        return { statusCode: 200, body: { status: "ready", capabilities: [] } };
+      }
+      return {
+        statusCode: 201,
+        body: {
+          gatewayRequestId: "GWrecovery123",
+          transfer: {
+            id: "trf_recovered_1",
+            reference: input.reference,
+            status: "NEW",
+            amount: 990,
+            currency: "NGN",
+          },
+        },
+      };
+    },
+  });
+
+  assert.equal(typeof client.recoverDirectBankTransfer, "function");
+  const transfer = await client.recoverDirectBankTransfer(input);
+  assert.equal(transfer.id, "trf_recovered_1");
+  assert.equal(paths[0], "/internal/v1/transfers:recover");
+  await assert.rejects(
+    client.checkReadiness(),
+    (error) => error.code === "GATEWAY_CAPABILITY_MISSING"
+  );
+
+  const disabled = createPayoutGatewayClient({
+    baseUrl: "https://digicamp-payout-service.fly.dev",
+    keyId: "v1",
+    hmacSecret: HMAC_SECRET,
+    request: async () => ({ statusCode: 200, body: {} }),
+  });
+  assert.equal(disabled.recoverDirectBankTransfer, undefined);
+});
+
+test("payout gateway client preserves recovery proof and bounded retry guidance", async () => {
+  const client = createPayoutGatewayClient({
+    baseUrl: "https://digicamp-payout-service.fly.dev",
+    keyId: "v1",
+    hmacSecret: HMAC_SECRET,
+    ambiguousRecoveryEnabled: true,
+    request: async () => ({
+      statusCode: 422,
+      body: {
+        error: {
+          code: "PROVIDER_REJECTED",
+          message: "Original request was rejected.",
+          dispatchOutcome: "provider_rejected",
+          retryable: false,
+          recoveryProven: true,
+          retryAfterMs: 30_000,
+        },
+      },
+    }),
+  });
+  await assert.rejects(
+    client.recoverDirectBankTransfer({
+      accountBank: "058",
+      accountNumber: "0123456789",
+      amountNaira: 990,
+      currency: "NGN",
+      callbackUrl: "https://api.uniride.app/webhooks/flutterwave",
+      narration: "UniRide Driver Withdrawal",
+      reference: "UNIRIDEWDdriver120260815abc123",
+      idempotencyKey: "UNIRIDEWD1234567890abcdef",
+      traceId: "UNIRIDEWDdriver120260815abc123",
+      meta: { withdrawalId: "withdrawal_123456", attemptId: "withdrawal_123456_attempt_1" },
+    }),
+    (error) =>
+      error.recoveryProven === true &&
+      error.retryAfterMs === 30_000 &&
+      error.dispatchOutcome === "provider_rejected"
+  );
+});
+
 test("withdrawal provider composition keeps payment methods but fails closed for transfers", () => {
   const payment = async () => "payment";
   const loggerEntries = [];

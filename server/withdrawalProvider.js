@@ -3,6 +3,8 @@ const { createPayoutGatewayClient } = require("./payoutGatewayClient");
 const TRANSFER_METHODS = new Set([
   "getTransferAccessToken",
   "createDirectBankTransfer",
+  "recoverDirectBankTransfer",
+  "replayDirectBankTransfer",
   "retrieveTransfer",
 ]);
 
@@ -22,6 +24,9 @@ function configureWithdrawalProvider({ flutterwave, env = process.env, logger } 
       keyId: env.PAYOUT_GATEWAY_HMAC_KEY_ID,
       hmacSecret: env.PAYOUT_GATEWAY_HMAC_SECRET,
       logger,
+      ambiguousRecoveryEnabled:
+        env.PAYOUT_AMBIGUOUS_RECOVERY_ENABLED?.toString().trim().toLowerCase() ===
+        "true",
     });
     return { ...paymentMethods, ...gateway };
   } catch (error) {

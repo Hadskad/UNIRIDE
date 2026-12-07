@@ -155,6 +155,9 @@ function createFakeFirestore({ enforceReadBeforeWrite = false } = {}) {
             const left = comparable(data[filter.field]);
             const right = comparable(filter.value);
             if (filter.op === "==") return left === right;
+            if (filter.op === "in") {
+              return Array.isArray(filter.value) && filter.value.includes(left);
+            }
             if (filter.op === "<=") {
               return typeof left === typeof right && left <= right;
             }
@@ -1813,6 +1816,36 @@ test("terminal payment failures are recorded once without intermediate states", 
     {
       status: "not_completed",
       clientRequestId: "qrpay_failed_123",
+      reasonCode: "INSUFFICIENT_BALANCE",
+    }
+  );
+});
+
+test("payment recovery exposes only sanitized terminal reason codes", async () => {
+  const firestore = createFakeFirestore();
+  const store = createWalletStore({ firestore });
+
+  await store.markWalletPaymentAttemptFailed({
+    studentId: "student_1",
+    driverId: "driver_1",
+    amount: 300,
+    clientRequestId: "qrpay_internal_failure_123",
+    failureCode: "INTERNAL_LEDGER_DIAGNOSTIC",
+    failureMessage: "Sensitive internal diagnostic.",
+    reviewRequired: true,
+  });
+
+  assert.deepEqual(
+    await store.getPayDriverPaymentStatus({
+      studentId: "student_1",
+      clientRequestId: "qrpay_internal_failure_123",
+      driverId: "driver_1",
+      amount: 300,
+    }),
+    {
+      status: "not_completed",
+      clientRequestId: "qrpay_internal_failure_123",
+      reasonCode: "PAYMENT_REVIEW_REQUIRED",
     }
   );
 });
@@ -2386,6 +2419,145 @@ test("withdrawal job leases renew and webhook wakes shorten the next retry", asy
   assert.equal(job.status, "ready");
   assert.equal(job.nextAttemptAt.getTime(), 1_011_000);
   assert.equal(job.webhookWakeRequestedAt, null);
+});
+
+test("withdrawal webhook records only candidate identity and conflicting candidates enter review", async () => {
+  const firestore = createFakeFirestore({ enforceReadBeforeWrite: true });
+  const store = createWalletStore({ firestore });
+  firestore.documents.set("withdrawals/wd_candidate", {
+    withdrawalId: "wd_candidate",
+    driverId: "driver_1",
+    amount: 1000,
+    feeAmount: 10,
+    netAmount: 990,
+    currency: "NGN",
+    status: "processing",
+    activeAttemptId: "wd_candidate_attempt_1",
+    finalizedAttemptId: null,
+  });
+  firestore.documents.set("withdrawal_attempts/wd_candidate_attempt_1", {
+    attemptId: "wd_candidate_attempt_1",
+    withdrawalId: "wd_candidate",
+    driverId: "driver_1",
+    status: "processing",
+    dispatchStatus: "dispatch_unknown",
+    providerTransferId: null,
+    providerReference: "UNIRIDEWDcandidate123",
+  });
+  firestore.documents.set("withdrawal_jobs/wd_candidate_attempt_1", {
+    jobId: "wd_candidate_attempt_1",
+    withdrawalId: "wd_candidate",
+    attemptId: "wd_candidate_attempt_1",
+    driverId: "driver_1",
+    phase: "dispatch",
+    status: "ready",
+    nextAttemptAt: new Date(2_000_000),
+  });
+
+  const recorded = await store.recordWithdrawalWebhookEvent({
+    eventId: "flw_candidate_1",
+    withdrawalId: "wd_candidate",
+    attemptId: "wd_candidate_attempt_1",
+    driverId: "driver_1",
+    providerTransferId: "trf_candidate_1",
+    providerReference: "UNIRIDEWDcandidate123",
+    providerStatus: "PENDING",
+    receivedAtMs: 1_000_000,
+  });
+  assert.equal(recorded.candidateRecorded, true);
+  const attempt = firestore.documents.get("withdrawal_attempts/wd_candidate_attempt_1");
+  assert.equal(attempt.candidateProviderTransferId, "trf_candidate_1");
+  assert.equal(attempt.providerTransferId, null);
+  assert.equal(
+    firestore.documents.get("withdrawal_jobs/wd_candidate_attempt_1").nextAttemptAt.getTime(),
+    1_000_000
+  );
+
+  const conflict = await store.recordWithdrawalWebhookEvent({
+    eventId: "flw_candidate_2",
+    withdrawalId: "wd_candidate",
+    attemptId: "wd_candidate_attempt_1",
+    driverId: "driver_1",
+    providerTransferId: "trf_candidate_2",
+    providerReference: "UNIRIDEWDcandidate123",
+    providerStatus: "PENDING",
+    receivedAtMs: 1_001_000,
+  });
+  assert.equal(conflict.contradiction, true);
+  assert.equal(firestore.documents.get("withdrawals/wd_candidate").status, "review_required");
+  assert.equal(
+    firestore.documents.get("withdrawal_attempts/wd_candidate_attempt_1").reviewCode,
+    "PROVIDER_IDENTITY_MISMATCH"
+  );
+  assert.equal(
+    firestore.documents.get("withdrawal_jobs/wd_candidate_attempt_1").status,
+    "complete"
+  );
+});
+
+test("withdrawal recovery alert markers are emitted once per severity", async () => {
+  const firestore = createFakeFirestore();
+  const store = createWalletStore({ firestore });
+  firestore.documents.set("withdrawal_attempts/wd_alert_attempt_1", {
+    attemptId: "wd_alert_attempt_1",
+    withdrawalId: "wd_alert",
+    driverId: "driver_1",
+    status: "processing",
+    dispatchStatus: "dispatch_recovery_waiting",
+  });
+
+  assert.equal((await store.recordWithdrawalRecoveryAlert({
+    attemptId: "wd_alert_attempt_1", level: "warning", nowMs: 1_000_000,
+  })).emitted, true);
+  assert.equal((await store.recordWithdrawalRecoveryAlert({
+    attemptId: "wd_alert_attempt_1", level: "warning", nowMs: 1_000_001,
+  })).emitted, false);
+  assert.equal((await store.recordWithdrawalRecoveryAlert({
+    attemptId: "wd_alert_attempt_1", level: "critical", nowMs: 4_600_000,
+  })).emitted, true);
+});
+
+test("withdrawal operational health reports active ambiguous recovery age and stalled count", async () => {
+  const firestore = createFakeFirestore();
+  const store = createWalletStore({ firestore });
+  const nowMs = 10_000_000;
+  firestore.documents.set("withdrawal_runtime/dispatcher", {
+    workerId: "worker_1",
+    status: "running",
+    gatewayReady: true,
+    providerTransport: "fly_gateway_v1",
+    heartbeatAt: new Date(nowMs - 1_000),
+  });
+  firestore.documents.set("withdrawal_attempts/wd_health_attempt_1", {
+    attemptId: "wd_health_attempt_1",
+    withdrawalId: "wd_health",
+    driverId: "driver_1",
+    status: "processing",
+    dispatchStatus: "dispatch_recovery_stalled",
+    dispatchStartedAt: new Date(nowMs - 11 * 60 * 1000),
+    dispatchRecoveryCount: 4,
+  });
+  // Terminal attempts must not inflate the active ambiguous count.
+  firestore.documents.set("withdrawal_attempts/wd_old_attempt_1", {
+    attemptId: "wd_old_attempt_1",
+    withdrawalId: "wd_old",
+    status: "failed",
+    dispatchStatus: "dispatch_unknown",
+    dispatchStartedAt: new Date(nowMs - 2 * 60 * 60 * 1000),
+  });
+
+  const health = await store.getWithdrawalOperationalHealth({ nowMs });
+  assert.equal(health.level, "warning");
+  assert.equal(health.ambiguousRecovery.count, 1);
+  assert.equal(health.ambiguousRecovery.stalledCount, 1);
+  assert.equal(health.ambiguousRecovery.oldestAgeMs, 11 * 60 * 1000);
+  assert.deepEqual(health.ambiguousRecovery.attempts, [{
+    withdrawalId: "wd_health",
+    attemptId: "wd_health_attempt_1",
+    dispatchStatus: "dispatch_recovery_stalled",
+    recoveryCount: 4,
+    ambiguityAgeMs: 11 * 60 * 1000,
+  }]);
 });
 
 test("withdrawal dispatcher readiness rejects stale or implausibly future heartbeats", async () => {
@@ -3079,6 +3251,79 @@ test("late initial dispatch failure cannot overwrite a recovered transfer", asyn
     firestore.documents.get("withdrawal_attempts/wd_late_attempt_1").providerTransferId,
     "trf_recovered"
   );
+});
+
+test("releaseWithdrawalDispatchForRetry returns a definitely unsent attempt to pending", async () => {
+  const firestore = createFakeFirestore();
+  const store = createWalletStore({ firestore });
+  firestore.documents.set("withdrawals/wd_retry", {
+    withdrawalId: "wd_retry",
+    driverId: "driver_1",
+    status: "processing",
+    activeAttemptId: "wd_retry_attempt_1",
+    finalizedAttemptId: null,
+  });
+  firestore.documents.set("withdrawal_attempts/wd_retry_attempt_1", {
+    attemptId: "wd_retry_attempt_1",
+    withdrawalId: "wd_retry",
+    driverId: "driver_1",
+    status: "processing",
+    dispatchStatus: "dispatch_started",
+    dispatchStartedAt: new Date(1000),
+    providerTransferId: null,
+  });
+
+  const result = await store.releaseWithdrawalDispatchForRetry({
+    withdrawalId: "wd_retry",
+    attemptId: "wd_retry_attempt_1",
+    reason: "Gateway rate limited before journaling.",
+  });
+
+  const attempt = firestore.documents.get("withdrawal_attempts/wd_retry_attempt_1");
+  assert.equal(result.updated, true);
+  assert.equal(attempt.status, "processing");
+  assert.equal(attempt.dispatchStatus, "pending");
+  assert.equal(attempt.dispatchStartedAt, null);
+  assert.equal(attempt.providerTransferId, null);
+});
+
+test("setWithdrawalTransferDispatch is idempotent for an already persisted identity", async () => {
+  const firestore = createFakeFirestore();
+  const store = createWalletStore({ firestore });
+  firestore.documents.set("withdrawals/wd_persisted", {
+    withdrawalId: "wd_persisted",
+    driverId: "driver_1",
+    status: "processing",
+    activeAttemptId: "wd_persisted_attempt_1",
+    finalizedAttemptId: null,
+    flutterwaveTransferId: "trf_same",
+  });
+  firestore.documents.set("withdrawal_attempts/wd_persisted_attempt_1", {
+    attemptId: "wd_persisted_attempt_1",
+    withdrawalId: "wd_persisted",
+    driverId: "driver_1",
+    status: "processing",
+    dispatchStatus: "sent",
+    providerTransferId: "trf_same",
+  });
+
+  const same = await store.setWithdrawalTransferDispatch({
+    withdrawalId: "wd_persisted",
+    driverId: "driver_1",
+    attemptId: "wd_persisted_attempt_1",
+    flutterwaveTransferId: "trf_same",
+  });
+  const conflict = await store.setWithdrawalTransferDispatch({
+    withdrawalId: "wd_persisted",
+    driverId: "driver_1",
+    attemptId: "wd_persisted_attempt_1",
+    flutterwaveTransferId: "trf_other",
+  });
+
+  assert.equal(same.updated, true);
+  assert.equal(same.idempotent, true);
+  assert.equal(conflict.updated, false);
+  assert.equal(conflict.conflict, true);
 });
 
 test("finalizeWithdrawal auto-reverses verified failed provider transfers and restores daily limit", async () => {

@@ -171,6 +171,29 @@ function areWithdrawalsEnabled() {
   return !["false", "0", "off", "disabled"].includes(value);
 }
 
+function isWithdrawalCanaryDriverAllowed(driverId) {
+  const raw = process.env.WITHDRAWAL_CANARY_DRIVER_IDS_JSON?.toString().trim();
+  if (!raw) return true;
+  try {
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed) || parsed.length === 0 || parsed.length > 20) {
+      return false;
+    }
+    const ids = new Set(
+      parsed.map((value) => value?.toString().trim()).filter(Boolean)
+    );
+    if (
+      ids.size !== parsed.length ||
+      [...ids].some((value) => !/^[A-Za-z0-9:_-]{1,128}$/.test(value))
+    ) {
+      return false;
+    }
+    return ids.has(driverId);
+  } catch (_) {
+    return false;
+  }
+}
+
 function areAsyncWithdrawalsEnabled() {
   return process.env.WITHDRAWAL_ASYNC_DISPATCH_ENABLED?.toString().trim().toLowerCase() === "true";
 }
@@ -1354,6 +1377,12 @@ function qrPaymentErrorResponse(error) {
   }
 }
 
+function qrPaymentFailureNeedsReview(statusCode, code) {
+  // A planned operational pause is terminal and safe to retry later. It must
+  // not be mixed with genuinely ambiguous server-side payment outcomes.
+  return statusCode >= 500 && code !== "WALLET_SPENDING_PAUSED";
+}
+
 function payDriver({
   wallets,
   logger,
@@ -1566,7 +1595,7 @@ function payDriver({
       await markAttemptFailed({
         code,
         message,
-        reviewRequired: statusCode >= 500,
+        reviewRequired: qrPaymentFailureNeedsReview(statusCode, code),
       });
       logger?.error?.({
         event: "wallet_pay_driver_failed",
@@ -2001,6 +2030,13 @@ function requestWithdrawal({
       return res.status(503).json({
         error: "Withdrawals are temporarily unavailable.",
         code: "WITHDRAWALS_DISABLED",
+      });
+    }
+    if (!isWithdrawalCanaryDriverAllowed(driverId)) {
+      logger?.warn?.({ event: "wallet_withdrawal_canary_restricted", driverId });
+      return res.status(503).json({
+        error: "Withdrawals are temporarily unavailable.",
+        code: "WITHDRAWAL_CANARY_RESTRICTED",
       });
     }
     const asyncDispatchEnabled = areAsyncWithdrawalsEnabled();
@@ -2738,7 +2774,7 @@ function handleFlutterwaveDepositWebhook({
             "utf8"
           )
           .digest("hex")}`;
-        await wallets.recordWithdrawalWebhookEvent({
+        const webhookResult = await wallets.recordWithdrawalWebhookEvent({
           eventId,
           withdrawalId: attempt?.withdrawalId ?? null,
           attemptId: attempt?.attemptId ?? null,
@@ -2748,6 +2784,20 @@ function handleFlutterwaveDepositWebhook({
           providerReference: transfer.reference,
           providerStatus: transfer.status,
         });
+        if (webhookResult?.contradiction) {
+          logger?.error?.({
+            event: "wallet_withdrawal_webhook_identity_contradiction",
+            withdrawalId: attempt?.withdrawalId ?? null,
+            attemptId: attempt?.attemptId ?? null,
+            reference: transfer.reference,
+            transferId: transfer.transferId,
+          });
+          return res.status(200).json({
+            success: true,
+            queued: false,
+            reason: "provider_identity_contradiction",
+          });
+        }
         if (!attempt) {
           logger?.warn?.({
             event: "wallet_withdrawal_webhook_ignored",

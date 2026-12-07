@@ -4,6 +4,7 @@ const assert = require("node:assert/strict");
 const {
   createFlutterwaveClient,
   createFlutterwaveHttpError,
+  getProviderResponseMetadata,
 } = require("../flutterwaveClient");
 const { toErrorLogFields } = require("../errorUtils");
 
@@ -81,6 +82,17 @@ test("Flutterwave Retry-After is retained for bounded client recovery", () => {
     responseHeaders: { "retry-after": "12" },
   });
   assert.equal(error.retryAfterMs, 12_000);
+});
+
+test("Flutterwave HTTP errors preserve idempotency cache-hit evidence", () => {
+  const error = createFlutterwaveHttpError({
+    method: "POST",
+    url: "https://f4bexperience.flutterwave.com/direct-transfers",
+    statusCode: 422,
+    responseBody: { error: { message: "Original request was rejected" } },
+    responseHeaders: { "x-idempotency-cache-hit": "true" },
+  });
+  assert.equal(error.idempotencyCacheHit, true);
 });
 
 test("initializeWalletDepositPayment sends Flutterwave Standard checkout payload", async () => {
@@ -476,6 +488,7 @@ test("createDirectBankTransfer uses access token and current direct-transfer pay
       }
       return {
         statusCode: 200,
+        headers: { "x-idempotency-cache-hit": "true" },
         body: {
           data: {
             id: "trf_123",
@@ -505,6 +518,10 @@ test("createDirectBankTransfer uses access token and current direct-transfer pay
   assert.deepEqual(result, {
     id: "trf_123",
     status: "NEW",
+  });
+  assert.deepEqual(getProviderResponseMetadata(result), {
+    idempotencyCacheHit: true,
+    statusCode: 200,
   });
   assert.deepEqual(requests, [
     {

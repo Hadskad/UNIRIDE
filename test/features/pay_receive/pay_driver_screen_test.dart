@@ -203,6 +203,7 @@ void main() {
         cancelResult: QrPaymentRecoveryResult(
           attempt: attempt,
           status: 'not_completed',
+          reasonCode: 'PAYMENT_CANCELLED',
         ),
       );
       await tester.pumpWidget(
@@ -231,10 +232,58 @@ void main() {
       await tester.tap(find.text('Cancel if unpaid'));
       await tester.pumpAndSettle();
       expect(service.cancelledRequestId, attempt.clientRequestId);
-      expect(find.textContaining('did not go through'), findsOneWidget);
+      expect(find.textContaining('was cancelled'), findsOneWidget);
       expect(find.text('Cancel if unpaid'), findsNothing);
     },
   );
+
+  testWidgets('recovery feedback is ignored for another Driver', (
+    tester,
+  ) async {
+    final otherAttempt = PendingQrPaymentAttempt(
+      clientRequestId: 'qrpay_other_driver_123',
+      recipient: QrPaymentRecipient.driverId('driver_2'),
+      amountNaira: 300,
+      createdAtMs: 1000,
+      updatedAtMs: 1000,
+      requestSentAtMs: 1000,
+    );
+    final service = _FakeStudentQrPaymentService(
+      recoveryResult: QrPaymentRecoveryResult(
+        attempt: otherAttempt,
+        status: 'not_completed',
+        reasonCode: 'INSUFFICIENT_BALANCE',
+      ),
+    );
+
+    await tester.pumpWidget(
+      MultiProvider(
+        providers: [
+          Provider<StudentQrPaymentService>.value(value: service),
+          Provider<WalletReadModelService>.value(
+            value: _FakeWalletReadModelService(
+              Stream.value(
+                WalletBalanceReadModel.fromMap(
+                  userId: 'student_1',
+                  exists: true,
+                  data: const {'currency': 'NGN', 'availableBalance': 1500},
+                ),
+              ),
+            ),
+          ),
+        ],
+        child: MaterialApp(
+          home: PayDriverScreen(
+            recipient: QrPaymentRecipient.driverId('driver_1'),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.textContaining('previous payment'), findsNothing);
+    expect(find.textContaining('insufficient'), findsNothing);
+  });
 
   testWidgets(
     'a stale low balance allows the API to decide whether payment can proceed',

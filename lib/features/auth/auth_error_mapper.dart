@@ -25,38 +25,64 @@ String authErrorForDisplay(Object error, {StackTrace? stackTrace}) {
 
 String friendlyAuthError(Object error) {
   if (error is FirebaseFunctionsException) {
-    return switch (error.code) {
+    return switch (_canonicalFirebaseCode(error.code)) {
       'unauthenticated' => 'Please sign in and try again.',
       'permission-denied' =>
         'This account is not allowed to perform that action.',
+      'invalid-argument' => 'Check the information you entered and try again.',
       'resource-exhausted' => 'Too many attempts. Try again later.',
       'already-exists' =>
         'This phone number is already associated with an account. Sign in instead.',
+      'cancelled' => 'The request was cancelled. Please try again.',
+      'aborted' => 'The request was interrupted. Please try again.',
       'unavailable' || 'deadline-exceeded' =>
         'The service is temporarily unavailable. Please try again.',
-      _ => error.message ?? 'The account could not be completed.',
+      'failed-precondition' =>
+        'This request cannot be completed in the account’s current state. Please restart the flow.',
+      'not-found' => 'The requested account information could not be found.',
+      'internal' ||
+      'unknown' ||
+      'data-loss' ||
+      'unimplemented' ||
+      'out-of-range' =>
+        'The authentication service encountered a problem. Please try again.',
+      _ =>
+        'The authentication service could not complete the request. Please try again.',
     };
   }
   if (error is FirebaseAuthException) {
-    final code = error.code;
+    final code = _canonicalFirebaseCode(error.code);
     return switch (code) {
-      'invalid-email' => 'That email address is not valid.',
-      'invalid-credential' =>
-        'Sign-in details are incorrect. Please try again, or Create an account instead',
-      'invalid-login-credentials' =>
-        'Sign-in details are incorrect. Please try again, or Create an account instead',
+      'invalid-email' ||
+      'invalid-credential' ||
+      'invalid-login-credentials' ||
+      'user-not-found' ||
+      'wrong-password' ||
+      'invalid-password' =>
+        'Phone number or password is incorrect. Please try again.',
       'user-disabled' => 'This account has been disabled.',
-      'user-not-found' => 'No account found for that email.',
-      'wrong-password' => 'Incorrect password.',
-      'email-already-in-use' => 'That email is already in use.',
+      'email-already-in-use' =>
+        'An account already exists for this phone number. Sign in instead.',
       'weak-password' => 'Password is too weak.',
-      'operation-not-allowed' =>
-        'This sign-in method is not enabled in Firebase.',
+      'missing-email' ||
+      'missing-password' => 'Enter your phone number and password to continue.',
       'too-many-requests' => 'Too many attempts. Try again later.',
       'quota-exceeded' =>
         'SMS verification is temporarily unavailable. Please try again later.',
-      'network-request-failed' =>
-        'Network error. Check your internet connection.',
+      'network-request-failed' || 'web-network-request-failed' || 'timeout' =>
+        'Unable to reach the sign-in service. Check your connection and try again.',
+      'internal-error' || 'web-internal-error' =>
+        'The sign-in service could not complete the request. Check your connection and try again.',
+      'operation-not-allowed' ||
+      'invalid-api-key' ||
+      'project-not-found' ||
+      'api-not-available' ||
+      'app-deleted' =>
+        'Sign-in is temporarily unavailable. Please update the app or contact support.',
+      'invalid-user-token' || 'user-token-expired' || 'user-mismatch' =>
+        'Your session is no longer valid. Please sign in again.',
+      'account-exists-with-different-credential' =>
+        'This account uses a different sign-in method. Contact support for help.',
       'invalid-verification-code' => 'Invalid SMS code. Try again.',
       'invalid-verification-id' => 'Verification expired. Resend the code.',
       'session-expired' => 'Verification expired. Resend the code.',
@@ -71,7 +97,10 @@ String friendlyAuthError(Object error) {
         'A phone number is already linked to this account.',
       'requires-recent-login' =>
         'For your security, sign in again before changing your password.',
-      _ => error.message ?? 'Authentication failed ($code).',
+      'web-context-cancelled' ||
+      'popup-closed-by-user' ||
+      'cancelled-popup-request' => 'Sign-in was cancelled. Please try again.',
+      _ => 'Authentication could not be completed. Please try again.',
     };
   }
   if (error is UnsupportedError) {
@@ -79,4 +108,10 @@ String friendlyAuthError(Object error) {
   }
   if (error is StateError) return error.message;
   return 'Authentication failed. Please try again.';
+}
+
+String _canonicalFirebaseCode(String code) {
+  final normalized = code.trim().toLowerCase().replaceAll('_', '-');
+  final separator = normalized.lastIndexOf('/');
+  return separator < 0 ? normalized : normalized.substring(separator + 1);
 }

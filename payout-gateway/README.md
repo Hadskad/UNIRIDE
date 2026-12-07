@@ -10,6 +10,14 @@ This service is the authenticated, static-egress transport for DigiCamp driver w
 - `PAYOUT_GATEWAY_HMAC_KEYS_JSON`, containing one current and optionally one previous base64-encoded 32-byte key
 - `PAYOUT_JOURNAL_HMAC_SECRET`, a separate base64-encoded secret of at least 32 bytes used to authenticate journal payload fingerprints
 
+Ambiguous recovery is deployed disabled. Do not enable it until Flutterwave confirms the idempotency TTL and replay/cache-hit behavior for the live `/direct-transfers` endpoint. Activation additionally requires:
+
+- Fly: `PAYOUT_AMBIGUOUS_RECOVERY_ENABLED=true` and `PAYOUT_PROVIDER_IDEMPOTENCY_TTL_SECONDS=<confirmed-seconds>`.
+- Render API and worker: `PAYOUT_AMBIGUOUS_RECOVERY_ENABLED=true`.
+- Render API during canary: `WITHDRAWAL_CANARY_DRIVER_IDS_JSON=["<firebase-driver-uid>"]`.
+
+The gateway refuses to start with recovery enabled and no positive confirmed TTL. The API/worker readiness check fails closed unless the gateway advertises `ambiguous_recovery_v1`.
+
 Deploy from the `uniride` directory so the Docker build can include the shared transfer client:
 
 ```powershell
@@ -46,6 +54,8 @@ Roll out in this order:
 5. Remove Flutterwave OAuth credentials from both Render services. Keep `FLW_SECRET_KEY` and `FLW_SECRET_HASH` on Render for existing collection and webhook responsibilities.
 
 On any gateway, provider, amount, ledger, or egress mismatch, set `WITHDRAWALS_ENABLED=false`. Do not configure automatic direct fallback.
+
+To stop automatic ambiguous recovery without changing already committed withdrawal state, set `PAYOUT_AMBIGUOUS_RECOVERY_ENABLED=false` on the API, worker and gateway. Unknown funds remain held. `PAYOUT_SUBMISSIONS_PAUSED=true` stops first submissions but intentionally permits already-admitted ambiguous operations to converge while recovery is enabled.
 
 For HMAC rotation, add the new key to Fly first, switch Render's active key ID and secret, wait at least five minutes, then remove the old Fly key.
 

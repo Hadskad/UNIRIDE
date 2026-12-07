@@ -8,6 +8,7 @@ const {
   createNonceStore,
   createRateLimiter,
 } = require("../../payout-gateway/server");
+const { createMemoryGatewayJournal } = require("../../payout-gateway/journal");
 
 const HMAC_SECRET = Buffer.alloc(32, 11).toString("base64");
 const HMAC_KEYS = new Map([["v1", decodeHmacSecret(HMAC_SECRET)]]);
@@ -17,13 +18,18 @@ function createLogger() {
   return { info() {}, warn() {}, error() {} };
 }
 
-function signedHeaders(path, rawBody, nonce = "0123456789abcdef0123456789abcdef") {
+function signedHeaders(
+  path,
+  rawBody,
+  nonce = "0123456789abcdef0123456789abcdef",
+  timestamp = NOW_MS
+) {
   return {
     "content-type": "application/json",
     ...signGatewayRequest({
       keyId: "v1",
       secret: HMAC_SECRET,
-      timestamp: NOW_MS.toString(),
+      timestamp: timestamp.toString(),
       nonce,
       method: "POST",
       path,
@@ -422,9 +428,8 @@ test("gateway safely translates legacy retrieve headers without changing transfe
 
   assert.equal(response.statusCode, 200);
   assert.equal(calls[0].transferId, "trf_legacy_1");
-  assert.match(calls[0].headers.idempotencyKey, /^[A-Za-z0-9]{12,255}$/);
   assert.match(calls[0].headers.traceId, /^[A-Za-z0-9]{12,255}$/);
-  assert.notEqual(calls[0].headers.idempotencyKey, "driver_1_withdraw_123");
+  assert.equal(calls[0].headers.idempotencyKey, undefined);
   assert.equal(response.body.transfer.id, "trf_legacy_1");
 });
 
@@ -491,4 +496,244 @@ test("gateway recovery against an older journal never sends a new transfer", asy
     restoredJournal?.close();
     await rm(directory, { recursive: true, force: true });
   }
+});
+
+test("gateway self-heals an ambiguous submission with the exact original provider command", async () => {
+  let calls = 0;
+  const providerInputs = [];
+  let acceptedTransfer = null;
+  const flutterwave = {
+    async getTransferAccessToken() {},
+    async createDirectBankTransfer(input) {
+      calls += 1;
+      providerInputs.push(input);
+      if (calls === 1) {
+        acceptedTransfer = {
+          id: "trf_recovered_1",
+          reference: input.reference,
+          status: "NEW",
+          amount: { value: input.amountNaira },
+          destination_currency: input.currency,
+        };
+        const error = new Error("response lost");
+        error.statusCode = 500;
+        throw error;
+      }
+      return acceptedTransfer;
+    },
+  };
+  const journal = createMemoryGatewayJournal();
+  const pausedHandler = createHandler(flutterwave, {
+    ambiguousRecoveryEnabled: true,
+    providerIdempotencyTtlMs: 86_400_000,
+    submissionsPaused: true,
+    journal,
+  });
+  const body = JSON.stringify(validCreateBody());
+  const createPath = "/internal/v1/transfers:create";
+  const recoverPath = "/internal/v1/transfers:recover";
+
+  // A pause blocks new money movement, but an admitted ambiguous operation is
+  // allowed to converge under its original provider idempotency key.
+  const pausedCreate = await requestHandler(pausedHandler, {
+    path: createPath,
+    body,
+    headers: signedHeaders(createPath, body, "cccccccccccccccccccccccccccccccc"),
+  });
+  assert.equal(pausedCreate.body.error.code, "PAYOUT_SUBMISSIONS_PAUSED");
+  assert.equal(pausedCreate.body.error.dispatchOutcome, "not_sent");
+
+  const admissionHandler = createHandler(flutterwave, {
+    ambiguousRecoveryEnabled: true,
+    providerIdempotencyTtlMs: 86_400_000,
+    journal,
+  });
+  const ambiguous = await requestHandler(admissionHandler, {
+    path: createPath,
+    body,
+    headers: signedHeaders(createPath, body, "dddddddddddddddddddddddddddddddd"),
+  });
+  assert.equal(ambiguous.body.error.dispatchOutcome, "outcome_unknown");
+
+  const recovered = await requestHandler(pausedHandler, {
+    path: recoverPath,
+    body,
+    headers: signedHeaders(recoverPath, body, "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"),
+  });
+  assert.equal(recovered.statusCode, 201);
+  assert.equal(recovered.body.recovered, true);
+  assert.equal(recovered.body.transfer.id, "trf_recovered_1");
+  assert.deepEqual(providerInputs[1], providerInputs[0]);
+});
+
+test("gateway recovers after crashing between provider response and journal completion", async () => {
+  const durableJournal = createMemoryGatewayJournal();
+  let failFirstCompletion = true;
+  const journal = {
+    ...durableJournal,
+    completeOperation(input) {
+      if (failFirstCompletion) {
+        failFirstCompletion = false;
+        throw new Error("simulated crash before durable completion");
+      }
+      return durableJournal.completeOperation(input);
+    },
+  };
+  let providerCalls = 0;
+  const flutterwave = {
+    async getTransferAccessToken() {},
+    async createDirectBankTransfer(input) {
+      providerCalls += 1;
+      return {
+        id: "trf_crash_recovered",
+        reference: input.reference,
+        status: "NEW",
+        amount: { value: input.amountNaira },
+        destination_currency: input.currency,
+      };
+    },
+  };
+  const handler = createHandler(flutterwave, {
+    journal,
+    ambiguousRecoveryEnabled: true,
+    providerIdempotencyTtlMs: 86_400_000,
+  });
+  const body = JSON.stringify(validCreateBody());
+  const createPath = "/internal/v1/transfers:create";
+  const recoverPath = "/internal/v1/transfers:recover";
+  const ambiguous = await requestHandler(handler, {
+    path: createPath,
+    body,
+    headers: signedHeaders(createPath, body, "56565656565656565656565656565656"),
+  });
+  assert.equal(ambiguous.body.error.dispatchOutcome, "outcome_unknown");
+  const recovered = await requestHandler(handler, {
+    path: recoverPath,
+    body,
+    headers: signedHeaders(recoverPath, body, "78787878787878787878787878787878"),
+  });
+  assert.equal(recovered.statusCode, 201);
+  assert.equal(recovered.body.transfer.id, "trf_crash_recovered");
+  assert.equal(providerCalls, 2);
+});
+
+test("gateway recovery keeps an unproven provider rejection unknown", async () => {
+  let calls = 0;
+  const flutterwave = {
+    async getTransferAccessToken() {},
+    async createDirectBankTransfer() {
+      calls += 1;
+      const error = new Error(calls === 1 ? "response lost" : "credentials changed");
+      error.statusCode = calls === 1 ? 500 : 403;
+      throw error;
+    },
+  };
+  const handler = createHandler(flutterwave, {
+    ambiguousRecoveryEnabled: true,
+    providerIdempotencyTtlMs: 86_400_000,
+  });
+  const body = JSON.stringify(validCreateBody());
+  const createPath = "/internal/v1/transfers:create";
+  const recoverPath = "/internal/v1/transfers:recover";
+  await requestHandler(handler, {
+    path: createPath,
+    body,
+    headers: signedHeaders(createPath, body, "ffffffffffffffffffffffffffffffff"),
+  });
+  const recovery = await requestHandler(handler, {
+    path: recoverPath,
+    body,
+    headers: signedHeaders(recoverPath, body, "99999999999999999999999999999999"),
+  });
+  assert.equal(recovery.statusCode, 502);
+  assert.equal(recovery.body.error.dispatchOutcome, "outcome_unknown");
+  assert.equal(recovery.body.error.recoveryProven, false);
+  assert.equal(calls, 2);
+});
+
+test("gateway journals a cache-proven recovery rejection as terminal evidence", async () => {
+  let calls = 0;
+  const flutterwave = {
+    async getTransferAccessToken() {},
+    async createDirectBankTransfer() {
+      calls += 1;
+      const error = new Error(calls === 1 ? "response lost" : "original validation rejection");
+      error.statusCode = calls === 1 ? 500 : 422;
+      if (calls === 2) error.idempotencyCacheHit = true;
+      throw error;
+    },
+  };
+  const handler = createHandler(flutterwave, {
+    ambiguousRecoveryEnabled: true,
+    providerIdempotencyTtlMs: 86_400_000,
+  });
+  const body = JSON.stringify(validCreateBody());
+  const createPath = "/internal/v1/transfers:create";
+  const recoverPath = "/internal/v1/transfers:recover";
+  await requestHandler(handler, {
+    path: createPath,
+    body,
+    headers: signedHeaders(createPath, body, "abababababababababababababababab"),
+  });
+  const rejected = await requestHandler(handler, {
+    path: recoverPath,
+    body,
+    headers: signedHeaders(recoverPath, body, "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"),
+  });
+  assert.equal(rejected.statusCode, 422);
+  assert.equal(rejected.body.error.dispatchOutcome, "provider_rejected");
+  assert.equal(rejected.body.error.recoveryProven, true);
+  const replay = await requestHandler(handler, {
+    path: "/internal/v1/transfers:replay",
+    body,
+    headers: signedHeaders(
+      "/internal/v1/transfers:replay",
+      body,
+      "efefefefefefefefefefefefefefefef"
+    ),
+  });
+  assert.equal(replay.body.replayed, true);
+  assert.equal(replay.body.error.dispatchOutcome, "provider_rejected");
+  assert.equal(calls, 2);
+});
+
+test("gateway never POST-recovers after ninety percent of the confirmed provider TTL", async () => {
+  let currentTime = NOW_MS;
+  let calls = 0;
+  const flutterwave = {
+    async getTransferAccessToken() {},
+    async createDirectBankTransfer() {
+      calls += 1;
+      const error = new Error("response lost");
+      error.statusCode = 500;
+      throw error;
+    },
+  };
+  const handler = createHandler(flutterwave, {
+    now: () => currentTime,
+    ambiguousRecoveryEnabled: true,
+    providerIdempotencyTtlMs: 100_000,
+  });
+  const body = JSON.stringify(validCreateBody());
+  const createPath = "/internal/v1/transfers:create";
+  const recoverPath = "/internal/v1/transfers:recover";
+  await requestHandler(handler, {
+    path: createPath,
+    body,
+    headers: signedHeaders(createPath, body, "12121212121212121212121212121212"),
+  });
+  currentTime += 90_000;
+  const recovery = await requestHandler(handler, {
+    path: recoverPath,
+    body,
+    headers: signedHeaders(
+      recoverPath,
+      body,
+      "34343434343434343434343434343434",
+      currentTime
+    ),
+  });
+  assert.equal(recovery.body.error.code, "RECOVERY_WINDOW_EXPIRED");
+  assert.equal(recovery.body.error.dispatchOutcome, "outcome_unknown");
+  assert.equal(calls, 1);
 });
