@@ -1,5 +1,15 @@
 # Staging native-funding load-test runbook
 
+The guarded 300/500 simultaneous real-payment staging A/B campaign is in
+[`PAYMENT_ADMISSION_AB_RUNBOOK.md`](./PAYMENT_ADMISSION_AB_RUNBOOK.md). It
+reuses the `morning` fixture pool, supports cold/warm and laptop/Frankfurt
+split cells, performs exact financial audits, and rejects production targets.
+
+Pre-payment TCP/TLS connection-admission failures are isolated with the
+staging-only suite in [`CONNECTION_ADMISSION_RUNBOOK.md`](./CONNECTION_ADMISSION_RUNBOOK.md).
+It probes the cheap `/health` route and cannot target production or mutate
+payment state.
+
 The dedicated user-to-driver QR payment certification suite is documented in
 [`QR_PAYMENT_RUNBOOK.md`](./QR_PAYMENT_RUNBOOK.md). It has its own fail-closed
 staging guards, deterministic workload, financial audit, reliability campaign,

@@ -358,4 +358,6 @@ module.exports = {
   fetchJson,
   fixtureFundingPlan,
   mapWithConcurrency,
+  signIn,
+  waitForCreditedFunding,
 };
