@@ -2,8 +2,9 @@ import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 
 import 'auth_error_mapper.dart';
-import 'auth_scaffold.dart';
 import 'auth_service.dart';
+import 'driver_auth_flow_scaffold.dart';
+import 'error_banner.dart';
 
 class EmailVerificationScreen extends StatefulWidget {
   const EmailVerificationScreen({
@@ -23,41 +24,65 @@ class EmailVerificationScreen extends StatefulWidget {
 class _EmailVerificationScreenState extends State<EmailVerificationScreen> {
   bool _busy = false;
   String? _message;
+  bool _messageIsError = false;
   DateTime? _lastSent;
 
   @override
-  Widget build(BuildContext context) => AuthScaffold(
+  Widget build(BuildContext context) => DriverAuthFlowScaffold(
+    icon: Icons.mark_email_unread_outlined,
+    stepLabel: 'EMAIL VERIFICATION',
     title: 'Verify your email',
     subtitle:
         'Open the verification link sent to ${widget.user.email ?? 'your email'}, then return here.',
-    actions: [
-      TextButton(
-        onPressed: _busy ? null : widget.authService.signOut,
-        child: const Text('Sign out'),
-      ),
-    ],
+    onClose: _busy ? null : widget.authService.signOut,
+    closeTooltip: 'Sign out',
+    footer: const Text(
+      'Check your spam folder if the message does not arrive.',
+    ),
     child: Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         if (_message != null) ...[
-          Container(
-            padding: const EdgeInsets.all(12),
-            decoration: BoxDecoration(
-              color: Colors.white.withValues(alpha: 0.12),
-              borderRadius: BorderRadius.circular(12),
-            ),
-            child: Text(_message!, style: const TextStyle(color: Colors.white)),
-          ),
-          const SizedBox(height: 12),
+          _messageIsError
+              ? AuthErrorBanner(
+                  message: _message!,
+                  onDismiss: () => setState(() => _message = null),
+                )
+              : AuthInfoBanner(message: _message!),
+          const SizedBox(height: 14),
         ],
-        FilledButton(
+        FilledButton.icon(
           onPressed: _busy ? null : _check,
-          child: Text(_busy ? 'Checking…' : 'I verified my email'),
+          icon: _busy
+              ? const SizedBox(
+                  width: 20,
+                  height: 20,
+                  child: CircularProgressIndicator(
+                    strokeWidth: 2.5,
+                    color: Colors.white,
+                  ),
+                )
+              : const Icon(Icons.verified_user_outlined),
+          label: Text(_busy ? 'Checking…' : 'I verified my email'),
         ),
-        const SizedBox(height: 10),
-        TextButton(
+        const SizedBox(height: 12),
+        OutlinedButton.icon(
+          style: OutlinedButton.styleFrom(
+            foregroundColor: const Color(0xFF0B4F9B),
+            minimumSize: const Size.fromHeight(52),
+            side: const BorderSide(color: Color(0xFFBDD3EE)),
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(17),
+            ),
+          ),
           onPressed: _busy ? null : _resend,
-          child: const Text('Resend verification email'),
+          icon: const Icon(Icons.refresh_rounded),
+          label: const Text('Resend verification email'),
+        ),
+        const SizedBox(height: 8),
+        TextButton(
+          onPressed: _busy ? null : widget.authService.signOut,
+          child: const Text('Sign out'),
         ),
       ],
     ),
@@ -67,6 +92,7 @@ class _EmailVerificationScreenState extends State<EmailVerificationScreen> {
     setState(() {
       _busy = true;
       _message = null;
+      _messageIsError = false;
     });
     try {
       await widget.user.reload();
@@ -80,12 +106,10 @@ class _EmailVerificationScreenState extends State<EmailVerificationScreen> {
       }
     } catch (error, stackTrace) {
       if (mounted) {
-        setState(
-          () => _message = emailAuthErrorForDisplay(
-            error,
-            stackTrace: stackTrace,
-          ),
-        );
+        setState(() {
+          _messageIsError = true;
+          _message = emailAuthErrorForDisplay(error, stackTrace: stackTrace);
+        });
       }
     } finally {
       if (mounted) setState(() => _busy = false);
@@ -96,14 +120,16 @@ class _EmailVerificationScreenState extends State<EmailVerificationScreen> {
     final last = _lastSent;
     if (last != null &&
         DateTime.now().difference(last) < const Duration(seconds: 60)) {
-      setState(
-        () => _message = 'Wait a minute before requesting another email.',
-      );
+      setState(() {
+        _messageIsError = false;
+        _message = 'Wait a minute before requesting another email.';
+      });
       return;
     }
     setState(() {
       _busy = true;
       _message = null;
+      _messageIsError = false;
     });
     try {
       await widget.user.sendEmailVerification();
@@ -116,12 +142,10 @@ class _EmailVerificationScreenState extends State<EmailVerificationScreen> {
       }
     } catch (error, stackTrace) {
       if (mounted) {
-        setState(
-          () => _message = emailAuthErrorForDisplay(
-            error,
-            stackTrace: stackTrace,
-          ),
-        );
+        setState(() {
+          _messageIsError = true;
+          _message = emailAuthErrorForDisplay(error, stackTrace: stackTrace);
+        });
       }
     } finally {
       if (mounted) setState(() => _busy = false);

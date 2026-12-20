@@ -9,6 +9,7 @@ class DriverAuthFlowScaffold extends StatelessWidget {
     required this.child,
     this.stepLabel,
     this.onClose,
+    this.closeTooltip = 'Close',
     this.footer,
   });
 
@@ -18,6 +19,7 @@ class DriverAuthFlowScaffold extends StatelessWidget {
   final Widget child;
   final String? stepLabel;
   final VoidCallback? onClose;
+  final String closeTooltip;
   final Widget? footer;
 
   @override
@@ -186,7 +188,7 @@ class DriverAuthFlowScaffold extends StatelessWidget {
                                       const Spacer(),
                                     if (onClose != null)
                                       IconButton(
-                                        tooltip: 'Close',
+                                        tooltip: closeTooltip,
                                         onPressed: onClose,
                                         color: const Color(0xFF071B45),
                                         icon: const Icon(Icons.close_rounded),

@@ -29,6 +29,28 @@ class _FakeUser implements User {
 }
 
 void main() {
+  testWidgets('standard phone shows both email actions and phone alternative', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    await tester.pumpWidget(
+      MaterialApp(home: LoginScreen(authService: _FakeAuthService())),
+    );
+    await tester.pumpAndSettle();
+    final phoneAction = find.widgetWithText(
+      TextButton,
+      'Use phone instead — sign in or sign up',
+    );
+    expect(find.text('Create account with email'), findsOneWidget);
+    expect(find.text('Sign in with email'), findsOneWidget);
+    expect(phoneAction, findsOneWidget);
+    expect(tester.getBottomLeft(phoneAction).dy, lessThan(844));
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets(
     'email signup is primary and phone remains reachable for either role',
     (tester) async {
@@ -46,19 +68,34 @@ void main() {
         findsOneWidget,
       );
 
-      await tester.tap(find.text('Driver'));
+      await tester.ensureVisible(
+        find.byKey(const ValueKey('account-card-driver')),
+      );
+      await tester.tap(find.byKey(const ValueKey('account-card-driver')));
       await tester.pumpAndSettle();
+      await tester.ensureVisible(find.text('Create account with email'));
       await tester.tap(find.text('Create account with email'));
       await tester.pumpAndSettle();
       expect(find.byType(EmailPasswordAuthScreen), findsOneWidget);
-      expect(find.text('Create driver account'), findsOneWidget);
+      expect(find.text('Create Driver account'), findsOneWidget);
       await tester.tap(find.byTooltip('Close'));
       await tester.pumpAndSettle();
 
+      await tester.ensureVisible(
+        find.text('Use phone instead — sign in or sign up'),
+      );
       await tester.tap(find.text('Use phone instead — sign in or sign up'));
       await tester.pumpAndSettle();
       expect(find.byType(PhoneRoleSelectionScreen), findsOneWidget);
       expect(find.text('Choose account type'), findsOneWidget);
+      expect(
+        tester
+            .widget<PhoneRoleSelectionContent>(
+              find.byType(PhoneRoleSelectionContent),
+            )
+            .selected,
+        PhoneAccountType.driver,
+      );
     },
   );
 
@@ -86,7 +123,9 @@ void main() {
       );
       await tester.pumpAndSettle();
       expect(tester.takeException(), isNull);
-      await tester.ensureVisible(find.text(primaryAction));
+      await tester.ensureVisible(
+        find.widgetWithText(FilledButton, primaryAction),
+      );
       await tester.pumpAndSettle();
       expect(tester.takeException(), isNull);
     }
@@ -108,5 +147,38 @@ void main() {
       'Finish setup',
     );
     expect(find.text('Vehicle plate number'), findsOneWidget);
+  });
+
+  testWidgets('email entry and mode switch remain usable with large text', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(320, 568);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final auth = _FakeAuthService();
+
+    await tester.pumpWidget(
+      MaterialApp(
+        builder: (context, child) => MediaQuery(
+          data: MediaQuery.of(
+            context,
+          ).copyWith(textScaler: const TextScaler.linear(1.35)),
+          child: child!,
+        ),
+        home: LoginScreen(authService: auth),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    await tester.ensureVisible(find.text('Create account with email'));
+    await tester.tap(find.text('Create account with email'));
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    await tester.ensureVisible(find.text('Sign in'));
+    await tester.tap(find.text('Sign in'));
+    await tester.pumpAndSettle();
+    expect(find.text('Forgot password?'), findsOneWidget);
+    expect(tester.takeException(), isNull);
   });
 }

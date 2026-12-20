@@ -2,8 +2,9 @@ import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'auth_error_mapper.dart';
-import 'auth_scaffold.dart';
+import 'auth_mode_selector.dart';
 import 'auth_service.dart';
+import 'driver_auth_flow_scaffold.dart';
 import 'error_banner.dart';
 import 'phone_role_selection_screen.dart';
 
@@ -45,25 +46,21 @@ class _EmailPasswordAuthScreenState extends State<EmailPasswordAuthScreen> {
 
   @override
   Widget build(BuildContext context) {
-    return AuthScaffold(
-      title: _signUp
-          ? 'Create ${widget.accountType.name} account'
-          : 'Sign in with email',
+    final roleLabel = widget.accountType == PhoneAccountType.user
+        ? 'User'
+        : 'Driver';
+    return DriverAuthFlowScaffold(
+      icon: _signUp ? Icons.person_add_alt_1_rounded : Icons.login_rounded,
+      stepLabel: _signUp ? '$roleLabel EMAIL SIGNUP' : 'EMAIL ACCESS',
+      title: _signUp ? 'Create $roleLabel account' : 'Welcome back, $roleLabel',
       subtitle: _signUp
-          ? 'Verify your email before completing your account.'
-          : 'Enter the email and password for your account.',
-      actions: [
-        IconButton(
-          tooltip: 'Close',
-          onPressed: _busy ? null : () => Navigator.of(context).maybePop(),
-          icon: const Icon(Icons.close, color: Colors.white),
-        ),
-      ],
+          ? 'Create your account with email, then verify your address to finish setup.'
+          : 'Use the email address and password for your account.',
+      onClose: _busy ? null : () => Navigator.of(context).maybePop(),
       footer: Text(
         _signUp
-            ? 'Your contact phone number is collected after email verification.'
-            : 'Use “Forgot password?” to reset your email password if needed.',
-        textAlign: TextAlign.center,
+            ? 'Your contact phone number is collected after email verification. Already have a phone account? Return and use phone sign-in.'
+            : 'Use “Forgot password?” to reset your email password.',
       ),
       child: AutofillGroup(
         child: Form(
@@ -71,22 +68,32 @@ class _EmailPasswordAuthScreenState extends State<EmailPasswordAuthScreen> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
+              AuthModeSelector(
+                signUp: _signUp,
+                enabled: !_busy,
+                onChanged: (value) => setState(() {
+                  _signUp = value;
+                  _error = null;
+                }),
+              ),
+              const SizedBox(height: 18),
               if (_error != null) ...[
                 AuthErrorBanner(
                   message: _error!,
                   onDismiss: () => setState(() => _error = null),
                 ),
-                const SizedBox(height: 12),
+                const SizedBox(height: 14),
               ],
               TextFormField(
                 controller: _email,
+                enabled: !_busy,
                 keyboardType: TextInputType.emailAddress,
                 textInputAction: TextInputAction.next,
                 autofillHints: const [AutofillHints.email],
                 decoration: const InputDecoration(
-                  labelText: 'Email',
+                  labelText: 'Email address',
                   hintText: 'name@example.com',
-                  prefixIcon: Icon(Icons.email),
+                  prefixIcon: Icon(Icons.mail_outline_rounded),
                 ),
                 validator: (v) {
                   final raw = (v ?? '').trim();
@@ -102,24 +109,31 @@ class _EmailPasswordAuthScreenState extends State<EmailPasswordAuthScreen> {
                   if (_error != null) setState(() => _error = null);
                 },
               ),
-              const SizedBox(height: 12),
+              const SizedBox(height: 14),
               TextFormField(
                 controller: _password,
+                enabled: !_busy,
                 obscureText: _obscurePassword,
-                textInputAction: TextInputAction.done,
+                enableSuggestions: false,
+                autocorrect: false,
+                textInputAction: _signUp
+                    ? TextInputAction.next
+                    : TextInputAction.done,
                 autofillHints: _signUp
                     ? const [AutofillHints.newPassword]
                     : const [AutofillHints.password],
                 decoration: InputDecoration(
                   labelText: 'Password',
-                  hintText: 'Enter your password',
-                  prefixIcon: const Icon(Icons.lock),
+                  prefixIcon: const Icon(Icons.lock_outline_rounded),
                   suffixIcon: IconButton(
                     tooltip: _obscurePassword
                         ? 'Show password'
                         : 'Hide password',
-                    onPressed: () =>
-                        setState(() => _obscurePassword = !_obscurePassword),
+                    onPressed: _busy
+                        ? null
+                        : () => setState(
+                            () => _obscurePassword = !_obscurePassword,
+                          ),
                     icon: Icon(
                       _obscurePassword
                           ? Icons.visibility
@@ -133,63 +147,62 @@ class _EmailPasswordAuthScreenState extends State<EmailPasswordAuthScreen> {
                   if (value.length < 6) return 'Use at least 6 characters.';
                   return null;
                 },
-                onFieldSubmitted: (_) => _busy ? null : _submit(),
+                onFieldSubmitted: (_) => _signUp || _busy ? null : _submit(),
                 onChanged: (_) {
                   if (_error != null) setState(() => _error = null);
                 },
               ),
               if (_signUp) ...[
-                const SizedBox(height: 12),
+                const SizedBox(height: 14),
                 TextFormField(
                   controller: _confirmation,
+                  enabled: !_busy,
                   obscureText: true,
+                  enableSuggestions: false,
+                  autocorrect: false,
+                  textInputAction: TextInputAction.done,
+                  autofillHints: const [AutofillHints.newPassword],
                   decoration: const InputDecoration(
                     labelText: 'Confirm password',
-                    prefixIcon: Icon(Icons.lock_outline),
+                    prefixIcon: Icon(Icons.lock_outline_rounded),
                   ),
                   validator: (value) => value == _password.text
                       ? null
                       : 'Passwords do not match.',
+                  onFieldSubmitted: (_) => _busy ? null : _submit(),
+                ),
+              ] else ...[
+                Align(
+                  alignment: Alignment.centerRight,
+                  child: TextButton(
+                    onPressed: _busy ? null : _resetPassword,
+                    child: const Text('Forgot password?'),
+                  ),
                 ),
               ],
-              const SizedBox(height: 10),
-              Wrap(
-                spacing: 8,
-                runSpacing: 6,
-                alignment: WrapAlignment.spaceBetween,
-                children: [
-                  if (!_signUp)
-                    TextButton(
-                      onPressed: _busy ? null : _resetPassword,
-                      child: const Text('Forgot password?'),
-                    ),
-                  TextButton(
-                    onPressed: _busy
-                        ? null
-                        : () => setState(() {
-                            _signUp = !_signUp;
-                            _error = null;
-                          }),
-                    child: Text(
-                      _signUp
-                          ? 'Have an account? Sign in'
-                          : 'Create an account',
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 4),
-              SizedBox(
-                height: 48,
-                child: FilledButton(
-                  onPressed: _busy ? null : _submit,
-                  child: _busy
-                      ? const SizedBox(
-                          width: 18,
-                          height: 18,
-                          child: CircularProgressIndicator(strokeWidth: 2),
-                        )
-                      : Text(_signUp ? 'Create account' : 'Sign in'),
+              const SizedBox(height: 18),
+              FilledButton.icon(
+                onPressed: _busy ? null : _submit,
+                icon: _busy
+                    ? const SizedBox(
+                        width: 20,
+                        height: 20,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 2.5,
+                          color: Colors.white,
+                        ),
+                      )
+                    : Icon(
+                        _signUp
+                            ? Icons.mail_outline_rounded
+                            : Icons.login_rounded,
+                      ),
+                label: Text(
+                  _busy
+                      ? 'Please wait…'
+                      : _signUp
+                      ? 'Create account'
+                      : 'Sign in',
                 ),
               ),
             ],
@@ -242,9 +255,11 @@ class _EmailPasswordAuthScreenState extends State<EmailPasswordAuthScreen> {
 
       if (mounted) Navigator.of(context).pop();
     } catch (e, stackTrace) {
-      setState(
-        () => _error = emailAuthErrorForDisplay(e, stackTrace: stackTrace),
-      );
+      if (mounted) {
+        setState(
+          () => _error = emailAuthErrorForDisplay(e, stackTrace: stackTrace),
+        );
+      }
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -273,9 +288,11 @@ class _EmailPasswordAuthScreenState extends State<EmailPasswordAuthScreen> {
         ),
       );
     } catch (e, stackTrace) {
-      setState(
-        () => _error = emailAuthErrorForDisplay(e, stackTrace: stackTrace),
-      );
+      if (mounted) {
+        setState(
+          () => _error = emailAuthErrorForDisplay(e, stackTrace: stackTrace),
+        );
+      }
     } finally {
       if (mounted) setState(() => _busy = false);
     }

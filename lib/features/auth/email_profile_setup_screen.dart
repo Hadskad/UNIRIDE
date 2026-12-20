@@ -3,8 +3,8 @@ import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'auth_error_mapper.dart';
-import 'auth_scaffold.dart';
 import 'auth_service.dart';
+import 'driver_auth_flow_scaffold.dart';
 import 'error_banner.dart';
 import 'nigeria_phone_number.dart';
 import 'phone_role_selection_screen.dart';
@@ -68,16 +68,19 @@ class _EmailProfileSetupScreenState extends State<EmailProfileSetupScreen> {
   }
 
   @override
-  Widget build(BuildContext context) => AuthScaffold(
+  Widget build(BuildContext context) => DriverAuthFlowScaffold(
+    icon: _role == PhoneAccountType.driver
+        ? Icons.electric_rickshaw_rounded
+        : Icons.person_add_alt_1_rounded,
+    stepLabel: 'FINISH EMAIL SETUP',
     title: 'Finish account setup',
     subtitle:
         'Your email is verified. Add your details to activate your account.',
-    actions: [
-      TextButton(
-        onPressed: _busy ? null : widget.authService.signOut,
-        child: const Text('Sign out'),
-      ),
-    ],
+    onClose: _busy ? null : widget.authService.signOut,
+    closeTooltip: 'Sign out',
+    footer: const Text(
+      'Your wallet and role are created only after account setup succeeds.',
+    ),
     child: !_loaded
         ? const Center(child: CircularProgressIndicator())
         : Form(
@@ -92,26 +95,30 @@ class _EmailProfileSetupScreenState extends State<EmailProfileSetupScreen> {
                   ),
                   const SizedBox(height: 12),
                 ],
-                SegmentedButton<PhoneAccountType>(
-                  segments: const [
-                    ButtonSegment(
-                      value: PhoneAccountType.user,
-                      label: Text('User'),
-                    ),
-                    ButtonSegment(
-                      value: PhoneAccountType.driver,
-                      label: Text('Driver'),
-                    ),
-                  ],
-                  selected: {_role},
-                  onSelectionChanged: _busy
-                      ? null
-                      : (roles) => setState(() => _role = roles.first),
+                Text(
+                  'Account type',
+                  style: Theme.of(context).textTheme.titleSmall?.copyWith(
+                    color: const Color(0xFF071B45),
+                    fontWeight: FontWeight.w800,
+                  ),
+                ),
+                const SizedBox(height: 10),
+                AccountTypeToggle(
+                  selected: _role,
+                  enabled: !_busy,
+                  onSelected: (role) => setState(() => _role = role),
                 ),
                 const SizedBox(height: 14),
                 TextFormField(
                   controller: _name,
-                  decoration: const InputDecoration(labelText: 'Full name'),
+                  enabled: !_busy,
+                  textInputAction: TextInputAction.next,
+                  textCapitalization: TextCapitalization.words,
+                  autofillHints: const [AutofillHints.name],
+                  decoration: const InputDecoration(
+                    labelText: 'Full name',
+                    prefixIcon: Icon(Icons.badge_outlined),
+                  ),
                   validator: (value) {
                     final name = value?.trim() ?? '';
                     return name.isEmpty || name.length > 120
@@ -122,9 +129,14 @@ class _EmailProfileSetupScreenState extends State<EmailProfileSetupScreen> {
                 const SizedBox(height: 12),
                 TextFormField(
                   controller: _phone,
+                  enabled: !_busy,
                   keyboardType: TextInputType.phone,
+                  textInputAction: TextInputAction.next,
+                  autofillHints: const [AutofillHints.telephoneNumber],
                   decoration: const InputDecoration(
                     labelText: 'Contact phone number',
+                    hintText: '0801 234 5678',
+                    prefixIcon: Icon(Icons.phone_android_rounded),
                     helperText: 'This number is not SMS verified.',
                   ),
                   validator: (value) =>
@@ -136,8 +148,12 @@ class _EmailProfileSetupScreenState extends State<EmailProfileSetupScreen> {
                   const SizedBox(height: 12),
                   TextFormField(
                     controller: _plate,
+                    enabled: !_busy,
+                    textInputAction: TextInputAction.done,
                     decoration: const InputDecoration(
                       labelText: 'Vehicle plate number',
+                      hintText: 'e.g. ABC-123DE',
+                      prefixIcon: Icon(Icons.confirmation_number_outlined),
                     ),
                     validator: (value) {
                       final plate = value?.trim() ?? '';
@@ -148,21 +164,29 @@ class _EmailProfileSetupScreenState extends State<EmailProfileSetupScreen> {
                   ),
                 ],
                 const SizedBox(height: 12),
-                Container(
-                  padding: const EdgeInsets.all(12),
-                  decoration: BoxDecoration(
-                    color: Colors.white.withValues(alpha: 0.12),
-                    borderRadius: BorderRadius.circular(12),
-                  ),
-                  child: const Text(
-                    'This number is reserved for your account. Changes require support. Already have a phone account? Sign in to that account instead.',
-                    style: TextStyle(color: Colors.white),
-                  ),
+                const AuthInfoBanner(
+                  message:
+                      'This number is reserved for your account but is not SMS verified. Changes require support. Already have a phone account? Sign in to that account instead.',
                 ),
                 const SizedBox(height: 18),
-                FilledButton(
+                FilledButton.icon(
                   onPressed: _busy ? null : _submit,
-                  child: Text(_busy ? 'Finishing…' : 'Finish setup'),
+                  icon: _busy
+                      ? const SizedBox(
+                          width: 20,
+                          height: 20,
+                          child: CircularProgressIndicator(
+                            strokeWidth: 2.5,
+                            color: Colors.white,
+                          ),
+                        )
+                      : const Icon(Icons.check_circle_outline_rounded),
+                  label: Text(_busy ? 'Finishing…' : 'Finish setup'),
+                ),
+                const SizedBox(height: 8),
+                TextButton(
+                  onPressed: _busy ? null : widget.authService.signOut,
+                  child: const Text('Sign out'),
                 ),
               ],
             ),

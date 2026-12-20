@@ -7,9 +7,14 @@ import 'user_phone_auth_screen.dart';
 enum PhoneAccountType { user, driver }
 
 class PhoneRoleSelectionScreen extends StatefulWidget {
-  const PhoneRoleSelectionScreen({super.key, required this.authService});
+  const PhoneRoleSelectionScreen({
+    super.key,
+    required this.authService,
+    this.initialRole = PhoneAccountType.user,
+  });
 
   final AuthService authService;
+  final PhoneAccountType initialRole;
 
   @override
   State<PhoneRoleSelectionScreen> createState() =>
@@ -17,7 +22,7 @@ class PhoneRoleSelectionScreen extends StatefulWidget {
 }
 
 class _PhoneRoleSelectionScreenState extends State<PhoneRoleSelectionScreen> {
-  PhoneAccountType _selected = PhoneAccountType.user;
+  late PhoneAccountType _selected = widget.initialRole;
 
   @override
   Widget build(BuildContext context) {
@@ -26,7 +31,7 @@ class _PhoneRoleSelectionScreenState extends State<PhoneRoleSelectionScreen> {
       body: Stack(
         fit: StackFit.expand,
         children: [
-          const _SelectionBackground(),
+          const AccountSelectionBackground(),
           SafeArea(
             child: LayoutBuilder(
               builder: (context, viewport) {
@@ -54,7 +59,7 @@ class _PhoneRoleSelectionScreenState extends State<PhoneRoleSelectionScreen> {
                           mainAxisSize: MainAxisSize.min,
                           crossAxisAlignment: CrossAxisAlignment.stretch,
                           children: [
-                            const _DigiCampBrand(),
+                            const DigiCampAuthBrand(),
                             SizedBox(height: compact ? 18 : 42),
                             Text(
                               'Choose account type',
@@ -142,18 +147,20 @@ class PhoneRoleSelectionContent extends StatelessWidget {
     super.key,
     required this.selected,
     required this.onSelected,
+    this.compactCards = false,
   });
 
   final PhoneAccountType selected;
   final ValueChanged<PhoneAccountType> onSelected;
+  final bool compactCards;
 
   @override
   Widget build(BuildContext context) {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        _AccountTypeToggle(selected: selected, onSelected: onSelected),
-        const SizedBox(height: 26),
+        AccountTypeToggle(selected: selected, onSelected: onSelected),
+        SizedBox(height: compactCards ? 16 : 26),
         LayoutBuilder(
           builder: (context, constraints) {
             final sideBySide = constraints.maxWidth >= 260;
@@ -162,6 +169,7 @@ class PhoneRoleSelectionContent extends StatelessWidget {
               title: 'User',
               description: 'Pay transport fare easily and move faster.',
               icon: Icons.person_outline_rounded,
+              compact: compactCards,
               selected: selected == PhoneAccountType.user,
               onTap: () => onSelected(PhoneAccountType.user),
             );
@@ -170,6 +178,7 @@ class PhoneRoleSelectionContent extends StatelessWidget {
               title: 'Driver',
               description: 'Accept payments and manage your transport.',
               icon: Icons.electric_rickshaw_rounded,
+              compact: compactCards,
               selected: selected == PhoneAccountType.driver,
               onTap: () => onSelected(PhoneAccountType.driver),
             );
@@ -196,8 +205,8 @@ class PhoneRoleSelectionContent extends StatelessWidget {
   }
 }
 
-class _DigiCampBrand extends StatelessWidget {
-  const _DigiCampBrand();
+class DigiCampAuthBrand extends StatelessWidget {
+  const DigiCampAuthBrand({super.key});
 
   @override
   Widget build(BuildContext context) {
@@ -241,11 +250,17 @@ class _DigiCampBrand extends StatelessWidget {
   }
 }
 
-class _AccountTypeToggle extends StatelessWidget {
-  const _AccountTypeToggle({required this.selected, required this.onSelected});
+class AccountTypeToggle extends StatelessWidget {
+  const AccountTypeToggle({
+    super.key,
+    required this.selected,
+    required this.onSelected,
+    this.enabled = true,
+  });
 
   final PhoneAccountType selected;
   final ValueChanged<PhoneAccountType> onSelected;
+  final bool enabled;
 
   @override
   Widget build(BuildContext context) {
@@ -273,13 +288,14 @@ class _AccountTypeToggle extends StatelessWidget {
           return Expanded(
             child: Semantics(
               button: true,
+              enabled: enabled,
               selected: active,
               label: '$label account',
               child: Material(
                 color: Colors.transparent,
                 child: InkWell(
                   key: ValueKey('account-toggle-${type.name}'),
-                  onTap: () => onSelected(type),
+                  onTap: enabled ? () => onSelected(type) : null,
                   borderRadius: BorderRadius.circular(25),
                   child: AnimatedContainer(
                     duration: const Duration(milliseconds: 180),
@@ -348,6 +364,7 @@ class _AccountCard extends StatelessWidget {
     required this.title,
     required this.description,
     required this.icon,
+    required this.compact,
     required this.selected,
     required this.onTap,
   });
@@ -356,6 +373,7 @@ class _AccountCard extends StatelessWidget {
   final String title;
   final String description;
   final IconData icon;
+  final bool compact;
   final bool selected;
   final VoidCallback onTap;
 
@@ -374,7 +392,9 @@ class _AccountCard extends StatelessWidget {
           child: AnimatedContainer(
             duration: const Duration(milliseconds: 180),
             curve: Curves.easeOut,
-            padding: const EdgeInsets.fromLTRB(16, 22, 16, 20),
+            padding: compact
+                ? const EdgeInsets.fromLTRB(12, 16, 12, 14)
+                : const EdgeInsets.fromLTRB(16, 22, 16, 20),
             decoration: BoxDecoration(
               gradient: selected
                   ? const LinearGradient(
@@ -408,8 +428,8 @@ class _AccountCard extends StatelessWidget {
                   mainAxisAlignment: MainAxisAlignment.center,
                   children: [
                     Container(
-                      width: 70,
-                      height: 70,
+                      width: compact ? 52 : 70,
+                      height: compact ? 52 : 70,
                       decoration: BoxDecoration(
                         color: selected
                             ? const Color(0xFFD9F1FF)
@@ -418,13 +438,13 @@ class _AccountCard extends StatelessWidget {
                       ),
                       child: Icon(
                         icon,
-                        size: 42,
+                        size: compact ? 32 : 42,
                         color: selected
                             ? const Color(0xFF0878E8)
                             : const Color(0xFF60759A),
                       ),
                     ),
-                    const SizedBox(height: 18),
+                    SizedBox(height: compact ? 10 : 18),
                     Text(
                       title,
                       textAlign: TextAlign.center,
@@ -434,7 +454,7 @@ class _AccountCard extends StatelessWidget {
                             fontWeight: FontWeight.w900,
                           ),
                     ),
-                    const SizedBox(height: 8),
+                    SizedBox(height: compact ? 6 : 8),
                     Text(
                       description,
                       textAlign: TextAlign.center,
@@ -528,8 +548,8 @@ class _ContinueControl extends StatelessWidget {
   }
 }
 
-class _SelectionBackground extends StatelessWidget {
-  const _SelectionBackground();
+class AccountSelectionBackground extends StatelessWidget {
+  const AccountSelectionBackground({super.key});
 
   @override
   Widget build(BuildContext context) {
