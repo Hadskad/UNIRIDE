@@ -51,6 +51,47 @@ async function loadAuthUsers(auth) {
   return users;
 }
 
+async function backfillCandidate({ firestore, candidate, secretValue }) {
+  const ref = firestore
+    .collection(ACCOUNT_PHONE_RESERVATIONS_COLLECTION)
+    .doc(candidate.reservationId);
+  await firestore.runTransaction(async (transaction) => {
+    const [snapshot, profileSnapshot, walletSnapshot] = await Promise.all([
+      transaction.get(ref),
+      transaction.get(firestore.collection("users").doc(candidate.uid)),
+      transaction.get(firestore.collection("wallets").doc(candidate.uid)),
+    ]);
+    const profile = profileSnapshot.data() ?? {};
+    const currentPhone = normalizeNigeriaPhone(profile.phone);
+    if (!profileSnapshot.exists || profile.deleted === true ||
+        profile.role !== candidate.role ||
+        currentPhone == null ||
+        accountPhoneReservationId(currentPhone, secretValue) !== candidate.reservationId) {
+      throw new Error(`Profile changed for uid ${candidate.uid}; rerun the dry-run audit.`);
+    }
+    if (walletSnapshot.data()?.accountDeletionPending === true) {
+      throw new Error(`Account deletion is pending for uid ${candidate.uid}; rerun the dry-run audit.`);
+    }
+    assertAccountPhoneReservationAvailable(snapshot, candidate.uid);
+    const existing = snapshot.data() ?? {};
+    if (snapshot.exists && existing.active === true &&
+        existing.ownerUid === candidate.uid && existing.role !== candidate.role) {
+      throw new Error(
+        `Reservation role conflict for uid ${candidate.uid}; rerun the dry-run audit.`,
+      );
+    }
+    const now = FieldValue.serverTimestamp();
+    transaction.set(ref, {
+      schemaVersion: 1,
+      ownerUid: candidate.uid,
+      role: candidate.role,
+      active: true,
+      createdAt: existing.createdAt ?? now,
+      updatedAt: now,
+    }, { merge: false });
+  });
+}
+
 async function auditAccountPhoneReservations({
   projectId,
   secretValue,
@@ -73,7 +114,14 @@ async function auditAccountPhoneReservations({
   );
   const candidates = [];
   const ownersByPhone = new Map();
+  const expectedReservationIds = new Set();
+  const authOwnersByPhone = new Map();
   const issues = [];
+
+  for (const authUser of authUsers.values()) {
+    const phone = normalizeNigeriaPhone(authUser.phoneNumber);
+    if (phone != null) authOwnersByPhone.set(phone, authUser.uid);
+  }
 
   for (const profileDocument of profiles) {
     const profile = profileDocument.data() ?? {};
@@ -94,6 +142,13 @@ async function auditAccountPhoneReservations({
     }
     ownersByPhone.set(phone, profileDocument.id);
     const reservationId = accountPhoneReservationId(phone, secretValue);
+    expectedReservationIds.add(reservationId);
+    const authPhoneOwner = authOwnersByPhone.get(phone);
+    if (authPhoneOwner != null && authPhoneOwner !== profileDocument.id) {
+      issues.push({ code: "AUTH_PHONE_OWNER_CONFLICT", uid: profileDocument.id,
+        authOwnerUid: authPhoneOwner, reservationId });
+      continue;
+    }
     const existing = reservations.get(reservationId);
     if (
       existing != null &&
@@ -143,6 +198,14 @@ async function auditAccountPhoneReservations({
     });
   }
 
+  for (const reservationDocument of reservationDocuments) {
+    const reservation = reservationDocument.data() ?? {};
+    if (reservation.active === true && !expectedReservationIds.has(reservationDocument.id)) {
+      issues.push({ code: "ACTIVE_RESERVATION_WITHOUT_PROFILE",
+        reservationId: reservationDocument.id, ownerUid: reservation.ownerUid ?? null });
+    }
+  }
+
   if (issues.length > 0) {
     return {
       ok: false,
@@ -155,35 +218,8 @@ async function auditAccountPhoneReservations({
 
   if (apply) {
     for (let offset = 0; offset < candidates.length; offset += 25) {
-      await Promise.all(candidates.slice(offset, offset + 25).map(async (candidate) => {
-        const ref = firestore
-          .collection(ACCOUNT_PHONE_RESERVATIONS_COLLECTION)
-          .doc(candidate.reservationId);
-        await firestore.runTransaction(async (transaction) => {
-          const snapshot = await transaction.get(ref);
-          assertAccountPhoneReservationAvailable(snapshot, candidate.uid);
-          const existing = snapshot.data() ?? {};
-          if (
-            snapshot.exists &&
-            existing.active === true &&
-            existing.ownerUid === candidate.uid &&
-            existing.role !== candidate.role
-          ) {
-            throw new Error(
-              `Reservation role conflict for uid ${candidate.uid}; rerun the dry-run audit.`,
-            );
-          }
-          const now = FieldValue.serverTimestamp();
-          transaction.set(ref, {
-            schemaVersion: 1,
-            ownerUid: candidate.uid,
-            role: candidate.role,
-            active: true,
-            createdAt: existing.createdAt ?? now,
-            updatedAt: now,
-          }, { merge: false });
-        });
-      }));
+      await Promise.all(candidates.slice(offset, offset + 25).map((candidate) =>
+        backfillCandidate({ firestore, candidate, secretValue })));
     }
   }
   return {
@@ -198,16 +234,21 @@ async function auditAccountPhoneReservations({
 if (require.main === module) {
   const projectId = flag("project");
   const apply = process.argv.includes("--apply");
-  const secretValue = process.env.ACCOUNT_PHONE_RESERVATION_HMAC_KEY;
-  auditAccountPhoneReservations({ projectId, secretValue, apply })
-    .then((result) => {
-      process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
-      if (!result.ok) process.exitCode = 2;
-    })
-    .catch((error) => {
-      process.stderr.write(`${error?.message ?? error}\n`);
-      process.exitCode = 1;
-    });
+  if (apply && flag("confirm") !== projectId) {
+    process.stderr.write("Applying the backfill requires --confirm=<exact-project-id>.\n");
+    process.exitCode = 1;
+  } else {
+    const secretValue = process.env.ACCOUNT_PHONE_RESERVATION_HMAC_KEY;
+    auditAccountPhoneReservations({ projectId, secretValue, apply })
+      .then((result) => {
+        process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
+        if (!result.ok) process.exitCode = 2;
+      })
+      .catch((error) => {
+        process.stderr.write(`${error?.message ?? error}\n`);
+        process.exitCode = 1;
+      });
+  }
 }
 
-module.exports = { auditAccountPhoneReservations, normalizeNigeriaPhone };
+module.exports = { auditAccountPhoneReservations, backfillCandidate, normalizeNigeriaPhone };

@@ -4,6 +4,7 @@ const assert = require("node:assert/strict");
 const { Timestamp } = require("firebase-admin/firestore");
 
 const { persistUserProfile } = require("../src/profileCompletion");
+const { accountPhoneReservationId } = require("../src/accountPhoneReservations");
 
 function cloneValue(value) {
   if (value instanceof Timestamp) return Timestamp.fromMillis(value.toMillis());
@@ -198,4 +199,27 @@ test("Student profile completion rejects a mismatched wallet without partial wri
     firestore.documents.get("wallets/student_3").userId,
     "different_user",
   );
+});
+
+test("verified email Student provision atomically reserves contact phone and retries safely", async () => {
+  const secret = Buffer.alloc(32, 7).toString("base64");
+  const reservationId = accountPhoneReservationId(studentProfile.phone, secret);
+  const firestore = new FakeFirestore();
+  await persistUserProfile({
+    uid: "email_student", profile: studentProfile, emailSignup: true,
+    reservationSecretValue: secret, firestore,
+  });
+  assert.equal(firestore.documents.get("users/email_student").signupMethod, "email_password");
+  assert.equal(firestore.documents.get("users/email_student").contactPhoneVerified, false);
+  assert.equal(firestore.documents.get(`account_phone_reservations/${reservationId}`).ownerUid, "email_student");
+  await persistUserProfile({
+    uid: "email_student", profile: studentProfile, emailSignup: true,
+    reservationSecretValue: secret, firestore,
+  });
+  assert.equal(firestore.documents.get("wallets/email_student").availableBalance, 0);
+  await assert.rejects(persistUserProfile({
+    uid: "another_email_student", profile: studentProfile, emailSignup: true,
+    reservationSecretValue: secret, firestore,
+  }), (error) => error.code === "already-exists");
+  assert.equal(firestore.documents.has("wallets/another_email_student"), false);
 });

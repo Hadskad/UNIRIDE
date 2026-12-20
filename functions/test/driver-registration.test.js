@@ -156,6 +156,23 @@ test("plate normalization trims without changing case", () => {
   );
 });
 
+test("verified email Driver path creates canonical resources without a phone auth identity", async () => {
+  const firestore = new FakeFirestore();
+  const secret = Buffer.alloc(32, 9).toString("base64");
+  const result = await completeDriverRegistrationCore({
+    uid: "email_driver", profile, emailSignup: true,
+    accountReservationSecretValue: secret,
+    auth: successfulAuth(), firestore,
+  });
+  assert.equal(result.status, "active");
+  assert.equal(firestore.documents.get("users/email_driver").signupMethod, "email_password");
+  assert.equal(firestore.documents.get("users/email_driver").contactPhoneVerified, false);
+  assert.equal(firestore.documents.get("driver_registration_operations/email_driver").source,
+    "email_password_verified_mobile");
+  assert.equal(firestore.documents.has("driver_auth_identities/email_driver"), false);
+  assert.equal(firestore.documents.get("driver_payment_profiles/email_driver").canReceivePayment, true);
+});
+
 test("registration atomically creates profile, wallet and identity reservations", async () => {
   const firestore = new FakeFirestore();
   const auth = successfulAuth();

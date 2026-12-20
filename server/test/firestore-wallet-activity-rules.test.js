@@ -22,6 +22,28 @@ const {
 
 const emulatorAvailable = Boolean(process.env.FIRESTORE_EMULATOR_HOST);
 
+test("email signup contact numbers and provenance are server-managed", { skip: !emulatorAvailable }, async (context) => {
+  const rules = fs.readFileSync(path.join(__dirname, "..", "..", "firestore.rules"), "utf8");
+  const environment = await initializeTestEnvironment({
+    projectId: process.env.GCLOUD_PROJECT ?? "demo-uniride-email-rules",
+    firestore: { rules },
+  });
+  context.after(() => environment.cleanup());
+  await environment.withSecurityRulesDisabled(async (adminContext) => {
+    const db = adminContext.firestore();
+    await setDoc(doc(db, "users", "email_student"), {
+      name: "Email Student", phone: "+2348000000000", role: "student",
+      signupMethod: "email_password", contactPhoneVerified: false, deleted: false,
+    });
+    await setDoc(doc(db, "email_contact_phone_corrections", "case_123"), { uid: "email_student" });
+  });
+  const db = environment.authenticatedContext("email_student", { app_role: "student" }).firestore();
+  await assertSucceeds(updateDoc(doc(db, "users", "email_student"), { name: "New Name" }));
+  await assertFails(updateDoc(doc(db, "users", "email_student"), { phone: "+2348111111111" }));
+  await assertFails(updateDoc(doc(db, "users", "email_student"), { contactPhoneVerified: true }));
+  await assertFails(getDoc(doc(db, "email_contact_phone_corrections", "case_123")));
+});
+
 test("wallet owners cannot change balances or write integrity and close records", { skip: !emulatorAvailable }, async (context) => {
   const rules = fs.readFileSync(path.join(__dirname, "..", "..", "firestore.rules"), "utf8");
   const environment = await initializeTestEnvironment({

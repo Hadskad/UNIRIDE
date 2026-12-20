@@ -545,6 +545,10 @@ class AuthService {
     required String email,
     required String password,
   }) async {
+    final status = await _functions.httpsCallable('emailSignupStatus').call<Map<String, dynamic>>();
+    if (status.data['enabled'] != true) {
+      throw StateError('Email signup is temporarily unavailable. Please try again later.');
+    }
     await _auth.createUserWithEmailAndPassword(
       email: email,
       password: password,
@@ -1918,6 +1922,22 @@ class AuthService {
       'plateNumber': plateNumber.trim(),
       if (signupAttemptId != null) 'signupAttemptId': signupAttemptId,
       if (signupAttemptToken != null) 'signupAttemptToken': signupAttemptToken,
+    });
+    await ensureClaimRole(AppRole.rider);
+  }
+
+  Future<void> completeEmailDriverRegistration({
+    required String name,
+    required String phone,
+    required String plateNumber,
+  }) async {
+    final callable = _functions.httpsCallable(
+      'completeEmailDriverRegistration',
+    );
+    await callable.call(<String, Object?>{
+      'name': name.trim(),
+      'phone': phone.trim(),
+      'plateNumber': plateNumber.trim(),
     });
     await ensureClaimRole(AppRole.rider);
   }

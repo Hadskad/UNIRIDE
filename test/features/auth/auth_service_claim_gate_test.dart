@@ -16,49 +16,46 @@ void main() {
     },
   );
 
-  test(
-    'phone driver sign-up links SMS credential before registration and email onboarding stays student-only',
-    () {
-      final authSource = File(
-        'lib/features/auth/auth_service.dart',
-      ).readAsStringSync();
-      final roleSource = File(
-        'lib/features/auth/role_selection_screen.dart',
-      ).readAsStringSync();
+  test('phone driver sign-up links SMS credential before registration', () {
+    final authSource = File(
+      'lib/features/auth/auth_service.dart',
+    ).readAsStringSync();
+    final roleSource = File(
+      'lib/features/auth/role_selection_screen.dart',
+    ).readAsStringSync();
 
-      final beginSignupIndex = authSource.indexOf(
-        'Future<DriverSignupStartResult> beginDriverPhoneSignup',
-      );
-      final createUserIndex = authSource.indexOf(
-        'await _auth.createUserWithEmailAndPassword(',
-        beginSignupIndex,
-      );
-      final linkIndex = authSource.indexOf(
-        'await _linkAndValidateSignupPhone(',
-        createUserIndex,
-      );
-      final serviceRegistrationIndex = authSource.indexOf(
-        'await completeDriverRegistration(',
-        linkIndex,
-      );
-      final studentCompleteIndex = roleSource.indexOf(
-        'await widget.authService.completeUserProfile(',
-      );
+    final beginSignupIndex = authSource.indexOf(
+      'Future<DriverSignupStartResult> beginDriverPhoneSignup',
+    );
+    final createUserIndex = authSource.indexOf(
+      'await _auth.createUserWithEmailAndPassword(',
+      beginSignupIndex,
+    );
+    final linkIndex = authSource.indexOf(
+      'await _linkAndValidateSignupPhone(',
+      createUserIndex,
+    );
+    final serviceRegistrationIndex = authSource.indexOf(
+      'await completeDriverRegistration(',
+      linkIndex,
+    );
+    final studentCompleteIndex = roleSource.indexOf(
+      'await widget.authService.completeUserProfile(',
+    );
 
-      expect(createUserIndex, greaterThanOrEqualTo(0));
-      expect(linkIndex, greaterThan(createUserIndex));
-      expect(serviceRegistrationIndex, greaterThan(linkIndex));
-      expect(authSource, contains('await _auth.verifyPhoneNumber('));
-      expect(
-        authSource,
-        contains('final linkResult = await user.linkWithCredential('),
-      );
-      expect(authSource, contains("tokenResult.claims?['phone_number']"));
-      expect(studentCompleteIndex, greaterThanOrEqualTo(0));
-      expect(roleSource, isNot(contains('AppRole.rider')));
-      expect(roleSource, isNot(contains('administrator approval')));
-    },
-  );
+    expect(createUserIndex, greaterThanOrEqualTo(0));
+    expect(linkIndex, greaterThan(createUserIndex));
+    expect(serviceRegistrationIndex, greaterThan(linkIndex));
+    expect(authSource, contains('await _auth.verifyPhoneNumber('));
+    expect(
+      authSource,
+      contains('final linkResult = await user.linkWithCredential('),
+    );
+    expect(authSource, contains("tokenResult.claims?['phone_number']"));
+    expect(studentCompleteIndex, greaterThanOrEqualTo(0));
+    expect(roleSource, isNot(contains('AppRole.rider')));
+    expect(roleSource, isNot(contains('administrator approval')));
+  });
 
   test('driver and User signup share token-authoritative phone validation', () {
     final source = File(
@@ -111,7 +108,7 @@ void main() {
     expect(method, isNot(contains('await signOut();')));
   });
 
-  test('public auth entry exposes account-first phone auth only', () {
+  test('public auth entry defaults to email and preserves the phone route', () {
     final loginSource = File(
       'lib/features/auth/login_screen.dart',
     ).readAsStringSync();
@@ -120,7 +117,8 @@ void main() {
     ).readAsStringSync();
 
     expect(loginSource, contains('PhoneRoleSelectionScreen('));
-    expect(loginSource, isNot(contains('EmailPasswordAuthScreen')));
+    expect(loginSource, contains('EmailPasswordAuthScreen('));
+    expect(loginSource, contains('Create account with email'));
     expect(loginSource, isNot(contains('signInWithGoogle')));
     expect(selectorSource, isNot(contains('SingleChildScrollView')));
   });

@@ -17,7 +17,8 @@
     "audit:driver-registration": "node ./src/migrateDriverRegistrations.js",
     "migrate:driver-registration": "node ./src/migrateDriverRegistrations.js --apply",
     "audit:driver-phone-auth": "node ./src/auditDriverPhoneAuth.js",
-    "audit:account-phone-reservations": "node ./src/auditAccountPhoneReservations.js"
+    "audit:account-phone-reservations": "node ./src/auditAccountPhoneReservations.js",
+    "support:move-email-contact-phone": "node ./src/supportMoveEmailContactPhone.js"
   },
   "dependencies": {
     "firebase-admin": "^14.5.0",

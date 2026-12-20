@@ -102,6 +102,8 @@ service cloud.firestore {
           "fcmTokens",
           "fcmPlatform",
           "fcmUpdatedAt",
+          "signupMethod",
+          "contactPhoneVerified",
         ]) &&
         validName(value.name) &&
         validPhone(value.phone) &&
@@ -113,7 +115,9 @@ service cloud.firestore {
         validClaimsSync(value) &&
         validFcmTokens(value) &&
         validFcmPlatform(value) &&
-        validFcmUpdatedAt(value);
+        validFcmUpdatedAt(value) &&
+        (!("signupMethod" in value) || value.signupMethod == "email_password") &&
+        (!("contactPhoneVerified" in value) || value.contactPhoneVerified == false);
     }
 
     function serverManagedUserFieldsUnchanged() {
@@ -125,11 +129,14 @@ service cloud.firestore {
         "fcmTokens",
         "fcmPlatform",
         "fcmUpdatedAt",
+        "signupMethod",
+        "contactPhoneVerified",
       ]);
     }
 
     function verifiedPhoneUnchanged() {
-      return (resource.data.role != "rider" && !isInternalPhoneAlias()) ||
+      return (resource.data.role != "rider" && !isInternalPhoneAlias() &&
+        (!("signupMethod" in resource.data) || resource.data.signupMethod != "email_password")) ||
         request.resource.data.phone == resource.data.phone;
     }
 
@@ -197,6 +204,10 @@ service cloud.firestore {
     }
 
     match /account_phone_reservations/{reservationId} {
+      allow read, write: if false;
+    }
+
+    match /email_contact_phone_corrections/{caseId} {
       allow read, write: if false;
     }
 

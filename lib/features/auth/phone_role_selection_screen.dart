@@ -108,6 +108,17 @@ class _PhoneRoleSelectionScreenState extends State<PhoneRoleSelectionScreen> {
               },
             ),
           ),
+          if (Navigator.of(context).canPop())
+            SafeArea(
+              child: Align(
+                alignment: Alignment.topLeft,
+                child: IconButton(
+                  tooltip: 'Back to sign in',
+                  onPressed: () => Navigator.of(context).pop(),
+                  icon: const Icon(Icons.arrow_back_rounded),
+                ),
+              ),
+            ),
         ],
       ),
     );

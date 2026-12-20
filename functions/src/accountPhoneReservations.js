@@ -79,6 +79,17 @@ async function findUserByPhoneNumber(auth, phone) {
   }
 }
 
+async function assertContactPhoneNotLinkedToAnotherAccount(auth, phone, uid) {
+  const owner = await findUserByPhoneNumber(auth, phone);
+  if (owner != null && owner.uid !== uid) {
+    throw new HttpsError(
+      "already-exists",
+      "This phone number is already associated with an account.",
+      { reason: "PHONE_ACCOUNT_CONFLICT" },
+    );
+  }
+}
+
 /**
  * Rejects a globally-owned phone before SMS verification. A matching
  * role-specific password alias is allowed through so an interrupted signup can
@@ -125,5 +136,6 @@ module.exports = {
   accountPhoneReservationId,
   assertAccountPhoneReservationAvailable,
   assertPhoneAvailableForSignup,
+  assertContactPhoneNotLinkedToAnotherAccount,
   decodeReservationSecret,
 };

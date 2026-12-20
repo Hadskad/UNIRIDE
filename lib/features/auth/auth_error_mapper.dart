@@ -4,6 +4,39 @@ import 'package:firebase_auth/firebase_auth.dart';
 const bool exposesRawAuthDiagnostics =
     String.fromEnvironment('APP_ENV') == 'staging';
 
+String emailAuthErrorForDisplay(Object error, {StackTrace? stackTrace}) {
+  if (exposesRawAuthDiagnostics) {
+    return authErrorForDisplay(error, stackTrace: stackTrace);
+  }
+  if (error is FirebaseAuthException) {
+    return switch (_canonicalFirebaseCode(error.code)) {
+      'invalid-email' => 'Enter a valid email address.',
+      'email-already-in-use' =>
+        'Could not create an account with these details. If you have an account, sign in or reset your password.',
+      'invalid-credential' ||
+      'invalid-login-credentials' ||
+      'user-not-found' ||
+      'wrong-password' ||
+      'invalid-password' => 'Email or password is incorrect. Please try again.',
+      'weak-password' => 'Choose a stronger password.',
+      'too-many-requests' => 'Too many attempts. Try again later.',
+      'missing-email' => 'Enter your email address.',
+      'missing-password' => 'Enter your password.',
+      _ => friendlyAuthError(error),
+    };
+  }
+  if (error is FirebaseFunctionsException) {
+    return switch (_canonicalFirebaseCode(error.code)) {
+      'already-exists' =>
+        'These account details are already in use. Check the contact number or plate and try again.',
+      'failed-precondition' =>
+        'This account needs support to finish setup. Please contact support.',
+      _ => friendlyAuthError(error),
+    };
+  }
+  return friendlyAuthError(error);
+}
+
 String authErrorForDisplay(Object error, {StackTrace? stackTrace}) {
   if (!exposesRawAuthDiagnostics) return friendlyAuthError(error);
 

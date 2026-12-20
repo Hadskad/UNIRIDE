@@ -1,4 +1,5 @@
 const { completeUserProfile } = require("./src/completeUserProfile");
+const { emailSignupStatus } = require("./src/emailSignupAdmission");
 const { queueWalletIntegrityVerification } = require("./src/queueWalletIntegrityVerification");
 const { syncUserClaims } = require("./src/syncUserClaims");
 const {
@@ -8,6 +9,7 @@ const {
 } = require("./src/driverAccountCreationRequests");
 const {
   completeDriverRegistration,
+  completeEmailDriverRegistration,
   listDriverRegistrations,
 } = require("./src/driverRegistration");
 const {
@@ -25,6 +27,7 @@ const {
 } = require("./src/userPhoneAuth");
 
 exports.completeUserProfile = completeUserProfile;
+exports.emailSignupStatus = emailSignupStatus;
 exports.queueWalletIntegrityVerification = queueWalletIntegrityVerification;
 exports.syncUserClaims = syncUserClaims;
 exports.submitDriverAccountCreationRequest = submitDriverAccountCreationRequest;
@@ -33,6 +36,7 @@ exports.submitDriverAccountCreationRequest = submitDriverAccountCreationRequest;
 exports.approveDriverAccountCreationRequest = approveDriverAccountCreationRequest;
 exports.listDriverAccountCreationRequests = listDriverAccountCreationRequests;
 exports.completeDriverRegistration = completeDriverRegistration;
+exports.completeEmailDriverRegistration = completeEmailDriverRegistration;
 exports.listDriverRegistrations = listDriverRegistrations;
 exports.prepareDriverPhoneAuth = prepareDriverPhoneAuth;
 exports.prepareDriverPasswordRecovery = prepareDriverPasswordRecovery;

@@ -5,6 +5,11 @@ const { defineSecret } = require("firebase-functions/params");
 const { HttpsError, onCall } = require("firebase-functions/v2/https");
 const logger = require("firebase-functions/logger");
 const { requireUsableAppSession } = require("./authSession");
+const {
+  ACCOUNT_PHONE_RESERVATION_HMAC_KEY,
+  assertContactPhoneNotLinkedToAnotherAccount,
+} = require("./accountPhoneReservations");
+const { assertVerifiedEmailSignup, openingMillis } = require("./emailSignupAdmission");
 
 const { normalizeCompleteUserProfileInput } = require("./profileInput");
 const { completeProfileAndClaimsForUid } = require("./profileCompletion");
@@ -101,6 +106,7 @@ async function handleCompleteUserProfile(request) {
   const firestore = getFirestore();
   let result;
   let profileCompletionStarted = false;
+  let emailSignup = false;
 
   try {
     if (profile.appRole === "rider") {
@@ -112,56 +118,57 @@ async function handleCompleteUserProfile(request) {
     }
 
     const existingProfile = await firestore.collection("users").doc(authContext.uid).get();
+    if (existingProfile.data()?.deleted === true) {
+      throw new HttpsError("failed-precondition", "This account was deleted.");
+    }
+    if (existingProfile.data()?.signupMethod === "email_password" &&
+        existingProfile.data()?.phone !== profile.phone) {
+      throw new HttpsError("failed-precondition", "Contact phone changes require support.");
+    }
     if (!existingProfile.exists) {
       const cutoverMillis = configuredCutoverMillis();
-      if (cutoverMillis == null) {
-        profileCompletionStarted = true;
-        result = await completeProfileAndClaimsForUid({
-          uid: authContext.uid,
-          profile,
-          auth,
-          firestore,
-        });
-        return {
-          ok: true,
-          appRole: result.appRole,
-          claimsUpdated: result.claimsUpdated,
-        };
-      }
-      const authUser = await auth.getUser(authContext.uid);
-      const creationMillis = Date.parse(authUser.metadata?.creationTime ?? "");
-      if (!Number.isFinite(creationMillis)) {
-        logger.error("legacy_user_creation_time_unavailable", {
-          uid: authContext.uid,
-        });
-        throw new HttpsError(
-          "failed-precondition",
-          "We could not verify when this account was created. Contact support.",
-          { reason: "USER_ACCOUNT_REVIEW_REQUIRED" },
-        );
-      }
-      if (creationMillis >= cutoverMillis) {
-        const deleted = await safelyDeletePostCutoverOrphan({
-          uid: authContext.uid,
-          auth,
-          firestore,
-        });
-        logger.warn("post_cutover_legacy_user_profile_rejected", {
-          uid: authContext.uid,
-          orphanDeleted: deleted,
-        });
-        throw new HttpsError(
-          "failed-precondition",
-          "Update DigiCamp and create your account with phone verification.",
-          { reason: "USER_PHONE_SIGNUP_REQUIRED", minimumBuildNumber: 127 },
-        );
+      const emailOpenedAt = openingMillis();
+      if (cutoverMillis != null || emailOpenedAt != null) {
+        const authUser = await auth.getUser(authContext.uid);
+        const creationMillis = Date.parse(authUser.metadata?.creationTime ?? "");
+        if (!Number.isFinite(creationMillis)) {
+          logger.error("legacy_user_creation_time_unavailable", { uid: authContext.uid });
+          throw new HttpsError(
+            "failed-precondition",
+            "We could not verify when this account was created. Contact support.",
+            { reason: "USER_ACCOUNT_REVIEW_REQUIRED" },
+          );
+        }
+        if (emailOpenedAt != null && creationMillis >= emailOpenedAt) {
+          assertVerifiedEmailSignup({
+            request, authUser, expectedUid: authContext.uid, openedAt: emailOpenedAt,
+          });
+          emailSignup = true;
+        } else if (cutoverMillis != null && creationMillis >= cutoverMillis) {
+          const deleted = await safelyDeletePostCutoverOrphan({
+            uid: authContext.uid, auth, firestore,
+          });
+          logger.warn("post_cutover_legacy_user_profile_rejected", {
+            uid: authContext.uid, orphanDeleted: deleted,
+          });
+          throw new HttpsError(
+            "failed-precondition",
+            "Update DigiCamp and create your account with phone verification.",
+            { reason: "USER_PHONE_SIGNUP_REQUIRED", minimumBuildNumber: 127 },
+          );
+        }
       }
     }
 
+    if (emailSignup) {
+      await assertContactPhoneNotLinkedToAnotherAccount(auth, profile.phone, authContext.uid);
+    }
     profileCompletionStarted = true;
     result = await completeProfileAndClaimsForUid({
       uid: authContext.uid,
       profile,
+      emailSignup,
+      reservationSecretValue: emailSignup ? ACCOUNT_PHONE_RESERVATION_HMAC_KEY.value() : null,
       auth,
       firestore,
     });
@@ -209,7 +216,9 @@ async function handleCompleteUserProfile(request) {
   };
 }
 
-const completeUserProfile = onCall({ secrets: [defineSecret("WALLET_INTEGRITY_KEYRING")] }, handleCompleteUserProfile);
+const completeUserProfile = onCall({ secrets: [
+  defineSecret("WALLET_INTEGRITY_KEYRING"), ACCOUNT_PHONE_RESERVATION_HMAC_KEY,
+] }, handleCompleteUserProfile);
 
 module.exports = {
   configuredCutoverMillis,

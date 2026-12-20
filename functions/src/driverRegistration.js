@@ -35,12 +35,14 @@ const {
   projectIdFromEnvironment,
 } = require("./driverPhoneAuth");
 const { normalizeCompleteUserProfileInput } = require("./profileInput");
+const { assertVerifiedEmailSignup } = require("./emailSignupAdmission");
 const { buildUserProfileUpdate } = require("./profileUpdate");
 const {
   ACCOUNT_PHONE_RESERVATIONS_COLLECTION,
   ACCOUNT_PHONE_RESERVATION_HMAC_KEY,
   accountPhoneReservationId,
   assertAccountPhoneReservationAvailable,
+  assertContactPhoneNotLinkedToAnotherAccount,
 } = require("./accountPhoneReservations");
 const {
   CLAIMS_SYNC_STATES,
@@ -138,6 +140,7 @@ async function provisionDriverRegistration({
   profile,
   signupCredential = null,
   requirePhoneCredential = false,
+  emailSignup = false,
   accountReservationSecretValue = null,
   firestore = getFirestore(),
   nowMs = Date.now(),
@@ -212,6 +215,12 @@ async function provisionDriverRegistration({
       throw new HttpsError("failed-precondition", "This Driver account was deleted.");
     }
     const newOperation = !operationSnapshot.exists;
+    if (emailSignup && !newOperation && operation.source !== "email_password_verified_mobile") {
+      throw new HttpsError("failed-precondition", "A different signup method owns this registration.");
+    }
+    if (emailSignup && authIdentitySnapshot.exists) {
+      throw new HttpsError("failed-precondition", "A phone authentication identity already exists.");
+    }
     if (newOperation && cancellationSnapshot.exists) {
       throw new HttpsError("failed-precondition", "This Driver signup was cancelled.");
     }
@@ -340,6 +349,7 @@ async function provisionDriverRegistration({
       userRef,
       {
         ...profileUpdate,
+        ...(emailSignup ? { signupMethod: "email_password", contactPhoneVerified: false } : {}),
         claimsSync: {
           state: CLAIMS_SYNC_STATES.pending,
           errorMessage: null,
@@ -355,7 +365,7 @@ async function provisionDriverRegistration({
         status: "claims_pending",
         source: newOperation && requirePhoneCredential
           ? "phone_password_sms_verified_mobile"
-          : (operation.source ?? "mobile_self_service"),
+          : (emailSignup ? "email_password_verified_mobile" : (operation.source ?? "mobile_self_service")),
         attemptCount:
           (Number.isSafeInteger(operation.attemptCount) ? operation.attemptCount : 0) + 1,
         phoneReservationId: reservationIds.phoneReservationId,
@@ -526,6 +536,7 @@ async function completeDriverRegistrationCore({
   profile,
   signupCredential = null,
   requirePhoneCredential = false,
+  emailSignup = false,
   auth = getAuth(),
   firestore = getFirestore(),
   accountReservationSecretValue = null,
@@ -540,6 +551,7 @@ async function completeDriverRegistrationCore({
     profile,
     signupCredential,
     requirePhoneCredential,
+    emailSignup,
     accountReservationSecretValue,
     firestore,
   });
@@ -615,6 +627,27 @@ async function handleCompleteDriverRegistration(request) {
     requirePhoneCredential: true,
     auth,
     firestore,
+    accountReservationSecretValue: ACCOUNT_PHONE_RESERVATION_HMAC_KEY.value(),
+  });
+}
+
+async function handleCompleteEmailDriverRegistration(request) {
+  const uid = requireUsableAppSession(request);
+  if (!driverRegistrationEnabled()) {
+    throw new HttpsError("unavailable", "Driver registration is temporarily unavailable.");
+  }
+  let profile;
+  try {
+    profile = normalizeDriverRegistrationInput(request.data, request.auth?.token ?? {});
+  } catch (error) {
+    throw new HttpsError("invalid-argument", error.message);
+  }
+  const auth = getAuth();
+  const authUser = await auth.getUser(uid);
+  assertVerifiedEmailSignup({ request, authUser, expectedUid: uid });
+  await assertContactPhoneNotLinkedToAnotherAccount(auth, profile.phone, uid);
+  return completeDriverRegistrationCore({
+    uid, profile, emailSignup: true, auth, firestore: getFirestore(),
     accountReservationSecretValue: ACCOUNT_PHONE_RESERVATION_HMAC_KEY.value(),
   });
 }
@@ -725,15 +758,22 @@ const completeDriverRegistration = onCall(
   },
   handleCompleteDriverRegistration,
 );
+const completeEmailDriverRegistration = onCall({
+  secrets: [ACCOUNT_PHONE_RESERVATION_HMAC_KEY, defineSecret("WALLET_INTEGRITY_KEYRING")],
+  maxInstances: 20,
+  enforceAppCheck: false,
+}, handleCompleteEmailDriverRegistration);
 const listDriverRegistrations = onCall(handleListDriverRegistrations);
 
 module.exports = {
   OPERATIONS_COLLECTION,
   RESERVATIONS_COLLECTION,
   completeDriverRegistration,
+  completeEmailDriverRegistration,
   completeDriverRegistrationCore,
   finalizeDriverRegistrationAfterClaims,
   handleCompleteDriverRegistration,
+  handleCompleteEmailDriverRegistration,
   handleListDriverRegistrations,
   identityReservationId,
   listDriverRegistrations,

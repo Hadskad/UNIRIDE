@@ -14,6 +14,8 @@ import '../features/auth/driver_phone_verification_screen.dart';
 import '../features/auth/user_phone_setup_recovery_screen.dart';
 import '../features/auth/user_phone_verification_screen.dart';
 import '../features/auth/role_selection_screen.dart';
+import '../features/auth/email_profile_setup_screen.dart';
+import '../features/auth/email_verification_screen.dart';
 import '../models/user_profile.dart';
 import '../ui/manual_retry_throttle.dart';
 import '../features/rider/rider_home.dart';
@@ -312,6 +314,21 @@ class _ProfileGateState extends State<_ProfileGate> {
             }
             if (widget.authService.isPhonePasswordUser(widget.user)) {
               return UserPhoneSetupRecoveryScreen(
+                authService: widget.authService,
+                user: widget.user,
+              );
+            }
+            if (!AuthService.isInternalPhoneAliasEmail(widget.user.email) &&
+                widget.user.providerData.any(
+                  (provider) => provider.providerId == 'password',
+                )) {
+              if (!widget.user.emailVerified) {
+                return EmailVerificationScreen(
+                  authService: widget.authService,
+                  user: widget.user,
+                );
+              }
+              return EmailProfileSetupScreen(
                 authService: widget.authService,
                 user: widget.user,
               );

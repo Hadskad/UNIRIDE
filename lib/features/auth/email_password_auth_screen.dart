@@ -1,14 +1,23 @@
 import 'package:flutter/material.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import 'auth_error_mapper.dart';
 import 'auth_scaffold.dart';
 import 'auth_service.dart';
 import 'error_banner.dart';
+import 'phone_role_selection_screen.dart';
 
 class EmailPasswordAuthScreen extends StatefulWidget {
-  const EmailPasswordAuthScreen({super.key, required this.authService});
+  const EmailPasswordAuthScreen({
+    super.key,
+    required this.authService,
+    required this.accountType,
+    required this.initiallySignUp,
+  });
 
   final AuthService authService;
+  final PhoneAccountType accountType;
+  final bool initiallySignUp;
 
   @override
   State<EmailPasswordAuthScreen> createState() =>
@@ -19,7 +28,9 @@ class _EmailPasswordAuthScreenState extends State<EmailPasswordAuthScreen> {
   final _formKey = GlobalKey<FormState>();
   final _email = TextEditingController();
   final _password = TextEditingController();
+  final _confirmation = TextEditingController();
 
+  late bool _signUp = widget.initiallySignUp;
   bool _busy = false;
   String? _error;
   bool _obscurePassword = true;
@@ -28,15 +39,19 @@ class _EmailPasswordAuthScreenState extends State<EmailPasswordAuthScreen> {
   void dispose() {
     _email.dispose();
     _password.dispose();
+    _confirmation.dispose();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
     return AuthScaffold(
-      title: 'Sign in with email',
-      subtitle:
-          'Use this only for an existing email account. New accounts use phone verification.',
+      title: _signUp
+          ? 'Create ${widget.accountType.name} account'
+          : 'Sign in with email',
+      subtitle: _signUp
+          ? 'Verify your email before completing your account.'
+          : 'Enter the email and password for your account.',
       actions: [
         IconButton(
           tooltip: 'Close',
@@ -44,8 +59,10 @@ class _EmailPasswordAuthScreenState extends State<EmailPasswordAuthScreen> {
           icon: const Icon(Icons.close, color: Colors.white),
         ),
       ],
-      footer: const Text(
-        'Use “Forgot password?” to reset your email password if needed.',
+      footer: Text(
+        _signUp
+            ? 'Your contact phone number is collected after email verification.'
+            : 'Use “Forgot password?” to reset your email password if needed.',
         textAlign: TextAlign.center,
       ),
       child: AutofillGroup(
@@ -90,7 +107,9 @@ class _EmailPasswordAuthScreenState extends State<EmailPasswordAuthScreen> {
                 controller: _password,
                 obscureText: _obscurePassword,
                 textInputAction: TextInputAction.done,
-                autofillHints: const [AutofillHints.password],
+                autofillHints: _signUp
+                    ? const [AutofillHints.newPassword]
+                    : const [AutofillHints.password],
                 decoration: InputDecoration(
                   labelText: 'Password',
                   hintText: 'Enter your password',
@@ -119,15 +138,43 @@ class _EmailPasswordAuthScreenState extends State<EmailPasswordAuthScreen> {
                   if (_error != null) setState(() => _error = null);
                 },
               ),
+              if (_signUp) ...[
+                const SizedBox(height: 12),
+                TextFormField(
+                  controller: _confirmation,
+                  obscureText: true,
+                  decoration: const InputDecoration(
+                    labelText: 'Confirm password',
+                    prefixIcon: Icon(Icons.lock_outline),
+                  ),
+                  validator: (value) => value == _password.text
+                      ? null
+                      : 'Passwords do not match.',
+                ),
+              ],
               const SizedBox(height: 10),
               Wrap(
                 spacing: 8,
                 runSpacing: 6,
                 alignment: WrapAlignment.spaceBetween,
                 children: [
+                  if (!_signUp)
+                    TextButton(
+                      onPressed: _busy ? null : _resetPassword,
+                      child: const Text('Forgot password?'),
+                    ),
                   TextButton(
-                    onPressed: _busy ? null : _resetPassword,
-                    child: const Text('Forgot password?'),
+                    onPressed: _busy
+                        ? null
+                        : () => setState(() {
+                            _signUp = !_signUp;
+                            _error = null;
+                          }),
+                    child: Text(
+                      _signUp
+                          ? 'Have an account? Sign in'
+                          : 'Create an account',
+                    ),
                   ),
                 ],
               ),
@@ -142,7 +189,7 @@ class _EmailPasswordAuthScreenState extends State<EmailPasswordAuthScreen> {
                           height: 18,
                           child: CircularProgressIndicator(strokeWidth: 2),
                         )
-                      : const Text('Continue'),
+                      : Text(_signUp ? 'Create account' : 'Sign in'),
                 ),
               ),
             ],
@@ -163,14 +210,41 @@ class _EmailPasswordAuthScreenState extends State<EmailPasswordAuthScreen> {
     });
 
     try {
-      await widget.authService.signInWithEmailPassword(
-        email: email,
-        password: password,
-      );
+      if (_signUp) {
+        await widget.authService.createUserWithEmailPassword(
+          email: email,
+          password: password,
+        );
+        final user = widget.authService.currentUser;
+        if (user == null) {
+          throw StateError('Account creation did not complete.');
+        }
+        try {
+          final preferences = await SharedPreferences.getInstance();
+          await preferences.setString(
+            'email_signup_role:${user.uid}',
+            widget.accountType.name,
+          );
+        } catch (_) {
+          // The account remains recoverable; setup asks for the role again.
+        }
+        try {
+          await user.sendEmailVerification();
+        } catch (_) {
+          // The verification screen offers a retry after account creation.
+        }
+      } else {
+        await widget.authService.signInWithEmailPassword(
+          email: email,
+          password: password,
+        );
+      }
 
       if (mounted) Navigator.of(context).pop();
     } catch (e, stackTrace) {
-      setState(() => _error = authErrorForDisplay(e, stackTrace: stackTrace));
+      setState(
+        () => _error = emailAuthErrorForDisplay(e, stackTrace: stackTrace),
+      );
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -199,7 +273,9 @@ class _EmailPasswordAuthScreenState extends State<EmailPasswordAuthScreen> {
         ),
       );
     } catch (e, stackTrace) {
-      setState(() => _error = authErrorForDisplay(e, stackTrace: stackTrace));
+      setState(
+        () => _error = emailAuthErrorForDisplay(e, stackTrace: stackTrace),
+      );
     } finally {
       if (mounted) setState(() => _busy = false);
     }
