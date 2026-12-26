@@ -84,6 +84,7 @@ flutter:
     # Using a directory keeps this config stable even if you change formats later.
     - assets/splash/
     - assets/onboarding/
+    - assets/email-verification-steps/
     - assets/images/support-icon.png
     - assets/images/DigiCamp-app-icon.png
     - assets/images/Blue Wallet with Rising Naira Coin.png

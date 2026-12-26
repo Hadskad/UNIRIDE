@@ -1644,6 +1644,6 @@ SPEC CHECKSUMS:
   shared_preferences_foundation: 7036424c3d8ec98dfe75ff1667cb0cd531ec82bb
   url_launcher_ios: 7a95fa5b60cc718a708b8f2966718e93db0cef1b
 
-PODFILE CHECKSUM: d3b3710548febcbe1cb05c68bfb10bc533bda03a
+PODFILE CHECKSUM: 962eecaeda27ba4704a20fabad9cb42567d3f449
 
 COCOAPODS: 1.17.0

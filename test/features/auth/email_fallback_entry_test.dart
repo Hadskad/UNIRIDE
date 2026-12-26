@@ -149,6 +149,44 @@ void main() {
     expect(find.text('Vehicle plate number'), findsOneWidget);
   });
 
+  testWidgets('spam guide opens full screen, shows every step, and closes', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(320, 568);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        builder: (context, child) => MediaQuery(
+          data: MediaQuery.of(
+            context,
+          ).copyWith(textScaler: const TextScaler.linear(1.35)),
+          child: child!,
+        ),
+        home: EmailVerificationScreen(
+          authService: _FakeAuthService(),
+          user: _FakeUser(),
+        ),
+      ),
+    );
+    await tester.ensureVisible(find.text('How to find the email in Gmail'));
+    await tester.tap(find.text('How to find the email in Gmail'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Find your verification email'), findsOneWidget);
+    expect(find.byType(Image), findsNWidgets(4));
+    expect(find.byIcon(Icons.arrow_downward_rounded), findsNWidgets(3));
+    await tester.ensureVisible(find.text('Back to verification'));
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    await tester.tap(find.text('Back to verification'));
+    await tester.pumpAndSettle();
+    expect(find.text('I verified my email'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('email entry and mode switch remain usable with large text', (
     tester,
   ) async {

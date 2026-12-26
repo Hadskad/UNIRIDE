@@ -137,7 +137,7 @@ class _EmailProfileSetupScreenState extends State<EmailProfileSetupScreen> {
                     labelText: 'Contact phone number',
                     hintText: '0801 234 5678',
                     prefixIcon: Icon(Icons.phone_android_rounded),
-                    helperText: 'This number is not SMS verified.',
+                    
                   ),
                   validator: (value) =>
                       isValidNigeriaMobilePhoneNumber(value ?? '')
@@ -163,11 +163,7 @@ class _EmailProfileSetupScreenState extends State<EmailProfileSetupScreen> {
                     },
                   ),
                 ],
-                const SizedBox(height: 12),
-                const AuthInfoBanner(
-                  message:
-                      'This number is reserved for your account but is not SMS verified. Changes require support. Already have a phone account? Sign in to that account instead.',
-                ),
+                
                 const SizedBox(height: 18),
                 FilledButton.icon(
                   onPressed: _busy ? null : _submit,

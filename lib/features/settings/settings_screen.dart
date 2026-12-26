@@ -141,7 +141,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                           : _handleWalletPinTileTap,
                     ),
                     const SizedBox(height: 28),
-                    const _SectionTitle('PREFERENCES'),
+                   /* const _SectionTitle('PREFERENCES'),
                     const SizedBox(height: 14),
                     if (fcm != null)
                       ValueListenableBuilder<FcmDiagnostics>(
@@ -168,7 +168,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                         subtitle: 'Payment alerts and important updates',
                         trailing: _NotificationStatus(enabled: false),
                         onTap: null,
-                      ),
+                      ),*/
                     const SizedBox(height: 28),
                     const _SectionTitle('SUPPORT & LEGAL'),
                     const SizedBox(height: 14),

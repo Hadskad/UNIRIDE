@@ -5,6 +5,7 @@ import 'auth_error_mapper.dart';
 import 'auth_service.dart';
 import 'driver_auth_flow_scaffold.dart';
 import 'error_banner.dart';
+import 'spam_folder_guide.dart';
 
 class EmailVerificationScreen extends StatefulWidget {
   const EmailVerificationScreen({
@@ -33,12 +34,10 @@ class _EmailVerificationScreenState extends State<EmailVerificationScreen> {
     stepLabel: 'EMAIL VERIFICATION',
     title: 'Verify your email',
     subtitle:
-        'Open the verification link sent to ${widget.user.email ?? 'your email'}, then return here.',
+        "Open the verification link sent to ${widget.user.email ?? 'your email'}, then return here. If you don\'t see the link, check your spam folder. Or follow the 'How to find the email in Gmail' guide below.",
     onClose: _busy ? null : widget.authService.signOut,
     closeTooltip: 'Sign out',
-    footer: const Text(
-      'Check your spam folder if the message does not arrive.',
-    ),
+    footer: const Text('If the email is missing, check your spam folder.'),
     child: Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -78,6 +77,17 @@ class _EmailVerificationScreenState extends State<EmailVerificationScreen> {
           onPressed: _busy ? null : _resend,
           icon: const Icon(Icons.refresh_rounded),
           label: const Text('Resend verification email'),
+        ),
+        const SizedBox(height: 8),
+        TextButton.icon(
+          onPressed: () => Navigator.of(context).push(
+            MaterialPageRoute<void>(
+              fullscreenDialog: true,
+              builder: (_) => const SpamFolderGuidePage(),
+            ),
+          ),
+          icon: const Icon(Icons.help_outline_rounded),
+          label: const Text('How to find the email in Gmail'),
         ),
         const SizedBox(height: 8),
         TextButton(
